@@ -1,12 +1,14 @@
 use std::fs::{self, File, OpenOptions};
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[derive(Debug)]
 pub enum Error {
     Io(std::io::Error),
     OwnerBusy,
     InvalidPath,
+    Substituted,
 }
 
 impl std::fmt::Display for Error {
@@ -14,6 +16,7 @@ impl std::fmt::Display for Error {
         formatter.write_str(match self {
             Self::Io(_) => "home path IO failure",
             Self::OwnerBusy => "home already has an owner",
+            Self::Substituted => "home path identity changed",
             Self::InvalidPath => "home path ownership or type is invalid",
         })
     }
@@ -30,6 +33,7 @@ type Result<T> = std::result::Result<T, Error>;
 pub struct Paths {
     home: PathBuf,
     owner_uid: u32,
+    directories: [(u64, u64); 3],
 }
 
 impl Paths {
@@ -53,7 +57,14 @@ impl Paths {
         for name in ["run", "state"] {
             private_directory(&home.join(name), owner_uid)?;
         }
-        Ok(Self { home, owner_uid })
+        let directories = [home.clone(), home.join("run"), home.join("state")]
+            .map(|path| fs::symlink_metadata(path).map(|metadata| identity(&metadata)));
+        let [home_id, run_id, state_id] = directories;
+        Ok(Self {
+            home,
+            owner_uid,
+            directories: [home_id?, run_id?, state_id?],
+        })
     }
 
     pub fn home(&self) -> &Path {
@@ -75,8 +86,14 @@ impl Paths {
     }
 
     pub(crate) fn validate(&self) -> Result<()> {
-        for path in [&self.home, &self.home.join("run"), &self.home.join("state")] {
+        for (path, expected) in [&self.home, &self.home.join("run"), &self.home.join("state")]
+            .into_iter()
+            .zip(self.directories)
+        {
             let metadata = fs::symlink_metadata(path)?;
+            if identity(&metadata) != expected {
+                return Err(Error::Substituted);
+            }
             if !metadata.is_dir()
                 || metadata.file_type().is_symlink()
                 || metadata.uid() != self.owner_uid
@@ -102,17 +119,68 @@ impl Paths {
 
     pub fn acquire_owner(&self) -> Result<OwnerLock> {
         self.validate()?;
+        let directory = File::open(&self.home)?;
+        lock(&directory)?;
+        self.validate()?;
         let file = private_file(&self.home.join("run/owner.lock"), self.owner_uid)?;
-        match file.try_lock() {
-            Ok(()) => Ok(OwnerLock { _file: file }),
-            Err(std::fs::TryLockError::WouldBlock) => Err(Error::OwnerBusy),
-            Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
-        }
+        lock(&file)?;
+        let owner = OwnerLock {
+            file,
+            directory,
+            paths: self.clone(),
+            fenced: AtomicBool::new(false),
+        };
+        owner.validate()?;
+        Ok(owner)
     }
 }
 
 pub struct OwnerLock {
-    _file: File,
+    file: File,
+    directory: File,
+    paths: Paths,
+    fenced: AtomicBool,
+}
+
+impl OwnerLock {
+    pub fn validate(&self) -> Result<()> {
+        if self.fenced.load(Ordering::Acquire) {
+            return Err(Error::Substituted);
+        }
+        let result = self.validate_identity();
+        if result.is_err() {
+            self.fenced.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    fn validate_identity(&self) -> Result<()> {
+        self.paths.validate()?;
+        let named = fs::symlink_metadata(self.paths.home.join("run/owner.lock"))?;
+        if identity(&self.file.metadata()?) != identity(&named)
+            || identity(&self.directory.metadata()?) != self.paths.directories[0]
+            || !named.is_file()
+            || named.file_type().is_symlink()
+            || named.nlink() != 1
+            || named.uid() != self.paths.owner_uid
+            || named.mode() & 0o077 != 0
+        {
+            return Err(Error::Substituted);
+        }
+        Ok(())
+    }
+}
+
+fn identity(metadata: &fs::Metadata) -> (u64, u64) {
+    (metadata.dev(), metadata.ino())
+}
+
+fn lock(file: &File) -> Result<()> {
+    match file.try_lock() {
+        Ok(()) => Ok(()),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Error::OwnerBusy),
+        Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
+    }
 }
 
 fn private_directory(path: &Path, uid: u32) -> Result<()> {

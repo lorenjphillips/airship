@@ -679,7 +679,7 @@ fn every_snapshot_and_replay_seam_converges() -> TestResult {
                 },
                 pinned: pin_tx,
                 registered: registered_rx,
-                reply: reply_tx,
+                reply: Reply(reply_tx),
             });
             let receipt;
             if target == SnapshotSeam::BeforePin {
@@ -699,7 +699,7 @@ fn every_snapshot_and_replay_seam_converges() -> TestResult {
                     database.create_decision(request(&before.generation, fixture.clock.now())?)?;
                 resume_tx.send(())?;
             }
-            let mut subscription = match run(reply_rx)??? {
+            let mut subscription = match run(reply_rx)??.result? {
                 DbReply::Subscription(subscription) => subscription,
                 _ => return Err("unexpected seam reply".into()),
             };
@@ -883,5 +883,449 @@ fn writer_admission_byte_pressure_rejects_then_recovers() -> TestResult {
         Err(Error::InvalidRequest("payload"))
     ));
     assert_eq!(status(&writer)?.cursor.seq, 0);
+    Ok(())
+}
+
+fn direct_subscription(database: &mut Database, requested: Option<Cursor>) -> Result<Subscription> {
+    let (pin_tx, pin_rx) = mpsc::sync_channel(1);
+    let (registered_tx, registered_rx) = mpsc::sync_channel(1);
+    let (reply_tx, reply_rx) = oneshot::channel();
+    database.readers[0].submit(ReadJob::Subscribe {
+        request: SnapshotRequest {
+            cursor: requested,
+            principal: authorization().principal_key,
+            global_bytes: database.global_bytes.clone(),
+            materialization: database.materialization.clone(),
+            initial_bytes: database.initial_bytes.clone(),
+            seam: None,
+        },
+        pinned: pin_tx,
+        registered: registered_rx,
+        reply: Reply(reply_tx),
+    });
+    let (_, subscriber) = pin_rx
+        .recv_timeout(Duration::from_secs(5))
+        .map_err(|_| Error::Closed)??;
+    database.subscribers.push(subscriber);
+    registered_tx.send(()).map_err(|_| Error::Closed)?;
+    let response = reply_rx.blocking_recv().map_err(|_| Error::Closed)?;
+    match response.result? {
+        DbReply::Subscription(subscription) => Ok(subscription),
+        _ => Err(Error::Closed),
+    }
+}
+
+#[test]
+fn checkpointed_large_wal_recovers_subscription_admission_repeatedly() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    let generation = cursor(&database.connection)?.0.generation;
+    let mut healthy = direct_subscription(&mut database, None)?;
+    assert!(matches!(
+        run(healthy.next())?,
+        Some(Frame::SnapshotBegin(_))
+    ));
+    assert!(matches!(run(healthy.next())?, Some(Frame::SnapshotEnd(_))));
+    database
+        .connection
+        .execute_batch("CREATE TABLE pressure(bytes BLOB)")?;
+    for seq in 1..=3 {
+        database
+            .connection
+            .execute("INSERT INTO pressure VALUES(zeroblob(35000000))", [])?;
+        let pinned = if seq == 2 {
+            let connection = Connection::open_with_flags(
+                fixture.paths.database(),
+                OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            connection.execute_batch("BEGIN")?;
+            cursor(&connection)?;
+            Some(connection)
+        } else {
+            None
+        };
+        let (frames, checkpointed): (i64, i64) =
+            database
+                .connection
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                    Ok((row.get(1)?, row.get(2)?))
+                })?;
+        assert_eq!(frames, checkpointed);
+        assert!(database.wal_bytes() > 32 * 1024 * 1024);
+        database.checkpoint()?;
+        assert_eq!(database.outstanding_wal_bytes, 0);
+        if pinned.is_some() {
+            assert!(database.wal_bytes() > 32 * 1024 * 1024);
+        } else {
+            assert_eq!(database.wal_bytes(), 0);
+        }
+        let (reply_tx, reply_rx) = oneshot::channel();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let subscribe_request = DbRequest::SnapshotAndSubscribe {
+            authorization: authorization(),
+            cursor: None,
+        };
+        database.handle(Envelope {
+            charge: RequestCharge::reserve(&subscribe_request, &pending)?,
+            request: subscribe_request,
+            reply: Reply(reply_tx),
+        });
+        let mut subscriber = match reply_rx.blocking_recv()?.result? {
+            DbReply::Subscription(subscriber) => subscriber,
+            _ => return Err("missing subscription".into()),
+        };
+        loop {
+            match run(subscriber.next())? {
+                Some(Frame::SnapshotEnd(_)) => break,
+                Some(Frame::SnapshotBegin(_) | Frame::SnapshotChunk(_)) => (),
+                _ => return Err("incomplete snapshot".into()),
+            }
+        }
+        let receipt = database.create_decision(request(&generation, fixture.clock.now())?)?;
+        assert_eq!(receipt.cursor.seq, seq);
+        for subscription in [&mut healthy, &mut subscriber] {
+            assert!(
+                matches!(run(subscription.next())?, Some(Frame::Event(event)) if event.cursor.seq == seq)
+            );
+        }
+        drop(pinned);
+        database.checkpoint()?;
+        assert_eq!(database.global_bytes.load(Ordering::Acquire), 0);
+    }
+    Ok(())
+}
+
+fn replace_directory(paths: &Paths, name: &str) -> Result<()> {
+    std::fs::rename(
+        paths.home().join(name),
+        paths.home().join(format!("{name}.saved")),
+    )?;
+    std::fs::create_dir(paths.home().join(name))?;
+    std::fs::set_permissions(
+        paths.home().join(name),
+        std::fs::Permissions::from_mode(0o700),
+    )?;
+    Ok(())
+}
+
+#[test]
+fn directory_replacement_fences_acquisition_open_and_existing_owner() -> TestResult {
+    for name in ["run", "state"] {
+        for phase in 0..3 {
+            let fixture = Fixture::new()?;
+            let second = Paths::resolve(
+                fixture.paths.home(),
+                std::fs::metadata(&fixture.root)?.uid(),
+            )?;
+            if phase == 0 {
+                fixture.paths.validate()?;
+                replace_directory(&fixture.paths, name)?;
+                assert!(matches!(
+                    second.acquire_owner(),
+                    Err(crate::paths::Error::Substituted)
+                ));
+            } else if phase == 1 {
+                let owner = fixture.paths.acquire_owner()?;
+                fixture.paths.prepare_database()?;
+                replace_directory(&fixture.paths, name)?;
+                assert!(matches!(
+                    Database::open(
+                        fixture.paths.clone(),
+                        "host-test".into(),
+                        fixture.clock.clone(),
+                        owner,
+                        DecisionLimits::default()
+                    ),
+                    Err(Error::Paths(crate::paths::Error::Substituted))
+                ));
+            } else {
+                let mut database = fixture.database()?;
+                let generation = cursor(&database.connection)?.0.generation;
+                replace_directory(&fixture.paths, name)?;
+                assert!(matches!(
+                    second.acquire_owner(),
+                    Err(crate::paths::Error::Substituted)
+                ));
+                let fresh = Paths::resolve(
+                    fixture.paths.home(),
+                    std::fs::metadata(&fixture.root)?.uid(),
+                )?;
+                assert!(matches!(
+                    fresh.acquire_owner(),
+                    Err(crate::paths::Error::OwnerBusy)
+                ));
+                assert!(matches!(
+                    database._owner.validate(),
+                    Err(crate::paths::Error::Substituted)
+                ));
+                assert!(matches!(
+                    database.create_decision(request(&generation, fixture.clock.now())?),
+                    Err(Error::Paths(crate::paths::Error::Substituted))
+                ));
+                assert!(matches!(
+                    database.maintain(),
+                    Err(Error::Paths(crate::paths::Error::Substituted))
+                ));
+                assert!(matches!(
+                    database.checkpoint(),
+                    Err(Error::Paths(crate::paths::Error::Substituted))
+                ));
+                assert_eq!(cursor(&database.connection)?.0.seq, 0);
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn substituted_lock_inode_fences_owner() -> TestResult {
+    let fixture = Fixture::new()?;
+    let owner = fixture.paths.acquire_owner()?;
+    let path = fixture.paths.home().join("run/owner.lock");
+    std::fs::rename(&path, fixture.paths.home().join("run/owner.saved"))?;
+    std::fs::write(&path, [])?;
+    assert!(matches!(
+        owner.validate(),
+        Err(crate::paths::Error::Substituted)
+    ));
+    assert!(matches!(
+        fixture.paths.acquire_owner(),
+        Err(crate::paths::Error::OwnerBusy)
+    ));
+    Ok(())
+}
+
+#[test]
+fn live_publication_gap_forces_resync_before_later_mutation() -> TestResult {
+    for commit_error in [false, true] {
+        let fixture = Fixture::new()?;
+        let mut database = fixture.database()?;
+        let before = cursor(&database.connection)?.0;
+        let mut live = direct_subscription(&mut database, Some(before.clone()))?;
+        assert!(matches!(run(live.next())?, Some(Frame::CaughtUp(_))));
+        let uncertain = request(&before.generation, fixture.clock.now())?;
+        if commit_error {
+            database
+                .connection
+                .wal_hook(Some(|_: &mut rusqlite::hooks::Wal, _: i32| {
+                    Err(rusqlite::Error::SqliteFailure(
+                        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_IOERR),
+                        None,
+                    ))
+                }))?;
+            let outcome = database.create_decision(uncertain.clone());
+            assert!(matches!(&outcome, Err(Error::Sqlite(_))), "{outcome:?}");
+            database
+                .connection
+                .wal_hook(None::<fn(&mut rusqlite::hooks::Wal, i32) -> rusqlite::Result<()>>)?;
+        } else {
+            database.fault = Fault::DropPublish;
+            assert!(matches!(
+                database.create_decision(uncertain.clone()),
+                Err(Error::Closed)
+            ));
+            database.fault = Fault::None;
+        }
+        assert!(database.uncertain_commit.is_some());
+        let observer = Connection::open_with_flags(
+            fixture.paths.database(),
+            OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        for table in ["decisions", "events", "operations"] {
+            assert_eq!(
+                observer.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| row
+                    .get::<_, i64>(0))?,
+                1
+            );
+        }
+        let next = database.create_decision(request(&before.generation, fixture.clock.now())?)?;
+        assert_eq!(next.cursor.seq, 2);
+        assert!(database.uncertain_commit.is_none());
+        assert!(matches!(run(live.next())?, Some(Frame::ResyncRequired)));
+        assert!(run(live.next())?.is_none());
+        let reconciled = database.create_decision(uncertain)?;
+        assert_eq!(reconciled.cursor.seq, 1);
+        assert!(
+            lookup_operation(
+                &database.connection,
+                &authorization(),
+                &reconciled.operation_id
+            )?
+            .result
+            .is_some()
+        );
+        let mut replay = direct_subscription(&mut database, Some(before))?;
+        for seq in [1, 2] {
+            assert!(
+                matches!(run(replay.next())?, Some(Frame::Event(event)) if event.cursor.seq == seq)
+            );
+        }
+        assert!(matches!(run(replay.next())?, Some(Frame::CaughtUp(cursor)) if cursor.seq == 2));
+        assert_eq!(cursor(&database.connection)?.0.seq, 2);
+    }
+    Ok(())
+}
+
+fn submit_status(database: &Database, reader: usize) -> oneshot::Receiver<Response> {
+    let (reply, receiver) = oneshot::channel();
+    database.readers[reader].submit(ReadJob::Status {
+        now: database.clock.now(),
+        materialization: database.materialization.clone(),
+        initial_bytes: database.initial_bytes.clone(),
+        reply: Reply(reply),
+    });
+    receiver
+}
+
+#[test]
+fn status_replies_share_snapshot_budget_until_delivery_or_cancellation() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    let generation = cursor(&database.connection)?.0.generation;
+    let mut seed = request(&generation, fixture.clock.now())?;
+    seed.input.question = "界".repeat(200);
+    seed.input.recommendation = "界".repeat(600);
+    seed.input.context = "界".repeat(400);
+    seed.input.options = vec!["界".repeat(200); 6];
+    let receipt = database.create_decision(seed)?;
+    database.connection.execute("UPDATE decisions SET status='answered',answer='confirmed',answered_at=updated_at,answered_by='operator:test'", [])?;
+    database.connection.execute("WITH RECURSIVE copies(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM copies WHERE n<1300) INSERT INTO decisions(id,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery,answer,answered_at,answered_by) SELECT 'copy-'||n,host,asker_key,asker_kind,asker,question,recommendation,options,context,status,revision,created_at,updated_at,delivery,answer,answered_at,answered_by FROM copies,decisions WHERE id=?1", [&receipt.result.id])?;
+    let held_snapshot = direct_subscription(&mut database, None)?;
+    let snapshot_bytes = database.initial_bytes.load(Ordering::Acquire);
+    assert!(snapshot_bytes > 8 * 1024 * 1024);
+    assert!(snapshot_bytes < 16 * 1024 * 1024);
+    let first = submit_status(&database, 0);
+    let second = submit_status(&database, 1);
+    assert!(matches!(
+        first.blocking_recv()?.result,
+        Err(Error::StoreBusy)
+    ));
+    assert!(matches!(
+        second.blocking_recv()?.result,
+        Err(Error::StoreBusy)
+    ));
+    assert_eq!(
+        database.initial_bytes.load(Ordering::Acquire),
+        snapshot_bytes
+    );
+    drop(held_snapshot);
+    assert_eq!(database.initial_bytes.load(Ordering::Acquire), 0);
+    let mut retained = submit_status(&database, 0);
+    let until = Instant::now() + Duration::from_secs(5);
+    while !retained.is_terminated() {
+        if database.materialization.admitted.load(Ordering::Acquire) == 0
+            && database.initial_bytes.load(Ordering::Acquire) > 8 * 1024 * 1024
+        {
+            break;
+        }
+        if Instant::now() >= until {
+            return Err("status did not materialize".into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert!(database.initial_bytes.load(Ordering::Acquire) <= 16 * 1024 * 1024);
+    assert!(matches!(
+        submit_status(&database, 1).blocking_recv()?.result,
+        Err(Error::StoreBusy)
+    ));
+    let response = retained.try_recv()?;
+    assert!(
+        matches!(&response.result, Ok(DbReply::Status(status)) if status.decisions.len() == 1301)
+    );
+    drop(response);
+    assert_eq!(database.initial_bytes.load(Ordering::Acquire), 0);
+    let cancelled = submit_status(&database, 0);
+    let until = Instant::now() + Duration::from_secs(5);
+    while database.initial_bytes.load(Ordering::Acquire) < 8 * 1024 * 1024
+        || database.materialization.admitted.load(Ordering::Acquire) != 0
+    {
+        if Instant::now() >= until {
+            return Err("cancelled reply did not materialize".into());
+        }
+        thread::sleep(Duration::from_millis(5));
+    }
+    drop(cancelled);
+    assert_eq!(database.initial_bytes.load(Ordering::Acquire), 0);
+    let active = MaterializationGuard::acquire(database.materialization.clone())?;
+    let waiting = submit_status(&database, 0);
+    let until = Instant::now() + Duration::from_secs(2);
+    while database.materialization.admitted.load(Ordering::Acquire) != 2 {
+        if Instant::now() >= until {
+            return Err("missing waiting materialization".into());
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(matches!(
+        submit_status(&database, 1).blocking_recv()?.result,
+        Err(Error::StoreBusy)
+    ));
+    drop(waiting);
+    drop(active);
+    drop(database);
+    Ok(())
+}
+
+#[test]
+fn sqlite_first_step_and_empty_read_are_interrupted_by_deadline_and_pressure() -> TestResult {
+    for pressure in [false, true] {
+        for empty in [false, true] {
+            let fixture = Fixture::new()?;
+            let mut database = fixture.database()?;
+            let generation = cursor(&database.connection)?.0.generation;
+            database
+                .connection
+                .execute_batch("CREATE TABLE pressure(bytes BLOB)")?;
+            database.checkpoint()?;
+            let (pinned, receiver) = mpsc::sync_channel(1);
+            let (reply, result) = oneshot::channel();
+            database.readers[0].submit(ReadJob::Stall {
+                empty,
+                pinned,
+                reply: Reply(reply),
+            });
+            receiver.recv_timeout(Duration::from_secs(2))?;
+            let start = Instant::now();
+            assert!(matches!(
+                submit_status(&database, 1).blocking_recv()?.result,
+                Ok(DbReply::Status(_))
+            ));
+            let committed = database.create_decision(request(&generation, fixture.clock.now())?)?;
+            assert_eq!(committed.cursor.seq, 1);
+            if pressure {
+                database
+                    .connection
+                    .execute("INSERT INTO pressure VALUES(zeroblob(35000000))", [])?;
+                database.checkpoint()?;
+                assert!(database.outstanding_wal_bytes >= 32 * 1024 * 1024);
+            }
+            assert!(matches!(
+                result.blocking_recv()?.result,
+                Err(Error::StoreBusy)
+            ));
+            assert!(
+                start.elapsed()
+                    < if pressure {
+                        Duration::from_secs(2)
+                    } else {
+                        Duration::from_millis(5500)
+                    }
+            );
+            if !pressure {
+                assert!(start.elapsed() >= Duration::from_millis(4800));
+            }
+            database.checkpoint()?;
+            assert_eq!(database.outstanding_wal_bytes, 0);
+            assert!(matches!(
+                submit_status(&database, 0).blocking_recv()?.result,
+                Ok(DbReply::Status(_))
+            ));
+            let plan: String = database.connection.query_row(
+                "EXPLAIN QUERY PLAN SELECT id FROM decisions ORDER BY created_at,id",
+                [],
+                |row| row.get(3),
+            )?;
+            assert!(plan.contains("decisions_order"));
+        }
+    }
     Ok(())
 }

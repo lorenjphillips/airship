@@ -1,12 +1,14 @@
+mod deadline;
 use crate::decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionLimits};
 use crate::events::{Cursor, Event, Frame, Subscriber, Subscription};
 use crate::operations::{Authorization, Operation, hash, random_hex};
 use crate::paths::{OwnerLock, Paths};
+use deadline::{Deadline, Watchdog};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::{Arc, Condvar, Mutex, Weak, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::sync::oneshot;
@@ -119,7 +121,59 @@ pub enum DbReply {
     Generation(String),
 }
 
-type Reply = oneshot::Sender<Result<DbReply>>;
+struct Response {
+    result: Result<DbReply>,
+    _charge: Option<ByteCharge>,
+}
+struct Reply(oneshot::Sender<Response>);
+impl Reply {
+    fn send(self, result: Result<DbReply>) {
+        let _ = self.0.send(Response {
+            result,
+            _charge: None,
+        });
+    }
+    fn status(self, result: Result<(Status, ByteCharge)>) {
+        let response = match result {
+            Ok((status, charge)) => Response {
+                result: Ok(DbReply::Status(status)),
+                _charge: Some(charge),
+            },
+            Err(error) => Response {
+                result: Err(error),
+                _charge: None,
+            },
+        };
+        let _ = self.0.send(response);
+    }
+}
+
+struct ByteCharge {
+    bytes: usize,
+    budget: Arc<AtomicUsize>,
+}
+impl ByteCharge {
+    fn remaining(budget: Arc<AtomicUsize>) -> Result<Self> {
+        let previous = budget
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |bytes| {
+                (bytes < 16 * 1024 * 1024).then_some(16 * 1024 * 1024)
+            })
+            .map_err(|_| Error::StoreBusy)?;
+        Ok(Self {
+            bytes: 16 * 1024 * 1024 - previous,
+            budget,
+        })
+    }
+    fn shrink(&mut self, bytes: usize) {
+        self.budget.fetch_sub(self.bytes - bytes, Ordering::AcqRel);
+        self.bytes = bytes;
+    }
+}
+impl Drop for ByteCharge {
+    fn drop(&mut self) {
+        self.budget.fetch_sub(self.bytes, Ordering::AcqRel);
+    }
+}
 struct Envelope {
     request: DbRequest,
     reply: Reply,
@@ -239,14 +293,14 @@ impl Writer {
             .ok_or(Error::Closed)?
             .try_send(Envelope {
                 request,
-                reply,
+                reply: Reply(reply),
                 charge,
             })
             .map_err(|error| match error {
                 mpsc::TrySendError::Full(_) => Error::StoreBusy,
                 mpsc::TrySendError::Disconnected(_) => Error::Closed,
             })?;
-        receiver.await.map_err(|_| Error::Closed)?
+        receiver.await.map_err(|_| Error::Closed)?.result
     }
 }
 
@@ -260,13 +314,22 @@ impl Drop for Writer {
 }
 
 struct Reader {
+    deadline: Arc<Deadline>,
     sender: Option<mpsc::SyncSender<ReadJob>>,
     thread: Option<JoinHandle<()>>,
 }
 
 enum ReadJob {
+    #[cfg(test)]
+    Stall {
+        empty: bool,
+        pinned: mpsc::SyncSender<()>,
+        reply: Reply,
+    },
     Status {
         now: u64,
+        materialization: Arc<Materialization>,
+        initial_bytes: Arc<AtomicUsize>,
         reply: Reply,
     },
     Lookup {
@@ -286,7 +349,7 @@ struct SnapshotRequest {
     cursor: Option<Cursor>,
     principal: String,
     global_bytes: Arc<AtomicUsize>,
-    materialization: Arc<AtomicUsize>,
+    materialization: Arc<Materialization>,
     initial_bytes: Arc<AtomicUsize>,
     #[cfg(test)]
     seam: Option<Arc<dyn Fn(SnapshotSeam) + Send + Sync>>,
@@ -321,22 +384,62 @@ impl Reader {
                 });
                 match connection {
                     Ok(mut connection) => {
-                        if ready_tx.send(Ok(())).is_err() {
+                        let deadline = Deadline::new(&connection);
+                        if ready_tx.send(Ok(deadline.clone())).is_err() {
                             return;
                         }
                         while let Ok(job) = receiver.recv() {
                             match job {
-                                ReadJob::Status { now, reply } => {
-                                    let _ = reply.send(
-                                        read_status(&mut connection, now).map(DbReply::Status),
-                                    );
+                                #[cfg(test)]
+                                ReadJob::Stall { empty, pinned, reply } => {
+                                    let result = (|| {
+                                        let guard = deadline.begin()?;
+                                        let transaction = connection.transaction()?;
+                                        cursor(&transaction)?;
+                                        pinned.send(()).map_err(|_| Error::Closed)?;
+                                        let query = if empty {
+                                            "WITH RECURSIVE work(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM work WHERE n<1000000000) SELECT n FROM work WHERE n<0"
+                                        } else {
+                                            "WITH RECURSIVE work(n) AS (VALUES(0) UNION ALL SELECT n+1 FROM work WHERE n<1000000000) SELECT sum(n) FROM work"
+                                        };
+                                        let result = transaction.query_row(query, [], |row| row.get::<_, i64>(0)).optional().map_err(Error::from);
+                                        guard.finish(result)?;
+                                        Ok(DbReply::Maintained)
+                                    })();
+                                    reply.send(result);
+                                }
+                                ReadJob::Status {
+                                    now,
+                                    materialization,
+                                    initial_bytes,
+                                    reply,
+                                } => {
+                                    if !reply.0.is_closed() {
+                                        reply.status((|| {
+                                            let _guard =
+                                                MaterializationGuard::acquire(materialization)?;
+                                            let deadline = deadline.begin()?;
+                                            let mut charge = ByteCharge::remaining(initial_bytes)?;
+                                            let status = deadline.finish(read_status_bounded(
+                                                &mut connection,
+                                                now,
+                                                charge.bytes,
+                                            ))?;
+                                            let bytes = serde_json::to_vec(&status)?.len();
+                                            if bytes > charge.bytes {
+                                                return Err(Error::StoreBusy);
+                                            }
+                                            charge.shrink(bytes);
+                                            Ok((status, charge))
+                                        })());
+                                    }
                                 }
                                 ReadJob::Lookup {
                                     authorization,
                                     id,
                                     reply,
                                 } => {
-                                    let _ = reply.send(
+                                    reply.send(
                                         lookup_operation(&connection, &authorization, &id)
                                             .map(DbReply::Operation),
                                     );
@@ -347,9 +450,16 @@ impl Reader {
                                     registered,
                                     reply,
                                 } => {
-                                    let result =
-                                        subscribe(&mut connection, request, &pinned, registered);
-                                    let _ = reply.send(result.map(DbReply::Subscription));
+                                    let result = (|| {
+                                        let guard = deadline.begin()?;
+                                        guard.finish(subscribe(
+                                            &mut connection,
+                                            request,
+                                            &pinned,
+                                            registered,
+                                        ))
+                                    })();
+                                    reply.send(result.map(DbReply::Subscription));
                                 }
                             }
                         }
@@ -360,7 +470,8 @@ impl Reader {
                 }
             })?;
         match ready_rx.recv().map_err(|_| Error::Closed)? {
-            Ok(()) => Ok(Self {
+            Ok(deadline) => Ok(Self {
+                deadline,
                 sender: Some(sender),
                 thread: Some(thread),
             }),
@@ -379,10 +490,14 @@ impl Reader {
                 mpsc::TrySendError::Full(job) | mpsc::TrySendError::Disconnected(job) => job,
             };
             match job {
+                #[cfg(test)]
+                ReadJob::Stall { reply, .. } => {
+                    reply.send(Err(Error::StoreBusy));
+                }
                 ReadJob::Status { reply, .. }
                 | ReadJob::Lookup { reply, .. }
                 | ReadJob::Subscribe { reply, .. } => {
-                    let _ = reply.send(Err(Error::StoreBusy));
+                    reply.send(Err(Error::StoreBusy));
                 }
             }
         }
@@ -403,15 +518,15 @@ struct Database {
     clock: Arc<dyn Clock>,
     limits: DecisionLimits,
     readers: Vec<Reader>,
+    _watchdog: Watchdog,
     reader_index: usize,
     subscribers: Vec<Weak<Subscriber>>,
     global_bytes: Arc<AtomicUsize>,
-    materialization: Arc<AtomicUsize>,
+    materialization: Arc<Materialization>,
     initial_bytes: Arc<AtomicUsize>,
-    last_checkpoint: Instant,
     last_maintenance: Instant,
-    last_checkpoint_bytes: u64,
-    checkpoint_blocked: bool,
+    outstanding_wal_bytes: u64,
+    uncertain_commit: Option<(String, String)>,
     _owner: OwnerLock,
     #[cfg(test)]
     fault: Fault,
@@ -438,12 +553,15 @@ impl Database {
         owner: OwnerLock,
         limits: DecisionLimits,
     ) -> Result<Self> {
+        owner.validate()?;
+        paths.prepare_database()?;
         let mut connection = Connection::open_with_flags(
             paths.database(),
             OpenFlags::SQLITE_OPEN_READ_WRITE
                 | OpenFlags::SQLITE_OPEN_CREATE
                 | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
+        owner.validate()?;
         configure(&connection, true)?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(SCHEMA)?;
@@ -468,7 +586,14 @@ impl Database {
         transaction.commit()?;
         paths.prepare_database()?;
         let readers = vec![Reader::open(&paths)?, Reader::open(&paths)?];
+        let watchdog = Watchdog::new(
+            readers
+                .iter()
+                .map(|reader| reader.deadline.clone())
+                .collect(),
+        )?;
         Ok(Self {
+            _watchdog: watchdog,
             connection,
             paths,
             clock,
@@ -477,12 +602,11 @@ impl Database {
             reader_index: 0,
             subscribers: Vec::new(),
             global_bytes: Arc::new(AtomicUsize::new(0)),
-            materialization: Arc::new(AtomicUsize::new(0)),
+            materialization: Arc::new(Materialization::default()),
             initial_bytes: Arc::new(AtomicUsize::new(0)),
-            last_checkpoint: Instant::now(),
             last_maintenance: Instant::now(),
-            last_checkpoint_bytes: 0,
-            checkpoint_blocked: false,
+            outstanding_wal_bytes: 0,
+            uncertain_commit: None,
             _owner: owner,
             #[cfg(test)]
             fault: Fault::None,
@@ -514,11 +638,23 @@ impl Database {
             charge,
         } = envelope;
         drop(charge);
+        if let Err(error) = self._owner.validate() {
+            reply.send(Err(error.into()));
+            return;
+        }
+        if matches!(request, DbRequest::SnapshotAndSubscribe { .. })
+            && let Err(error) = self.checkpoint()
+        {
+            reply.send(Err(error));
+            return;
+        }
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
             DbRequest::ReadStatus => reader.submit(ReadJob::Status {
                 now: self.clock.now(),
+                materialization: self.materialization.clone(),
+                initial_bytes: self.initial_bytes.clone(),
                 reply,
             }),
             DbRequest::LookupOperation {
@@ -535,8 +671,8 @@ impl Database {
             } => {
                 self.subscribers
                     .retain(|subscriber| subscriber.strong_count() > 0);
-                if self.subscribers.len() >= 32 || self.wal_bytes() >= 32 * 1024 * 1024 {
-                    let _ = reply.send(Err(Error::StoreBusy));
+                if self.subscribers.len() >= 32 || self.outstanding_wal_bytes >= 32 * 1024 * 1024 {
+                    reply.send(Err(Error::StoreBusy));
                     return;
                 }
                 let (pinned_tx, pinned_rx) = mpsc::sync_channel(1);
@@ -564,15 +700,15 @@ impl Database {
                 let result = self
                     .create_decision(request)
                     .map(|receipt| DbReply::Committed(Box::new(receipt)));
-                let _ = reply.send(result);
+                reply.send(result);
             }
             DbRequest::Maintain => {
                 let result = self.maintain().map(|()| DbReply::Maintained);
-                let _ = reply.send(result);
+                reply.send(result);
             }
             DbRequest::RotateGeneration => {
                 let result = self.rotate_generation().map(DbReply::Generation);
-                let _ = reply.send(result);
+                reply.send(result);
             }
         }
     }
@@ -582,35 +718,43 @@ impl Database {
     }
 
     fn checkpoint(&mut self) -> Result<()> {
-        let bytes = self.wal_bytes();
-        if bytes >= 32 * 1024 * 1024 {
-            for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
-                subscriber.invalidate();
+        self._owner.validate()?;
+        let (_, frames, checkpointed): (i64, i64, i64) =
+            self.connection
+                .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
+                    Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+                })?;
+        let page_size: u64 = self
+            .connection
+            .query_row("PRAGMA page_size", [], |row| unsigned(row, 0))?;
+        self.outstanding_wal_bytes = u64::try_from(frames.saturating_sub(checkpointed).max(0))
+            .map_err(|_| Error::SchemaMismatch)?
+            .saturating_mul(page_size + 24);
+        if self.outstanding_wal_bytes >= 32 * 1024 * 1024 {
+            for reader in &self.readers {
+                reader.deadline.cancel();
             }
         }
-        if self.last_checkpoint.elapsed() >= Duration::from_secs(30)
-            || bytes.saturating_sub(self.last_checkpoint_bytes) >= 4 * 1024 * 1024
-            || bytes >= 32 * 1024 * 1024
-        {
-            let (_, frames, checkpointed): (i64, i64, i64) =
+        if frames == checkpointed && self.wal_bytes() >= 32 * 1024 * 1024 {
+            self.connection.busy_timeout(Duration::ZERO)?;
+            let reclaimed =
                 self.connection
-                    .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
-                        Ok((row.get(0)?, row.get(1)?, row.get(2)?))
-                    })?;
-            self.checkpoint_blocked = frames > checkpointed;
-            self.last_checkpoint = Instant::now();
-            self.last_checkpoint_bytes = self.wal_bytes();
+                    .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |row| {
+                        row.get::<_, i64>(0)
+                    });
+            self.connection.busy_timeout(Duration::from_millis(250))?;
+            reclaimed?;
         }
         Ok(())
     }
 
     fn create_decision(&mut self, request: CreateDecision) -> Result<CommitReceipt> {
+        self._owner.validate()?;
+        self.reconcile_commit()?;
         request.input.validate()?;
-        if self.wal_bytes() >= 64 * 1024 * 1024 {
-            self.checkpoint()?;
-            if self.checkpoint_blocked {
-                return Err(Error::StoreBusy);
-            }
+        self.checkpoint()?;
+        if self.outstanding_wal_bytes >= 64 * 1024 * 1024 {
+            return Err(Error::StoreBusy);
         }
         let canonical = serde_json::to_vec(&(
             1u8,
@@ -721,6 +865,7 @@ impl Database {
             result: decision,
         };
         transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?10,?1,?2,?3,?4,?5,?6,'ask','succeeded','confirmed',1,?7,?8,?8,?9)", params![operation_id,request.key.random,db(request.key.issued_at)?,request.authorization.principal_key,payload_hash,canonical,serde_json::to_string(&receipt)?,db(now)?,db(policy)?,request.generation])?;
+        self.uncertain_commit = Some((request.generation.clone(), request.key.random.clone()));
         transaction.commit()?;
         #[cfg(test)]
         if self.fault == Fault::DropPublish {
@@ -745,10 +890,34 @@ impl Database {
                 false
             }
         });
+        self.uncertain_commit = None;
         Ok(receipt)
     }
 
+    fn reconcile_commit(&mut self) -> Result<()> {
+        if let Some((generation, key)) = &self.uncertain_commit {
+            if !self.connection.is_autocommit() {
+                self.connection.execute_batch("ROLLBACK")?;
+            }
+            let _: Option<String> = self
+                .connection
+                .query_row(
+                    "SELECT id FROM operations WHERE generation=?1 AND request_key=?2",
+                    params![generation, key],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                subscriber.invalidate();
+            }
+            self.uncertain_commit = None;
+        }
+        Ok(())
+    }
+
     fn rotate_generation(&mut self) -> Result<String> {
+        self._owner.validate()?;
+        self.reconcile_commit()?;
         let transaction = self
             .connection
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -770,7 +939,10 @@ impl Database {
     }
 
     fn maintain(&mut self) -> Result<()> {
+        self._owner.validate()?;
+        self.reconcile_commit()?;
         loop {
+            self._owner.validate()?;
             let transaction = self
                 .connection
                 .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -845,7 +1017,12 @@ fn cursor(connection: &Connection) -> Result<(Cursor, u64)> {
     Ok((Cursor { generation, seq }, oldest))
 }
 
+#[cfg(test)]
 fn read_status(connection: &mut Connection, now: u64) -> Result<Status> {
+    read_status_bounded(connection, now, 16 * 1024 * 1024)
+}
+
+fn read_status_bounded(connection: &mut Connection, now: u64, limit: usize) -> Result<Status> {
     let transaction = connection.transaction()?;
     let (host_identity, clock_floor): (String, u64) = transaction.query_row(
         "SELECT host_identity,clock_floor FROM meta WHERE singleton=1",
@@ -853,7 +1030,7 @@ fn read_status(connection: &mut Connection, now: u64) -> Result<Status> {
         |row| Ok((row.get(0)?, unsigned(row, 1)?)),
     )?;
     let (cursor, _) = cursor(&transaction)?;
-    let decisions = read_decisions(&transaction, Instant::now(), 16 * 1024 * 1024)?;
+    let decisions = read_decisions(&transaction, Instant::now(), limit.saturating_sub(1024))?;
     transaction.commit()?;
     Ok(Status {
         host_identity,
@@ -931,18 +1108,7 @@ fn subscribe(
         seam,
     } = request;
     let start = Instant::now();
-    if materialization
-        .compare_exchange(
-            0,
-            1,
-            std::sync::atomic::Ordering::AcqRel,
-            std::sync::atomic::Ordering::Relaxed,
-        )
-        .is_err()
-    {
-        return Err(Error::StoreBusy);
-    }
-    let _guard = MaterializationGuard(materialization);
+    let _guard = MaterializationGuard::acquire(materialization)?;
     #[cfg(test)]
     if let Some(hook) = &seam {
         hook(SnapshotSeam::BeforePin);
@@ -1045,10 +1211,47 @@ fn subscribe(
     Ok(subscription)
 }
 
-struct MaterializationGuard(Arc<AtomicUsize>);
+#[derive(Default)]
+struct Materialization {
+    active: Mutex<bool>,
+    changed: Condvar,
+    admitted: AtomicUsize,
+}
+struct MaterializationGuard(Arc<Materialization>, bool);
+impl MaterializationGuard {
+    fn acquire(shared: Arc<Materialization>) -> Result<Self> {
+        shared
+            .admitted
+            .try_update(Ordering::AcqRel, Ordering::Relaxed, |count| {
+                (count < 2).then_some(count + 1)
+            })
+            .map_err(|_| Error::StoreBusy)?;
+        let mut admitted = Self(shared, false);
+        {
+            let active = admitted.0.active.lock().map_err(|_| Error::Closed)?;
+            let (mut active, timeout) = admitted
+                .0
+                .changed
+                .wait_timeout_while(active, Duration::from_secs(5), |active| *active)
+                .map_err(|_| Error::Closed)?;
+            if timeout.timed_out() {
+                return Err(Error::StoreBusy);
+            }
+            *active = true;
+        }
+        admitted.1 = true;
+        Ok(admitted)
+    }
+}
 impl Drop for MaterializationGuard {
     fn drop(&mut self) {
-        self.0.store(0, std::sync::atomic::Ordering::Release);
+        if self.1
+            && let Ok(mut active) = self.0.active.lock()
+        {
+            *active = false;
+        }
+        self.0.admitted.fetch_sub(1, Ordering::AcqRel);
+        self.0.changed.notify_one();
     }
 }
 
@@ -1074,6 +1277,7 @@ fn optional_unsigned(row: &rusqlite::Row<'_>, column: usize) -> rusqlite::Result
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS meta(singleton INTEGER PRIMARY KEY CHECK(singleton=1),schema_version INTEGER NOT NULL,host_identity TEXT NOT NULL,generation TEXT NOT NULL,migration_epoch INTEGER NOT NULL,oldest_retained_seq INTEGER NOT NULL,rust_accepted INTEGER NOT NULL,clock_floor INTEGER NOT NULL,policy_revision INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS decisions(id TEXT PRIMARY KEY,host TEXT NOT NULL,asker_key TEXT NOT NULL,asker_kind TEXT NOT NULL,asker TEXT NOT NULL,question TEXT NOT NULL,recommendation TEXT NOT NULL,options TEXT NOT NULL,context TEXT NOT NULL,status TEXT NOT NULL,revision INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,answer TEXT,answered_at INTEGER,answered_by TEXT,delivery TEXT NOT NULL,delivered INTEGER NOT NULL DEFAULT 0,delivered_at INTEGER,delivered_via TEXT,moving_from_status TEXT,moving_to TEXT);
+CREATE INDEX IF NOT EXISTS decisions_order ON decisions(created_at,id);
 CREATE INDEX IF NOT EXISTS decisions_asker ON decisions(asker_key,status);
 CREATE TABLE IF NOT EXISTS operations(generation TEXT NOT NULL,id TEXT PRIMARY KEY,request_key TEXT NOT NULL,issued_at INTEGER NOT NULL,principal_key TEXT NOT NULL,payload_hash TEXT NOT NULL,payload BLOB,kind TEXT NOT NULL,phase TEXT NOT NULL,outcome TEXT NOT NULL,revision INTEGER NOT NULL,result TEXT,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL,deadline INTEGER,policy_revision INTEGER NOT NULL,UNIQUE(generation,request_key));
 CREATE INDEX IF NOT EXISTS operations_retention ON operations(updated_at);
