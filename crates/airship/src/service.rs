@@ -924,11 +924,17 @@ async fn finish(
                     let worker = service.clone();
                     let operation = operation.clone();
                     let (completed, outcome) = tokio::sync::oneshot::channel();
+                    let rehydrate_job = command == "_rehydrate";
                     {
                         let mut jobs = service.jobs.lock().await;
                         while jobs.try_join_next().is_some() {}
                         jobs.spawn(async move {
-                            let _ = completed.send(units::run_job(&worker, &operation).await);
+                            let result = if rehydrate_job {
+                                session_cmds::run_job(&worker, &operation).await
+                            } else {
+                                units::run_job(&worker, &operation).await
+                            };
+                            let _ = completed.send(result);
                         });
                     }
                     let outcome = outcome.await.map_err(io::Error::other)?;
@@ -1222,6 +1228,7 @@ async fn dispatch_secret(
             | CommandId::HistoryResume
             | CommandId::Refresh
             | CommandId::InternalClear
+            | CommandId::InternalRehydrate
             | CommandId::Auto
             | CommandId::Release
             | CommandId::HistoryForget
@@ -1316,6 +1323,7 @@ async fn dispatch_secret(
             | CommandId::HistoryResume
             | CommandId::Refresh
             | CommandId::InternalClear
+            | CommandId::InternalRehydrate
             | CommandId::Tick
             | CommandId::Reap
             | CommandId::LaneLs
@@ -1778,6 +1786,7 @@ fn public_operation(operation: Operation) -> Result<Value, ErrorRecord> {
                         "release",
                         "history forget",
                         "refresh",
+                        "_rehydrate",
                     ]
                     .contains(&command)
                 }) =>

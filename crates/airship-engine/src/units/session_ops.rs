@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use storage::{Error, Result, db, unsigned};
 
 pub const SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS unit_session_work(operation TEXT PRIMARY KEY REFERENCES operations(id),payload TEXT NOT NULL,phase TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES units(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
 ";
@@ -41,6 +42,7 @@ pub enum Action {
     Rename { name: String, spec: Box<Spec> },
     Auto(bool),
     Refresh(Cycle),
+    Work(Value),
     Release,
     Forget(String),
 }
@@ -61,6 +63,11 @@ pub struct Mutation {
 #[derive(Clone, Debug)]
 pub enum Request {
     Read(String),
+    Claim(String),
+    WorkResult {
+        operation: String,
+        result: Value,
+    },
     Refresh {
         unit: String,
         launch: String,
@@ -84,6 +91,7 @@ pub enum Request {
 #[derive(Clone, Debug)]
 pub enum Reply {
     State(State),
+    Work(Value),
     Intent(String),
     Complete { operation: String, result: Value },
     Validated,
@@ -99,7 +107,10 @@ impl Request {
     }
     pub(super) fn bytes(&self) -> Result<usize> {
         Ok(match self {
-            Self::Read(unit) => unit.len(),
+            Self::Read(unit) | Self::Claim(unit) => unit.len(),
+            Self::WorkResult { operation, result } => {
+                operation.len() + serde_json::to_vec(result)?.len()
+            }
             Self::Refresh { unit, cycle, .. } => {
                 unit.len() + serde_json::to_vec(cycle)?.len() + 4096
             }
@@ -191,7 +202,7 @@ fn apply_action(
                     transaction.execute("UPDATE unit_launches SET root_launch=NULL WHERE id=(SELECT launch_id FROM units WHERE id=?1)", [unit])?;
                     transaction.execute("DELETE FROM launch_roots WHERE launch_id=(SELECT launch_id FROM units WHERE id=?1)", [unit])?;
                 }
-                Action::Forget(_) => return Err(Error::InvalidRequest("action")),
+                Action::Forget(_) | Action::Work(_) => return Err(Error::InvalidRequest("action")),
             }
             changed(transaction, unit, now)?;
         }
@@ -205,6 +216,25 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
+        Request::Claim(operation) => {
+            if transaction.execute("UPDATE unit_session_work SET phase='intended' WHERE operation=?1 AND phase='accepted'",[&operation])?!=1 {return Err(Error::InvalidRequest("session_outcome_unknown"));}
+            let payload: String = transaction.query_row(
+                "SELECT payload FROM unit_session_work WHERE operation=?1",
+                [operation],
+                |row| row.get(0),
+            )?;
+            Reply::Work(serde_json::from_str(&payload)?)
+        }
+        Request::WorkResult { operation, result } => {
+            if transaction.execute("UPDATE unit_session_work SET phase='finished' WHERE operation=?1 AND phase='intended'",[&operation])?!=1 {return Err(Error::RevisionChanged);}
+            let command: String = transaction.query_row(
+                "SELECT kind FROM operations WHERE id=?1",
+                [&operation],
+                |row| row.get(0),
+            )?;
+            transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2,revision=revision+1 WHERE id=?3",params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
+            Reply::Complete { operation, result }
+        }
         Request::Refresh {
             unit,
             launch,
@@ -350,10 +380,17 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                         return Err(Error::InvalidRequest("refresh"));
                     }
                 }
-                Action::Auto(_) => {}
+                Action::Auto(_) | Action::Work(_) => {}
             }
             if mutation.dry_run {
                 return Ok(Reply::Validated);
+            }
+            let count: u64 =
+                transaction.query_row("SELECT count(*) FROM operations", [], |row| {
+                    unsigned(row, 0)
+                })?;
+            if count >= 180000 {
+                return Err(Error::StoreBusy);
             }
             let operation = format!("op-{}", random_hex(16)?);
             transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'running','unknown',1,NULL,?9,?9,?10)", params![generation,operation,mutation.key.random,db(mutation.key.issued_at)?,mutation.authorization.principal_key,hash(&payload),payload,mutation.command,db(now)?,db(policy)?])?;
@@ -378,6 +415,12 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 apply_action(&transaction, mutation.unit.as_deref(), mutation.action, now)?;
                 transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1 WHERE id=?2", params![serde_json::json!({"command":mutation.command,"result":result}).to_string(),operation])?;
                 Reply::Complete { operation, result }
+            } else if let Action::Work(payload) = &mutation.action {
+                transaction.execute(
+                    "INSERT INTO unit_session_work VALUES(?1,?2,'accepted')",
+                    params![operation, payload.to_string()],
+                )?;
+                Reply::Intent(operation)
             } else {
                 transaction.execute(
                     "INSERT INTO unit_session_intents VALUES(?1,?2,?3,?4)",
@@ -462,4 +505,126 @@ mod tests {
         };
         assert!(!Request::Mutate(Box::new(mutation)).changes_state());
     }
+}
+
+pub fn run_command(
+    program: &std::path::Path,
+    arguments: &[String],
+    directory: &std::path::Path,
+    timeout: std::time::Duration,
+) -> std::io::Result<std::process::Output> {
+    use crate::host::process::{NativeProcessInspector, ProcessInspector};
+    use nix::fcntl::{FcntlArg, OFlag, fcntl};
+    use std::{
+        io::{Read, Write},
+        os::unix::process::CommandExt,
+        process::{Command, Stdio},
+        time::{Duration, Instant},
+    };
+    if !program.is_absolute() || !directory.is_absolute() {
+        return Err(std::io::Error::other(
+            "absolute command and workspace paths required",
+        ));
+    }
+    let mut child = Command::new("/bin/sh")
+        .args([
+            "-c",
+            "IFS= read -r gate || exit 1; exec \"$@\"",
+            "airship-work",
+        ])
+        .arg(program)
+        .args(arguments)
+        .current_dir(directory)
+        .env_remove("TMUX")
+        .env_remove("TMUX_PANE")
+        .env_remove("AIRSHIP_UNIT")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()?;
+    let identity = match NativeProcessInspector.inspect(child.id()) {
+        Ok(snapshot) => snapshot.identity,
+        Err(failure) => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(failure);
+        }
+    };
+    let result = (|| {
+        child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("helper gate unavailable"))?
+            .write_all(b"release\n")?;
+        let mut stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| std::io::Error::other("helper stdout unavailable"))?;
+        let mut stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| std::io::Error::other("helper stderr unavailable"))?;
+        for pipe in [
+            &stdout as &dyn std::os::fd::AsFd,
+            &stderr as &dyn std::os::fd::AsFd,
+        ] {
+            let flags = fcntl(pipe, FcntlArg::F_GETFL).map_err(std::io::Error::other)?;
+            fcntl(
+                pipe,
+                FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
+            )
+            .map_err(std::io::Error::other)?;
+        }
+        let mut output = Vec::new();
+        let mut errors = Vec::new();
+        let until = Instant::now() + timeout;
+        loop {
+            let status = child.try_wait()?;
+            let mut buffer = [0u8; 8192];
+            let mut eof = 0;
+            for (pipe, bytes) in [
+                (&mut stdout as &mut dyn Read, &mut output),
+                (&mut stderr as &mut dyn Read, &mut errors),
+            ] {
+                loop {
+                    match pipe.read(&mut buffer) {
+                        Ok(0) => {
+                            eof += 1;
+                            break;
+                        }
+                        Ok(count) => {
+                            if bytes.len().saturating_add(count) > 1024 * 1024 {
+                                return Err(std::io::Error::other("helper output exceeds 1 MiB"));
+                            }
+                            bytes.extend_from_slice(&buffer[..count]);
+                        }
+                        Err(failure) if failure.kind() == std::io::ErrorKind::WouldBlock => break,
+                        Err(failure) => return Err(failure),
+                    }
+                }
+            }
+            if let Some(status) = status {
+                if eof == 2 {
+                    return Ok(std::process::Output {
+                        status,
+                        stdout: output,
+                        stderr: errors,
+                    });
+                }
+            }
+            if Instant::now() >= until {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::TimedOut,
+                    "dependency helper deadline exceeded",
+                ));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    })();
+    if result.is_err() {
+        crate::host::tmux::stop_process_tree(&identity, Duration::from_secs(2))?;
+        let _ = child.wait();
+    }
+    result
 }

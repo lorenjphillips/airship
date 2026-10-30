@@ -106,6 +106,7 @@ pub async fn dispatch(
         }
         CommandId::HistoryResume => return resume(service, caller, invocation, key).await,
         CommandId::Refresh => return refresh(service, caller, invocation, key).await,
+        CommandId::InternalRehydrate => return rehydrate(service, caller, invocation, key).await,
         CommandId::InternalClear => {
             let unit = unit(service, text(invocation, "unit")).await?;
             if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
@@ -1152,4 +1153,317 @@ async fn refresh_busy(
         })?.value();
         Ok(result["busy"].as_bool().unwrap_or(true))
     }).await.map_err(|e|error("busy",e.to_string()))?
+}
+
+async fn rehydrate(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    let directory = PathBuf::from(text(invocation, "dir"))
+        .canonicalize()
+        .map_err(|e| error("invalid_value", e.to_string()))?;
+    if !directory.is_dir() {
+        return Err(error("invalid_value", "workspace is not a directory"));
+    }
+    let plan = dependency_plan(&directory).map_err(|e| error("invalid_value", e.to_string()))?;
+    let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+    let key = key.ok_or_else(|| error("idempotency_conflict", "request key is required"))?;
+    let policy = super::framework::policy(service).await?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(failure)?
+        .at_policy(policy);
+    let reply = session_ops::request(
+        &service.writer,
+        Request::Mutate(Box::new(Mutation {
+            authorization,
+            generation: service.generation.clone(),
+            key: RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            },
+            command: "_rehydrate".into(),
+            payload: serde_json::to_value(invocation)
+                .map_err(|e| error("internal", e.to_string()))?,
+            unit: None,
+            revision: 0,
+            action: Action::Work(json!({"root":directory,"jobs":plan})),
+            dry_run,
+        })),
+    )
+    .await
+    .map_err(failure)?;
+    match reply {
+        Reply::Validated => Ok((json!({"jobs":plan,"ok":true,"dry_run":true}), None)),
+        Reply::Complete { operation, result } => {
+            Ok((result, Some(units::receipt(service, operation).await?)))
+        }
+        Reply::Intent(operation) => {
+            let mut receipt = units::receipt(service, operation.clone()).await?;
+            receipt.job = Some(operation);
+            Ok((Value::Null, Some(receipt)))
+        }
+        _ => Err(error("internal", "rehydration admission unavailable")),
+    }
+}
+
+fn dependency_plan(root: &Path) -> io::Result<Vec<Value>> {
+    let git = units::executable("git");
+    let capture = |args: &[&str]| -> io::Result<String> {
+        let args: Vec<_> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        let output = session_ops::run_command(&git, &args, root, Duration::from_secs(10))?;
+        if !output.status.success() {
+            return Err(io::Error::other("git read failed"));
+        }
+        String::from_utf8(output.stdout).map_err(io::Error::other)
+    };
+    let repository = capture(&["rev-parse", "--show-toplevel"]).is_ok();
+    if repository {
+        let base = capture(&["rev-parse", "--verify", "HEAD^{commit}"])?;
+        let base = base.trim();
+        if let Ok(config) = capture(&["show", &format!("{base}:.airship/move.json")]) {
+            let config: Value = serde_json::from_str(&config).map_err(io::Error::other)?;
+            if let Some(jobs) = config.get("rehydrate") {
+                let jobs = jobs.as_array().ok_or_else(|| {
+                    io::Error::other("rehydrate configuration requires argv arrays")
+                })?;
+                return jobs
+                    .iter()
+                    .enumerate()
+                    .map(|(index, args)| {
+                        let args = args
+                            .as_array()
+                            .filter(|args| !args.is_empty() && args.iter().all(Value::is_string))
+                            .ok_or_else(|| {
+                                io::Error::other(
+                                    "rehydrate configuration requires nonempty argv arrays",
+                                )
+                            })?;
+                        Ok(json!({"id":format!("repo-{index}"),"dir":".","argv":args}))
+                    })
+                    .collect();
+            }
+        }
+        if capture(&["cat-file", "-e", &format!("{base}:.airship/rehydrate")]).is_ok() {
+            return Err(io::Error::other(
+                "repository rehydrate script requires a trusted executable job contract",
+            ));
+        }
+    }
+    let mut files = Vec::new();
+    if repository {
+        files = capture(&["ls-files", "-z"])?
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .map(PathBuf::from)
+            .collect();
+    } else {
+        dependency_files(root, root, &mut files)?;
+    }
+    files.sort();
+    let mut jobs = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    for file in files {
+        if jobs.len() >= 1024 {
+            return Err(io::Error::other("dependency job limit exceeded"));
+        }
+        let Some(name) = file.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let directory = file.parent().unwrap_or(Path::new("."));
+        if root
+            .join(&file)
+            .symlink_metadata()?
+            .file_type()
+            .is_symlink()
+        {
+            continue;
+        }
+        let argv: Vec<String> = match name {
+            "pnpm-lock.yaml" => vec!["pnpm", "install", "--frozen-lockfile"],
+            "package-lock.json" => vec!["npm", "ci"],
+            "yarn.lock" => vec![
+                "yarn",
+                "install",
+                if root.join(directory).join(".yarnrc.yml").is_file() {
+                    "--immutable"
+                } else {
+                    "--frozen-lockfile"
+                },
+            ],
+            "bun.lock" | "bun.lockb" => vec!["bun", "install", "--frozen-lockfile"],
+            "uv.lock" => vec!["uv", "sync", "--frozen"],
+            "poetry.lock" => vec!["poetry", "install", "--no-interaction", "--sync"],
+            "Pipfile.lock" => vec!["pipenv", "sync"],
+            "Gemfile.lock" => vec!["bundle", "install"],
+            "composer.lock" => vec!["composer", "install", "--no-interaction"],
+            "mix.lock" => vec!["mix", "deps.get"],
+            "pubspec.lock" => vec!["dart", "pub", "get"],
+            _ => Vec::new(),
+        }
+        .into_iter()
+        .map(String::from)
+        .collect();
+        if name.starts_with("requirements") && name.ends_with(".txt") {
+            if seen.insert((directory.to_owned(), "python-venv".to_owned())) {
+                jobs.push(json!({"id":format!("{}:venv",file.display()),"dir":directory,"argv":["python3","-m","venv",".venv"]}));
+            }
+            jobs.push(
+                json!({"id":file,"dir":directory,"argv":[".venv/bin/pip","install","-r",name]}),
+            );
+        } else if !argv.is_empty() && seen.insert((directory.to_owned(), argv.join("\0"))) {
+            jobs.push(json!({"id":file,"dir":directory,"argv":argv}));
+        }
+    }
+    Ok(jobs)
+}
+
+fn dependency_files(root: &Path, directory: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
+    if files.len() > 50000 || directory.components().count() > root.components().count() + 32 {
+        return Err(io::Error::other("workspace scan limit exceeded"));
+    }
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            continue;
+        }
+        let path = entry.path();
+        if kind.is_dir() {
+            if [
+                ".git",
+                "node_modules",
+                "target",
+                ".venv",
+                "vendor",
+                "deps",
+                ".dart_tool",
+            ]
+            .iter()
+            .any(|name| entry.file_name() == *name)
+            {
+                continue;
+            }
+            dependency_files(root, &path, files)?;
+        } else if kind.is_file() {
+            files.push(
+                path.strip_prefix(root)
+                    .map_err(io::Error::other)?
+                    .to_owned(),
+            );
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorRecord> {
+    let Reply::Work(plan) = session_ops::request(&service.writer, Request::Claim(operation.into()))
+        .await
+        .map_err(failure)?
+    else {
+        return Err(error("internal", "dependency plan missing"));
+    };
+    let root = plan["root"]
+        .as_str()
+        .map(PathBuf::from)
+        .ok_or_else(|| error("internal", "workspace missing"))?;
+    let jobs = plan["jobs"]
+        .as_array()
+        .cloned()
+        .ok_or_else(|| error("internal", "dependency jobs missing"))?;
+    let result = tokio::task::spawn_blocking(move || {
+        let mut results = Vec::new();
+        for job in jobs {
+            let dir = job["dir"].as_str().unwrap_or(".");
+            let outcome = (|| -> io::Result<std::process::Output> {
+                let cwd = root.join(dir).canonicalize()?;
+                if !cwd.starts_with(&root) {
+                    return Err(io::Error::other(
+                        "dependency directory is outside the workspace",
+                    ));
+                }
+                let args = job["argv"]
+                    .as_array()
+                    .ok_or_else(|| io::Error::other("dependency argv missing"))?;
+                let argv = args
+                    .iter()
+                    .map(|arg| {
+                        arg.as_str()
+                            .map(String::from)
+                            .ok_or_else(|| io::Error::other("dependency argv invalid"))
+                    })
+                    .collect::<io::Result<Vec<_>>>()?;
+                let command = argv
+                    .first()
+                    .ok_or_else(|| io::Error::other("dependency argv empty"))?;
+                let program = if command.contains('/') {
+                    cwd.join(command)
+                } else {
+                    units::executable(command)
+                };
+                session_ops::run_command(&program, &argv[1..], &cwd, Duration::from_secs(900))
+            })();
+            let (ok, last_line) = match outcome {
+                Ok(output) => {
+                    let text = if output.stderr.is_empty() {
+                        &output.stdout
+                    } else {
+                        &output.stderr
+                    };
+                    (
+                        output.status.success(),
+                        String::from_utf8_lossy(text)
+                            .lines()
+                            .last()
+                            .unwrap_or("")
+                            .chars()
+                            .take(160)
+                            .collect::<String>(),
+                    )
+                }
+                Err(failure) => (false, failure.to_string()),
+            };
+            results.push(json!({"id":job["id"],"cmd":job["argv"],"ok":ok,"last_line":last_line}));
+        }
+        json!({"ok":results.iter().all(|job|job["ok"]==true),"jobs":results})
+    })
+    .await
+    .map_err(|e| error("operation_outcome_unknown", e.to_string()))?;
+    session_ops::request(
+        &service.writer,
+        Request::WorkResult {
+            operation: operation.into(),
+            result: result.clone(),
+        },
+    )
+    .await
+    .map_err(failure)?;
+    Ok(result)
+}
+
+#[cfg(test)]
+mod dependency_tests {
+    use super::*;
+    #[test]
+    fn scan_skips_dependency_caches_and_symlinks() -> io::Result<()> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-dependency-fixture-{}",
+            engine_units::new_launch_id().map_err(io::Error::other)?
+        ));
+        std::fs::create_dir(&root)?;
+        let result = (|| {
+            std::fs::create_dir(root.join("node_modules"))?;
+            std::fs::write(root.join("node_modules/package-lock.json"), b"{}")?;
+            std::fs::create_dir(root.join("project"))?;
+            std::fs::write(root.join("project/uv.lock"), b"")?;
+            std::os::unix::fs::symlink(root.join("project"), root.join("linked"))?;
+            let mut files = Vec::new();
+            dependency_files(&root, &root, &mut files)?;
+            assert_eq!(files, vec![PathBuf::from("project/uv.lock")]);
+            Ok(())
+        })();
+        std::fs::remove_dir_all(&root)?;
+        result
+    }
 }

@@ -1013,3 +1013,7 @@ impl OwnedPane {
 pub(crate) fn stop_helper_children(identity: &ProcessIdentity) -> io::Result<()> {
     process_stop::helper_children(identity)
 }
+
+pub fn stop_process_tree(root: &ProcessIdentity, grace: Duration) -> io::Result<()> {
+    process_stop::stop_tree(root, grace)
+}
