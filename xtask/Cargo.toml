@@ -8,5 +8,8 @@ publish = false
 [lints]
 workspace = true
 
+[dependencies]
+nix = { version = "=0.31.3", default-features = false, features = ["resource"] }
+
 [target.'cfg(target_os = "macos")'.dependencies]
 libproc = "=0.14.11"

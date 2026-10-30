@@ -10,12 +10,27 @@ use std::io::{self, Read};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
+use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
 type Result<T> = io::Result<T>;
+
+#[derive(Debug)]
+pub struct Measured {
+    pub status: ExitStatus,
+    pub wall: Duration,
+    pub user_cpu: Duration,
+    pub system_cpu: Duration,
+    pub max_rss_bytes: u64,
+    pub stdout: Vec<u8>,
+    pub stderr: Vec<u8>,
+    pub direct_children: u64,
+    pub descendant_count: Option<u64>,
+    pub fds_at_exit: Option<u64>,
+}
 
 fn require(condition: bool, message: &str) -> Result<()> {
     if condition {
@@ -72,6 +87,12 @@ impl Fixture {
             environment.insert(key.into(), path.into_os_string());
         }
         environment.insert("AIRSHIP_TEST_NO_SERVICES".into(), "1".into());
+        environment.insert("USER".into(), "fixture".into());
+        environment.insert("LOGNAME".into(), "fixture".into());
+        environment.insert(
+            "AIRSHIP_TMUX_SOCKET".into(),
+            root.join("run/tmux.sock").into_os_string(),
+        );
         environment.insert("PATH".into(), root.join("bin").into_os_string());
         environment.insert("LANG".into(), "C".into());
         fs::create_dir(root.join("bin"))?;
@@ -158,10 +179,17 @@ impl Fixture {
     }
 
     fn command(&self, program: &OsStr) -> Result<Command> {
+        self.command_with_child_signals(program, false)
+    }
+
+    fn command_with_child_signals(&self, program: &OsStr, child_signals: bool) -> Result<Command> {
         let resolved = self.resolve(program)?;
         #[cfg(target_os = "macos")]
         let mut command = {
-            let profile = self.profile()?;
+            let mut profile = self.profile()?;
+            if child_signals {
+                profile.push_str("(allow signal (target children))\n");
+            }
             let profile_path = self.root.join(format!("sandbox-{}.sb", token()?));
             OpenOptions::new()
                 .write(true)
@@ -184,6 +212,7 @@ impl Fixture {
         };
         #[cfg(target_os = "linux")]
         let mut command = {
+            let _ = child_signals;
             container::verify_boundary()?;
             let mut command = Command::new(&self.launcher);
             command.arg("safety-launch").arg(resolved);
@@ -237,6 +266,61 @@ impl Fixture {
         command.args(args);
         let mut child = OwnedChild::spawn(&mut command)?;
         child.wait(timeout)
+    }
+
+    pub fn run_measured(
+        &self,
+        program: &OsStr,
+        args: &[OsString],
+        timeout: Duration,
+    ) -> Result<Measured> {
+        let program = self.resolve(program)?;
+        require(!timeout.is_zero(), "measurement deadline must be positive")?;
+        let receipt = self.root.join(format!("measure-{}", token()?));
+        let mut command = self.command_with_child_signals(self.launcher.as_os_str(), true)?;
+        command
+            .arg("safety-measure")
+            .arg(&receipt)
+            .arg(timeout.as_nanos().to_string())
+            .arg(program)
+            .args(args);
+        let mut child = OwnedChild::spawn(&mut command)?;
+        require(
+            child
+                .wait(timeout.saturating_add(Duration::from_secs(1)))?
+                .success(),
+            "measurement shim failed; fixture evidence retained",
+        )?;
+        let data = fs::read_to_string(&receipt)?;
+        if data == "timeout" {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "measurement child deadline exceeded",
+            ));
+        }
+        let fields = data.split_whitespace().collect::<Vec<_>>();
+        require(fields.len() == 5, "invalid measurement receipt")?;
+        let number =
+            |index: usize| -> Result<u64> { fields[index].parse().map_err(io::Error::other) };
+        let wall = Duration::from_nanos(number(1)?);
+        if wall > timeout {
+            return Err(io::Error::new(
+                io::ErrorKind::TimedOut,
+                "measurement child exceeded spawn-to-reap deadline",
+            ));
+        }
+        Ok(Measured {
+            status: ExitStatus::from_raw(fields[0].parse().map_err(io::Error::other)?),
+            wall,
+            user_cpu: Duration::from_micros(number(2)?),
+            system_cpu: Duration::from_micros(number(3)?),
+            max_rss_bytes: number(4)?,
+            stdout: fs::read(receipt.with_extension("stdout"))?,
+            stderr: fs::read(receipt.with_extension("stderr"))?,
+            direct_children: 1,
+            descendant_count: None,
+            fds_at_exit: None,
+        })
     }
 
     pub fn register_descendant(&self, pid: u32, parent: &OwnedChild) -> Result<()> {
@@ -419,6 +503,10 @@ impl OwnedChild {
     }
 
     fn wait(&mut self, timeout: Duration) -> Result<ExitStatus> {
+        self.wait_polling(timeout, Duration::from_millis(10))
+    }
+
+    fn wait_polling(&mut self, timeout: Duration, interval: Duration) -> Result<ExitStatus> {
         let deadline = Instant::now() + timeout;
         loop {
             if let Some(status) = self.child.try_wait()? {
@@ -432,7 +520,7 @@ impl OwnedChild {
                     "fixture child deadline exceeded",
                 ));
             }
-            thread::sleep(Duration::from_millis(10));
+            thread::sleep(interval);
         }
     }
 }
@@ -478,6 +566,86 @@ pub fn launch(args: &[String]) -> Result<()> {
     Err(Command::new(executable).args(&args[1..]).exec())
 }
 
+pub fn measure(args: &[String]) -> Result<()> {
+    use nix::sys::resource::{UsageWho, getrusage};
+    use nix::sys::time::TimeValLike;
+
+    check_fds()?;
+    require(args.len() >= 3, "missing measurement arguments")?;
+    let root = std::env::current_dir()?.canonicalize()?;
+    require(
+        std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref() == Some(OsStr::new("1"))
+            && std::env::var_os("AIRSHIP_HOME").as_deref()
+                == Some(root.join("home/.airship").as_os_str())
+            && File::open("/dev/tty").is_err(),
+        "measurement requires the contained fixture launcher",
+    )?;
+    #[cfg(target_os = "linux")]
+    container::verify_boundary()?;
+    let receipt = Path::new(&args[0]);
+    require(
+        receipt.parent() == Some(root.as_path()) && !receipt.exists(),
+        "measurement receipt outside fixture",
+    )?;
+    let timeout = Duration::from_nanos(args[1].parse().map_err(io::Error::other)?);
+    require(!timeout.is_zero(), "measurement deadline must be positive")?;
+    let before = getrusage(UsageWho::RUSAGE_CHILDREN).map_err(io::Error::other)?;
+    require(
+        before.user_time().num_microseconds() == 0
+            && before.system_time().num_microseconds() == 0
+            && before.max_rss() == 0,
+        "measurement shim already reaped a child",
+    )?;
+    let output = |extension| {
+        OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(receipt.with_extension(extension))
+    };
+    let mut command = Command::new(&args[2]);
+    command
+        .args(&args[3..])
+        .stdin(Stdio::null())
+        .stdout(output("stdout")?)
+        .stderr(output("stderr")?);
+    let start = Instant::now();
+    let mut child = OwnedChild::spawn(&mut command)?;
+    let status = match child.wait_polling(
+        timeout.saturating_sub(start.elapsed()),
+        Duration::from_micros(50),
+    ) {
+        Ok(status) => status,
+        Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+            let mut file = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(receipt)?;
+            return std::io::Write::write_all(&mut file, b"timeout");
+        }
+        Err(error) => return Err(error),
+    };
+    let wall = start.elapsed();
+    let usage = getrusage(UsageWho::RUSAGE_CHILDREN).map_err(io::Error::other)?;
+    let rss = u64::try_from(usage.max_rss()).map_err(io::Error::other)?;
+    #[cfg(target_os = "linux")]
+    let rss = rss
+        .checked_mul(1024)
+        .ok_or_else(|| io::Error::other("RSS overflow"))?;
+    let data = format!(
+        "{} {} {} {} {}",
+        status.into_raw(),
+        wall.as_nanos(),
+        usage.user_time().num_microseconds(),
+        usage.system_time().num_microseconds(),
+        rss
+    );
+    let mut file = OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(receipt)?;
+    std::io::Write::write_all(&mut file, data.as_bytes())
+}
+
 fn guarded_command(program: &Path) -> Command {
     let mut command = Command::new(program);
     command
@@ -509,6 +677,11 @@ pub fn helper(args: &[String]) -> Result<()> {
             .ok_or_else(|| io::Error::other("missing helper path"))
     };
     match mode.as_str() {
+        "measure-output" => {
+            std::io::Write::write_all(&mut io::stdout(), b"stdout\n")?;
+            std::io::Write::write_all(&mut io::stderr(), b"stderr\n")?;
+            Err(io::Error::other("measured failure"))
+        }
         "healthy" => {
             require(
                 std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref() == Some(OsStr::new("1")),
@@ -727,6 +900,53 @@ pub fn run_suite() -> Result<()> {
         "service manager effect observed",
     )?;
     println!("G0-SAFE-02 passed (synthetic manager routes)");
+    let measured = fixture.run_measured(
+        executable.as_os_str(),
+        &["safety-helper".into(), "measure-output".into()],
+        Duration::from_secs(2),
+    )?;
+    require(
+        measured.status.code() == Some(1)
+            && measured.stdout == b"stdout\n"
+            && measured.stderr == b"stderr\nmeasured failure\n"
+            && measured.wall > Duration::ZERO
+            && measured.wall < Duration::from_secs(2)
+            && measured.max_rss_bytes > 0
+            && measured.user_cpu + measured.system_cpu > Duration::ZERO
+            && measured.direct_children == 1
+            && measured.descendant_count.is_none()
+            && measured.fds_at_exit.is_none(),
+        "measurement receipt or resource boundary failed",
+    )?;
+    require(
+        fixture
+            .run_measured(denied.as_os_str(), &[], Duration::from_secs(2))
+            .is_err(),
+        "measurement bypassed executable allowlist",
+    )?;
+    let measured_receipt = fixture.root.join("measured-healthy");
+    let measured = fixture.run_measured(
+        OsStr::new("allowed"),
+        &[
+            "safety-helper".into(),
+            "healthy".into(),
+            measured_receipt.as_os_str().to_owned(),
+        ],
+        Duration::from_secs(2),
+    )?;
+    require(
+        measured.status.success() && fs::read_to_string(measured_receipt)? == "healthy",
+        "measurement fixture environment or stdin guard failed",
+    )?;
+    let timeout = fixture.run_measured(
+        executable.as_os_str(),
+        &["safety-helper".into(), "timeout".into()],
+        Duration::from_millis(50),
+    );
+    require(
+        timeout.is_err_and(|error| error.kind() == io::ErrorKind::TimedOut),
+        "measurement deadline failed",
+    )?;
     let status = fixture.run(
         executable.as_os_str(),
         &["safety-helper".into(), "crash".into()],
