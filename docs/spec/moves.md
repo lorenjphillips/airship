@@ -122,7 +122,7 @@ The app label for each phase is in brackets.
 PREPARE: fully reversible; S files untouched; D runs no process
  1 preflight  S check-source · D check-dest (+ "have" tips); read-only → report        [checking]
  2 reserve    D record `reserved`: slot, name, landing path; TTL 2 h; placement counts it
- 3 quiesce    S lease; wait for idle and every hard wait                                [waiting for idle]
+ 3 quiesce    S lease; wait for recorded turn end and every hard wait; pre-copy   [waiting for idle]
  4 freeze     S fast re-check of D → kill the tree (+ cwd strays in an owned worktree)
               → confirm dead → session quiescent → source_stopped_at                    [stopping]
  5 snapshot   S bundle + manifest (manifest written last)                               [packing]
@@ -186,9 +186,10 @@ Fields:
 
 | Field | Meaning |
 |---|---|
-| `driver{host, pid, beat}` | Driver lease (§5.4). |
+| `driver{host, operation_id, epoch, service_generation, beat}` | Durable driver-job lease (§5.4); a retained legacy pid is diagnostic only and never identifies an independently killable job. |
 | `to`, `when`, `leave[]`, `note`, `opts` | The request. |
 | `spec` | The full resumable unit spec. It contains runtime, role, caps, model, `model_source` (`explicit`, `tier:<t>` or `default`), effort, `ctx_limit` with its source, mode (`tui` or `exec`), tags, cwd, `owns_worktree`, `branch_created`, `session_id`, `on_move`, framework identity, and the launch prompt. |
+| `wait_reason` | Nullable current wait reason; every waiting pass commits it on S with the move revision/event, and source move projections expose it in ls/status. Clear it when advancing. |
 | `last_step`, `frozen_at`, `source_stopped_at` | Timing; fields are optional until their phase succeeds. `source_stopped_at` proves process death, separately from session quiescence. A partial frozen record may lack it and must roll back before retrying. |
 | `ws_digest_at_freeze`, `manifest_sha256` | Integrity. |
 | `decisions[]`, `stopped_processes[]` | What freeze parked or stopped. |
@@ -212,7 +213,7 @@ Fields:
 ### 5.4 Driver lease
 
 - The durable driver job refreshes source driver beat every 20 s with its lease epoch and verified owner identity.
-- `move resume <id>` refuses with exit 13, code `move_lease_held`, while the beat is younger than 120 s and the owning process start identity is verified alive. The hint offers `move wait <id>`.
+- `move resume <id>` refuses with exit 13, code move_lease_held, while beat is younger than 120 s and the recorded job epoch/service generation still owns the active lease. The service owner process has a verified start identity; the job itself has no PID. Hint: `move wait <id>`.
 - `--take-over` overrides the lease when the owner is unreachable or its beat is stale.
 - Two concurrent drivers are safe anyway, because of host-side revision/epoch CAS and idempotent phase ops. The lease only keeps logs and progress readable.
 
@@ -584,10 +585,10 @@ The **irreversible-command regex** (`freeze.IRREVERSIBLE`, replaceable) matches:
 2. Set `remain-on-exit on` on the unit's pane.
 3. Identify the runtime tree using the live pane PID, ignoring stale process identities in saved specs. Adapter observations and session selection see only this pane's subtree. If the runtime tree cannot be identified, refuse with `preflight_failed`, naming the unit, saying the source unit is untouched and still running, and giving a remedy.
 4. Kill the process tree, plus any cwd strays in an owned worktree. Confirm `pane_dead` (except for adopted enclosing shells) and that every pid is gone, then re-scan cwds. Record `source_stopped_at` as the process-stop proof.
-5. Run `session_quiescent()`. Only a process with a session file open for writing is another driver; a reader (a transcript follower, an editor, `tail -f`) never is. A failure here rolls back (exit 10) with, e.g., "session is also driven by pid X (codex app-server); stop it there first".
+5. Run `session_quiescent()`. Only a verified process with a session file open for writing is another runtime session writer; a reader (a transcript follower, an editor, `tail -f`) never is. This writer is distinct from the durable move driver job. Verify descriptor access mode and any native session-lock owner; unknown writer evidence fails closed rather than treating every open descriptor as a writer. A failure here rolls back (exit 10) with, e.g., "session is also driven by pid X (codex app-server); stop it there first".
 6. Snapshot only with both proofs. D's `recv` and `prepare` refuse any manifest without `source_stopped_at`. A resumed frozen export rechecks process death and session quiescence; a missing stop proof returns `preflight_failed` with a rollback command, never an internal error.
 
-The kill set always excludes the driver's process group.
+The kill set excludes the host service, controller/client ancestry and verified transport helpers. A durable driver job has no independent PID or process group; derive runtime termination only from the verified unit subtree and permitted cwd strays, never from service process-group membership.
 
 **Adopted in-place units** (on a watched server; see [tmux-and-decisions.md](tmux-and-decisions.md) §2.6) can be moved (INFO `unit.adopted`). Freeze kills only the agent's process tree, never the user's pane or shell. On release, airship removes its pane options and never types into the user's shell. On rollback, the unit comes back as a managed unit on the airship server, resumed from `spec`.
 
@@ -604,10 +605,10 @@ Failures before the stop keep the original source process and state. Failures af
 | `send`, `stop`, `restart`, `refresh`, `close`, `rename`, `set`, `lane stop`, `reap` | Exit 5, code `unit_moving`. The hint names the move id and `move cancel` / `move rollback`. |
 | Sweep / dead-pane collection | Skips the unit. A frozen pane is never swept. |
 | Tick restart, nudges, framework tick checks | Skipped ("moving (mv-…)"). After a reboot, a leased orchestrator is not restarted. |
-| Clear watcher | Re-checks under the lock right before `/clear`. If leased, it clears `phase` and exits. |
+| Clear job | Re-checks the durable unit lease/revision immediately before `/clear`; if leased it clears refresh phase without sending input. |
 | Stop hook (context-limit block) | Does not block for a handoff. |
-| UserPromptSubmit / Stop | Recorded as `state=working` / `state=idle` on either side, so `--when idle` sees the turn end. Nothing else is triggered. |
-| SessionEnd / Stop fired by the freeze kill | Recorded as `state=frozen`. Nothing is triggered. |
+| UserPromptSubmit / ordinary Stop | Verified current-launch events commit `state=working` / `state=idle` on either side, including while leased, so --when idle observes turn end. No handoff, restart, queued input or framework action is triggered. |
+| SessionEnd / Stop fired by the freeze kill | Expected freeze-phase/launch evidence records state=frozen without restart or handoff. A late ordinary Stop cannot undo the frozen lease phase; hooks alone are not process-death proof. |
 | D before `committed` | The tick doesn't restart or nudge it. SessionStart injects no handoff, because the prompt arrives in `go`. |
 
 A source reboot is harmless. The lease is on disk, and rollback recreates the unit from `spec` with `resume_id`, not from the dead pane.
@@ -625,13 +626,13 @@ This applies to orchestrators and any unit with the `inbox` capability.
 
 ### 12.5 Reservations
 
-- `reserve` runs under D's placement lock. It counts live units plus unexpired reservations against slots, heavy slots, `accepts` and the memory floor.
+- `reserve` runs in D's placement/reservation transaction. It counts live units plus unexpired reservations against slots, heavy slots, `accepts` and the memory floor.
 - `start --host auto`, `lane`, `--to auto` and evacuate planning all count reservations.
 - The driver renews the reservation's TTL at every phase.
 
 ### 12.6 Speed
 
-A move is an everyday action and must feel like one. These targets are acceptance criteria for the native port (Gate 3), measured on a LAN host with a dir or git workspace under 50 MB to carry:
+A move is an everyday action and must feel like one. These targets are acceptance criteria for the native port (Gate 3), measured end to end with a synthetic runtime over an established LAN service bridge and a dir or git workspace under 50 MB to carry. Each budget is p95:
 
 | Stage | Budget |
 |---|---|
@@ -640,13 +641,13 @@ A move is an everyday action and must feel like one. These targets are acceptanc
 | Freeze → D verified and live | 15 s |
 
 Rules that make the budget reachable:
-- **Turn end, not full idle.** `--when idle` freezes at the first recorded turn end (§12.3). Background children, subagents and watchers never hold a move; they are stopped and listed in the resume prompt (§12.1).
-- **Pre-copy.** While S waits for the turn end, it stages the workspace bundle and session files on D. The frozen window carries only the delta since staging.
-- **Say why.** Every waiting pass records `wait_reason` on the source record, and `ls` shows `moving → D (waiting: <reason>)`.
-- **Fail fast.** A failed pre-freeze export job is never respawned by a later op call; the driver ends the move with that job's error and remedy. `--when now` interrupts once.
-- **Context fits.** When the session already holds at least the landing `ctx_limit`, `session.ctx_limit` is WARN with a remedy (`--ctx-limit`), never a silent handoff on arrival.
+- **Turn end, not full idle.** `--when idle` freezes at the first recorded turn end (§12.3). Background children, subagents and watchers never hold a move merely by remaining alive; they are stopped/listed in the resume prompt (§12.1). Actual dialog/irreversible-child/git and other hard waits still hold, even under --when now.
+- **Pre-copy.** After successful preflight/reservation, while S waits for turn end, its durable export job stages workspace/session bytes provisionally on D over the bounded bulk channel. This content staging is not authoritative recv/prepare: it has no final manifest/stop proof, creates no live unit and grants no destination start/fence authority. At freeze, stop the verified unit runtime tree, establish both process-death and writer-only session-quiescence proofs, and publish the final manifest/digests; transfer only changed/new bytes, apply deletions and revalidate all retained pre-copied content against that manifest. Ordinary recv/prepare still refuse a final manifest without source_stopped_at. Interrupted pre-copy never releases source data or bypasses archive/path/hash checks.
+- **Say why.** Every waiting pass transactionally records wait_reason on the source record with its revision/event; ls/status expose optional move.wait_reason. Text ls shows `moving → D (waiting: <reason>)`. Do not infer a wait from a stale driver PID or leave an old reason after phase advance.
+- **Fail fast.** Persist the failed pre-freeze export job as terminal. Later host op calls, service restart, tick or recovery never respawn that job; the durable driver ends the move with its original error/remedy, leaves the still-running source untouched and retains the existing cancellation/attention record. A new deliberate move requires a new intent. --when now interrupts once under an attempt receipt; uncertainty cannot trigger another interrupt.
+- **Context fits.** When observed session context already holds at least the landing ctx_limit, session.ctx_limit is WARN with an explicit --ctx-limit remedy, never a silent handoff on arrival. Preserve the exact-session window observation when landing model ID and provider are unchanged (§11.7); discard/rederive it when changed. Out-of-range explicit limits still fail range validation.
 
-The Python implementation does not yet meet the budget, pre-copy, `wait_reason` or the context-fit check.
+G3-MOVE-SPEED in testing.md is owned by moves-repositories at Gate 3. The frozen Python reference is not evidence that these native budgets, pre-copy, wait_reason or context-fit requirements pass; measure them without weakening freeze, hard-wait or commit-point guarantees.
 
 ---
 
@@ -739,9 +740,9 @@ Each host's tick ([tmux-and-decisions.md](tmux-and-decisions.md) §4) does the f
 
 If that host later reports `verified` or `live` for the move, two copies exist. airship kills neither. It files a decision with the core asker `{"kind": "core", "label": "moves"}`: "planner runs on both box-a (forced rollback) and box-b. Keep which?", with options "Keep box-a" and "Keep box-b". When the operator answers, the tick stops the losing copy after taking a salvage snapshot of its workspace.
 
-### 15.4 The driver never kills itself
+### 15.4 Durable driver and process protection
 
-- `move` always runs as a durable service job independent of the following CLI; logs are redacted and bounded at moves/<id>.drive.log. CLI disconnect never owns or cancels unit processes.
+- The driver is a durable service job, not a unit process or an independently killable driver PID. `move` runs independently of the following CLI; logs are redacted and bounded at moves/<id>.drive.log. CLI disconnect never owns or cancels unit processes.
 - The foreground command only follows committed service move events. Ctrl-C detaches it with the message: "move continues; `airship move cancel <id>` stops it before freeze".
 - When `AIRSHIP_UNIT` equals the target (an orchestrator moving itself), `--detach` is forced (INFO `unit.self`).
 - The app holds an idle-sleep assertion during `freeze`, `snapshot` and `transfer`.

@@ -733,9 +733,9 @@ verify_resumed(pv, sid, t0, size0) -> ""|reason
 | Files carried | `projects/<slug>/<sid>.jsonl`, sidecar dir `<sid>/`, `todos/<sid>-*.json`, `file-history/<sid>/` if ≤ 50 MB (keeps `/rewind`) | the rollout (`.jsonl` or `.jsonl.zst`) at its path relative to `$CODEX_HOME/sessions`; every sub-agent rollout whose `parent_thread_id == id`; its `session_index.jsonl` line |
 | Never carried | project memory, global settings | the sqlite stores (`state_*`, `thread_history_*`), `config.toml` |
 | Import | into the destination's own slug `slug(realpath(dest_cwd))`; pre-trust `dest_cwd` (§3.2) | the same relative path under the destination's `$CODEX_HOME/sessions`; append the index line if it's missing |
-| Quiescent when | no live pid's `sessions/*.json` has this `sessionId`; `claude agents --json` doesn't list it (if `probe()["agents_json"]`); no process holds the transcript open; size and mtime are stable for 2 s | no process holds the rollout or `thread-writer-locks/<id>.lock` open (if `probe()["thread_lock"]`); `codex agents` doesn't list it on an app-server (if probed); size and mtime are stable for 2 s |
+| Quiescent when | no live pid's `sessions/*.json` has this `sessionId`; `claude agents --json` doesn't list it (if `probe()["agents_json"]`); no verified process holds the transcript open for writing; read-only observers do not count; size and mtime are stable for 2 s | no verified process holds the rollout open for writing or owns the native `thread-writer-locks/<id>.lock` (if `probe()["thread_lock"]`); read-only rollout/lock observers do not count; `codex agents` doesn't list it on an app-server (if probed); size and mtime are stable for 2 s |
 | Strategy | `resume` if the transcript exists; `fresh` if there is no session | `resume` if the rollout exists; `handoff` only when the history lives solely in the thread store or the destination's codex is below `min_version`; `fresh` if there is no session |
-| Verify passes | the destination's SessionStart reports `source=resume` and `session_id == sid` (fallback: the new pid's `sessions/<pid>.json`), and `ready_for_input == ""` | the new process holds the rollout or its writer lock open, and `ready_for_input == ""` |
+| Verify passes | the destination's SessionStart reports `source=resume` and `session_id == sid` (fallback: the new pid's `sessions/<pid>.json`), and `ready_for_input == ""` | the verified new runtime launch owns a writable rollout descriptor or its native writer lock, and `ready_for_input == ""` |
 | Verify fails at once | a different session id, `No conversation found`, a login screen | the `Working directory · resume` picker, `Trust this folder?`, a login screen |
 
 - `blocking_screens` are per-version regex fixtures for `login`, `trust`, `picker` and `permission`. At
@@ -1080,7 +1080,11 @@ session proof leaves existing process and pending change intact.
 
 Hooks require verified descendant identity plus current launch/runtime/session generation.
 Starting/clearing may bind a session only through an explicit checked transition. Stale hooks
-are inert; moving source SessionEnd records freeze without restart; destination pre-go hooks
+are inert. Under a move lease, verified current-launch UserPromptSubmit/ordinary Stop still
+commit working/idle on both sides without triggering actions, so recorded turn end can release
+quiesce. Expected freeze-induced Stop/SessionEnd records frozen without restart and cannot be
+undone by a delayed ordinary Stop. Session-quiescence counts verified runtime writers, not
+read-only transcript followers/editors; unknown write-access/lock evidence fails closed. Destination pre-go hooks
 cannot inject handoff or bypass exec hold. Native lifecycle hooks exit 0, empty/inert if service
 is unavailable. No mutable-file fallback. Hook request key identifies one exact invocation;
 commit response-attempt intent before native stdout, then preserve DeliveryUnknown on CLI death,

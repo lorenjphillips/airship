@@ -668,6 +668,28 @@ The contracts-harness lane must establish inherited containment before service e
 | G0-LEDGER-02 | contracts-harness / benchmark profile freeze; measured gates later | Freeze fixture/digests/freshness and exact profile below, bounds/queue/frame/retention pressure and deadlines before comparisons. Warm/cold and all footprint components distinguished; no future-run result claimed now. |
 | G0-LEDGER-03 | frameworks-tools + clients-release + contracts-harness / final native gate | Trace all required first-party use/build/test/install/release/client processes with Python absent. User Python fixture/interpreter tests run separately. Native four-platform/SDK/libc/artifact checks and unavailable rows stay pending until run. |
 
+### Gate 3 move latency
+
+| Acceptance ID | Owner lane / gate | Required evidence |
+|---|---|---|
+| G3-MOVE-SPEED | moves-repositories / Gate 3 | Synthetic runtime, established LAN service bridge, dir and git workspaces under 50 MB; measure end-to-end p95 preflight ≤5 s, recorded turn end→freeze start ≤2 s, freeze→destination verified/live ≤15 s. Pre-copy provisionally while waiting, then carry only validated final delta/deletions without bypassing source stop/writer-quiescence proofs. Each wait pass persists source wait_reason/revision/event and ls/status shows it; clear on advance. A terminal failed pre-freeze export returns original error/remedy and leaves source live, never respawned by later op/tick/service restart. --when now interrupts once. Session usage ≥landing ctx_limit yields session.ctx_limit WARN with --ctx-limit remedy, no silent handoff; unchanged landing model/provider preserves exact-session window. |
+
+Use the frozen benchmark sample procedure: 3 untimed warm-cache preheats, 10 warmups and
+100 samples per stage/workspace profile; record fixture/delta sizes, freshness, clock domain and
+raw results in the coordinator ledger. Measure spans with one monotonic observation domain,
+including destination acknowledgement, never by subtracting unrelated host wall clocks. No stage
+budget is evidence until measured on the integrated native candidate.
+
+Required speed regressions also assert safety: current-launch UserPromptSubmit/ordinary Stop
+records working/idle under source/destination lease without restart/refresh/input; freeze-induced
+events remain frozen. Read-only transcript followers/editors are not runtime session writers;
+a genuine writer or unknown write/lock evidence blocks session_quiescent. Ignore runtime's own
+prompt-bearing argv in irreversible hard-wait matching while retaining actual child hard waits.
+The controller/service driver survives unit freeze, failed export is terminal, and reattachment
+keeps exact native session IDs. Provisional pre-copy cannot start D or authorize final recv/prepare;
+source proof/digests, unknown-go fencing and irreversible verified commit still hold. Full existing
+move crash matrix remains required alongside the three latency budgets.
+
 ### Benchmark profile
 
 The single command spelling is:

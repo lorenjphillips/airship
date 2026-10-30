@@ -268,6 +268,33 @@ Acceptance means durable intent, not external completion. Accepted operation sur
 
 Moves retain current source/destination state machines and exact thirteen phases. Driver is a durable service job; source/destination records authoritative, driver progress derived. Each host step uses `(move_id, role, phase, phase_epoch)` as idempotency key and CAS revision, checks active driver generation, target launch and placement reservation. All unit input/restart/refresh/stop/clear attempts share the durable unit move fence. Freeze requires verified process-tree death and runtime session quiescence as separate recorded facts; stale PID is never death/signaling authority. Destination may not start without authenticated source fence proof bound to move ID, source/destination generations and manifest digest. Source `snapshotted→committing` and pre-fence self-heal race through the same DB transaction/CAS. Abort/start race is destination CAS. Destination `verified` is irreversible commit point; `verified→aborted` is forbidden. Unknown go prompt stays fenced, never replayed.
 
+Move latency and observation rules are owned by moves.md §12.6 and G3-MOVE-SPEED. On an
+established LAN bridge with <50 MB dir/git carry, p95 budgets are 5 s preflight, 2 s recorded
+turn end to freeze start, and 15 s freeze to verified/live destination. A service-owned driver
+has no unit PID/process group: its state/epoch identifies the job; runtime termination excludes
+the host service, controller/client ancestry and verified transport helpers.
+
+A move lease suppresses actions, not current-turn observations. Verified UserPromptSubmit and
+ordinary Stop commit working/idle on either host under current launch/lease revision, without
+handoff, restart or queued input. Freeze-induced Stop/SessionEnd records frozen under the
+expected phase; a delayed event cannot reverse a frozen lease. Process-stop proof remains a
+separate verified fact. session_quiescent checks native session writers, descriptor write access
+and verified native lock ownership; read-only transcript followers, editors and tail processes
+are observers, not runtime drivers. Unknown writer evidence fails closed. Hard waits never match
+the runtime's own prompt-bearing argv as an irreversible command; actual irreversible child work,
+dialogs and other hard waits remain enforced.
+
+After preflight/reservation, pre-copy while waiting for the recorded turn end uses bounded,
+provisional content staging. It cannot prepare/start a destination or satisfy the source fence.
+After unit runtime stop and writer-only session quiescence, final manifest hashes/deletions validate every retained byte and
+only the delta crosses the frozen window; final recv/prepare still require source_stopped_at.
+Every waiting pass commits source wait_reason with its state/event; ls/status expose it. Persisted
+pre-freeze export failure is terminal: return its original error/remedy without respawn from op
+calls, reconciliation or service restart. --when now interruption is attempted once. Preserve
+same-model/provider exact-session window observations; session usage at/above landing ctx_limit
+produces session.ctx_limit WARN and --ctx-limit remedy, never a silent arrival handoff. Performance
+cannot weaken source-work preservation, writer-only quiescence or verified-destination commit.
+
 Before fence, confirmed no-start authority permits rollback; after fence, source resumes only after authenticated destination abort/death confirmation, except explicit operator forced-destination-down flow. Timeout is not death proof. Preserve frozen 11, release-pending 12, in-progress 13 and forced rollback reconciliation decision without killing either unknown copy. Release verifies destination commit and source workspace digests, preserves changed work/unique commits and uses existing salvage/backup rules. Schema/move protocol incompatibility refuses mutation before leasing/freezing.
 
 ## 8. Offline migration and rollback boundary

@@ -1607,3 +1607,11 @@ whose directory still exists. Pane references and `--nest` are refused with
 The shell environment removes tmux and managed-caller identity. No TTY still yields
 `no_tty`. `--dry-run` returns `{argv, env, cwd}` without changing directories or spawning
 a shell; `env` lists removed keys as null. Ordinary attach remains unchanged.
+
+### Native move wait diagnostics
+
+Source move records and ls/status move objects expose optional wait_reason from each committed
+waiting pass; text ls shows `moving → D (waiting: <reason>)`. Clear the reason on phase advance.
+Current-turn working/idle observations remain recorded under a move lease without triggering
+input/restart/handoff. Native speed, pre-copy, fail-fast export and context-fit contracts are
+moves.md §12.6 and Gate 3 G3-MOVE-SPEED, not claimed legacy-reference performance.
