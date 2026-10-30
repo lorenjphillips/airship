@@ -56,6 +56,20 @@ pub struct DelegatedCaller {
     _bulk: Option<ipc::bulk::Reservation>,
 }
 impl DelegatedCaller {
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        request: DelegatedRequest,
+        authority: ChannelAuthority,
+        expires: Instant,
+    ) -> Self {
+        Self {
+            request,
+            authority,
+            expires,
+            upload: None,
+            _bulk: None,
+        }
+    }
     pub fn upload(&self) -> Option<&ipc::bulk::Content> {
         self.upload.as_ref()
     }

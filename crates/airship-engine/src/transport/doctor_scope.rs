@@ -233,11 +233,11 @@ mod delegation_tests {
             request_hash: String::new(),
         };
         request.request_hash = crate::transport::request_hash(&request)?;
-        let original = DelegatedCaller {
+        let original = DelegatedCaller::for_test(
             request,
             authority,
-            expires: Instant::now() + Duration::from_secs(5),
-        };
+            Instant::now() + Duration::from_secs(5),
+        );
         let caller = identity::verify_delegate(&original, &Restrictions::default())?;
         let channel = ChannelBinding {
             origin: b.endpoint().clone(),
@@ -289,8 +289,8 @@ mod delegation_tests {
             endpoint: b.endpoint().clone(),
             certificate: b.certificate(),
         })?;
-        let terminal = DelegatedCaller {
-            request: DelegatedRequest {
+        let terminal = DelegatedCaller::for_test(
+            DelegatedRequest {
                 binding: channel,
                 sequence: 1,
                 scope: forward.scope.clone(),
@@ -302,9 +302,9 @@ mod delegation_tests {
                 body: None,
                 request_hash: String::new(),
             },
-            authority: tc.lease(&c, &b.endpoint().identity)?,
-            expires: Instant::now() + Duration::from_secs(1),
-        };
+            tc.lease(&c, &b.endpoint().identity)?,
+            Instant::now() + Duration::from_secs(1),
+        );
         admit(&terminal.request)?;
         let restricted = identity::verify_delegate(&terminal, &Restrictions::default())?;
         assert!(!restricted.verified());
