@@ -31808,7 +31808,7 @@
       "status": "tested",
       "evidence": [
         {
-          "commit": "fcb4775b6109369e7e16579c280347cd4912683c",
+          "commit": "ecb080c94007be890ce715a2076860854b6f6066",
           "check": "cargo xtask test-transport"
         }
       ],
@@ -31821,7 +31821,7 @@
         {
           "id": "TRANSPORT-CORE-REPLAY",
           "action": "Run replay_reorder_binding_generation_scope_and_hash_refused with replay, reordering, destination/channel/generation changes, altered scope, hash and hop/deadline faults.",
-          "expected": "Invalid records close authority before dispatch; reconnect retains the logical request hash with a fresh connection and sequence, while changed payload hashes differ."
+          "expected": "Invalid records close authority before dispatch; reconnect retains the logical payload hash with fresh connection, sequence, request-key and evidence metadata, while changed payload hashes differ."
         },
         {
           "id": "TRANSPORT-CORE-LOCAL-REFUSAL",
