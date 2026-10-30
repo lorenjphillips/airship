@@ -226,6 +226,9 @@ impl<'a> Loader<'a> {
         }
     }
     fn directory(&self, name: &str) -> Result<PathBuf> {
+        if let Some(path) = publish::synchronized(self.home, name)? {
+            return Ok(path);
+        }
         if name.contains('/') {
             return Ok(PathBuf::from(name));
         }
@@ -468,7 +471,7 @@ impl<'a> Loader<'a> {
         layers: &mut Vec<(PathBuf, Value, String)>,
     ) -> Result<()> {
         let directory = self.directory(name)?;
-        let embedded = !self.home.join("lib/frameworks").exists()
+        let embedded = !directory.is_dir()
             && !name.contains('/')
             && self
                 .bundled

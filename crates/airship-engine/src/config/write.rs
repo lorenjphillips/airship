@@ -90,7 +90,7 @@ pub(crate) fn bytes(request: &Request) -> storage::Result<usize> {
     Ok(bytes)
 }
 
-pub(super) fn source(path: &Path) -> storage::Result<Option<Vec<u8>>> {
+pub(crate) fn source(path: &Path) -> storage::Result<Option<Vec<u8>>> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -119,7 +119,7 @@ pub(super) fn source(path: &Path) -> storage::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-pub(super) fn source_hash(bytes: &Option<Vec<u8>>) -> String {
+pub(crate) fn source_hash(bytes: &Option<Vec<u8>>) -> String {
     bytes
         .as_ref()
         .map_or_else(|| "absent".into(), |bytes| hash(bytes))
@@ -135,7 +135,7 @@ fn publish(
     publish_file(paths, owner, "config.json", operation, before, content)
 }
 
-pub(super) fn publish_file(
+pub(crate) fn publish_file(
     paths: &Paths,
     owner: &OwnerLock,
     name: &str,
@@ -424,7 +424,15 @@ fn prepare(
             continue;
         }
         let local = id == current_host;
-        let host_document = document.host_document(id, now, &operator, paths.home())?;
+        let mut host_document = document.host_document(id, now, &operator, paths.home())?;
+        if let Action::Framework(publication) = action
+            && let Some(active) = &publication.select
+        {
+            host_document["framework_sync"] = json!(crate::framework::publish::Sync {
+                active: active.clone(),
+                entries: publication.chain.clone()
+            });
+        }
         let old_mode = super::permissions::Mode::parse(
             applied["hosts"][id]["permissions"]["mode"]
                 .as_str()
@@ -546,7 +554,11 @@ pub(crate) fn apply(
             HostAction::Remove { .. } | HostAction::RemoveChecked => "host rm",
         },
     };
-    let payload_hash = hash(payload.as_bytes());
+    let payload_hash = if let Action::Framework(publication) = &request.action {
+        hash(serde_json::to_string(&publication.input)?.as_bytes())
+    } else {
+        hash(payload.as_bytes())
+    };
     let existing: Option<(String,String,String,Option<String>)> = connection.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2", params![request.generation,request.key.random], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
     if existing.is_none()
         && let Action::Edit(edit) = &request.action
@@ -735,6 +747,20 @@ pub(crate) fn apply(
     }
     if let Action::Framework(publication) = &request.action {
         crate::framework::publish::publish(paths, owner, &operation, &publication.directories)?;
+        if let Some(active) = &publication.select {
+            let sync = crate::framework::publish::Sync {
+                active: active.clone(),
+                entries: publication.chain.clone(),
+            };
+            let directories = crate::framework::publish::sync_directories(paths.home(), &sync)
+                .map_err(|_| storage::Error::InvalidRequest("framework sync"))?;
+            crate::framework::publish::publish(
+                paths,
+                owner,
+                &format!("{operation}-sync"),
+                &directories,
+            )?;
+        }
     }
     if write_config {
         publish(paths, owner, &operation, &before, &content)?;

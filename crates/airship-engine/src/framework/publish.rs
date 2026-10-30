@@ -32,6 +32,7 @@ pub struct ChainEntry {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Publication {
+    pub input: Value,
     pub command: String,
     pub directories: Vec<Directory>,
     pub chain: Vec<ChainEntry>,
@@ -325,7 +326,23 @@ pub fn eject(framework: &Framework, path: PathBuf) -> Result<Directory, Failure>
     if let Some(object) = document.as_object_mut() {
         object.remove("extends");
     }
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| super::validate::name(name))
+        .ok_or_else(|| Failure::invalid("ejection destination must have a valid framework name"))?;
+    document["name"] = json!(name);
     document["ejected_from"] = json!(framework.identity);
+    for (key, value) in &framework.values {
+        document["settings"][key]["default"] = value.clone();
+    }
+    files.insert(
+        "README.md".into(),
+        File {
+            bytes: format!("# {name}\n").into_bytes(),
+            executable: false,
+        },
+    );
     files.insert(
         "framework.json".into(),
         File {
@@ -429,25 +446,35 @@ pub fn publish(
                     .parent()
                     .ok_or(storage::Error::InvalidRequest("framework path"))?,
             )?;
-            match fs::OpenOptions::new()
-                .create_new(true)
-                .write(true)
-                .mode(if file.executable { 0o700 } else { 0o600 })
-                .open(&destination)
-            {
-                Ok(mut output) => {
-                    output.write_all(&file.bytes)?;
-                    output.sync_all()?;
+            if fs::symlink_metadata(&destination).is_ok() {
+                let metadata = fs::symlink_metadata(&destination)?;
+                if !metadata.is_file()
+                    || metadata.nlink() != 1
+                    || metadata.uid() != fs::metadata(paths.home())?.uid()
+                {
+                    return Err(storage::Error::Refused);
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                    let existing = regular(&destination)
-                        .map_err(|_| storage::Error::InvalidRequest("framework stage"))?;
-                    if existing.bytes != file.bytes || existing.executable != file.executable {
-                        return Err(storage::Error::RevisionChanged);
-                    }
-                }
-                Err(e) => return Err(e.into()),
             }
+            let mut output = fs::OpenOptions::new()
+                .create(true)
+                .truncate(true)
+                .write(true)
+                .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK)
+                .mode(if file.executable { 0o700 } else { 0o600 })
+                .open(&destination)?;
+            output.set_permissions(fs::Permissions::from_mode(if file.executable {
+                0o700
+            } else {
+                0o600
+            }))?;
+            output.write_all(&file.bytes)?;
+            output.sync_all()?;
+            fs::File::open(
+                destination
+                    .parent()
+                    .ok_or(storage::Error::InvalidRequest("framework path"))?,
+            )?
+            .sync_all()?;
         }
         if !matches(&Directory {
             path: stage.clone(),
@@ -526,6 +553,7 @@ mod tests {
             crate::operations::random_hex(16)?
         ));
         fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let paths = Paths::resolve(&root, fs::metadata(&root)?.uid())?;
             let owner = paths.acquire_owner()?;
@@ -569,6 +597,7 @@ mod tests {
             crate::operations::random_hex(16)?
         ));
         fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
         let result = (|| -> Result<(), Box<dyn std::error::Error>> {
             let paths = Paths::resolve(&root, fs::metadata(&root)?.uid())?;
             let owner = paths.acquire_owner()?;
@@ -591,4 +620,131 @@ mod tests {
         fs::remove_dir_all(&root)?;
         result
     }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Sync {
+    pub active: String,
+    pub entries: Vec<ChainEntry>,
+}
+fn cache_path(entry: &ChainEntry) -> Result<PathBuf, Failure> {
+    if !super::validate::name(&entry.name) {
+        return Err(Failure::invalid("invalid synchronized framework name"));
+    }
+    let digest = crate::operations::hash(
+        &serde_json::to_vec(&entry.files).map_err(|e| Failure::invalid(e.to_string()))?,
+    );
+    Ok(PathBuf::from("frameworks/.synced").join(format!("{}@{digest}", entry.name)))
+}
+pub fn sync_directories(home: &Path, sync: &Sync) -> Result<Vec<Directory>, Failure> {
+    if sync.entries.is_empty() || sync.entries.len() > 4 {
+        return Err(Failure::invalid("invalid synchronized framework chain"));
+    }
+    let mut directories = Vec::new();
+    let mut total = 0usize;
+    let mut names = std::collections::BTreeSet::new();
+    for entry in &sync.entries {
+        if !names.insert(&entry.name) {
+            return Err(Failure::invalid("duplicate synchronized framework"));
+        }
+        let directory = Directory {
+            path: home.join(cache_path(entry)?),
+            files: entry.files.clone(),
+        };
+        validate_directory(&directory)?;
+        let manifest: Value = serde_json::from_slice(
+            &entry
+                .files
+                .get("framework.json")
+                .ok_or_else(|| Failure::invalid("synchronized manifest missing"))?
+                .bytes,
+        )
+        .map_err(|e| Failure::invalid(e.to_string()))?;
+        if manifest["name"] != entry.name {
+            return Err(Failure::invalid("synchronized framework name mismatch"));
+        }
+        total = total.saturating_add(
+            entry
+                .files
+                .values()
+                .map(|file| file.bytes.len())
+                .sum::<usize>(),
+        );
+        if total > 512 * 1024 {
+            return Err(Failure::invalid("synchronized chain exceeds size limit"));
+        }
+        directories.push(directory);
+        if entry.builtin {
+            let builtin = Directory {
+                path: home.join("lib/frameworks").join(&entry.name),
+                files: entry.files.clone(),
+            };
+            validate_directory(&builtin)?;
+            directories.push(builtin);
+        }
+    }
+    Ok(directories)
+}
+pub fn publish_sync(
+    paths: &Paths,
+    owner: &OwnerLock,
+    operation: &str,
+    sync: &Sync,
+) -> storage::Result<()> {
+    let directories = sync_directories(paths.home(), sync)
+        .map_err(|_| storage::Error::InvalidRequest("framework sync"))?;
+    publish(paths, owner, operation, &directories)?;
+    let index_path = "frameworks/.synced/index.json";
+    let source = crate::config::write::source(&paths.home().join(index_path))?;
+    let before = crate::config::write::source_hash(&source);
+    let mut index: BTreeMap<String, PathBuf> = source
+        .map(|bytes| serde_json::from_slice(&bytes))
+        .transpose()?
+        .unwrap_or_default();
+    for entry in &sync.entries {
+        let target = if entry.builtin {
+            PathBuf::from("lib/frameworks").join(&entry.name)
+        } else {
+            cache_path(entry).map_err(|_| storage::Error::InvalidRequest("framework sync"))?
+        };
+        index.insert(entry.name.clone(), target.clone());
+        index.insert(entry.source.clone(), target.clone());
+        if sync
+            .entries
+            .last()
+            .is_some_and(|last| last.name == entry.name)
+        {
+            index.insert(sync.active.clone(), target);
+        }
+    }
+    crate::config::write::publish_file(
+        paths,
+        owner,
+        index_path,
+        operation,
+        &before,
+        &serde_json::to_string(&index)?,
+    )
+}
+pub(super) fn synchronized(home: &Path, name: &str) -> Result<Option<PathBuf>, Failure> {
+    if home.join("config.json").exists() || !home.join("host.json").exists() {
+        return Ok(None);
+    }
+    let bytes = match crate::config::write::source(&home.join("frameworks/.synced/index.json"))
+        .map_err(|e| Failure::invalid(e.to_string()))?
+    {
+        Some(bytes) => bytes,
+        None => return Ok(None),
+    };
+    let index: BTreeMap<String, PathBuf> =
+        serde_json::from_slice(&bytes).map_err(|e| Failure::invalid(e.to_string()))?;
+    let Some(path) = index.get(name) else {
+        return Ok(None);
+    };
+    if !relative(path)
+        || !(path.starts_with("frameworks/.synced") || path.starts_with("lib/frameworks"))
+    {
+        return Err(Failure::invalid("invalid synchronized framework index"));
+    }
+    Ok(Some(home.join(path)))
 }

@@ -57,6 +57,18 @@ fn validate(
             "host document does not match the enrolled controller and target",
         ));
     }
+    if let Some(sync) = raw.get("framework_sync") {
+        let sync: crate::framework::publish::Sync = serde_json::from_value(sync.clone())
+            .map_err(|e| document::error("framework_invalid", e.to_string()))?;
+        crate::framework::publish::sync_directories(paths.home(), &sync)
+            .map_err(|e| document::error(&e.code, e.message))?;
+        if raw["settings"]["framework"] != sync.active {
+            return Err(document::error(
+                "framework_invalid",
+                "synchronized framework selection mismatch",
+            ));
+        }
+    }
     let version = raw["airship_version"]
         .as_str()
         .unwrap_or_default()
@@ -274,8 +286,12 @@ fn finish(
     now: u64,
 ) -> storage::Result<Value> {
     let (source,source_generation,revision,before,content,digest,permission):(String,String,u64,String,String,String,String)=connection.query_row("SELECT source,source_generation,source_revision,before_hash,content,digest,permission FROM host_apply_intents WHERE operation=?1 AND phase='intent'",[operation],|r|Ok((r.get(0)?,r.get(1)?,unsigned(r,2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?)))?;
-    super::write::publish_file(paths, owner, "host.json", operation, &before, &content)?;
     let raw: Value = serde_json::from_str(&content)?;
+    if let Some(sync) = raw.get("framework_sync") {
+        let sync: crate::framework::publish::Sync = serde_json::from_value(sync.clone())?;
+        crate::framework::publish::publish_sync(paths, owner, operation, &sync)?;
+    }
+    super::write::publish_file(paths, owner, "host.json", operation, &before, &content)?;
     let permission: Option<Transition> = serde_json::from_str(&permission)?;
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let generation: String =
@@ -292,6 +308,13 @@ fn finish(
             "_host apply",
             now,
         )?;
+    }
+    if raw.get("framework_sync").is_some() {
+        transaction.execute(
+            "UPDATE meta SET policy_revision=policy_revision+1 WHERE singleton=1",
+            [],
+        )?;
+        transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'framework.synced','framework',?2,'public','{}',?3)",params![operation,db(revision)?,db(now)?])?;
     }
     transaction.execute("INSERT INTO host_applied VALUES(?1,?2,?3,?4) ON CONFLICT(source) DO UPDATE SET generation=excluded.generation,revision=excluded.revision,digest=excluded.digest",params![source,source_generation,db(revision)?,digest])?;
     let result =

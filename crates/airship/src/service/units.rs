@@ -285,7 +285,10 @@ fn resolve(
         .map(|resource| (resource.path, resource.bytes))
         .collect();
     loader.setting_overrides = raw["framework_settings"].clone();
-    let framework = loader.active(active_framework, &raw["framework_overrides"]);
+    let framework = loader.active(
+        raw["framework"].as_str().unwrap_or(active_framework),
+        &raw["framework_overrides"],
+    );
     if let Some(failure) = &framework.failure {
         return Err(error(&failure.code, &failure.message));
     }

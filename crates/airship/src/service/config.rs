@@ -432,7 +432,7 @@ async fn remote(
         }
     }
 }
-async fn push_pending(
+pub(super) async fn push_pending(
     service: &Service,
     caller: &mut VerifiedCaller,
     retry: bool,
@@ -524,6 +524,9 @@ pub(super) async fn apply_host(
         return Err(error("delegation_invalid", "delegated target mismatch"));
     }
     let key = key.ok_or_else(|| error("bad_args", "host apply requires a request key"))?;
+    super::framework_cmds::validate_sync(
+        body.ok_or_else(|| error("bad_args", "delegated host document is missing"))?,
+    )?;
     let reply = service
         .writer
         .submit(DbRequest::HostApply(

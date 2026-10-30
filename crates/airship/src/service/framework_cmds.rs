@@ -48,6 +48,12 @@ pub(super) async fn dispatch(
             .map_err(|e| error("internal", e.to_string()))??;
         return super::config::dispatch(service, caller, &edit, key).await;
     }
+    if matches!(
+        invocation.command,
+        CommandId::FrameworkUse | CommandId::FrameworkNew | CommandId::FrameworkEject
+    ) {
+        return mutate(service, caller, &invocation, key).await;
+    }
     tokio::task::spawn_blocking(move || read(&home, &host, &invocation))
         .await
         .map_err(|e| error("internal", e.to_string()))?
@@ -279,7 +285,7 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
         CommandId::FrameworkUse | CommandId::FrameworkNew | CommandId::FrameworkEject => {
             Err(error(
                 "not_implemented",
-                "framework mutations require service writer configuration and file-publication operations",
+                "framework mutations require writer dispatch",
             ))
         }
         _ => Err(error("bad_args", "unknown framework command")),
@@ -464,6 +470,44 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn framework_publication_plans_validate_without_writing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let invocation = Invocation {
+            command: CommandId::FrameworkNew,
+            arguments: serde_json::from_value(
+                json!({"name":"sample","extends":"default","block":["roles.build","brief.pipeline"]}),
+            )?,
+            options: Default::default(),
+        };
+        let plan = publication(&fixture.0, "fixture", &invocation).map_err(io_error)?;
+        let directory = plan.directories.first().ok_or("directory")?;
+        let manifest: Value = serde_json::from_slice(&directory.files["framework.json"].bytes)?;
+        assert_eq!(manifest["extends"], "default");
+        assert!(manifest["roles"]["build"]["run"].is_string());
+        assert!(!directory.path.exists());
+        assert!(
+            directory
+                .files
+                .values()
+                .any(|file| file.executable && file.bytes.starts_with(b"#!/bin/sh"))
+        );
+        let eject = Invocation {
+            command: CommandId::FrameworkEject,
+            arguments: serde_json::from_value(json!({"name":"default","use":true}))?,
+            options: Default::default(),
+        };
+        let plan = publication(&fixture.0, "fixture", &eject).map_err(io_error)?;
+        let manifest: Value =
+            serde_json::from_slice(&plan.directories[0].files["framework.json"].bytes)?;
+        assert!(manifest.get("extends").is_none());
+        assert_eq!(manifest["name"], "default-ejected");
+        assert!(plan.select.is_some());
+        assert_eq!(plan.chain.len(), 1);
+        assert!(!fixture.0.join("frameworks").exists());
+        Ok(())
+    }
+    #[test]
     fn settings_tier_resolution_and_write_scope() -> Result<(), Box<dyn std::error::Error>> {
         let fixture = Fixture::new()?;
         let home = &fixture.0;
@@ -541,4 +585,224 @@ pub(super) fn warnings(
     loader(home, &config, false)
         .active(name, &config["framework_overrides"])
         .warnings
+}
+
+fn publication(
+    home: &Path,
+    host: &str,
+    invocation: &Invocation,
+) -> Result<airship_engine::framework::publish::Publication, ErrorRecord> {
+    use airship_engine::framework::publish;
+    let document = Document::load(home)?;
+    let config = document.resolved(Some(host), "operator", home)?;
+    let loader = loader(home, &config, false);
+    let active = config["framework"].as_str().unwrap_or("default");
+    let name = invocation
+        .arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .unwrap_or(active);
+    let mut publication = publish::Publication {
+        input: json!(invocation),
+        command: invocation.command.wire().into(),
+        directories: Vec::new(),
+        chain: Vec::new(),
+        select: None,
+        host: invocation
+            .options
+            .get("host")
+            .and_then(Value::as_str)
+            .map(String::from),
+        result: json!({}),
+    };
+    match invocation.command {
+        CommandId::FrameworkUse => {
+            let framework = loader
+                .load(name, &config["framework_overrides"])
+                .map_err(failure)?;
+            framework
+                .validate(&context(&framework, &config, host, home))
+                .map_err(failure)?;
+            publication.chain = publish::chain(&loader, &framework).map_err(failure)?;
+            publication.select = Some(name.into());
+            publication.result = json!({"framework":name,"identity":framework.identity,"keep_launch_framework":[],"synced":[],"stale":[]});
+        }
+        CommandId::FrameworkNew => {
+            let extends = invocation
+                .arguments
+                .get("extends")
+                .and_then(Value::as_str)
+                .unwrap_or("default");
+            let parent = loader
+                .load(extends, &config["framework_overrides"])
+                .map_err(failure)?;
+            let blocks: Vec<String> = invocation
+                .arguments
+                .get("block")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect();
+            let directory =
+                publish::scaffold(&loader, &parent, name, extends, &blocks).map_err(failure)?;
+            publish::validate_manifest(&directory).map_err(failure)?;
+            publication.result = json!({"path":directory.path,"files":directory.files.keys().map(|name|directory.path.join(name)).collect::<Vec<_>>()});
+            publication.directories.push(directory);
+        }
+        CommandId::FrameworkEject => {
+            let framework = loader
+                .load(name, &config["framework_overrides"])
+                .map_err(failure)?;
+            let destination = if text(invocation, "to").is_empty() {
+                home.join("frameworks").join(format!(
+                    "{}-ejected",
+                    framework.document["name"].as_str().unwrap_or("framework")
+                ))
+            } else {
+                let path = std::path::PathBuf::from(text(invocation, "to"));
+                if path.is_absolute() {
+                    path
+                } else {
+                    std::env::current_dir()
+                        .map_err(|e| error("invalid_value", e.to_string()))?
+                        .join(path)
+                }
+            };
+            let directory = publish::eject(&framework, destination).map_err(failure)?;
+            publish::validate_manifest(&directory).map_err(failure)?;
+            publication.result = json!({"path":directory.path,"ejected_from":framework.identity,"validate":{"verdict":"ok","checks":[check("framework.manifest","pass","Flattened framework manifest and assets valid","")]}});
+            if flag(invocation, "use") {
+                let manifest: Value =
+                    serde_json::from_slice(&directory.files["framework.json"].bytes)
+                        .map_err(|e| error("framework_invalid", e.to_string()))?;
+                publication.select = Some(directory.path.display().to_string());
+                publication.chain.push(publish::ChainEntry {
+                    name: manifest["name"].as_str().unwrap_or("").into(),
+                    source: directory.path.display().to_string(),
+                    builtin: false,
+                    files: directory.files.clone(),
+                });
+            }
+            publication.directories.push(directory);
+        }
+        _ => return Err(error("bad_args", "unknown framework publication")),
+    }
+    Ok(publication)
+}
+async fn mutate(
+    service: &Service,
+    caller: &mut airship_engine::identity::VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> super::DispatchResult {
+    use airship_engine::{
+        config::write::{Action, Request},
+        operations::{Authorization, RequestKey},
+        storage::{DbReply, DbRequest},
+    };
+    super::external(caller)?;
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot publish frameworks",
+        ));
+    }
+    let key = key.ok_or_else(|| error("bad_args", "framework mutation requires a request key"))?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(super::storage_error)?
+        .at_policy(super::framework::policy(service).await?);
+    let home = service.home.clone();
+    let host = service.host.clone();
+    let invocation_copy = invocation.clone();
+    let publication =
+        tokio::task::spawn_blocking(move || publication(&home, &host, &invocation_copy))
+            .await
+            .map_err(|e| error("internal", e.to_string()))??;
+    let changes_selection = publication.select.is_some();
+    let dry_run = flag(invocation, "dry_run");
+    let reply = service
+        .writer
+        .submit(DbRequest::ConfigWrite(Request {
+            authorization,
+            generation: service.generation.clone(),
+            key: RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            },
+            action: Action::Framework(publication),
+            dry_run,
+        }))
+        .await
+        .map_err(super::storage_error)?;
+    let DbReply::ConfigWritten(result) = reply else {
+        return Err(error("internal", "unexpected framework publication reply"));
+    };
+    let mut data = match result {
+        Ok(data) => data,
+        Err(e) if e.code == "partial" => e.details,
+        Err(e) => return Err(e),
+    };
+    if dry_run {
+        return Ok((data, None));
+    }
+    if changes_selection {
+        let (remote, stale) = super::config::push_pending(service, caller, false).await?;
+        let mut synced = data["pushed"].as_array().cloned().unwrap_or_default();
+        synced.extend(remote.into_iter().map(Value::String));
+        data["synced"] = json!(synced);
+        data["stale"] = json!(stale);
+        data["keep_launch_framework"] = json!(
+            super::units::snapshot(service)
+                .await?
+                .units
+                .into_iter()
+                .filter(|unit| unit.closed.is_none())
+                .map(|unit| format!("{}:{}", unit.host, unit.name))
+                .collect::<Vec<_>>()
+        );
+        if !stale.is_empty() {
+            let mut failure = error("partial", "framework saved; some hosts remain stale");
+            failure.details = json!({"report":data});
+            return Err(failure);
+        }
+    }
+    Ok((data, None))
+}
+
+pub(super) fn validate_sync(body: &str) -> Result<(), ErrorRecord> {
+    let raw: Value =
+        serde_json::from_str(body).map_err(|e| error("config_invalid", e.to_string()))?;
+    let Some(sync) = raw.get("framework_sync") else {
+        return Ok(());
+    };
+    let sync: airship_engine::framework::publish::Sync = serde_json::from_value(sync.clone())
+        .map_err(|e| error("framework_invalid", e.to_string()))?;
+    for entry in sync.entries.iter().filter(|entry| entry.builtin) {
+        let expected: std::collections::BTreeMap<String, (&[u8], bool)> =
+            airship_framework_default::RESOURCES
+                .iter()
+                .filter_map(|resource| {
+                    resource
+                        .path
+                        .strip_prefix(&format!("{}/", entry.name))
+                        .map(|name| (name.into(), (resource.bytes, resource.executable)))
+                })
+                .collect();
+        if expected.is_empty()
+            || expected.len() != entry.files.len()
+            || !entry.files.iter().all(|(name, file)| {
+                expected.get(name).is_some_and(|(bytes, executable)| {
+                    *bytes == file.bytes.as_slice() && *executable == file.executable
+                })
+            })
+        {
+            return Err(error(
+                "version_skew",
+                "synchronized builtin differs from this executable's resources",
+            ));
+        }
+    }
+    Ok(())
 }

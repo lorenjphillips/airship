@@ -1116,6 +1116,7 @@ async fn dispatch_inner(
                 | CommandId::ConfigSet
                 | CommandId::ConfigUnset
                 | CommandId::ConfigPush
+                | CommandId::FrameworkUse
                 | CommandId::ProvidersAdd
                 | CommandId::ProvidersRm
                 | CommandId::ModelsUse
