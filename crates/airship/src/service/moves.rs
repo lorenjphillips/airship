@@ -938,7 +938,14 @@ async fn resolve_effect(
     let (outcome, evidence, message) = match &result {
         Ok(evidence) => (moves::Outcome::Completed, evidence.clone(), None),
         Err(failure) => (
-            moves::Outcome::Unknown,
+            if matches!(
+                attempt.step.key.phase,
+                moves::Phase::Snapshot | moves::Phase::Transfer | moves::Phase::Prepare
+            ) {
+                moves::Outcome::Failed
+            } else {
+                moves::Outcome::Unknown
+            },
             moves::Evidence::None,
             Some(failure.message.chars().take(4096).collect::<String>()),
         ),

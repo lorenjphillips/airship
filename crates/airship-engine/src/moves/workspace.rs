@@ -55,6 +55,22 @@ fn words(values: &[&str]) -> Vec<OsString> {
     values.iter().map(Into::into).collect()
 }
 
+fn contained_link(path: &Path, link: &Path) -> Result<()> {
+    if link.is_absolute() {
+        return Err(error("absolute workspace symlinks require home remapping"));
+    }
+    let mut depth = path.parent().map_or(0, |path| path.components().count());
+    for component in link.components() {
+        match component {
+            std::path::Component::Normal(_) => depth += 1,
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir if depth > 0 => depth -= 1,
+            _ => return Err(error("workspace symlink escapes its root")),
+        }
+    }
+    Ok(())
+}
+
 fn walk(
     root: &Path,
     path: &Path,
@@ -89,6 +105,11 @@ fn walk(
             link: Some(link),
         });
     } else if metadata.is_dir() {
+        if root.join(path).join(".git").exists() {
+            return Err(error(
+                "nested repositories require explicit leave selection",
+            ));
+        }
         if path.file_name().is_some_and(|name| {
             name == ".git" || name == "node_modules" || name == "target" || name == ".venv"
         }) || root.join(path).join("CACHEDIR.TAG").exists()
@@ -188,7 +209,16 @@ pub fn snapshot(source: &Path, bundle: &Path) -> Result<Manifest> {
         manifest.bundle_sha256 = Some(crate::operations::hash(&archive_bytes));
         let index = git(
             &source,
-            &words(&["diff", "--cached", "--binary", "--full-index", "HEAD", "--"]),
+            &words(&[
+                "diff",
+                "--cached",
+                "--binary",
+                "--full-index",
+                "--no-ext-diff",
+                "--no-textconv",
+                "HEAD",
+                "--",
+            ]),
         )?;
         session::put(&bundle, Path::new("index.patch"), &index)?;
         manifest.index_sha256 = Some(crate::operations::hash(&index));
@@ -252,6 +282,19 @@ pub fn load(bundle: &Path) -> Result<Manifest> {
             || !seen.insert(entry.path.clone())
         {
             return Err(error("invalid workspace entry"));
+        }
+        for parent in entry
+            .path
+            .ancestors()
+            .skip(1)
+            .filter(|path| !path.as_os_str().is_empty())
+        {
+            if manifest.entries.iter().any(|entry| entry.path == parent) {
+                return Err(error("workspace entry overlaps a parent file"));
+            }
+        }
+        if let Some(link) = &entry.link {
+            contained_link(&entry.path, link)?;
         }
         if let Some(digest) = &entry.sha256 {
             let bytes = session::read(bundle, &Path::new("files").join(&entry.path))?;
@@ -334,7 +377,10 @@ pub fn prepare(bundle: &Path, destination: &Path, manifest_digest: &str) -> Resu
                 ],
             )?;
         }
-        let tracked = git(destination, &words(&["ls-files", "-z"]))?;
+        let tracked = git(
+            destination,
+            &words(&["ls-tree", "-r", "--name-only", "-z", "HEAD"]),
+        )?;
         for path in tracked
             .split(|byte| *byte == 0)
             .filter(|path| !path.is_empty())
@@ -391,6 +437,33 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
                 || bytes.len() as u64 != entry.bytes
             {
                 return Err(error("prepared workspace digest mismatch"));
+            }
+        }
+    }
+    if let Some(head) = &manifest.head {
+        let actual =
+            String::from_utf8(git(workspace, &words(&["rev-parse", "HEAD"]))?).map_err(error)?;
+        if actual.trim() != head {
+            return Err(error("prepared workspace HEAD changed"));
+        }
+        let staged = git(
+            workspace,
+            &words(&["diff", "--cached", "--binary", "--full-index", "HEAD", "--"]),
+        )?;
+        if Some(crate::operations::hash(&staged)).as_ref() != manifest.index_sha256.as_ref() {
+            return Err(error("prepared workspace index differs"));
+        }
+        let tracked = git(workspace, &words(&["ls-files", "-z"]))?;
+        for path in tracked
+            .split(|byte| *byte == 0)
+            .filter(|path| !path.is_empty())
+        {
+            use std::os::unix::ffi::OsStrExt;
+            let path = Path::new(std::ffi::OsStr::from_bytes(path));
+            if !manifest.entries.iter().any(|entry| entry.path == path)
+                && workspace.join(path).symlink_metadata().is_ok()
+            {
+                return Err(error("prepared workspace retained a deleted tracked file"));
             }
         }
     }

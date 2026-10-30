@@ -714,7 +714,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             } else {
                 check_revision(&record, step.expected_revision)?;
                 if record.role == Role::Source {
-                    let leased: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM move_unit_leases l JOIN units u ON u.id=l.unit_id WHERE l.move_id=?1 AND l.unit_id=?2 AND l.launch_id=?3 AND (u.launch_id=l.launch_id OR EXISTS(SELECT 1 FROM move_records d WHERE d.id=l.move_id AND d.role='destination' AND json_extract(d.payload,'$.destination_launch')=u.launch_id)) AND u.closed IS NULL)",
+                    let leased: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM move_unit_leases l JOIN units u ON u.id=l.unit_id WHERE l.move_id=?1 AND l.unit_id=?2 AND l.launch_id=?3 AND (u.launch_id=l.launch_id OR EXISTS(SELECT 1 FROM move_records d WHERE d.id=l.move_id AND d.role='destination' AND json_extract(d.payload,'$.destination_launch')=u.launch_id) OR EXISTS(SELECT 1 FROM move_records s WHERE s.id=l.move_id AND s.role='source' AND json_extract(s.payload,'$.state')='rolling_back')) AND u.closed IS NULL)",
                         params![record.binding.id,record.binding.unit,record.binding.source_launch],|row|row.get(0))?;
                     if !leased {
                         return Err(Error::RevisionChanged);

@@ -107,6 +107,24 @@ pub fn admit(request: &DelegatedRequest) -> Result<Body> {
     {
         return Err(Error::Delegation);
     }
+    let required_role = match request.invocation.command {
+        CommandId::InternalMoveExport
+        | CommandId::InternalMoveSend
+        | CommandId::InternalMoveFence
+        | CommandId::InternalMoveRelease
+        | CommandId::InternalMoveRollback
+        | CommandId::InternalMoveCancel => Some("source"),
+        CommandId::InternalMoveReserve
+        | CommandId::InternalMoveRecv
+        | CommandId::InternalMovePrepare
+        | CommandId::InternalMoveCommit
+        | CommandId::InternalMoveFinalize
+        | CommandId::InternalMoveAbort => Some("destination"),
+        _ => None,
+    };
+    if required_role.is_some_and(|role| role != scope.role) {
+        return Err(Error::Delegation);
+    }
     let (host, generation) = match scope.role.as_str() {
         "source" => (&scope.source, &scope.source_generation),
         "destination" => (&scope.destination, &scope.destination_generation),

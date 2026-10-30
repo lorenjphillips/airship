@@ -92,7 +92,19 @@ pub(crate) fn relative(path: &Path) -> Result<()> {
     Ok(())
 }
 
+fn root_directory(root: &Path) -> Result<()> {
+    let metadata = fs::symlink_metadata(root).map_err(error)?;
+    if !metadata.is_dir()
+        || metadata.file_type().is_symlink()
+        || root.canonicalize().map_err(error)? != root
+    {
+        return Err(error("session root must be a canonical directory"));
+    }
+    Ok(())
+}
+
 pub fn directory(root: &Path, relative_path: &Path) -> Result<PathBuf> {
+    root_directory(root)?;
     relative(relative_path)?;
     let mut current = root.to_path_buf();
     for part in relative_path.components() {
@@ -111,6 +123,7 @@ pub fn directory(root: &Path, relative_path: &Path) -> Result<PathBuf> {
 }
 
 pub fn read(root: &Path, path: &Path) -> Result<Vec<u8>> {
+    root_directory(root)?;
     relative(path)?;
     let path = root.join(path);
     if path.canonicalize().map_err(error)? != path {
@@ -141,6 +154,7 @@ pub fn read(root: &Path, path: &Path) -> Result<Vec<u8>> {
 }
 
 pub fn put(root: &Path, path: &Path, bytes: &[u8]) -> Result<bool> {
+    root_directory(root)?;
     relative(path)?;
     if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
         directory(root, parent)?;
@@ -297,7 +311,8 @@ fn live_record(reference: &SessionRef) -> Result<bool> {
         };
         let bytes = read(parent, Path::new(name))?;
         let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(error)?;
-        if value["sessionId"].as_str() == reference.id.as_deref()
+        if value["pid"].as_u64() == Some(u64::from(pid))
+            && value["sessionId"].as_str() == reference.id.as_deref()
             && NativeProcessInspector.inspect(pid).is_ok()
         {
             return Ok(true);

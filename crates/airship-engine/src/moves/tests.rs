@@ -997,3 +997,213 @@ fn single_writer_installs_move_tables_and_preserves_records_across_restart() -> 
     std::fs::remove_dir_all(root)?;
     result
 }
+
+#[test]
+fn same_service_reservation_reuses_the_source_name_and_capacity() -> TestResult {
+    let mut connection = database()?;
+    connection.execute(
+        "INSERT INTO unit_reservations VALUES('u-sample','heavy',1000)",
+        [],
+    )?;
+    let mut source = create(Role::Source);
+    source.destination_name = "sample".into();
+    source.weight = Some("heavy".into());
+    source.slots = 1;
+    source.heavy_slots = 1;
+    store::apply(
+        &mut connection,
+        Request::Create(Box::new(source.clone())),
+        1000,
+    )?;
+    source.role = Role::Destination;
+    store::apply(&mut connection, Request::Create(Box::new(source)), 1001)?;
+    assert_eq!(record(&connection, Role::Destination)?.name, "sample");
+    assert_eq!(
+        crate::units::move_hooks::lease(&connection, "u-sample")?.as_deref(),
+        Some("mv-20300101T000000-sample-abcd")
+    );
+    Ok(())
+}
+
+fn cutover_step(connection: &Connection, index: usize) -> Result<Step> {
+    let (role, phase, to, evidence) = match index {
+        0 => (
+            Role::Source,
+            Phase::Quiesce,
+            State::Quiescing,
+            Evidence::None,
+        ),
+        1 => (
+            Role::Source,
+            Phase::Freeze,
+            State::Frozen,
+            Evidence::Frozen(freeze()),
+        ),
+        2 => (
+            Role::Source,
+            Phase::Snapshot,
+            State::Snapshotted,
+            Evidence::Manifest {
+                sha256: "a".repeat(64),
+                freeze: freeze(),
+            },
+        ),
+        3 => (
+            Role::Destination,
+            Phase::Transfer,
+            State::Staged,
+            Evidence::Manifest {
+                sha256: "a".repeat(64),
+                freeze: freeze(),
+            },
+        ),
+        4 => (
+            Role::Destination,
+            Phase::Prepare,
+            State::Prepared,
+            Evidence::Prepared {
+                workspace_digest: "b".repeat(64),
+                created: vec![json!({"kind":"workspace","path":"workspace"})],
+            },
+        ),
+        5 => (
+            Role::Source,
+            Phase::Fence,
+            State::Committing,
+            Evidence::None,
+        ),
+        6 => (
+            Role::Destination,
+            Phase::Start,
+            State::Starting,
+            Evidence::Fence(
+                record(connection, Role::Source)?
+                    .fence
+                    .ok_or(Error::Refused)?,
+            ),
+        ),
+        7 => (
+            Role::Destination,
+            Phase::Verify,
+            State::Verified,
+            Evidence::Verified {
+                launch: "launch-destination".into(),
+                session_id: Some("session-test".into()),
+                receipt: "native-receipt".into(),
+            },
+        ),
+        8 => (
+            Role::Destination,
+            Phase::Go,
+            State::Live,
+            Evidence::Delivered {
+                attempt: "go-attempt".into(),
+                receipt: "native-user-receipt".into(),
+            },
+        ),
+        9 => {
+            let destination = record(connection, Role::Destination)?;
+            (
+                Role::Source,
+                Phase::Release,
+                State::Released,
+                Evidence::Destination(DestinationProof {
+                    binding: destination.binding,
+                    manifest_sha256: destination.manifest_sha256.ok_or(Error::Refused)?,
+                    destination_revision: destination.revision,
+                    state: destination.state,
+                    process_stopped: false,
+                }),
+            )
+        }
+        10 => (
+            Role::Destination,
+            Phase::Finalize,
+            State::Committed,
+            Evidence::None,
+        ),
+        _ => return Err(Error::InvalidRequest("matrix_phase")),
+    };
+    step(connection, role, phase, to, evidence)
+}
+
+#[test]
+fn every_cutover_transition_retains_unknown_intent_across_database_reopen() -> TestResult {
+    let root = std::env::temp_dir().canonicalize()?.join(format!(
+        "airship-move-recovery-{}",
+        crate::operations::random_hex(8)?
+    ));
+    std::fs::create_dir(&root)?;
+    for cut in 0..11 {
+        for after_receipt in [false, true] {
+            let mut connection = database()?;
+            setup(&mut connection)?;
+            for index in 0..cut {
+                let step = cutover_step(&connection, index)?;
+                intent(&mut connection, &step)?;
+                resolve(
+                    &mut connection,
+                    &step,
+                    Outcome::Completed,
+                    step.evidence.clone(),
+                )?;
+            }
+            let step = cutover_step(&connection, cut)?;
+            intent(&mut connection, &step)?;
+            if after_receipt {
+                resolve(
+                    &mut connection,
+                    &step,
+                    Outcome::Completed,
+                    step.evidence.clone(),
+                )?;
+            } else {
+                resolve(&mut connection, &step, Outcome::Unknown, Evidence::None)?;
+            }
+            let path = root.join(format!("phase-{cut}-{after_receipt}.sqlite"));
+            connection.backup(rusqlite::DatabaseName::Main, &path, None)?;
+            drop(connection);
+            let mut reopened = Connection::open(&path)?;
+            reopened.execute_batch("PRAGMA foreign_keys=ON")?;
+            let persisted = intent(&mut reopened, &step)?;
+            assert_eq!(
+                persisted.outcome,
+                if after_receipt {
+                    Outcome::Completed
+                } else {
+                    Outcome::Unknown
+                }
+            );
+            resolve(
+                &mut reopened,
+                &step,
+                Outcome::Completed,
+                step.evidence.clone(),
+            )?;
+            for index in cut + 1..11 {
+                let next = cutover_step(&reopened, index)?;
+                intent(&mut reopened, &next)?;
+                resolve(
+                    &mut reopened,
+                    &next,
+                    Outcome::Completed,
+                    next.evidence.clone(),
+                )?;
+            }
+            assert_eq!(record(&reopened, Role::Source)?.state, State::Released);
+            assert_eq!(
+                record(&reopened, Role::Destination)?.state,
+                State::Committed
+            );
+            assert!(crate::units::move_hooks::lease(&reopened, "u-sample")?.is_none());
+            let attempts: u64 = reopened.query_row(
+                "SELECT count(*) FROM move_steps WHERE phase!='create'",
+                [],
+                |row| storage::unsigned(row, 0),
+            )?;
+            assert_eq!(attempts, 11);
+        }
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
