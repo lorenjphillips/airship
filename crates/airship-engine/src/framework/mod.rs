@@ -1,4 +1,5 @@
 pub mod hooks;
+pub mod jobs;
 mod merge;
 mod template;
 mod validate;

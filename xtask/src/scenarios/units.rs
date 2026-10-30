@@ -1,3 +1,5 @@
+#[path = "callbacks.rs"]
+mod callbacks;
 use crate::safety::{Fixture, OwnedChild};
 use airship_engine::host::{
     process::{NativeProcessInspector, ProcessInspector},
@@ -111,8 +113,11 @@ fn key() -> io::Result<ipc::RequestKey> {
     })
 }
 fn accepted(stream: &mut UnixStream) -> io::Result<String> {
-    let Message::Accepted { operation_id, .. } = receive(stream)? else {
-        return Err(error("effect completed before Accepted"));
+    let message = receive(stream)?;
+    let Message::Accepted { operation_id, .. } = message else {
+        return Err(error(format!(
+            "effect completed before Accepted: {message:?}"
+        )));
     };
     Ok(operation_id.as_str().into())
 }
@@ -194,7 +199,17 @@ pub fn run_suite() -> io::Result<()> {
         "/bin/bash".into(),
         "/usr/bin/env".into(),
         "/bin/sleep".into(),
+        "/bin/cat".into(),
     ])?;
+    callbacks::prepare(fixture.root(), &fixture.root().join("home/.airship"), &exe)?;
+    for name in ["probe.sh", "crash.sh", "hang.sh"] {
+        fixture.allow_fixture_executable(
+            &fixture
+                .root()
+                .join("home/.airship/frameworks/callbacks")
+                .join(name),
+        )?;
+    }
     let shim = fixture.root().join("bin/claude");
     fs::write(
         &shim,
@@ -286,7 +301,7 @@ exec {} -N "$@"
         .stdin(Stdio::null())
         .stdout(fs::File::create(&stdout)?)
         .stderr(fs::File::create(&stderr)?);
-    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(120))?;
+    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(200))?;
     require(
         status.success(),
         &format!(
@@ -356,6 +371,11 @@ fn service(executable: &Path, root: &Path) -> io::Result<OwnedChild> {
     Ok(child)
 }
 pub fn scenario(args: &[String]) -> io::Result<()> {
+    if args.first().map(String::as_str) == Some("--callback-probe") {
+        return callbacks::probe(Path::new(
+            args.get(1).ok_or_else(|| error("callback root"))?,
+        ));
+    }
     if args.first().map(String::as_str) == Some("--orphan-child") {
         let root = Path::new(args.get(1).ok_or_else(|| error("orphan child root"))?);
         fs::write(
@@ -434,7 +454,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         std::env::var_os("AIRSHIP_HOME").ok_or_else(|| error("missing AIRSHIP_HOME"))?,
     );
     fs::set_permissions(&airship_home, fs::Permissions::from_mode(0o700))?;
-    fs::write(airship_home.join("config.json"),json!({"self":"local","framework":"none","hosts":{"local":{"slots":8,"heavy_slots":4}},"tmux":{"watch":[]}}).to_string())?;
+    fs::write(airship_home.join("config.json"),json!({"self":"local","framework":"callbacks","hosts":{"local":{"slots":8,"heavy_slots":4}},"tmux":{"watch":[]}}).to_string())?;
     let session = "12345678-1234-4234-8234-123456789abc";
     fs::write(root.join("runtime.json"),json!({"fixture_root":root,"runtime":"claude","session_id":session,"receipt":"runtime-receipt.json","transcript":"sessions/unit.jsonl","clock":["2026-01-01T00:00:00.000Z"],"deadline_ms":60000,"hooks":{"SessionStart":[airship,"whoami","--json"]},"steps":[{"action":"hook","event":"SessionStart"},{"action":"screen","screen":{"kind":"ready"}},{"action":"hang"}]}).to_string())?;
     let config = root.join("tmux.conf");
@@ -470,12 +490,14 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     let server = Client::new(tmux, Socket::Path(socket), environment)
         .map_err(error)?
         .managed(Hosting::Unregistered);
+    callbacks::prepare(root, &airship_home, &std::env::current_exe()?)?;
     let mut daemon = service(&airship, root)?;
+    callbacks::deadline(&airship, root)?;
     fs::write(root.join("pause-spawn"), "hold")?;
     let prompt = home.join("prompt.txt");
     fs::write(&prompt, "initial fixture prompt")?;
     let start_key = key()?;
-    let start_args = json!({"name":"fixture","prompt_file":prompt,"resume":session,"runtime":"claude","cwd":home});
+    let start_args = json!({"name":"fixture","role":"callback","prompt_file":prompt,"resume":session,"runtime":"claude","cwd":home});
     let mut rpc = request(CommandId::Start, start_args.clone(), &start_key)?;
     let operation = accepted(&mut rpc)?;
     require(
@@ -566,6 +588,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             .is_some_and(|units| units.len() == 1),
         "ls unit shape differs",
     )?;
+    callbacks::exercise(&airship, root)?;
     cli(&airship, &["service", "stop", "--operator"])?;
     require(
         daemon.wait(Duration::from_secs(10))?.success(),

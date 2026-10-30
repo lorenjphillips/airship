@@ -94,6 +94,30 @@ cannot start/stop even their served unit through an omitted operation. A queued 
 normal forgery/capability/attachment/queue checks. Ask attribution does not let a helper bypass
 its served unit's oneshot/inbox/ask-cap restrictions or change the immutable parent.
 
+Service dispatch persists a helper job intent, starts an owned child behind a release barrier,
+and waits for that shell's readiness acknowledgement before sampling its native identity. The
+writer binds the sampled root and policy revision to the job before release. Registration,
+identity reread, cancellation or deadline failure aborts without executing the hook. Both external
+entrypoints and executable builtin entrypoints use this boundary; the service process is never a
+helper root. A builtin whose bundled framework directory is virtual starts in the canonical
+Airship home while retaining its declaring framework directory in the framework environment.
+
+Helper roots are a separate verification set from unit launch roots. Local verification retains
+the complete ancestry and launch-root rules above, then intersects recorded helper restrictions.
+A completed, expired, recovered, policy-stale or served-launch-stale job cannot grant authority.
+Revalidation never promotes a former Helper to External. Public `whoami` retains the compatible
+`caller.kind: external` shape with helper-specific `may` values and additive `callback` containing
+its job ID and recorded scope. This public representation grants no external operator defaults.
+
+`operations::authorize_callback(verified_caller, invocation, target_unit_id)` returns the recorded
+callback scope after enforcing the exhaustive table. Delivery resolves an ordinary target to its
+immutable local unit ID before calling this API and still applies its normal forgery, capability,
+attachment and queue checks. Attribution uses the returned served unit or framework label;
+caller-supplied labels and parent fields cannot replace either. `operations::authorize_runner`
+checks a current unit/launch/unfinished-step/session record and route; runner persistence and the
+route implementation must supply that authoritative record rather than constructing it from
+request hints.
+
 Never await an external hook while holding the SQLite writer, a DB transaction, unit claim or
 input claim. Run hooks on bounded blocking contexts with their existing per-hook deadlines;
 synchronous callbacks remain reentrant and a hung hook cannot stall delivery or unrelated work.
@@ -222,6 +246,23 @@ Initial schema:
 - `decisions`: existing decision identity/status/asker/question/recommendation/options/answer fields, revision and timestamps; unchanged verbatim text semantics.
 - `operations`: request key unique across host generation, principal key, normalized typed payload hash, canonical payload or private payload reference, kind, phase, outcome, revision, stored public result, timestamps, deadline and policy revision.
 - `events`: sequence `INTEGER PRIMARY KEY AUTOINCREMENT`, transaction ID, type, entity ID/revision, visibility class, bounded redacted payload and timestamp.
+
+Framework jobs persist intent, native root, scope, policy revision, deadline and terminal phase.
+Framework state/cache is keyed by framework identity, hook and hook ID. Job completion, root
+revocation, successful state/cache update or failure marker, bounded redacted logs and framework
+event commit in one transaction. Failure preserves the last successful state/cache timestamp.
+Tick failure notification eligibility is persisted at most once per hook/check per 24 hours.
+Recovery marks unfinished helper jobs unknown and revokes them; it never releases or replays
+an uncertain hook. Resolver jobs use the originating request key so retry cannot rerun a hook
+whose completion preceded interrupted unit admission. Resolver start dry runs that would need executable resolution refuse before helper intent;
+static role dry runs retain read-only validation. Helper-job admission is bounded to four
+active jobs and 10,000 retained jobs; capacity refusal preserves existing records.
+
+Service hook logs and diagnostic tails remove control characters, replace the Airship home,
+bound each line, and redact lines containing credential, token, secret, password, authorization,
+bearer, API-key or private-key markers. Event payloads contain only job identifiers and phases.
+Policy revision is read at admission and checked in helper bind/completion and command admission
+transactions; a stale policy cannot publish successful hook state or release new unit work.
 
 Add actual-consumer tables in later slices: units/launches/observations, outbox, delivery attempts/claims, move source/destination/reservations/jobs, history, framework state, install bookkeeping, notification dedupe. Unit/decision/move primary records are ordinary relational state; event log is a recovery/feed journal, not the source from which every state row must be rebuilt. JSON columns are limited to genuinely variable contract objects; do not store the entire old filesystem as opaque DB blobs.
 

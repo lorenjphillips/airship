@@ -112,6 +112,7 @@ pub fn verify_delegate(
     }
     .intersect(local_restrictions);
     Ok(VerifiedCaller {
+        origin_host: origin.clone(),
         principal,
         restrictions,
         evidence: VerificationEvidence::Delegated(DelegatedEvidence {
@@ -123,6 +124,7 @@ pub fn verify_delegate(
         }),
         roots: Vec::new(),
         privileged_used: false,
+        helper: None,
     })
 }
 

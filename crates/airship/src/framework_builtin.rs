@@ -160,6 +160,29 @@ pub fn dispatch(
     })
 }
 
+pub fn dispatch_admitted(
+    entry: &EntryPoint,
+    hook: &str,
+    request: &Value,
+    context: &hooks::Context,
+    timeout: Duration,
+    admission: &mut dyn hooks::Admission,
+) -> Result<hooks::Reply, hooks::HookFailure> {
+    let invocation = invocation(
+        entry,
+        &context.airship_bin,
+        context.python.as_deref(),
+        &context.path,
+    )
+    .map_err(|failure| hooks::HookFailure {
+        failure,
+        stderr_tail: String::new(),
+    })?;
+    hooks::dispatch_admitted(
+        invocation, entry, hook, request, context, timeout, admission,
+    )
+}
+
 struct Capture(PathBuf);
 impl Capture {
     fn new() -> Result<Self, String> {

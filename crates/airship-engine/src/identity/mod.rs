@@ -1,3 +1,5 @@
+mod helpers;
+pub use helpers::{CallbackScope, HelperRoot, ServedUnit, verify_local_with_helpers};
 mod delegated;
 pub use delegated::{DelegatedEvidence, VerificationEvidence, verify_delegate};
 
@@ -100,6 +102,9 @@ pub struct ManagedRoots<'a> {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Principal {
+    Helper {
+        job_id: String,
+    },
     Unit {
         origin_host: String,
         unit_id: String,
@@ -130,11 +135,13 @@ pub struct CallerHints {
 
 #[derive(Debug)]
 pub struct VerifiedCaller {
+    origin_host: String,
     principal: Principal,
     restrictions: Restrictions,
     evidence: VerificationEvidence,
     roots: Vec<RootBinding>,
     privileged_used: bool,
+    helper: Option<HelperRoot>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -303,6 +310,7 @@ pub fn verify_local(
     }
     let evidence = inspect_ancestry(peer, inspector);
     let mut caller = VerifiedCaller {
+        origin_host: managed.origin_host.into(),
         principal: Principal::Unverified {
             origin_host: managed.origin_host.into(),
         },
@@ -310,6 +318,7 @@ pub fn verify_local(
         evidence: VerificationEvidence::Local(evidence),
         roots: Vec::new(),
         privileged_used: false,
+        helper: None,
     };
     if caller.evidence()?.coverage != Coverage::Complete
         || caller
@@ -469,11 +478,7 @@ impl VerifiedCaller {
     }
 
     fn invalidate(&mut self) {
-        let origin_host = match &self.principal {
-            Principal::Unit { origin_host, .. }
-            | Principal::External { origin_host, .. }
-            | Principal::Unverified { origin_host } => origin_host.clone(),
-        };
+        let origin_host = self.origin_host.clone();
         self.principal = Principal::Unverified { origin_host };
         self.restrictions = Restrictions::unverified();
     }

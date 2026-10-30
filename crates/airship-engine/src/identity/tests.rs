@@ -939,3 +939,193 @@ fn native_socket_admission() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::remove_file(socket)?;
     Ok(())
 }
+
+fn helper_root() -> HelperRoot {
+    HelperRoot {
+        job_id: "job-fixture".into(),
+        process: snapshot(20, 10).identity,
+        restrictions: Restrictions::default(),
+        active: true,
+        scope: CallbackScope {
+            framework_label: "fixture".into(),
+            served: Some(ServedUnit {
+                unit_id: "unit-a".into(),
+                launch_id: "launch-unit-a".into(),
+                parent: Some("immutable-parent".into()),
+            }),
+        },
+    }
+}
+#[test]
+fn helper_scope_is_kernel_bound_and_exhaustive() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::operations::authorize_callback;
+    use airship_protocol::{CommandId, ipc::Invocation};
+    let inspector = FakeInspector::normal();
+    let helper = helper_root();
+    let caller = verify_local_with_helpers(
+        peer(),
+        &inspector,
+        &managed(&[]),
+        std::slice::from_ref(&helper),
+    )?;
+    assert!(matches!(caller.principal(),Principal::Helper {job_id} if job_id=="job-fixture"));
+    let allowed = [
+        CommandId::Status,
+        CommandId::Ls,
+        CommandId::Show,
+        CommandId::Whoami,
+        CommandId::Guide,
+        CommandId::Transcript,
+        CommandId::DecisionsLs,
+        CommandId::DecisionsGet,
+        CommandId::Ask,
+    ];
+    for command in CommandId::ALL {
+        let invocation = Invocation {
+            command: *command,
+            arguments: Default::default(),
+            options: Default::default(),
+        };
+        assert_eq!(
+            authorize_callback(&caller, &invocation, None).is_ok(),
+            allowed.contains(command),
+            "{}",
+            command.wire()
+        );
+    }
+    let mut send = Invocation {
+        command: CommandId::Send,
+        arguments: serde_json::json!({"queue":true})
+            .as_object()
+            .ok_or("arguments")?
+            .clone(),
+        options: Default::default(),
+    };
+    assert!(authorize_callback(&caller, &send, Some("unit-a")).is_ok());
+    assert!(authorize_callback(&caller, &send, Some("unit-b")).is_err());
+    send.arguments.clear();
+    assert!(authorize_callback(&caller, &send, Some("unit-a")).is_err());
+    let mut revoked = helper.clone();
+    revoked.active = false;
+    let mut caller = verify_local_with_helpers(
+        peer(),
+        &inspector,
+        &managed(&[]),
+        std::slice::from_ref(&helper),
+    )?;
+    assert!(
+        caller
+            .revalidate_with_helpers(&inspector, &managed(&[]), std::slice::from_ref(&revoked))
+            .is_err()
+    );
+    assert!(!verify_local_with_helpers(peer(), &inspector, &managed(&[]), &[revoked])?.verified());
+    for restriction in [
+        Restrictions {
+            oneshot: true,
+            ..Default::default()
+        },
+        Restrictions {
+            capabilities: Some(["inbox".into()].into()),
+            ..Default::default()
+        },
+        Restrictions {
+            read_only: true,
+            ..Default::default()
+        },
+    ] {
+        let restricted = HelperRoot {
+            restrictions: restriction,
+            ..helper.clone()
+        };
+        let caller = verify_local_with_helpers(peer(), &inspector, &managed(&[]), &[restricted])?;
+        assert!(
+            authorize_callback(
+                &caller,
+                &Invocation {
+                    command: CommandId::Ask,
+                    arguments: Default::default(),
+                    options: Default::default()
+                },
+                None
+            )
+            .is_err()
+        );
+    }
+    let mut caller = verify_local_with_helpers(peer(), &inspector, &managed(&[]), &[helper])?;
+    caller.narrow(&CallerHints {
+        unit_id: Some("forged".into()),
+        ..Default::default()
+    });
+    assert!(!caller.verified());
+    Ok(())
+}
+#[test]
+fn runners_keep_unit_launch_step_and_session() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::operations::{RunnerRoute, RunnerStep, authorize_runner};
+    let inspector = FakeInspector::normal();
+    let caller = verify_local(peer(), &inspector, &managed(&[root(20, "unit-a")]))?;
+    let step = RunnerStep {
+        unit_id: "unit-a".into(),
+        launch_id: "launch-unit-a".into(),
+        key: "agent-step".into(),
+        session_id: "native-session".into(),
+        unfinished: true,
+        provider: Some("fixture".into()),
+    };
+    for route in [
+        RunnerRoute::Exec { key: "agent-step" },
+        RunnerRoute::Rehydrate,
+        RunnerRoute::Finish { key: "agent-step" },
+        RunnerRoute::Dependency { key: "agent-step" },
+        RunnerRoute::ProviderStep {
+            key: "agent-step",
+            provider: "fixture",
+        },
+    ] {
+        assert_eq!(
+            authorize_runner(&caller, &step, "unit-a", route)?.session_id,
+            "native-session"
+        );
+        assert!(authorize_runner(&caller, &step, "unit-b", route).is_err());
+        assert!(
+            authorize_runner(
+                &caller,
+                &RunnerStep {
+                    launch_id: "stale".into(),
+                    ..step.clone()
+                },
+                "unit-a",
+                route
+            )
+            .is_err()
+        );
+        assert!(
+            authorize_runner(
+                &caller,
+                &RunnerStep {
+                    unfinished: false,
+                    ..step.clone()
+                },
+                "unit-a",
+                route
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        authorize_runner(&caller, &step, "unit-a", RunnerRoute::Exec { key: "other" }).is_err()
+    );
+    assert!(
+        authorize_runner(
+            &caller,
+            &step,
+            "unit-a",
+            RunnerRoute::ProviderStep {
+                key: "agent-step",
+                provider: "other"
+            }
+        )
+        .is_err()
+    );
+    Ok(())
+}

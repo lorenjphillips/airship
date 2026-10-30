@@ -1,5 +1,6 @@
 #[cfg(target_os = "macos")]
 use crate::safety::Fixture;
+use std::os::unix::fs::PermissionsExt;
 #[cfg(target_os = "linux")]
 #[path = "service_linux.rs"]
 mod linux;
@@ -349,7 +350,21 @@ fn admission_suite(executable: &Path) -> io::Result<()> {
     let (_, binary) = candidates
         .last()
         .ok_or_else(|| io_error("build airship library tests before test-service"))?;
-    let fixture = Fixture::new(std::slice::from_ref(binary))?;
+    let fixture = Fixture::new(&[
+        binary.clone(),
+        PathBuf::from("/bin/sh"),
+        PathBuf::from("/bin/bash"),
+    ])?;
+    let hook = fixture
+        .root()
+        .join("home/.airship/admission/framework-fixture/hook.sh");
+    fs::create_dir_all(hook.parent().ok_or_else(|| io_error("hook parent"))?)?;
+    fs::write(&hook, "#!/bin/sh\nprintf '%s' malformed\n")?;
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o700))?;
+    #[cfg(target_os = "macos")]
+    let mut fixture = fixture;
+    #[cfg(target_os = "macos")]
+    fixture.allow_fixture_executable(&hook)?;
     fs::write(
         fixture.root().join("home/.airship/service-contained"),
         b"admission",

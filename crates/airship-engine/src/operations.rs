@@ -69,6 +69,7 @@ pub struct Operation {
     pub result: Option<String>,
     pub created_at: u64,
     pub updated_at: u64,
+    pub policy_revision: u64,
 }
 
 pub(crate) fn random_hex(bytes: usize) -> Result<String> {
@@ -93,6 +94,19 @@ impl Authorization {
         use crate::identity::Principal;
         caller.require_verified().map_err(|_| Error::Refused)?;
         let (principal_key, inspect, asker_key) = match caller.principal() {
+            Principal::Helper { job_id } if !operator => {
+                let scope = caller.callback_scope().ok_or(Error::Refused)?;
+                let asker = scope
+                    .served
+                    .as_ref()
+                    .map(|served| format!("unit:{}", served.unit_id))
+                    .unwrap_or_else(|| format!("label:{}", scope.framework_label));
+                (
+                    format!("helper:{job_id}"),
+                    InspectionScope::Unverified,
+                    asker,
+                )
+            }
             Principal::Unit {
                 unit_id, launch_id, ..
             } if !operator => (
@@ -145,5 +159,136 @@ impl Authorization {
             policy_revision: 0,
             inspect: InspectionScope::Unverified,
         })
+    }
+}
+
+pub fn authorize_callback<'a>(
+    caller: &'a crate::identity::VerifiedCaller,
+    invocation: &airship_protocol::ipc::Invocation,
+    target_unit: Option<&str>,
+) -> Result<&'a crate::identity::CallbackScope> {
+    use airship_protocol::CommandId;
+    caller.require_verified().map_err(|_| Error::Refused)?;
+    let scope = caller.callback_scope().ok_or(Error::Refused)?;
+    let spec = airship_protocol::catalog::COMMANDS
+        .iter()
+        .find(|spec| spec.id == invocation.command)
+        .ok_or(Error::Refused)?;
+    if spec.operator_only
+        || invocation.arguments.get("operator") == Some(&serde_json::Value::Bool(true))
+        || spec.args.iter().any(|arg| {
+            invocation.arguments.get(arg.name).is_some_and(|value| {
+                (arg.operator_only && value != &serde_json::Value::Bool(false))
+                    || value
+                        .as_str()
+                        .is_some_and(|value| arg.operator_only_values.contains(&value))
+            })
+        })
+    {
+        return Err(Error::Refused);
+    }
+    match invocation.command {
+        CommandId::Status
+        | CommandId::Ls
+        | CommandId::Show
+        | CommandId::Whoami
+        | CommandId::Guide
+        | CommandId::Transcript
+        | CommandId::DecisionsLs
+        | CommandId::DecisionsGet => {}
+        CommandId::Ask => {
+            let restrictions = caller.restrictions();
+            if restrictions.oneshot
+                || restrictions.read_only
+                || restrictions
+                    .capabilities
+                    .as_ref()
+                    .is_some_and(|caps| !caps.contains("ask"))
+                || invocation
+                    .arguments
+                    .get("as_")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|label| !label.is_empty())
+            {
+                return Err(Error::Refused);
+            }
+        }
+        CommandId::Send => {
+            if invocation.arguments.get("queue") != Some(&serde_json::Value::Bool(true))
+                || caller.restrictions().read_only
+                || scope
+                    .served
+                    .as_ref()
+                    .is_none_or(|served| Some(served.unit_id.as_str()) != target_unit)
+            {
+                return Err(Error::Refused);
+            }
+        }
+        _ => return Err(Error::Refused),
+    }
+    Ok(scope)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RunnerStep {
+    pub unit_id: String,
+    pub launch_id: String,
+    pub key: String,
+    pub session_id: String,
+    pub unfinished: bool,
+    pub provider: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunnerRoute<'a> {
+    Exec { key: &'a str },
+    Rehydrate,
+    Finish { key: &'a str },
+    Dependency { key: &'a str },
+    ProviderStep { key: &'a str, provider: &'a str },
+}
+
+pub fn authorize_runner<'a>(
+    caller: &crate::identity::VerifiedCaller,
+    current: &'a RunnerStep,
+    target_unit: &str,
+    route: RunnerRoute<'_>,
+) -> Result<&'a RunnerStep> {
+    use crate::identity::Principal;
+    if !matches!(caller.principal(), Principal::Unit { unit_id, launch_id, .. }
+        if unit_id == &current.unit_id && launch_id == &current.launch_id)
+        || target_unit != current.unit_id
+        || !current.unfinished
+        || current.key.is_empty()
+        || current.session_id.is_empty()
+        || caller.restrictions().read_only
+    {
+        return Err(Error::Refused);
+    }
+    let key = match route {
+        RunnerRoute::Exec { key }
+        | RunnerRoute::Finish { key }
+        | RunnerRoute::Dependency { key } => Some(key),
+        RunnerRoute::Rehydrate => None,
+        RunnerRoute::ProviderStep { key, provider } => {
+            if current.provider.as_deref() != Some(provider) {
+                return Err(Error::Refused);
+            }
+            Some(key)
+        }
+    };
+    if key.is_some_and(|key| key != current.key) {
+        return Err(Error::Refused);
+    }
+    Ok(current)
+}
+
+impl Authorization {
+    pub fn at_policy(mut self, revision: u64) -> Self {
+        self.policy_revision = revision;
+        self
+    }
+    pub fn policy_revision(&self) -> u64 {
+        self.policy_revision
     }
 }

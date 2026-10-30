@@ -1,3 +1,4 @@
+mod framework;
 mod units;
 use crate::async_util::{
     Either::{Left, Right},
@@ -111,8 +112,15 @@ fn admit_run(
         .map(|root| root.managed())
         .collect::<storage::Result<Vec<_>>>()
         .map_err(storage_error)?;
-    let caller = identity::verify_local(peer, inspector, &scope(host, own.identity.uid, &roots))
-        .map_err(|e| error(e.code(), e.to_string()))?;
+    let helpers = storage::read_helper_roots(home, own.identity.uid)
+        .map_err(|failure| error("caller_unverified", failure.to_string()))?;
+    let caller = identity::verify_local_with_helpers(
+        peer,
+        inspector,
+        &scope(host, own.identity.uid, &roots),
+        &helpers,
+    )
+    .map_err(|e| error(e.code(), e.to_string()))?;
     external(&caller)?;
     Ok((own, roots))
 }
@@ -170,6 +178,12 @@ pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, E
         )
         .map_err(storage_error)?,
     );
+    airship_engine::framework::jobs::request(
+        &writer,
+        airship_engine::framework::jobs::Request::Recover,
+    )
+    .await
+    .map_err(storage_error)?;
     let generation = match writer
         .submit(DbRequest::ReadStatus)
         .await
@@ -334,10 +348,13 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             .current_roots()
             .await
             .map_err(|failure| io::Error::other(failure.message))?;
-        identity::verify_local(
+        identity::verify_local_with_helpers(
             peer,
             &NativeProcessInspector,
             &scope(&service.host, service.uid, &roots),
+            &framework::roots(&service)
+                .await
+                .map_err(|failure| io::Error::other(failure.message))?,
         )
         .map_err(io::Error::other)?
     };
@@ -748,12 +765,32 @@ async fn dispatch(
         )
     {
         caller
-            .revalidate(
+            .revalidate_with_helpers(
                 &NativeProcessInspector,
                 &scope(&service.host, service.uid, &service.current_roots().await?),
+                &framework::roots(service).await?,
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
     }
+    if matches!(caller.principal(), Principal::Helper { .. }) {
+        let target = if invocation.command == CommandId::Send {
+            let name = text(invocation, "target");
+            let name = name
+                .strip_prefix(&format!("{}:", service.host))
+                .unwrap_or(name);
+            units::snapshot(service)
+                .await?
+                .units
+                .into_iter()
+                .find(|unit| unit.closed.is_none() && unit.name == name)
+                .map(|unit| unit.id)
+        } else {
+            None
+        };
+        airship_engine::operations::authorize_callback(caller, invocation, target.as_deref())
+            .map_err(storage_error)?;
+    }
+    let policy_revision = framework::policy(service).await?;
     if requires_operator {
         external(caller)?;
     }
@@ -772,9 +809,10 @@ async fn dispatch(
     );
     if mutation {
         caller
-            .admit_privileged_mutation(
+            .admit_with_helpers(
                 &NativeProcessInspector,
                 &scope(&service.host, service.uid, &service.current_roots().await?),
+                &framework::roots(service).await?,
             )
             .map_err(|e| error(e.code(), e.to_string()))?;
     }
@@ -820,6 +858,30 @@ async fn dispatch(
             json!({"hosts": [host_status(&status, flag(invocation, "brief"))]})
         }
         CommandId::Whoami => public_whoami(caller, &service.host)?,
+        CommandId::Guide => {
+            let commands = catalog::COMMANDS
+                .iter()
+                .filter(|spec| {
+                    if matches!(caller.principal(), Principal::Helper { .. }) {
+                        airship_engine::operations::authorize_callback(
+                            caller,
+                            &Invocation {
+                                command: spec.id,
+                                arguments: Default::default(),
+                                options: Default::default(),
+                            },
+                            None,
+                        )
+                        .is_ok()
+                    } else {
+                        spec.agent_safe
+                    }
+                })
+                .map(|spec| format!("- airship {}: {}", spec.path.join(" "), spec.summary))
+                .collect::<Vec<_>>()
+                .join("\n");
+            json!({"for":text(invocation,"for_"),"format":text(invocation,"format"),"text":format!("Airship manages units on configured hosts.\n\nCaller: {}\n\n{commands}\n\nUse airship send for managed input. Never answer decisions from callbacks.\nInspect airship commands --json and airship help for command contracts.",public_whoami(caller,&service.host)?),"generated_from":{"version":env!("CARGO_PKG_VERSION"),"framework":service.units.as_ref().map(|context|&context.framework)}})
+        }
         CommandId::Ask => {
             if caller.restrictions().oneshot
                 || caller.restrictions().read_only
@@ -836,6 +898,22 @@ async fn dispatch(
                 return Err(error("as_required", "external ask requires --as"));
             }
             let asker = match caller.principal() {
+                Principal::Helper { .. } => {
+                    let scope =
+                        airship_engine::operations::authorize_callback(caller, invocation, None)
+                            .map_err(storage_error)?;
+                    if let Some(served) = &scope.served {
+                        Asker::Unit {
+                            unit: served.unit_id.clone(),
+                        }
+                    } else {
+                        Asker::External {
+                            label: scope.framework_label.clone(),
+                            caller_host: service.host.clone(),
+                            via_unit: None,
+                        }
+                    }
+                }
                 Principal::External { origin_host, .. } => Asker::External {
                     label: label.into(),
                     caller_host: origin_host.clone(),
@@ -851,8 +929,9 @@ async fn dispatch(
                     ));
                 }
             };
-            let authorization =
-                Authorization::for_caller(caller, false, Some(label)).map_err(storage_error)?;
+            let authorization = Authorization::for_caller(caller, false, Some(label))
+                .map_err(storage_error)?
+                .at_policy(policy_revision);
             let key = key.ok_or_else(|| error("invalid_value", "mutation requires request key"))?;
             let input = DecisionInput {
                 asker,
@@ -879,7 +958,7 @@ async fn dispatch(
                     random: key.random,
                     issued_at: key.issued_at,
                 },
-                expected_policy_revision: 0,
+                expected_policy_revision: policy_revision,
                 input,
             };
             if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
@@ -920,7 +999,8 @@ async fn dispatch(
                 .writer
                 .submit(DbRequest::ServiceStop(storage::ServiceStop {
                     authorization: Authorization::for_caller(caller, true, None)
-                        .map_err(storage_error)?,
+                        .map_err(storage_error)?
+                        .at_policy(policy_revision),
                     generation: service.generation.clone(),
                     key: RequestKey {
                         random: key.random,
@@ -1070,13 +1150,14 @@ fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value, ErrorReco
         _ => None,
     };
     let may_ask = verified
+        && !caller.restrictions().read_only
         && !caller.restrictions().oneshot
         && caller
             .restrictions()
             .capabilities
             .as_ref()
             .is_none_or(|caps| caps.contains("ask"));
-    serde_json::to_value(Whoami {
+    let mut value = serde_json::to_value(Whoami {
         caller: Caller {
             kind: if unit.is_some() { "unit" } else { "external" }.into(),
             verified,
@@ -1090,12 +1171,20 @@ fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value, ErrorReco
             ask_as: external,
             answer: external,
             start: external,
-            send: verified && !caller.restrictions().read_only,
+            send: verified
+                && !caller.restrictions().read_only
+                && caller
+                    .callback_scope()
+                    .is_none_or(|scope| scope.served.is_some()),
             move_unit: external,
             change_permissions: external,
         },
     })
-    .map_err(|e| error("internal", e.to_string()))
+    .map_err(|e| error("internal", e.to_string()))?;
+    if let Principal::Helper { job_id } = caller.principal() {
+        value["callback"] = json!({"job_id":job_id,"scope":caller.callback_scope()});
+    }
+    Ok(value)
 }
 
 #[cfg(test)]
@@ -1231,6 +1320,7 @@ mod tests {
             Arc::new(SystemClock),
             DecisionLimits::default(),
         )?;
+        framework::contained_policies(&writer, &paths)?;
         let managed = ManagedRoot {
             process: own.identity.clone(),
             unit_id: "fixture-unit".into(),

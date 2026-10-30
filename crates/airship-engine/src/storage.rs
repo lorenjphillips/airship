@@ -361,7 +361,7 @@ fn list_operations(
         OperationState::Running => "running",
         OperationState::All => "all",
     };
-    let mut statement = connection.prepare("SELECT id,principal_key,phase,outcome,revision,result,created_at,updated_at FROM operations WHERE substr(principal_key,1,length(?1))=?1 AND substr(principal_key,1,length(?2))=?2 AND (?3='all' OR (?3='unknown' AND outcome='unknown') OR (?3='running' AND phase IN ('accepted','running','waiting'))) ORDER BY created_at DESC,id DESC LIMIT 1000")?;
+    let mut statement = connection.prepare("SELECT id,principal_key,phase,outcome,revision,result,created_at,updated_at,policy_revision FROM operations WHERE substr(principal_key,1,length(?1))=?1 AND substr(principal_key,1,length(?2))=?2 AND (?3='all' OR (?3='unknown' AND outcome='unknown') OR (?3='running' AND phase IN ('accepted','running','waiting'))) ORDER BY created_at DESC,id DESC LIMIT 1000")?;
     let mut operations = Vec::new();
     let mut bytes = 0;
     for row in statement.query_map(params![prefix, narrowing, state], |row| {
@@ -374,6 +374,7 @@ fn list_operations(
             result: row.get(5)?,
             created_at: unsigned(row, 6)?,
             updated_at: unsigned(row, 7)?,
+            policy_revision: unsigned(row, 8)?,
         })
     })? {
         let operation = row?;
@@ -387,6 +388,7 @@ fn list_operations(
 }
 
 pub enum DbRequest {
+    Framework(crate::framework::jobs::Request),
     Units(crate::units::Request),
     ReadStatus,
     ListOperations {
@@ -412,6 +414,7 @@ pub enum DbRequest {
 }
 
 pub enum DbReply {
+    Framework(crate::framework::jobs::Reply),
     Units(crate::units::Reply),
     Status(Status),
     Operations(Vec<Operation>),
@@ -505,6 +508,7 @@ impl RequestCharge {
         };
         let bytes = 1024
             + match request {
+                DbRequest::Framework(request) => request.bytes()?,
                 DbRequest::Units(request) => request.bytes()?,
                 DbRequest::CreateDecision(request) | DbRequest::ValidateDecision(request) => {
                     let payload = serde_json::to_vec(&request.input)?;
@@ -910,6 +914,7 @@ impl Database {
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         transaction.execute_batch(SCHEMA)?;
         transaction.execute_batch(crate::units::store::SCHEMA)?;
+        transaction.execute_batch(crate::framework::jobs::SCHEMA)?;
         let existing: Option<(u64, String)> = transaction
             .query_row(
                 "SELECT schema_version,host_identity FROM meta WHERE singleton=1",
@@ -1005,6 +1010,25 @@ impl Database {
         let reader = &self.readers[self.reader_index];
         self.reader_index = (self.reader_index + 1) % self.readers.len();
         match request {
+            DbRequest::Framework(request) => {
+                let changed = request.changes_state();
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    if self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024) > 64 * 1024 * 1024
+                    {
+                        return Err(Error::StoreBusy);
+                    }
+                    crate::framework::jobs::apply(&mut self.connection, request, self.clock.now())
+                        .map(DbReply::Framework)
+                })();
+                if changed && result.is_ok() {
+                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                        subscriber.invalidate();
+                    }
+                }
+                reply.send(result);
+            }
             DbRequest::Units(request) => {
                 let changed = request.changes_state();
                 let result = (|| {
@@ -1250,6 +1274,12 @@ impl Database {
         {
             return Err(Error::RevisionChanged);
         }
+        crate::framework::jobs::check_decision(
+            &transaction,
+            &request.authorization,
+            &request.input.asker,
+            now,
+        )?;
         let operations: u64 = transaction.query_row(
             "SELECT count(*) FROM operations WHERE generation=?1",
             [&request.generation],
@@ -1538,7 +1568,7 @@ impl Database {
     }
 }
 
-fn update_floor(connection: &Connection, wall: u64) -> Result<u64> {
+pub(crate) fn update_floor(connection: &Connection, wall: u64) -> Result<u64> {
     let floor: u64 = connection.query_row(
         "SELECT clock_floor FROM meta WHERE singleton=1",
         [],
@@ -1634,7 +1664,7 @@ fn lookup_operation(
     authorization: &Authorization,
     id: &str,
 ) -> Result<Operation> {
-    let operation = connection.query_row("SELECT id,principal_key,phase,outcome,revision,result,created_at,updated_at FROM operations WHERE id=?1", [id], |row| Ok(Operation { id: row.get(0)?, principal_key: row.get(1)?, phase: row.get(2)?, outcome: row.get(3)?, revision: unsigned(row,4)?, result: row.get(5)?, created_at: unsigned(row,6)?, updated_at: unsigned(row,7)? })).optional()?.ok_or(Error::NotFound)?;
+    let operation = connection.query_row("SELECT id,principal_key,phase,outcome,revision,result,created_at,updated_at,policy_revision FROM operations WHERE id=?1", [id], |row| Ok(Operation { id: row.get(0)?, principal_key: row.get(1)?, phase: row.get(2)?, outcome: row.get(3)?, revision: unsigned(row,4)?, result: row.get(5)?, created_at: unsigned(row,6)?, updated_at: unsigned(row,7)?, policy_revision:unsigned(row,8)? })).optional()?.ok_or(Error::NotFound)?;
     if !authorization.may_inspect(&operation.principal_key) {
         return Err(Error::Refused);
     }
@@ -1846,3 +1876,43 @@ enum Fault {
 
 #[cfg(test)]
 mod tests;
+
+pub fn read_helper_roots(
+    home: &std::path::Path,
+    uid: u32,
+) -> Result<Vec<crate::identity::HelperRoot>> {
+    read_launch_roots(home, uid)?;
+    let database = home.join("state/control.sqlite3");
+    if !database.exists() {
+        return Ok(Vec::new());
+    }
+    let mut uri = String::from("file:");
+    for byte in database.as_os_str().as_encoded_bytes() {
+        use std::fmt::Write;
+        write!(&mut uri, "%{byte:02X}").map_err(|_| Error::InvalidRequest("home"))?;
+    }
+    uri.push_str("?mode=ro&readonly_shm=1");
+    let mut connection = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX
+            | OpenFlags::SQLITE_OPEN_URI,
+    )?;
+    connection.busy_timeout(Duration::ZERO)?;
+    let exists: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='framework_jobs')",
+        [],
+        |row| row.get(0),
+    )?;
+    if !exists {
+        return Ok(Vec::new());
+    }
+    match crate::framework::jobs::apply(
+        &mut connection,
+        crate::framework::jobs::Request::Roots,
+        SystemClock.now(),
+    )? {
+        crate::framework::jobs::Reply::Roots(roots) => Ok(roots),
+        _ => Err(Error::Closed),
+    }
+}

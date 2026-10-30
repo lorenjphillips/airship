@@ -451,6 +451,14 @@ Response:
 {"api": 1, "ok": false, "error": {"code": "gh_not_authed", "message": "gh is not logged in on box-a", "hint": "run: gh auth login"}}
 ```
 
+The native service runs external and builtin hooks through the same recorded Helper release
+boundary in service.md §3. It loads saved state before execution and commits completion through
+the writer after execution without retaining lifecycle or input claims. Failure returns the
+typed outer policy below; refresh retains busy, ticks skip with durable notification dedupe,
+status retains stale cache, preflight produces a leavable fail and rehydrate returns warning
+notes. These outcomes are consumed by their owning lifecycle schedulers, never by granting a
+hook authority to invoke those lifecycle commands itself.
+
 `state` (≤ 64 KB) is persisted per hook and id in
 the service framework-state table keyed by framework/hook/id, committed with its event and passed back on the
 next call. Ticks and status use it for "last nudged at" and similar.

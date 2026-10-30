@@ -185,6 +185,45 @@ pub fn dispatch(
             stderr_tail,
         })
 }
+pub trait Admission {
+    fn register(&mut self, pid: u32) -> Result<()>;
+    fn cancelled(&self) -> bool {
+        false
+    }
+}
+
+pub fn dispatch_admitted(
+    invocation: Invocation,
+    entry: &EntryPoint,
+    hook: &str,
+    request: &Value,
+    context: &Context,
+    timeout: Duration,
+    admission: &mut dyn Admission,
+) -> std::result::Result<Reply, HookFailure> {
+    let mut stderr_tail = String::new();
+    run_process(
+        invocation,
+        Run {
+            entry,
+            hook,
+            request,
+            context,
+            timeout,
+        },
+        &mut stderr_tail,
+        Some(admission),
+    )
+    .map(|response| Reply {
+        response,
+        stderr_tail: stderr_tail.clone(),
+    })
+    .map_err(|failure| HookFailure {
+        failure,
+        stderr_tail,
+    })
+}
+
 fn run(
     entry: &EntryPoint,
     hook: &str,
@@ -193,11 +232,46 @@ fn run(
     timeout: Duration,
     stderr_tail: &mut String,
 ) -> Result<Value> {
+    let invocation = invocation(entry, context.python.as_deref(), &context.path)?;
+    run_process(
+        invocation,
+        Run {
+            entry,
+            hook,
+            request,
+            context,
+            timeout,
+        },
+        stderr_tail,
+        None,
+    )
+}
+
+struct Run<'a> {
+    entry: &'a EntryPoint,
+    hook: &'a str,
+    request: &'a Value,
+    context: &'a Context,
+    timeout: Duration,
+}
+
+fn run_process(
+    invocation: Invocation,
+    run: Run<'_>,
+    stderr_tail: &mut String,
+    mut admission: Option<&mut dyn Admission>,
+) -> Result<Value> {
+    let Run {
+        entry,
+        hook,
+        request,
+        context,
+        timeout,
+    } = run;
     let deadline = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| failed("hook deadline outside native range"))?;
     let _slot = Slot::acquire(deadline)?;
-    let invocation = invocation(entry, context.python.as_deref(), &context.path)?;
     let input = serde_json::to_vec(request).map_err(|e| failed(e.to_string()))?;
     if input.len() > OUTPUT_LIMIT {
         return Err(failed("hook request exceeds 1 MiB"));
@@ -208,10 +282,24 @@ fn run(
             .map(Path::new)
             .filter(|root| root.is_absolute())
             .ok_or_else(|| failed("move.rehydrate requires an absolute workspace root"))?
+    } else if entry.builtin.is_some() && !entry.directory.is_dir() {
+        &context.home
     } else {
         &entry.directory
     };
-    let mut command = Command::new(invocation.program);
+    let admitted = admission.is_some();
+    let mut command = if admitted {
+        let mut command = Command::new("/bin/sh");
+        command.args([
+            "-c",
+            "printf 'airship-hook-ready\\n'; IFS= read -r release || exit 125; [ \"$release\" = release ] || exit 125; exec \"$@\"",
+            "airship-hook",
+        ]);
+        command.arg(&invocation.program);
+        command
+    } else {
+        Command::new(&invocation.program)
+    };
     command
         .args(invocation.arguments)
         .arg(hook)
@@ -243,11 +331,11 @@ fn run(
     let pid = Pid::from_raw(
         i32::try_from(child.id()).map_err(|_| failed("hook PID outside native range"))?,
     );
-    let stdin = child
+    let mut stdin = child
         .stdin
         .take()
         .ok_or_else(|| failed("hook stdin unavailable"))?;
-    let stdout = child
+    let mut stdout = child
         .stdout
         .take()
         .ok_or_else(|| failed("hook stdout unavailable"))?;
@@ -261,6 +349,59 @@ fn run(
             let _ = child.wait();
             return Err(failed(error.to_string()));
         }
+    }
+    if admitted {
+        let registration = (|| {
+            let expected = b"airship-hook-ready\n";
+            let mut ready = Vec::new();
+            while ready.len() < expected.len() {
+                if Instant::now() >= deadline
+                    || admission
+                        .as_ref()
+                        .is_some_and(|admission| admission.cancelled())
+                {
+                    return Err(failed("helper readiness timed out or cancelled"));
+                }
+                let mut byte = [0];
+                match stdout.read(&mut byte) {
+                    Ok(0) => return Err(failed("helper exited before readiness")),
+                    Ok(_) => ready.push(byte[0]),
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        std::thread::sleep(Duration::from_millis(2))
+                    }
+                    Err(error) => return Err(failed(error.to_string())),
+                }
+            }
+            if ready != expected {
+                return Err(failed("invalid helper readiness"));
+            }
+            if let Some(admission) = admission.as_mut() {
+                admission.register(child.id())?;
+            }
+            Ok(())
+        })();
+        if let Err(error) = registration {
+            let _ = killpg(pid, Signal::SIGKILL);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        }
+    }
+    if Instant::now() >= deadline
+        || admission
+            .as_ref()
+            .is_some_and(|admission| admission.cancelled())
+    {
+        let _ = killpg(pid, Signal::SIGKILL);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(failed("framework hook cancelled before release"));
+    }
+    if admitted && let Err(error) = stdin.write_all(b"release\n") {
+        let _ = killpg(pid, Signal::SIGKILL);
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(failed(error.to_string()));
     }
     let overflow = AtomicBool::new(false);
     let stop = AtomicBool::new(false);
@@ -291,6 +432,13 @@ fn run(
         let errors = scope.spawn(|| capture(stderr, &overflow, &stop, true, deadline));
         let mut failure = None;
         loop {
+            if admission
+                .as_ref()
+                .is_some_and(|admission| admission.cancelled())
+            {
+                failure = Some(failed("framework hook cancelled"));
+                break;
+            }
             if Instant::now() >= deadline {
                 failure = Some(failed("framework hook timed out"));
                 break;

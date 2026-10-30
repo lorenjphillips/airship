@@ -207,6 +207,13 @@ fn rank(mode: &str) -> Option<u8> {
         _ => None,
     }
 }
+struct ResolverAuthority {
+    writer: Arc<Writer>,
+    scope: identity::CallbackScope,
+    restrictions: identity::Restrictions,
+    job_id: String,
+    cancelled: watch::Receiver<bool>,
+}
 fn resolve(
     home: &Path,
     active_framework: &str,
@@ -214,7 +221,8 @@ fn resolve(
     host: &str,
     parent: Option<String>,
     invocation: &Invocation,
-) -> Result<Spec, ErrorRecord> {
+    authority: ResolverAuthority,
+) -> Result<(Spec, Option<String>), ErrorRecord> {
     if option(invocation, "provider").is_some() {
         return Err(error(
             "provider_unsupported",
@@ -242,8 +250,8 @@ fn resolve(
         .collect();
     loader.setting_overrides = raw["framework_settings"].clone();
     let framework = loader.active(active_framework, &raw["framework_overrides"]);
-    if let Some(failure) = framework.failure {
-        return Err(error(&failure.code, failure.message));
+    if let Some(failure) = &framework.failure {
+        return Err(error(&failure.code, &failure.message));
     }
     let requested = text(invocation, "role");
     let role = framework.roles.get(requested);
@@ -257,10 +265,91 @@ fn resolve(
             "runner roles must use the lane command",
         ));
     }
-    if role.is_some_and(|role| role.resolve.is_some()) {
+    let mut resolved = json!({});
+    if let Some(entry) = framework
+        .entry_point(&format!(
+            "/roles/{}/resolve",
+            requested.replace('~', "~0").replace('/', "~1")
+        ))
+        .map_err(|failure| error(&failure.code, failure.message))?
+    {
+        if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+            return Err(error(
+                "framework_hook_failed",
+                "This role requires executable resolution, which is unavailable in dry runs.",
+            ));
+        }
+        let python = host_config["frameworks"]["python"]
+            .as_str()
+            .or_else(|| raw["frameworks"]["python"].as_str())
+            .map(PathBuf::from);
+        let context = super::framework::context(home, host, python)?;
+        let label = framework.document["name"]
+            .as_str()
+            .unwrap_or("framework")
+            .to_owned();
+        let mut scope = authority.scope;
+        scope.framework_label = label;
+        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":"","flags":{},"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":option(invocation,"cwd").unwrap_or_else(||".".into()),"repo":{}}}});
+        resolved = super::framework::dispatch(
+            &authority.writer,
+            &context,
+            super::framework::Hook {
+                entry: &entry,
+                hook: "role.resolve",
+                id: requested,
+                job_id: authority.job_id,
+                request,
+                scope,
+                restrictions: authority.restrictions,
+                timeout: Duration::from_secs(60),
+                cancelled: authority.cancelled,
+            },
+        )?
+        .value();
+        if !resolved.is_object() {
+            return Err(error(
+                "framework_hook_failed",
+                "role resolver result must be an object",
+            ));
+        }
+    }
+    let mut invocation = invocation.clone();
+    for key in ["tier", "weight"] {
+        if !invocation.arguments.contains_key(key)
+            && let Some(value) = resolved.get(key)
+        {
+            if !value.is_string() {
+                return Err(error(
+                    "framework_hook_failed",
+                    "invalid role resolver field",
+                ));
+            }
+            invocation.arguments.insert(key.into(), value.clone());
+        }
+    }
+    if resolved.get("cwd").is_some_and(|value| !value.is_null()) {
         return Err(error(
-            "framework_hook_failed",
-            "The service cannot safely run this role's resolver.",
+            "invalid_value",
+            "resolver workspace provisioning is unavailable",
+        ));
+    }
+    let invocation = &invocation;
+    let requested = text(invocation, "role");
+    let resolved_name = resolved
+        .get("name")
+        .and_then(Value::as_str)
+        .map(String::from);
+    if let Some(needs) = resolved["needs"]["host_tags"].as_array()
+        && needs.iter().any(|required| {
+            host_config["tags"]
+                .as_array()
+                .is_none_or(|tags| !tags.contains(required))
+        })
+    {
+        return Err(error(
+            "no_capacity",
+            "host does not satisfy the resolver's required tags",
         ));
     }
 
@@ -495,48 +584,51 @@ fn resolve(
         ),
     ])
     .collect();
-    Ok(Spec {
-        socket: String::new(),
-        role: kind.into(),
-        runtime,
-        cwd: cwd.display().to_string(),
-        tier,
-        weight: option(invocation, "weight").or_else(|| {
-            role.and_then(|role| {
-                role.fields
-                    .get("weight")
-                    .and_then(Value::as_str)
-                    .map(String::from)
-            })
-        }),
-        model: model.clone(),
-        effort: effort.clone(),
-        permissions: permissions.clone(),
-        permission_override: option(invocation, "permissions"),
-        framework: framework.identity,
-        parent,
-        tags,
-        capabilities,
-        oneshot: kind == "lane",
-        launch: LaunchSpec {
-            unit: String::new(),
+    Ok((
+        Spec {
+            socket: String::new(),
+            role: kind.into(),
+            runtime,
             cwd: cwd.display().to_string(),
-            unit_dir: String::new(),
-            mode: "tui".into(),
-            model,
-            provider: None,
-            effort,
-            permission: permissions,
-            allow: Vec::new(),
-            brief: None,
-            prompt,
-            session_id: Some(session_id),
-            resume_id: option(invocation, "resume"),
-            skills_dir: None,
-            extra_dirs: Vec::new(),
-            env: environment,
+            tier,
+            weight: option(invocation, "weight").or_else(|| {
+                role.and_then(|role| {
+                    role.fields
+                        .get("weight")
+                        .and_then(Value::as_str)
+                        .map(String::from)
+                })
+            }),
+            model: model.clone(),
+            effort: effort.clone(),
+            permissions: permissions.clone(),
+            permission_override: option(invocation, "permissions"),
+            framework: framework.identity,
+            parent,
+            tags,
+            capabilities,
+            oneshot: kind == "lane",
+            launch: LaunchSpec {
+                unit: String::new(),
+                cwd: cwd.display().to_string(),
+                unit_dir: String::new(),
+                mode: "tui".into(),
+                model,
+                provider: None,
+                effort,
+                permission: permissions,
+                allow: Vec::new(),
+                brief: None,
+                prompt,
+                session_id: Some(session_id),
+                resume_id: option(invocation, "resume"),
+                skills_dir: None,
+                extra_dirs: Vec::new(),
+                env: environment,
+            },
         },
-    })
+        resolved_name,
+    ))
 }
 fn launch_id() -> Result<String, ErrorRecord> {
     units::new_launch_id().map_err(unit_error)
@@ -607,7 +699,6 @@ pub async fn dispatch(
     caller
         .require_verified()
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
-    let _guard = context.gate.lock().await;
     let key = key.ok_or_else(|| error("bad_args", "mutation requires request key"))?;
     let key = RequestKey {
         random: key.random,
@@ -620,7 +711,10 @@ pub async fn dispatch(
         CommandId::Close => "close",
         _ => return Err(error("bad_args", "unknown unit mutation")),
     };
-    let authorization = Authorization::for_caller(caller, false, None).map_err(unit_error)?;
+    let policy_revision = super::framework::policy(service).await?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(unit_error)?
+        .at_policy(policy_revision);
     let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
     if !dry_run {
         let replay = units::request(
@@ -658,6 +752,17 @@ pub async fn dispatch(
             "Restart with --fresh or --message is unavailable; omit these flags.",
         ));
     }
+    airship_engine::framework::jobs::request(
+        &service.writer,
+        airship_engine::framework::jobs::Request::Admission {
+            authorization: authorization.clone(),
+            generation: service.generation.clone(),
+            key: key.clone(),
+        },
+    )
+    .await
+    .map_err(unit_error)?;
+    let mut resolved_name = None;
     let mut spec = if command == "start" {
         let home = context.launcher.paths.home().to_owned();
         let framework = context.framework.clone();
@@ -668,26 +773,75 @@ pub async fn dispatch(
             Principal::Unit { unit_id, .. } => Some(unit_id.clone()),
             _ => None,
         };
-        Some(
-            tokio::task::spawn_blocking(move || {
-                resolve(&home, &framework, &runtimes, &host, parent, &invocation)
+        let served = if let Some(unit_id) = &parent {
+            let unit = snapshot(service)
+                .await?
+                .units
+                .into_iter()
+                .find(|unit| &unit.id == unit_id)
+                .ok_or_else(|| error("caller_unverified", "served unit unavailable"))?;
+            Some(identity::ServedUnit {
+                unit_id: unit.id,
+                launch_id: unit.launch_id,
+                parent: unit.spec.parent,
             })
-            .await
-            .map_err(|failure| error("internal", failure.to_string()))??,
-        )
+        } else {
+            None
+        };
+        let authority = ResolverAuthority {
+            writer: service.writer.clone(),
+            scope: identity::CallbackScope {
+                framework_label: "framework".into(),
+                served,
+            },
+            restrictions: caller.restrictions().clone(),
+            job_id: format!("helper-{}", key.random),
+            cancelled: service.stop.subscribe(),
+        };
+        let (spec, name) = tokio::task::spawn_blocking(move || {
+            resolve(
+                &home,
+                &framework,
+                &runtimes,
+                &host,
+                parent,
+                &invocation,
+                authority,
+            )
+        })
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))??;
+        resolved_name = name;
+        Some(spec)
     } else {
         None
     };
+    let _guard = context.gate.lock().await;
+    caller
+        .revalidate_with_helpers(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &super::framework::roots(service).await?,
+        )
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    if super::framework::policy(service).await? != policy_revision {
+        return Err(error(
+            "busy",
+            "authorization policy changed during resolution",
+        ));
+    }
     let name = if command == "start" {
-        option(invocation, "name").unwrap_or_else(|| {
-            format!(
-                "{}-{}",
-                spec.as_ref()
-                    .map(|spec| spec.role.as_str())
-                    .unwrap_or("unit"),
-                key.random.get(..8).unwrap_or("invalid")
-            )
-        })
+        option(invocation, "name")
+            .or(resolved_name)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}-{}",
+                    spec.as_ref()
+                        .map(|spec| spec.role.as_str())
+                        .unwrap_or("unit"),
+                    key.random.get(..8).unwrap_or("invalid")
+                )
+            })
     } else {
         target(service, text(invocation, "target"))?.into()
     };
