@@ -508,3 +508,17 @@ Frozen initial control bounds (only the coordinator may revise with recorded rat
 | Observations | dirty paths max 1,024 then full rescan flag; parse at most 1 MiB or 10 ms per turn, reschedule remainder; incomplete record buffer max 1 MiB with visible parse diagnostic |
 
 Bounds are not performance claims. They fit under migration plan's proposed 64 MiB idle/128 MiB hundred-unit service budgets but require release benchmark proof. A single over-limit snapshot must return explicit bounded failure/resync; do not spin forever on impossible resync or silently return partial status. Testing.md §11 fixes the benchmark profile; the harness lane records concrete fixture digests before measurement.
+
+Runtime observation continuations share one remaining-byte/deadline budget across native
+process discovery, session PID records, rollout selection, transcript prefix verification,
+transcript ingestion and context-tail reads. A turn never renews that parse budget between
+stages. One selected unit may retain an unfinished discovery or unpublished parsed candidate;
+the next pass resumes that unit before advancing the round-robin cursor. Continuations retain
+launch, pane, session, unit revision and exact native process identities. A parsed candidate
+becomes complete only after fresh open-file evidence and unchanged native file metadata,
+screen and activity evidence agree. Incomplete candidates cannot authorize policy application
+or session binding. Native tmux snapshots, kernel/filesystem calls and one bounded macOS
+open-file helper remain cooperative: their execution cannot be preempted by the parse deadline.
+The macOS helper retains its one-second child deadline; after that helper consumes a turn,
+remaining parsing resumes in a later pass with retained fenced evidence. These bounds do not
+claim a hard ten-millisecond wall-clock limit for native helper or filesystem execution.

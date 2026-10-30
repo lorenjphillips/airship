@@ -10,13 +10,84 @@ use std::collections::BTreeMap;
 pub struct Observers {
     readers: tokio::sync::Mutex<BTreeMap<String, Reader>>,
     next: std::sync::atomic::AtomicUsize,
+    discovery: Arc<std::sync::Mutex<Option<Discovery>>>,
 }
 impl Default for Observers {
     fn default() -> Self {
         Self {
             readers: tokio::sync::Mutex::new(BTreeMap::new()),
             next: std::sync::atomic::AtomicUsize::new(0),
+            discovery: Arc::new(std::sync::Mutex::new(None)),
         }
+    }
+}
+
+struct Discovery {
+    launch: String,
+    pane: String,
+    session: Option<String>,
+    revision: u64,
+    processes: Vec<airship_engine::host::process::ProcessIdentity>,
+    opened: Vec<airship_engine::runtimes::OpenFile>,
+    next: usize,
+    verification: Option<Verification>,
+}
+
+struct Verification {
+    turn: airship_engine::runtimes::ReadTurn,
+    path: String,
+    stamp: (u64, u64, u64, i64, i64, i64, i64),
+    opened: Vec<airship_engine::runtimes::OpenFile>,
+    frame: String,
+    activity_at: u64,
+}
+
+fn file_stamp(path: &Path) -> Option<(u64, u64, u64, i64, i64, i64, i64)> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = std::fs::metadata(path).ok()?;
+    Some((
+        metadata.dev(),
+        metadata.ino(),
+        metadata.len(),
+        metadata.mtime(),
+        metadata.mtime_nsec(),
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+    ))
+}
+
+fn deferred(unit: &Unit, state: &Value) -> airship_engine::runtimes::ReadTurn {
+    let mut observation = serde_json::from_value::<airship_engine::runtimes::Observation>(
+        state["observation"].clone(),
+    )
+    .unwrap_or_else(|_| airship_engine::runtimes::Observation {
+        activity: "unknown".into(),
+        reason: String::new(),
+        since: None,
+        blocked: None,
+        draft: String::new(),
+        turn_active: None,
+        session_id: unit.session_id.clone(),
+        transcript: None,
+        ctx_tokens: None,
+        last_message: String::new(),
+        model_seen: None,
+    });
+    observation.ctx_tokens = None;
+    observation.activity = "unknown".into();
+    observation.reason = "observation discovery continuation".into();
+    airship_engine::runtimes::ReadTurn {
+        observation,
+        events: vec![],
+        retained: None,
+        continuation: true,
+        complete: false,
+        reconciliation: false,
+        reset: false,
+        diagnostic: Some("observation discovery continuation".into()),
+        window: None,
+        tokens: None,
+        offset: state["offset"].as_u64().unwrap_or(0),
     }
 }
 
@@ -256,12 +327,26 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     if live.is_empty() {
         return Ok(());
     }
-    let index = context
+    let pending = context
         .observers
-        .next
-        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        % live.len();
-    let mut unit = live[index].clone();
+        .discovery
+        .lock()
+        .map_err(|_| error("internal", "discovery state unavailable"))?
+        .as_ref()
+        .map(|pending| pending.launch.clone());
+    let mut unit = if let Some(unit) = live
+        .iter()
+        .find(|unit| Some(&unit.launch_id) == pending.as_ref())
+    {
+        (*unit).clone()
+    } else {
+        let index = context
+            .observers
+            .next
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            % live.len();
+        live[index].clone()
+    };
     let mut projection = projection(service, &unit).await?;
     let Some(adapter) = context.read_adapters.get(&unit.spec.runtime) else {
         return Ok(());
@@ -289,6 +374,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .and_then(|launch| launch.root.clone());
     let server = context.launcher.server.read();
     let saved = unit.clone();
+    let discovery = context.observers.discovery.clone();
     let mut previous = projection.data.clone();
     for (key, value) in serde_json::to_value(&unit.spec.inputs)
         .map_err(|_| error("internal", "launch inputs serialization failed"))?
@@ -326,66 +412,181 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         .inspect(pane.pid)
                         .is_ok_and(|current| current.identity == root.process)
             });
-        let processes = if running {
-            observations::process::descendants(
-                &root
-                    .as_ref()
-                    .ok_or_else(|| error("not_running", "launch root unavailable"))?
-                    .process,
-            )
-            .map_err(|_| error("caller_unverified", "runtime ancestry unavailable"))?
-        } else {
-            Vec::new()
-        };
-        let mut opened = Vec::new();
-        let config = adapter.config_home(&saved.spec.launch.env);
-        if adapter.requires_open_files() {
-            let deadline = std::time::Instant::now() + Duration::from_secs(2);
-            for process in &processes {
-                if std::time::Instant::now() >= deadline {
-                    return Err(error(
-                        "caller_unverified",
-                        "runtime file observation budget reached",
-                    ));
-                }
-                if let Ok(paths) = observations::process::open_files(process) {
-                    opened.extend(
-                        paths
-                            .into_iter()
-                            .filter(|opened| opened.path.starts_with(&config)),
-                    );
-                    if opened.len() > 1024 {
-                        return Err(error(
-                            "caller_unverified",
-                            "runtime file observation bound reached",
-                        ));
-                    }
-                }
-            }
-        }
         let frame = server
             .capture(&pane.id, 120, false)
             .map_err(|_| error("not_running", "runtime screen unavailable"))?;
         let activity_at = pane.activity_at.unwrap_or(0);
         let mut budget = airship_engine::runtimes::ReadBudget::default();
-        let turn = reader.poll_with_budget(
-            &ReadInput {
-                config: &config,
-                cwd: Path::new(&saved.spec.cwd),
-                launch: &saved.launch_id,
-                pane: &pane.id,
-                pane_pid: pane.pid,
-                processes: &processes,
-                opened: &opened,
-                expected_session: saved.session_id.as_deref(),
-                frame: &frame,
-                running,
-                recent: now().saturating_sub(activity_at) < 20,
-                now: now() as i64,
-                state: &previous,
-            },
-            &mut budget,
-        );
+        let processes = if running {
+            let process = &root
+                .as_ref()
+                .ok_or_else(|| error("not_running", "launch root unavailable"))?
+                .process;
+            match observations::process::descendants_with_budget(process, &mut budget) {
+                Ok(processes) => processes,
+                Err(_) => {
+                    return Ok((
+                        reader,
+                        deferred(&saved, &previous),
+                        pane.exit_status,
+                        pane.dead,
+                        None,
+                        activity_at,
+                    ));
+                }
+            }
+        } else {
+            Vec::new()
+        };
+        let config = adapter.config_home(&saved.spec.launch.env);
+        let mut pending = discovery
+            .lock()
+            .map_err(|_| error("internal", "discovery state unavailable"))?
+            .take()
+            .filter(|pending| {
+                pending.launch == saved.launch_id
+                    && pending.pane == pane.id
+                    && pending.session == saved.session_id
+                    && pending.revision == saved.revision
+                    && pending.processes == processes
+            })
+            .unwrap_or_else(|| Discovery {
+                launch: saved.launch_id.clone(),
+                pane: pane.id.clone(),
+                session: saved.session_id.clone(),
+                revision: saved.revision,
+                processes: processes.clone(),
+                opened: vec![],
+                next: 0,
+                verification: None,
+            });
+        if adapter.requires_open_files() {
+            while pending.next < processes.len() {
+                if !budget.available() {
+                    *discovery
+                        .lock()
+                        .map_err(|_| error("internal", "discovery state unavailable"))? =
+                        Some(pending);
+                    return Ok((
+                        reader,
+                        deferred(&saved, &previous),
+                        pane.exit_status,
+                        pane.dead,
+                        None,
+                        activity_at,
+                    ));
+                }
+                let paths = observations::process::open_files_with_budget(
+                    &processes[pending.next],
+                    &mut budget,
+                )
+                .map_err(|_| error("caller_unverified", "runtime file observation unavailable"))?;
+                pending.opened.extend(
+                    paths
+                        .into_iter()
+                        .filter(|opened| opened.path.starts_with(&config)),
+                );
+                pending.next += 1;
+                if pending.opened.len() > 1024 {
+                    return Err(error(
+                        "store_busy",
+                        "runtime file observation bound reached",
+                    ));
+                }
+            }
+            if !budget.available() && pending.verification.is_none() {
+                *discovery
+                    .lock()
+                    .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
+                return Ok((
+                    reader,
+                    deferred(&saved, &previous),
+                    pane.exit_status,
+                    pane.dead,
+                    None,
+                    activity_at,
+                ));
+            }
+        }
+        let opened = std::mem::take(&mut pending.opened);
+        let verified_turn = pending
+            .verification
+            .take()
+            .filter(|verification| {
+                file_stamp(Path::new(&verification.path)) == Some(verification.stamp)
+                    && verification.frame == frame
+                    && verification.activity_at == activity_at
+                    && !verification.opened.is_empty()
+                    && verification.opened.iter().all(|file| opened.contains(file))
+            })
+            .map(|verification| verification.turn);
+        let already_verified = verified_turn.is_some();
+        if !already_verified && !budget.available() {
+            return Ok((
+                reader,
+                deferred(&saved, &previous),
+                pane.exit_status,
+                pane.dead,
+                None,
+                activity_at,
+            ));
+        }
+        let turn = if let Some(turn) = verified_turn {
+            turn
+        } else {
+            reader.poll_with_budget(
+                &ReadInput {
+                    config: &config,
+                    cwd: Path::new(&saved.spec.cwd),
+                    launch: &saved.launch_id,
+                    pane: &pane.id,
+                    pane_pid: pane.pid,
+                    processes: &processes,
+                    opened: &opened,
+                    expected_session: saved.session_id.as_deref(),
+                    frame: &frame,
+                    running,
+                    recent: now().saturating_sub(activity_at) < 20,
+                    now: now() as i64,
+                    state: &previous,
+                },
+                &mut budget,
+            )
+        };
+        if adapter.requires_open_files() && turn.complete && !already_verified {
+            let path = turn
+                .observation
+                .transcript
+                .clone()
+                .ok_or_else(|| error("caller_unverified", "runtime transcript unavailable"))?;
+            let stamp = file_stamp(Path::new(&path))
+                .ok_or_else(|| error("caller_unverified", "runtime transcript changed"))?;
+            let files = opened
+                .iter()
+                .filter(|opened| opened.path == Path::new(&path))
+                .cloned()
+                .collect();
+            pending.next = 0;
+            pending.verification = Some(Verification {
+                turn,
+                path,
+                stamp,
+                opened: files,
+                frame,
+                activity_at,
+            });
+            *discovery
+                .lock()
+                .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
+            return Ok((
+                reader,
+                deferred(&saved, &previous),
+                pane.exit_status,
+                pane.dead,
+                None,
+                activity_at,
+            ));
+        }
         if adapter.requires_open_files()
             && let Some(path) = turn.observation.transcript.as_deref()
         {
@@ -395,8 +596,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 .collect();
             if matching.is_empty()
                 || matching.iter().any(|entry| *entry != matching[0])
-                || !observations::process::open_files(&matching[0].process)
-                    .is_ok_and(|current| current.contains(matching[0]))
+                || !std::fs::metadata(&matching[0].path).is_ok_and(|metadata| {
+                    use std::os::unix::fs::MetadataExt;
+                    metadata.dev() == matching[0].device && metadata.ino() == matching[0].inode
+                })
             {
                 return Err(error(
                     "caller_unverified",

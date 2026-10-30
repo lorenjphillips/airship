@@ -6,15 +6,20 @@ use std::{
 };
 
 pub fn descendants(root: &ProcessIdentity) -> io::Result<Vec<ProcessIdentity>> {
+    descendants_with_budget(root, &mut crate::runtimes::ReadBudget::default())
+}
+pub fn descendants_with_budget(
+    root: &ProcessIdentity,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> io::Result<Vec<ProcessIdentity>> {
     let inspector = NativeProcessInspector;
     if inspector.inspect(root.pid)?.identity != *root {
         return Err(io::Error::other("launch identity changed"));
     }
     let mut processes = vec![root.clone()];
-    let deadline = Instant::now() + Duration::from_millis(10);
     let mut index = 0;
     while index < processes.len() {
-        if Instant::now() >= deadline {
+        if !budget.available() {
             return Err(io::Error::other("process observation budget reached"));
         }
         let parent = processes[index].clone();
@@ -79,11 +84,23 @@ fn children(_pid: u32) -> io::Result<Vec<u32>> {
 }
 
 pub fn open_files(process: &ProcessIdentity) -> io::Result<Vec<crate::runtimes::OpenFile>> {
+    open_files_with_budget(process, &mut crate::runtimes::ReadBudget::default())
+}
+pub fn open_files_with_budget(
+    process: &ProcessIdentity,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> io::Result<Vec<crate::runtimes::OpenFile>> {
+    if !budget.available() {
+        return Err(io::Error::new(
+            io::ErrorKind::WouldBlock,
+            "process discovery budget exhausted",
+        ));
+    }
     let inspector = NativeProcessInspector;
     if inspector.inspect(process.pid)?.identity != *process {
         return Err(io::Error::other("runtime identity changed"));
     }
-    let paths = native_open_files(process.pid)?;
+    let paths = native_open_files(process.pid, budget)?;
     if inspector.inspect(process.pid)?.identity != *process {
         return Err(io::Error::other("runtime identity changed"));
     }
@@ -99,7 +116,10 @@ pub fn open_files(process: &ProcessIdentity) -> io::Result<Vec<crate::runtimes::
 }
 
 #[cfg(target_os = "linux")]
-fn native_open_files(pid: u32) -> io::Result<Vec<(PathBuf, u64, u64)>> {
+fn native_open_files(
+    pid: u32,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> io::Result<Vec<(PathBuf, u64, u64)>> {
     let mut paths = Vec::new();
     use std::os::unix::fs::MetadataExt;
     for (index, entry) in std::fs::read_dir(format!("/proc/{pid}/fd"))?
@@ -108,6 +128,12 @@ fn native_open_files(pid: u32) -> io::Result<Vec<(PathBuf, u64, u64)>> {
     {
         if index >= 1024 {
             return Err(io::Error::other("open file observation bound reached"));
+        }
+        if !budget.available() {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "open file discovery budget exhausted",
+            ));
         }
         let descriptor = entry?.path();
         let Ok(before) = std::fs::metadata(&descriptor) else {
@@ -124,6 +150,7 @@ fn native_open_files(pid: u32) -> io::Result<Vec<(PathBuf, u64, u64)>> {
                 metadata.dev() == before.dev() && metadata.ino() == before.ino()
             })
         {
+            budget.consume(path.as_os_str().as_encoded_bytes().len() + 24);
             paths.push((path, before.dev(), before.ino()));
         }
     }
@@ -131,7 +158,10 @@ fn native_open_files(pid: u32) -> io::Result<Vec<(PathBuf, u64, u64)>> {
 }
 
 #[cfg(target_os = "macos")]
-fn native_open_files(pid: u32) -> io::Result<Vec<(PathBuf, u64, u64)>> {
+fn native_open_files(
+    pid: u32,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> io::Result<Vec<(PathBuf, u64, u64)>> {
     use std::{
         io::Read,
         process::{Command, Stdio},
@@ -195,6 +225,7 @@ fn native_open_files(pid: u32) -> io::Result<Vec<(PathBuf, u64, u64)>> {
         let _ = child.wait();
     }
     let bytes = result?;
+    budget.consume(bytes.len());
     parse_open_files(&bytes, pid)
 }
 
@@ -262,6 +293,9 @@ fn parse_open_files(bytes: &[u8], pid: u32) -> io::Result<Vec<(PathBuf, u64, u64
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn native_open_files(_pid: u32) -> io::Result<Vec<(PathBuf, u64, u64)>> {
+fn native_open_files(
+    _pid: u32,
+    _budget: &mut crate::runtimes::ReadBudget,
+) -> io::Result<Vec<(PathBuf, u64, u64)>> {
     Err(io::Error::other("open file inspection unavailable"))
 }
