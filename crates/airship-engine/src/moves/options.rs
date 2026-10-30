@@ -51,10 +51,59 @@ pub fn apply(
             .transpose()?,
         environment_context: None,
     };
-    let model_changed = overrides
-        .model
+    let old_provider = spec
+        .launch
+        .provider
         .as_ref()
-        .is_some_and(|model| Some(model) != spec.model.as_ref());
+        .and_then(|provider| provider["id"].as_str());
+    let provider_id = crate::runtimes::providers::resolve_id(
+        config,
+        host,
+        &spec.runtime,
+        &spec.role,
+        spec.tier.as_deref(),
+        arguments.get("provider").and_then(Value::as_str),
+        old_provider,
+    );
+    let provider_changed = provider_id.as_deref() != old_provider;
+    let provider = if let Some(id) = &provider_id {
+        crate::runtimes::providers::configured(config)?
+            .remove(id)
+            .map(serde_json::to_value)
+            .transpose()
+            .map_err(|_| {
+                crate::config::document::error("internal", "provider serialization failed")
+            })?
+            .or_else(|| {
+                (!provider_changed)
+                    .then(|| spec.launch.provider.clone())
+                    .flatten()
+            })
+            .ok_or_else(|| {
+                crate::config::document::error(
+                    "provider_not_found",
+                    "destination provider metadata is not configured",
+                )
+            })?
+            .into()
+    } else {
+        None
+    };
+    let mut provider_config;
+    let config = if provider_id.is_some() {
+        provider_config = config.clone();
+        if let Some(models) = provider_config["models"][&spec.runtime].as_object_mut() {
+            models.remove("windows");
+        }
+        if let Some(models) =
+            provider_config["hosts"][host]["models"][&spec.runtime].as_object_mut()
+        {
+            models.remove("windows");
+        }
+        &provider_config
+    } else {
+        config
+    };
     let efforts: Vec<String> = config["models"][&spec.runtime]["efforts"]
         .as_array()
         .map(|values| {
@@ -74,7 +123,7 @@ pub fn apply(
                 "max".into(),
             ]
         });
-    let mut resolution = models::Request {
+    let mut request = models::Request {
         config,
         host,
         runtime: &spec.runtime,
@@ -87,43 +136,17 @@ pub fn apply(
         policy: RuntimePolicy {
             efforts: &efforts,
             default_percent: None,
-            window: if model_changed {
-                None
-            } else {
-                spec.inputs.ctx_window
-            },
-            window_source: if model_changed {
-                "unknown"
-            } else {
-                spec.inputs.window_source.as_deref().unwrap_or("unknown")
-            },
+            window: spec.inputs.ctx_window,
+            window_source: spec.inputs.window_source.as_deref().unwrap_or("unknown"),
             ceiling: None,
             roster: &[],
         },
+    };
+    if request.model() != saved.model || provider_changed {
+        request.policy.window = None;
+        request.policy.window_source = "unknown";
     }
-    .resolve()?;
-    if resolution.saved.model != saved.model && !model_changed {
-        resolution = models::Request {
-            config,
-            host,
-            runtime: &spec.runtime,
-            role: &spec.role,
-            tier: spec.tier.as_deref(),
-            framework_tier: None,
-            overrides: &overrides,
-            saved: Some(&saved),
-            moving: true,
-            policy: RuntimePolicy {
-                efforts: &efforts,
-                default_percent: None,
-                window: None,
-                window_source: "unknown",
-                ceiling: None,
-                roster: &[],
-            },
-        }
-        .resolve()?;
-    }
+    let resolution = request.resolve()?;
     if overrides.context.is_none()
         && saved
             .context_source
@@ -138,7 +161,8 @@ pub fn apply(
         failure.details = serde_json::json!({"min":50000,"max":window});
         return Err(failure);
     }
-    let changed = resolution.saved.model != spec.model;
+    let changed = resolution.saved.model != spec.model || provider_changed;
+    spec.launch.provider = provider;
     spec.model = resolution.saved.model.clone();
     spec.effort = resolution.saved.effort.clone();
     spec.launch.model = spec.model.clone();
@@ -240,6 +264,170 @@ pub fn remap(value: &mut Value, from: &str, to: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn spec() -> Result<Spec, serde_json::Error> {
+        serde_json::from_value(serde_json::json!({
+            "role":"agent","runtime":"synthetic","cwd":"/workspace","tier":null,"weight":null,
+            "model":"synthetic-model","effort":null,"permissions":"ask","framework":"none",
+            "parent":null,"tags":{},"capabilities":[],"oneshot":false,
+            "inputs":{"ctx_limit":140000,"ctx_window":200000,"ctx_limit_source":"derived:70%",
+                "window_source":"observed","model_source":"explicit","runtime_capabilities":[]},
+            "launch":{"unit":"sample","cwd":"/workspace","unit_dir":"/units/sample","mode":"tui",
+                "model":"synthetic-model","effort":null,"permission":"ask","allow":[],
+                "brief":null,"prompt":null,"session_id":null,"resume_id":null,"skills_dir":null,
+                "extra_dirs":[],"env":{"AIRSHIP_OBSERVED_CONTEXT_WINDOW":"200000"}}
+        }))
+    }
+
+    #[test]
+    fn exact_window_requires_unchanged_model_and_provider() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let config = serde_json::json!({"providers":{"endpoint":{"id":"endpoint","name":"Synthetic endpoint","base_url":"https://example.invalid/v1","wire_api":"responses"}},
+            "models":{"synthetic":{"windows":{"other-model":400000}}}});
+        let mut same = spec()?;
+        apply(
+            &config,
+            "box-b",
+            &mut same,
+            &serde_json::json!({"model":"synthetic-model"}),
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        assert_eq!(same.inputs.ctx_window, Some(200000));
+        assert_eq!(same.inputs.ctx_limit, Some(140000));
+        let mut changed = spec()?;
+        apply(
+            &config,
+            "box-b",
+            &mut changed,
+            &serde_json::json!({"model":"other-model"}),
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        assert_eq!(changed.inputs.ctx_window, Some(400000));
+        assert_eq!(changed.inputs.ctx_limit, Some(280000));
+        assert!(
+            !changed
+                .launch
+                .env
+                .contains_key("AIRSHIP_OBSERVED_CONTEXT_WINDOW")
+        );
+        let mut provider = spec()?;
+        provider.inputs.ctx_limit_source = Some("explicit".into());
+        apply(
+            &config,
+            "box-b",
+            &mut provider,
+            &serde_json::json!({"provider":"endpoint"}),
+        )
+        .map_err(|e| std::io::Error::other(e.message))?;
+        assert_eq!(provider.inputs.ctx_window, None);
+        assert_eq!(
+            provider
+                .launch
+                .provider
+                .as_ref()
+                .and_then(|value| value["id"].as_str()),
+            Some("endpoint")
+        );
+        assert!(
+            !provider
+                .launch
+                .env
+                .contains_key("AIRSHIP_OBSERVED_CONTEXT_WINDOW")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn carried_explicit_limit_fails_instead_of_clamping() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let mut spec = spec()?;
+        spec.inputs.ctx_limit_source = Some("explicit".into());
+        let config = serde_json::json!({"models":{"synthetic":{"windows":{"other-model":100000}}}});
+        let failure = apply(
+            &config,
+            "box-b",
+            &mut spec,
+            &serde_json::json!({"model":"other-model"}),
+        )
+        .err()
+        .ok_or("expected invalid limit")?;
+        assert_eq!(failure.code, "invalid_ctx_limit");
+        assert_eq!(failure.details["min"], 50000);
+        assert_eq!(failure.details["max"], 100000);
+        Ok(())
+    }
+
+    #[test]
+    fn context_fit_warns_at_limit_and_preserves_explicit_remedy()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let source = spec()?;
+        let fits = context_check(&source, &source, Some(139999));
+        assert_eq!(fits["level"], "pass");
+        let full = context_check(&source, &source, Some(140000));
+        assert_eq!(full["id"], "session.ctx_limit");
+        assert_eq!(full["level"], "warn");
+        assert!(
+            full["remedy"]
+                .as_str()
+                .is_some_and(|remedy| remedy.contains("--ctx-limit 190000"))
+        );
+        let too_large = context_check(&source, &source, Some(200000));
+        assert!(
+            too_large["remedy"]
+                .as_str()
+                .is_some_and(|remedy| remedy.contains("--model MODEL --ctx-limit 250000"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn version_compatibility_checks_api_and_release_minor() {
+        let compatible = serde_json::json!({"move_api":airship_protocol::MOVE_API,"version":airship_protocol::VERSION});
+        assert_eq!(version_check("box-b", &compatible)["level"], "pass");
+        let mut incompatible = compatible.clone();
+        incompatible["move_api"] = Value::from(u64::from(airship_protocol::MOVE_API) + 1);
+        let failed = version_check("box-b", &incompatible);
+        assert_eq!(failed["level"], "fail");
+        assert_eq!(
+            failed["command"],
+            serde_json::json!(["airship", "host", "deploy", "box-b"])
+        );
+        let mut skew = compatible;
+        skew["version"] = Value::from("999.1.0");
+        assert_eq!(version_check("box-b", &skew)["level"], "warn");
+        assert_eq!(version_check("box-b", &Value::Null)["level"], "fail");
+    }
+
+    #[test]
+    fn verdict_orders_fail_wait_warn_and_applies_leave_before_strict() {
+        let mut checks = vec![
+            check(
+                "ws.nested_repo",
+                "fail",
+                "nested repository",
+                "use --leave ws.nested_repo",
+            ),
+            check("shared.idle", "wait", "working", "wait for idle"),
+        ];
+        assert_eq!(finish_checks(&mut checks, &serde_json::json!({})), "fail");
+        assert_eq!(
+            finish_checks(&mut checks, &serde_json::json!({"leave":"ws.nested_repo"})),
+            "wait"
+        );
+        assert_eq!(checks[0]["level"], "warn");
+        assert_eq!(
+            finish_checks(&mut checks, &serde_json::json!({"strict":true})),
+            "fail"
+        );
+        let mut nonleavable = vec![check("dest.version", "fail", "incompatible", "deploy")];
+        assert_eq!(
+            finish_checks(
+                &mut nonleavable,
+                &serde_json::json!({"leave":"dest.version"})
+            ),
+            "fail"
+        );
+    }
+
     #[test]
     fn path_mapping_respects_component_boundaries() {
         let mut value = serde_json::json!({"argv":["/source/work/run","/source/workbench","--flag"],"cwd":"/source/work"});
@@ -260,4 +448,448 @@ pub fn leaves(value: &Value) -> std::collections::BTreeSet<String> {
         Value::Array(values) => values.iter().flat_map(leaves).collect(),
         _ => Default::default(),
     }
+}
+
+pub fn check(id: &str, level: &str, title: impl Into<String>, remedy: impl Into<String>) -> Value {
+    serde_json::json!({"id":id,"area":id.split('.').next().unwrap_or(id),"level":level,
+        "title":title.into(),"remedy":remedy.into(),"leavable":matches!(id,"ws.nested_repo"|"git.submodule_dirty") || id.starts_with("framework.")})
+}
+
+pub fn finish_checks(checks: &mut [Value], arguments: &Value) -> &'static str {
+    let leaves = leaves(&arguments["leave"]);
+    for check in checks.iter_mut() {
+        if check["level"] == "fail"
+            && check["leavable"] == true
+            && check["id"].as_str().is_some_and(|id| leaves.contains(id))
+        {
+            check["level"] = Value::from("warn");
+        }
+        if arguments["strict"] == true && check["level"] == "warn" {
+            check["level"] = Value::from("fail");
+        }
+    }
+    if checks.iter().any(|check| check["level"] == "fail") {
+        "fail"
+    } else if checks.iter().any(|check| check["level"] == "wait") {
+        "wait"
+    } else if checks.iter().any(|check| check["level"] == "warn") {
+        "warn"
+    } else {
+        "ok"
+    }
+}
+
+pub fn context_check(source: &Spec, destination: &Spec, tokens: Option<u64>) -> Value {
+    let Some(limit) = destination.inputs.ctx_limit else {
+        return check(
+            "session.ctx_limit",
+            "info",
+            "Destination uses its runtime context policy",
+            "Use --ctx-limit N to set an explicit landing limit",
+        );
+    };
+    if let Some(tokens) = tokens.filter(|tokens| *tokens >= limit) {
+        let requested = tokens.saturating_add(50_000).max(50_000);
+        let remedy = if destination
+            .inputs
+            .ctx_window
+            .is_some_and(|window| requested > window)
+        {
+            format!(
+                "Choose a larger-window model with --model MODEL --ctx-limit {requested}, or lower the session context before moving"
+            )
+        } else {
+            format!(
+                "Retry with --ctx-limit {requested} to keep the {tokens}-token session below its landing limit"
+            )
+        };
+        let mut check = check(
+            "session.ctx_limit",
+            "warn",
+            format!(
+                "Session context ({tokens} tokens) already reaches the landing limit ({limit} tokens)"
+            ),
+            remedy,
+        );
+        check["command"] = serde_json::json!([
+            "airship",
+            "move",
+            "UNIT",
+            "--to",
+            "HOST",
+            "--ctx-limit",
+            requested.to_string()
+        ]);
+        return check;
+    }
+    check(
+        "session.ctx_limit",
+        if tokens.is_none() { "warn" } else { "pass" },
+        if tokens.is_none() {
+            format!(
+                "Landing context limit is {limit} tokens; current session context is unobserved"
+            )
+        } else if source.inputs.ctx_limit != destination.inputs.ctx_limit {
+            format!("Destination context limit re-derived to {limit} tokens")
+        } else {
+            format!("Session context fits the {limit}-token landing limit")
+        },
+        if tokens.is_none() {
+            "Wait for an exact-session context observation or choose --ctx-limit N explicitly"
+        } else {
+            ""
+        },
+    )
+}
+
+pub fn version_check(host: &str, facts: &Value) -> Value {
+    let remedy = format!("airship host deploy {host}");
+    let mut result = match facts["move_api"].as_u64() {
+        Some(api) if api != u64::from(airship_protocol::MOVE_API) => check(
+            "dest.version",
+            "fail",
+            format!(
+                "Destination move API {api} is incompatible with {}",
+                airship_protocol::MOVE_API
+            ),
+            &remedy,
+        ),
+        None => check(
+            "dest.version",
+            "fail",
+            "Destination did not advertise its move API",
+            &remedy,
+        ),
+        _ => {
+            let minor = |version: &str| version.split('.').take(2).collect::<Vec<_>>().join(".");
+            match facts["version"].as_str() {
+                Some(version) if minor(version) != minor(airship_protocol::VERSION) => check(
+                    "dest.version",
+                    "warn",
+                    format!(
+                        "Destination version {version} differs from {}",
+                        airship_protocol::VERSION
+                    ),
+                    &remedy,
+                ),
+                Some(_) => check(
+                    "dest.version",
+                    "pass",
+                    "Destination move API and release are compatible",
+                    "",
+                ),
+                None => check(
+                    "dest.version",
+                    "warn",
+                    "Destination release version is unavailable",
+                    &remedy,
+                ),
+            }
+        }
+    };
+    result["command"] = serde_json::json!(["airship", "host", "deploy", host]);
+    result["operator_only"] = Value::Bool(true);
+    result
+}
+
+pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) -> Vec<Value> {
+    use std::{
+        collections::BTreeSet,
+        ffi::OsString,
+        path::{Path, PathBuf},
+        time::Duration,
+    };
+    let mut checks = vec![check(
+        "ws.source_kept",
+        "info",
+        "Source workspace is retained",
+        "",
+    )];
+    let git = |arguments: &[&str]| -> Option<Vec<u8>> {
+        let mut args: Vec<OsString> = [
+            "--no-pager",
+            "-c",
+            "core.fsmonitor=false",
+            "-c",
+            "core.hooksPath=/dev/null",
+        ]
+        .into_iter()
+        .map(Into::into)
+        .collect();
+        args.extend(arguments.iter().map(OsString::from));
+        super::command::run(
+            Path::new("/usr/bin/git"),
+            &args,
+            Some(root),
+            Duration::from_secs(5),
+            2 * 1024 * 1024,
+        )
+        .ok()
+        .filter(|output| output.status.success())
+        .map(|output| output.stdout)
+    };
+    let git_dir = git(&["rev-parse", "--absolute-git-dir"])
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|directory| PathBuf::from(directory.trim()));
+    checks.push(check(
+        "ws.mode",
+        "info",
+        if git_dir.is_some() {
+            if root.starts_with(managed_home) {
+                "Managed git workspace"
+            } else {
+                "External git workspace"
+            }
+        } else {
+            "Directory workspace"
+        },
+        "",
+    ));
+    if let Some(directory) = &git_dir {
+        let operations = [
+            "MERGE_HEAD",
+            "CHERRY_PICK_HEAD",
+            "REVERT_HEAD",
+            "rebase-merge",
+            "rebase-apply",
+            "BISECT_LOG",
+        ]
+        .into_iter()
+        .filter(|name| directory.join(name).exists())
+        .collect::<Vec<_>>();
+        checks.push(check(
+            "git.op_in_progress",
+            if operations.is_empty() {
+                "pass"
+            } else {
+                "wait"
+            },
+            if operations.is_empty() {
+                "No active git operation".into()
+            } else {
+                format!("Active git operations: {}", operations.join(", "))
+            },
+            "Finish or abort the git operation before moving",
+        ));
+        checks.push(check(
+            "git.index_lock",
+            if directory.join("index.lock").exists() {
+                "wait"
+            } else {
+                "pass"
+            },
+            "Git index lock",
+            "Wait for the git writer to release index.lock",
+        ));
+        let conflicts = git(&["ls-files", "-u", "-z"]);
+        checks.push(check(
+            "git.conflicts",
+            if conflicts.as_ref().is_some_and(Vec::is_empty) {
+                "pass"
+            } else {
+                "fail"
+            },
+            "Git index conflicts",
+            "Resolve and stage all conflicts before moving",
+        ));
+        let submodules = git(&["submodule", "status", "--recursive"]);
+        let dirty = submodules.as_ref().is_some_and(|bytes| {
+            bytes.split(|byte| *byte == b'\n').any(|line| {
+                line.first()
+                    .is_some_and(|byte| matches!(byte, b'+' | b'-' | b'U'))
+            })
+        });
+        checks.push(check(
+            "git.submodule_dirty",
+            if dirty {
+                "fail"
+            } else if submodules.is_none() {
+                "warn"
+            } else {
+                "pass"
+            },
+            "Submodule checkout state",
+            "Commit submodule changes or use --leave git.submodule_dirty",
+        ));
+        let lfs = std::fs::read(root.join(".gitattributes"))
+            .ok()
+            .is_some_and(|bytes| bytes.windows(10).any(|part| part == b"filter=lfs"));
+        checks.push(check(
+            "git.lfs",
+            if lfs { "warn" } else { "pass" },
+            if lfs {
+                "Workspace uses Git LFS"
+            } else {
+                "No root Git LFS attributes"
+            },
+            if lfs {
+                "Ensure git-lfs and required objects are available on the destination"
+            } else {
+                ""
+            },
+        ));
+        let stash = git(&["rev-parse", "--verify", "refs/stash"]);
+        checks.push(check(
+            "git.stash",
+            if stash.is_some() { "info" } else { "pass" },
+            if stash.is_some() {
+                "Stash references travel in the full history bundle"
+            } else {
+                "No stash reference"
+            },
+            "",
+        ));
+        checks.push(check(
+            "ws.history",
+            "info",
+            "All git refs and HEAD travel in the history bundle",
+            "",
+        ));
+        checks.push(check(
+            "ws.repo_config",
+            "info",
+            "Source repository configuration and hooks are not executed on the destination",
+            "Reconfigure any needed repository-local settings on the destination",
+        ));
+    } else {
+        for id in [
+            "git.op_in_progress",
+            "git.conflicts",
+            "git.index_lock",
+            "git.submodule_dirty",
+            "git.lfs",
+            "git.stash",
+            "ws.history",
+            "ws.repo_config",
+        ] {
+            checks.push(check(
+                id,
+                "info",
+                "Not applicable to a directory workspace",
+                "",
+            ));
+        }
+    }
+    let mut pending = vec![PathBuf::new()];
+    let mut paths = BTreeSet::new();
+    let mut bytes = 0u64;
+    let mut count = 0usize;
+    let mut nested = Vec::new();
+    let mut collision = false;
+    let mut failure = None;
+    let until = std::time::Instant::now() + Duration::from_secs(2);
+    while let Some(relative) = pending.pop() {
+        if count > 10000 || std::time::Instant::now() >= until {
+            failure = Some("Workspace inspection bound reached".to_owned());
+            break;
+        }
+        let entries = match std::fs::read_dir(root.join(&relative)) {
+            Ok(entries) => entries,
+            Err(error) => {
+                failure = Some(error.to_string());
+                break;
+            }
+        };
+        for entry in entries {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    break;
+                }
+            };
+            let path = relative.join(entry.file_name());
+            if entry.file_name() == ".git" {
+                continue;
+            }
+            count += 1;
+            if count > 10000 {
+                break;
+            }
+            if !paths.insert(path.to_string_lossy().to_lowercase()) {
+                collision = true;
+            }
+            let metadata = match std::fs::symlink_metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    failure = Some(error.to_string());
+                    break;
+                }
+            };
+            if metadata.is_dir() {
+                if entry.path().join(".git").exists() {
+                    nested.push(path.to_string_lossy().into_owned());
+                } else if !matches!(
+                    entry.file_name().to_str(),
+                    Some("node_modules" | "target" | ".venv")
+                ) && !entry.path().join("CACHEDIR.TAG").exists()
+                {
+                    pending.push(path);
+                }
+            } else if metadata.is_file() {
+                bytes = bytes.saturating_add(metadata.len());
+                if metadata.len() > 10 * 1024 * 1024 {
+                    failure = Some("A workspace file exceeds the 10 MiB carry bound".into());
+                }
+            } else if !metadata.file_type().is_symlink() {
+                failure = Some("Workspace contains a special file".into());
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+    }
+    checks.push(check(
+        "ws.carry_size",
+        if failure.is_some() || bytes > 500 * 1024 * 1024 {
+            "fail"
+        } else {
+            "pass"
+        },
+        failure.unwrap_or_else(|| format!("Inspected {count} entries and {bytes} bytes")),
+        "Reduce workspace size or remove unsupported files before moving",
+    ));
+    checks.push(check(
+        "ws.nested_repo",
+        if nested.is_empty() { "pass" } else { "fail" },
+        if nested.is_empty() {
+            "No nested repositories".into()
+        } else {
+            format!("Nested repositories: {}", nested.join(", "))
+        },
+        "Move nested repositories separately or use --leave ws.nested_repo",
+    ));
+    checks.push(check(
+        "ws.case_collision",
+        if collision { "fail" } else { "pass" },
+        "Workspace case-folded path collisions",
+        "Rename case-colliding paths before moving to a case-insensitive filesystem",
+    ));
+    let ignored = git_dir.as_ref().and_then(|_| {
+        git(&[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ])
+    });
+    checks.push(check(
+        "ws.ignored",
+        "info",
+        ignored.map_or_else(
+            || "Ignored files use the normal workspace carry policy".into(),
+            |bytes| {
+                format!(
+                    "{} ignored paths are subject to workspace carry rules",
+                    bytes
+                        .split(|byte| *byte == 0)
+                        .filter(|path| !path.is_empty())
+                        .count()
+                )
+            },
+        ),
+        "Dependency caches are rebuilt; ordinary ignored files are carried",
+    ));
+    checks
 }

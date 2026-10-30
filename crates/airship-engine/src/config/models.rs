@@ -146,6 +146,10 @@ pub struct Resolved {
 }
 
 impl Request<'_> {
+    pub fn model(&self) -> Option<String> {
+        self.field("model", self.overrides.model.as_deref()).0
+    }
+
     pub fn resolve(&self) -> Result<Resolved, ErrorRecord> {
         let (model, model_source) = self.field("model", self.overrides.model.as_deref());
         let (effort, effort_source) = self.field("effort", self.overrides.effort.as_deref());
@@ -186,6 +190,10 @@ impl Request<'_> {
         };
         let (mut context, context_source) = self.context()?;
         if self.saved.is_some()
+            && !(self.moving
+                && context_source
+                    .as_deref()
+                    .is_some_and(|source| source == "explicit" || source == "environment"))
             && self.overrides.context.is_none()
             && self.overrides.environment_context.is_none()
             && let (Some(Limit::Tokens(tokens)), Some(ceiling)) =
