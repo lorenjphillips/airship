@@ -3253,7 +3253,13 @@ async fn framework_pass(
     actions: &mut Vec<Value>,
 ) -> Result<(), ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
-    let framework = load_framework(service, None)?;
+    let framework = match load_framework(service, None) {
+        Ok(framework) => framework,
+        Err(failure) => {
+            actions.push(json!({"step":"framework","result":"skipped","error":failure}));
+            return Ok(());
+        }
+    };
     let mut candidates = Vec::new();
     let mut last_sent = json!({});
     for unit in snapshot
@@ -3596,12 +3602,21 @@ pub(super) async fn framework_status(
     service: &Service,
     unit: &engine_units::Unit,
 ) -> Result<Value, ErrorRecord> {
-    let framework = framework_for(service, unit)?;
-    framework_snapshot(service, &framework).await
+    match framework_for(service, unit) {
+        Ok(framework) => framework_snapshot(service, &framework).await,
+        Err(failure) => Ok(
+            json!({"identity":unit.spec.framework,"errors":[failure],"warnings":[],"host":{},"units":{}}),
+        ),
+    }
 }
 
 pub(super) async fn framework_host_status(service: &Service) -> Result<Value, ErrorRecord> {
-    framework_snapshot(service, &load_framework(service, None)?).await
+    match load_framework(service, None) {
+        Ok(framework) => framework_snapshot(service, &framework).await,
+        Err(failure) => {
+            Ok(json!({"identity":null,"errors":[failure],"warnings":[],"host":{},"units":{}}))
+        }
+    }
 }
 
 async fn framework_snapshot(
