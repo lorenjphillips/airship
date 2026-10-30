@@ -29,6 +29,7 @@ pub struct Batch {
 
 pub struct Parser {
     sid: String,
+    full: bool,
     events: VecDeque<TranscriptEvent>,
     calls: BTreeMap<String, TranscriptEvent>,
     retained_bytes: usize,
@@ -40,12 +41,19 @@ impl Parser {
     pub fn new(sid: &str) -> Self {
         Self {
             sid: sid.into(),
+            full: false,
             events: VecDeque::new(),
             calls: BTreeMap::new(),
             retained_bytes: 0,
             state: RolloutState::default(),
             usage: super::usage::Snapshot::default(),
             reconcile: false,
+        }
+    }
+    pub fn for_transcript(sid: &str) -> Self {
+        Self {
+            full: true,
+            ..Self::new(sid)
         }
     }
     pub fn snapshot(&self) -> Vec<TranscriptEvent> {
@@ -69,7 +77,9 @@ impl Parser {
         }
     }
     fn retain(&mut self, mut event: TranscriptEvent) -> TranscriptEvent {
-        bound_event(&mut event);
+        if !self.full {
+            bound_event(&mut event);
+        }
         if let Some(i) = self.events.iter().position(|e| e.id == event.id) {
             if let Some(old) = self.events.remove(i) {
                 self.retained_bytes = self.retained_bytes.saturating_sub(event_size(&old));
@@ -79,7 +89,8 @@ impl Parser {
             self.events.push_back(event.clone());
         }
         self.retained_bytes += event_size(&event);
-        while self.events.len() > EVENT_LIMIT || self.retained_bytes > RETAIN_LIMIT {
+        while !self.full && (self.events.len() > EVENT_LIMIT || self.retained_bytes > RETAIN_LIMIT)
+        {
             if let Some(old) = self.events.pop_front() {
                 self.retained_bytes = self.retained_bytes.saturating_sub(event_size(&old));
                 self.calls.retain(|_, v| v.id != old.id);
@@ -300,7 +311,7 @@ impl Parser {
             },
             _ => return Vec::new(),
         };
-        if event.text.len() > 16384 {
+        if !self.full && event.text.len() > 16384 {
             event.truncated = true;
         }
         vec![self.retain(event)]

@@ -13,6 +13,7 @@ use super::{session, string, text, usage};
 #[derive(Clone, Debug)]
 pub struct Parser {
     session_id: String,
+    full: bool,
     pub events: Vec<TranscriptEvent>,
     calls: BTreeMap<String, String>,
     index: BTreeMap<String, usize>,
@@ -25,12 +26,19 @@ impl Parser {
     pub fn new(session_id: &str) -> Self {
         Self {
             session_id: session_id.into(),
+            full: false,
             events: Vec::new(),
             calls: BTreeMap::new(),
             index: BTreeMap::new(),
             retained_bytes: 0,
             reconciliation_required: false,
             usage: usage::TokenUsage::default(),
+        }
+    }
+    pub fn for_transcript(session_id: &str) -> Self {
+        Self {
+            full: true,
+            ..Self::new(session_id)
         }
     }
     fn event(&self, record: &Value, key: &str, kind: &str, text: String) -> TranscriptEvent {
@@ -73,17 +81,20 @@ impl Parser {
         let calls = content.map_or(0, |blocks| {
             blocks.iter().filter(|b| b["type"] == "tool_use").count()
         });
-        if self.events.len().saturating_add(blocks) > 1024
-            || self.calls.len().saturating_add(calls) > 1024
-            || self.retained_bytes.saturating_add(bytes) > 4 * 1024 * 1024
+        if !self.full
+            && (self.events.len().saturating_add(blocks) > 1024
+                || self.calls.len().saturating_add(calls) > 1024
+                || self.retained_bytes.saturating_add(bytes) > 4 * 1024 * 1024)
         {
             self.reconciliation_required = true;
             return Vec::new();
         }
-        self.usage.consume(record);
-        if self.usage.reconciliation_required {
-            self.reconciliation_required = true;
-            return Vec::new();
+        if !self.full {
+            self.usage.consume(record);
+            if self.usage.reconciliation_required {
+                self.reconciliation_required = true;
+                return Vec::new();
+            }
         }
         self.retained_bytes += bytes;
         if record["isSidechain"] == true {

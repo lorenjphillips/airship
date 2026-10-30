@@ -10,6 +10,26 @@ use std::{
 };
 
 impl ReadAdapter {
+    pub fn read_transcript(
+        self,
+        path: &Path,
+        session: &str,
+    ) -> crate::storage::Result<crate::delivery::transcript::Snapshot> {
+        match self {
+            Self::Claude => {
+                let mut parser = claude::transcript::Parser::for_transcript(session);
+                crate::delivery::transcript::read(path, session, |record, offset| {
+                    parser.feed(record, offset)
+                })
+            }
+            Self::Codex => {
+                let mut parser = codex::transcript::Parser::for_transcript(session);
+                crate::delivery::transcript::read(path, session, |record, offset| {
+                    parser.feed(record, offset)
+                })
+            }
+        }
+    }
     pub fn attachment_support(self) -> Value {
         match self {
             Self::Claude | Self::Codex => {

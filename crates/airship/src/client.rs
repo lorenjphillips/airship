@@ -1,3 +1,5 @@
+#[path = "service/delivery/follow.rs"]
+mod transcript_follow;
 use crate::{
     async_util::{
         Either::{Left, Right},
@@ -442,6 +444,20 @@ pub fn execute(
     invocation: Invocation,
 ) -> airship_protocol::public::Envelope {
     let command = invocation.command;
+    if command == CommandId::Transcript
+        && invocation.arguments.get("follow") == Some(&Value::Bool(true))
+    {
+        return match runtime()
+            .and_then(|runtime| runtime.block_on(transcript_follow::run(home, invocation)))
+        {
+            Ok(data) => {
+                airship_protocol::public::Envelope::success(command.wire(), &config.host, data)
+            }
+            Err(failure) => {
+                airship_protocol::public::Envelope::failure(command.wire(), &config.host, failure)
+            }
+        };
+    }
     let envelope = if matches!(
         command,
         CommandId::Init | CommandId::Uninstall | CommandId::ServiceRun | CommandId::ServiceStatus

@@ -653,6 +653,57 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         fs::read_to_string(snapshot)? == "retained attachment bytes\n",
         "snapshot changed with original",
     )?;
+    let page = cli(executable, &["transcript", "fixture", "--tail", "1"])?;
+    require(
+        page["events"].as_array().map(Vec::len) == Some(1) && page["before"].is_string(),
+        "transcript tail did not page",
+    )?;
+    let before = page["before"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("transcript before cursor"))?;
+    let older = cli(
+        executable,
+        &["transcript", "fixture", "--tail", "1", "--before", before],
+    )?;
+    require(
+        older["events"][0]["id"] != page["events"][0]["id"],
+        "transcript page repeated boundary",
+    )?;
+    let event_id = event["id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("native event id"))?;
+    let full = cli(executable, &["transcript", "fixture", "--full", event_id])?;
+    require(
+        full["events"].as_array().map(Vec::len) == Some(1)
+            && full["events"][0]["text"] == "attachment body",
+        "full transcript lost receipt join",
+    )?;
+    let invalid = envelope(executable, &["transcript", "fixture", "--tail", "0"])?;
+    require(
+        invalid["error"]["code"] == "invalid_value",
+        "zero transcript tail accepted",
+    )?;
+    let output = root.join("follow-eof.jsonl");
+    let mut command = Command::new(executable);
+    command
+        .args(["transcript", "fixture", "--tail", "1", "--follow", "--json"])
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&output)?)
+        .stderr(Stdio::null());
+    require(
+        OwnedChild::spawn(&mut command)?
+            .wait(Duration::from_secs(5))?
+            .success(),
+        "transcript follow did not end on EOF",
+    )?;
+    let lines: Vec<Value> = fs::read_to_string(output)?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    require(
+        lines.len() == 2 && lines[0]["event"]["type"] == "transcript" && lines[1]["ok"] == true,
+        "follow tail/final envelope invalid",
+    )?;
     cli(executable, &["stop", "fixture"])?;
     let shown = cli(executable, &["show", "fixture"])?;
     let pane = shown["unit"]["pane_id"].as_str().unwrap_or_default();
@@ -757,6 +808,11 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     require(
         answered["delivery"] == "poll",
         "external answer was routed to pane",
+    )?;
+    let dry = cli(executable, &["decisions", "get", id, "--dry-run"])?;
+    require(
+        dry["decision"]["delivered"] == false,
+        "dry decision read marked delivery",
     )?;
     let polled = cli(executable, &["decisions", "get", id, "--wait", "1"])?;
     require(

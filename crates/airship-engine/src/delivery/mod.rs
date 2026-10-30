@@ -1,6 +1,7 @@
 pub mod attachments;
 pub mod controls;
 pub(crate) mod store;
+pub mod transcript;
 pub use store::decision_public;
 
 use crate::{
@@ -223,6 +224,8 @@ pub struct NativeReceipt {
     pub attempt: Attempt,
     pub native_id: String,
     pub ts: f64,
+    #[serde(default)]
+    pub source: Option<Source>,
 }
 
 pub enum Request {

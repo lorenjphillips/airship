@@ -55,11 +55,19 @@ fn main() -> std::process::ExitCode {
     } else {
         writeln!(io::stderr().lock(), "{output}")
     };
-    std::process::ExitCode::from(if result.is_err() {
-        1
-    } else {
-        outcome.exit_code()
-    })
+    std::process::ExitCode::from(
+        if outcome.command == "transcript"
+            && result
+                .as_ref()
+                .is_err_and(|failure| failure.kind() == io::ErrorKind::BrokenPipe)
+        {
+            0
+        } else if result.is_err() {
+            1
+        } else {
+            outcome.exit_code()
+        },
+    )
 }
 
 fn builtin(args: &[String]) -> std::process::ExitCode {

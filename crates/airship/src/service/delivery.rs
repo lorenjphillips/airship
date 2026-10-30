@@ -289,67 +289,106 @@ pub async fn dispatch(
     }
     if invocation.command == CommandId::Transcript {
         let unit = find_unit(service, text(invocation, "target")).await?;
-        if !dry_run {
-            reconcile(service, &unit).await?;
+        let full = text(invocation, "full");
+        let before = text(invocation, "before");
+        let around = text(invocation, "around");
+        if !full.is_empty() && (flag(invocation, "follow") || !before.is_empty()) {
+            return Err(error(
+                "bad_args",
+                "full is incompatible with follow or before",
+            ));
+        }
+        let tail = if invocation.arguments.get("tail").is_none_or(Value::is_null) {
+            Some(200)
+        } else {
+            number(invocation, "tail")
+        }
+        .filter(|tail| *tail > 0)
+        .ok_or_else(|| error("invalid_value", "tail must be positive"))?;
+        let requested = text(invocation, "session");
+        if !requested.is_empty() && Some(requested) != unit.session_id.as_deref() {
+            return Err(ErrorRecord::not_implemented(
+                "retained session transcript discovery",
+            ));
         }
         let projection = observations::projection(service, &unit).await?;
-        let airship_engine::observations::Reply::Events(mut events) =
-            airship_engine::observations::request(
-                &service.writer,
-                airship_engine::observations::Request::Events {
-                    unit: unit.id.clone(),
-                    launch: unit.launch_id.clone(),
-                },
-            )
-            .await
-            .map_err(storage_error)?
-        else {
-            return Err(error("internal", "transcript reply"));
+        let base = json!({"unit":unit.name,"host":service.host,"runtime":unit.spec.runtime,"session_id":unit.session_id,"events":[],"before":null,"cursor":null});
+        let Some(session) = unit.session_id.as_ref() else {
+            let mut value = base;
+            value["reason"] = json!("session_unknown");
+            return Ok((value, None));
         };
-        if let Some(session) = unit.session_id.as_ref() {
-            let Reply::Receipts(receipts) = request(
-                service,
-                Request::Receipts {
-                    unit: unit.id.clone(),
-                    session: session.clone(),
-                },
-            )
-            .await?
-            else {
-                return Err(error("internal", "attachment receipt reply"));
-            };
-            for event in &mut events {
-                if event["kind"] != "user" {
-                    continue;
-                }
-                if let Some(receipt) = receipts.iter().find(|receipt| {
-                    receipt.attempt.fence.launch == unit.launch_id
-                        && event["id"] == receipt.native_id
-                        && event["text"] == receipt.attempt.text
-                        && event["ts"].as_f64() == Some(receipt.ts)
-                }) {
-                    event["text"] = json!(receipt.attempt.original);
-                    event["attachments"] = json!(receipt.attempt.attachments);
-                }
+        let Ok(adapter) = adapter(service, &unit) else {
+            let mut value = base;
+            value["reason"] = json!("runtime_unsupported");
+            return Ok((value, None));
+        };
+        let Some(source) = source(&projection) else {
+            let mut value = base;
+            value["reason"] = json!("transcript_missing");
+            return Ok((value, None));
+        };
+        let saved_session = session.clone();
+        let mut snapshot = tokio::task::spawn_blocking(move || {
+            adapter.read_transcript(Path::new(&source.path), &saved_session)
+        })
+        .await
+        .map_err(|_| error("internal", "transcript reader failed"))?
+        .map_err(storage_error)?;
+        let Reply::Receipts(receipts) = request(
+            service,
+            Request::Receipts {
+                unit: unit.id.clone(),
+                session: session.clone(),
+            },
+        )
+        .await?
+        else {
+            return Err(error("internal", "attachment receipt reply"));
+        };
+        for event in &mut snapshot.events {
+            if event["kind"] != "user" {
+                continue;
+            }
+            if let Some(receipt) = receipts.iter().find(|receipt| {
+                receipt.source.as_ref().is_some_and(|source| {
+                    source.path == snapshot.source.path
+                        && source.device == snapshot.source.device
+                        && source.inode == snapshot.source.inode
+                        && snapshot.offsets.get(&receipt.native_id) == Some(&source.offset)
+                }) && event["id"] == receipt.native_id
+                    && event["text"] == receipt.attempt.text
+                    && event["ts"].as_f64() == Some(receipt.ts)
+            }) {
+                event["text"] = json!(receipt.attempt.original);
+                event["attachments"] = json!(receipt.attempt.attachments);
             }
         }
-        let before = text(invocation, "before");
-        if !before.is_empty() {
-            let index = events
-                .iter()
-                .position(|event| event["id"] == before)
-                .ok_or_else(|| error("invalid_value", "unknown transcript cursor"))?;
-            events.truncate(index);
+        let mut result = base;
+        let page = delivery::transcript::page(
+            snapshot,
+            usize::try_from(tail).unwrap_or(usize::MAX),
+            before,
+            full,
+            around,
+        )
+        .map_err(storage_error)?;
+        if let Some(fields) = page.as_object() {
+            for (key, value) in fields {
+                result[key] = value.clone();
+            }
         }
-        let tail = number(invocation, "tail").unwrap_or(200).min(1000) as usize;
-        let more = events.len() > tail;
-        if more {
-            events.drain(..events.len() - tail);
+        if serde_json::to_vec(&result)
+            .map_err(|_| error("internal", "transcript encoding failed"))?
+            .len()
+            > 900 * 1024
+        {
+            return Err(error(
+                "content_too_large",
+                "transcript response exceeds the private frame limit; reduce tail",
+            ));
         }
-        return Ok((
-            json!({"unit":unit.name,"host":service.host,"runtime":unit.spec.runtime,"session_id":unit.session_id,"events":events,"has_more":more,"before":events.first().and_then(|event|event["id"].as_str()),"cursor":events.last().and_then(|event|event["id"].as_str()),"available":projection.data["complete"]==true}),
-            None,
-        ));
+        return Ok((result, None));
     }
     let unit = if matches!(
         invocation.command,

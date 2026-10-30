@@ -700,7 +700,8 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
                 serde_json::to_string(&NativeReceipt {
                     attempt: attempt.clone(),
                     native_id: evidence.native_id,
-                    ts: evidence.ts
+                    ts: evidence.ts,
+                    source: evidence.source,
                 })?,
                 integer(now)?
             ],
