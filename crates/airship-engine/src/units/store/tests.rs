@@ -1059,6 +1059,65 @@ fn pending_runner_session_binds_once_and_fences_spawn_claims() -> Result<()> {
         steps::apply(&mut connection, claim(bound.revision), 1007),
         Err(Error::RevisionChanged)
     ));
+    let held = steps::apply(
+        &mut connection,
+        steps::Request::MoveHold {
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            move_id: "move-fixture".into(),
+        },
+        1007,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(held.session_id, "native-session");
+    let mut dispatch = execution.clone();
+    dispatch.dispatching = true;
+    assert!(matches!(
+        steps::apply(
+            &mut connection,
+            steps::Request::Execution {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                key: "agent".into(),
+                revision: claimed.revision,
+                execution: dispatch
+            },
+            1008
+        ),
+        Err(Error::InvalidRequest("unit_moving"))
+    ));
+    let receipt = steps::apply(
+        &mut connection,
+        steps::Request::MoveReceipt {
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            move_id: "move-fixture".into(),
+        },
+        1008,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(receipt.session_id, held.session_id);
+    assert!(matches!(
+        steps::apply(
+            &mut connection,
+            steps::Request::MoveRelease {
+                unit: unit.id.clone(),
+                move_id: "other".into()
+            },
+            1008
+        ),
+        Err(Error::NotFound)
+    ));
+    let released = steps::apply(
+        &mut connection,
+        steps::Request::MoveRelease {
+            unit: unit.id.clone(),
+            move_id: "move-fixture".into(),
+        },
+        1009,
+    )?
+    .ok_or(Error::Closed)?;
+    assert_eq!(released.session_id, held.session_id);
     let recovered = steps::apply(
         &mut connection,
         steps::Request::Current { unit: unit.id },

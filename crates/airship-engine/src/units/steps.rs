@@ -32,6 +32,21 @@ impl Step {
 
 #[derive(Clone, Debug)]
 pub enum Request {
+    MoveHold {
+        unit: String,
+        launch: String,
+        move_id: String,
+    },
+    MoveRelease {
+        unit: String,
+        move_id: String,
+    },
+    MoveReceipt {
+        unit: String,
+        launch: String,
+        move_id: String,
+    },
+
     Read {
         unit: String,
         key: String,
@@ -75,6 +90,17 @@ impl Request {
     }
     pub(super) fn bytes(&self) -> Result<usize> {
         Ok(match self {
+            Self::MoveHold {
+                unit,
+                launch,
+                move_id,
+            }
+            | Self::MoveReceipt {
+                unit,
+                launch,
+                move_id,
+            } => unit.len() + launch.len() + move_id.len() + 4096,
+            Self::MoveRelease { unit, move_id } => unit.len() + move_id.len() + 4096,
             Self::Read { unit, key } => unit.len() + key.len(),
             Self::Current { unit } => unit.len(),
             Self::Execution { execution, .. } => serde_json::to_vec(execution)?.len() + 4096,
@@ -110,6 +136,165 @@ pub async fn request(writer: &storage::Writer, request: Request) -> Result<Optio
         Reply::Runner(step) => Ok(step),
         _ => Err(Error::Closed),
     }
+}
+
+pub async fn hold(
+    writer: &storage::Writer,
+    unit: &str,
+    launch: &str,
+    move_id: &str,
+) -> Result<Option<Step>> {
+    request(
+        writer,
+        Request::MoveHold {
+            unit: unit.into(),
+            launch: launch.into(),
+            move_id: move_id.into(),
+        },
+    )
+    .await
+}
+pub async fn release(writer: &storage::Writer, unit: &str, move_id: &str) -> Result<Option<Step>> {
+    request(
+        writer,
+        Request::MoveRelease {
+            unit: unit.into(),
+            move_id: move_id.into(),
+        },
+    )
+    .await
+}
+pub async fn receipt(
+    writer: &storage::Writer,
+    unit: &str,
+    launch: &str,
+    move_id: &str,
+) -> Result<Option<Step>> {
+    request(
+        writer,
+        Request::MoveReceipt {
+            unit: unit.into(),
+            launch: launch.into(),
+            move_id: move_id.into(),
+        },
+    )
+    .await
+}
+fn current(connection: &Connection, unit: &str) -> Result<Option<Step>> {
+    let payload: Option<String> = connection.query_row("SELECT payload FROM runner_steps s WHERE unit=?1 AND unfinished=1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 1", [unit], |row| row.get(0)).optional()?;
+    payload
+        .map(|value| serde_json::from_str(&value).map_err(Error::from))
+        .transpose()
+}
+fn require_unheld(connection: &Connection, unit: &str) -> Result<()> {
+    let exists:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='runner_step_holds')",[],|row|row.get(0))?;
+    if exists
+        && connection.query_row(
+            "SELECT EXISTS(SELECT 1 FROM runner_step_holds WHERE unit=?1 AND released=0)",
+            [unit],
+            |row| row.get::<_, bool>(0),
+        )?
+    {
+        return Err(Error::InvalidRequest("unit_moving"));
+    }
+    Ok(())
+}
+fn move_request(connection: &mut Connection, request: Request, now: u64) -> Result<Option<Step>> {
+    let (unit, move_id) = match &request {
+        Request::MoveHold { unit, move_id, .. }
+        | Request::MoveRelease { unit, move_id }
+        | Request::MoveReceipt { unit, move_id, .. } => (unit, move_id),
+        _ => return Err(Error::InvalidRequest("runner_move")),
+    };
+    if move_id.is_empty() || move_id.len() > 256 {
+        return Err(Error::InvalidRequest("runner_move"));
+    }
+    let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    transaction.execute_batch("CREATE TABLE IF NOT EXISTS runner_step_holds(unit TEXT NOT NULL REFERENCES units(id),move_id TEXT NOT NULL,launch TEXT NOT NULL,released INTEGER NOT NULL,payload TEXT NOT NULL,receipt TEXT,PRIMARY KEY(unit,move_id));CREATE UNIQUE INDEX IF NOT EXISTS runner_step_active_hold ON runner_step_holds(unit) WHERE released=0;")?;
+    let saved:Option<(String,bool,String,Option<String>)>=transaction.query_row("SELECT launch,released,payload,receipt FROM runner_step_holds WHERE unit=?1 AND move_id=?2",params![unit,move_id],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
+    let (result, event) = match &request {
+        Request::MoveHold { launch, .. } => {
+            if let Some((prior, _, payload, _)) = saved {
+                if prior != *launch {
+                    return Err(Error::RevisionChanged);
+                }
+                (serde_json::from_str::<Option<Step>>(&payload)?, None)
+            } else {
+                require_unheld(&transaction, unit)?;
+                let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL)",params![unit,launch],|row|row.get(0))?;
+                if !valid {
+                    return Err(Error::RevisionChanged);
+                }
+                let step = current(&transaction, unit)?;
+                if step.as_ref().is_some_and(|step| step.launch_id != *launch) {
+                    return Err(Error::RevisionChanged);
+                }
+                transaction.execute(
+                    "INSERT INTO runner_step_holds VALUES(?1,?2,?3,0,?4,NULL)",
+                    params![unit, move_id, launch, serde_json::to_string(&step)?],
+                )?;
+                (step, Some("runner.hold"))
+            }
+        }
+        Request::MoveReceipt { launch, .. } => {
+            let (_, released, payload, receipt) = saved.ok_or(Error::NotFound)?;
+            let held: Option<Step> = serde_json::from_str(&payload)?;
+            if let Some(receipt) = receipt {
+                (serde_json::from_str::<Option<Step>>(&receipt)?, None)
+            } else {
+                if released {
+                    return Err(Error::Refused);
+                }
+                let step = current(&transaction, unit)?;
+                if held.as_ref().is_some_and(|held| held.session_id.is_empty())
+                    || match (&held, &step) {
+                        (Some(held), Some(step)) => {
+                            step.launch_id != *launch
+                                || held.key != step.key
+                                || held.session_id != step.session_id
+                                || held.runtime != step.runtime
+                                || held.provider != step.provider
+                        }
+                        (None, None) => false,
+                        _ => true,
+                    }
+                {
+                    return Err(Error::RevisionChanged);
+                }
+                let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL)",params![unit,launch],|row|row.get(0))?;
+                if !valid {
+                    return Err(Error::RevisionChanged);
+                }
+                transaction.execute(
+                    "UPDATE runner_step_holds SET receipt=?1 WHERE unit=?2 AND move_id=?3",
+                    params![serde_json::to_string(&step)?, unit, move_id],
+                )?;
+                (step, Some("runner.receipt"))
+            }
+        }
+        Request::MoveRelease { .. } => {
+            let (_, released, payload, receipt) = saved.ok_or(Error::NotFound)?;
+            transaction.execute(
+                "UPDATE runner_step_holds SET released=1 WHERE unit=?1 AND move_id=?2",
+                params![unit, move_id],
+            )?;
+            (
+                serde_json::from_str::<Option<Step>>(receipt.as_deref().unwrap_or(&payload))?,
+                (!released).then_some("runner.release"),
+            )
+        }
+        _ => return Err(Error::InvalidRequest("runner_move")),
+    };
+    if let Some(event) = event {
+        transaction.execute("UPDATE units SET revision=revision+1 WHERE id=?1", [unit])?;
+        transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,?2,id,revision,'public',?3,?4 FROM units WHERE id=?5",params![crate::operations::random_hex(16)?,event,serde_json::json!({"move":move_id}).to_string(),db(now)?,unit])?;
+        transaction.execute(
+            "UPDATE meta SET clock_floor=?1 WHERE singleton=1",
+            [db(now)?],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(result)
 }
 
 fn read(connection: &Connection, unit: &str, key: &str) -> Result<Option<Step>> {
@@ -190,14 +375,17 @@ pub(super) fn apply(
     request: Request,
     now: u64,
 ) -> Result<Option<Step>> {
+    if matches!(
+        &request,
+        Request::MoveHold { .. } | Request::MoveRelease { .. } | Request::MoveReceipt { .. }
+    ) {
+        return move_request(connection, request, now);
+    }
     if let Request::Read { unit, key } = &request {
         return read(connection, unit, key);
     }
     if let Request::Current { unit } = &request {
-        let payload: Option<String> = connection.query_row("SELECT payload FROM runner_steps s WHERE unit=?1 AND unfinished=1 AND revision=(SELECT max(revision) FROM runner_steps WHERE unit=s.unit AND key=s.key) LIMIT 1", [unit], |row| row.get(0)).optional()?;
-        return payload
-            .map(|value| serde_json::from_str(&value).map_err(Error::from))
-            .transpose();
+        return current(connection, unit);
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let result = match request {
@@ -207,6 +395,7 @@ pub(super) fn apply(
             again,
         } => {
             authorize(&transaction, &authorization, &step.unit_id, &step.launch_id)?;
+            require_unheld(&transaction, &step.unit_id)?;
             if step.key.is_empty()
                 || step.key.len() > 256
                 || step.session_id.len() > 256
@@ -277,6 +466,9 @@ pub(super) fn apply(
                 return Err(Error::InvalidRequest("runner_transition"));
             }
             saved.revision = saved.revision.checked_add(1).ok_or(Error::StoreBusy)?;
+            if phase == "running" {
+                require_unheld(&transaction, &unit)?;
+            }
             saved.phase = phase;
             saved.result = result;
             append(&transaction, &saved, now)?;
@@ -329,6 +521,11 @@ pub(super) fn apply(
             if !current {
                 return Err(Error::Refused);
             }
+            if saved.execution.as_ref().map_or(true, |prior| {
+                prior.stopped && !execution.stopped || !prior.dispatching && execution.dispatching
+            }) {
+                require_unheld(&transaction, &unit)?;
+            }
             if let Some(prior) = &saved.execution {
                 if !prior.stopped
                     && (prior.id != execution.id
@@ -358,7 +555,11 @@ pub(super) fn apply(
             append(&transaction, &saved, now)?;
             saved
         }
-        Request::Read { .. } | Request::Current { .. } => {
+        Request::MoveHold { .. }
+        | Request::MoveRelease { .. }
+        | Request::MoveReceipt { .. }
+        | Request::Read { .. }
+        | Request::Current { .. } => {
             return Err(Error::InvalidRequest("runner_request"));
         }
     };
