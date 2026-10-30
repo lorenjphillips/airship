@@ -1,4 +1,5 @@
 mod inventory;
+mod maintenance;
 mod offline;
 pub use offline::{abort, apply, status};
 pub mod selector;
@@ -50,6 +51,7 @@ pub struct MaintenancePlan {
     pub owned_schedulers: Vec<SchedulerEntry>,
     pub units: Vec<UnitReference>,
     pub authoritative_json: Vec<Record>,
+    pub process_evidence: Vec<maintenance::ProcessEvidence>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -72,6 +74,13 @@ impl Check {
 }
 
 pub fn check(home: &Path, owner_uid: u32) -> Check {
+    let mut report = inventory_check(home, owner_uid);
+    maintenance::inspect(owner_uid, &mut report);
+    report.eligible = report.blockers.is_empty();
+    report
+}
+
+fn inventory_check(home: &Path, owner_uid: u32) -> Check {
     let categories = [
         (
             "managed_runtimes",
@@ -141,6 +150,7 @@ pub fn check(home: &Path, owner_uid: u32) -> Check {
             owned_schedulers: Vec::new(),
             units: Vec::new(),
             authoritative_json: Vec::new(),
+            process_evidence: Vec::new(),
         },
     };
     for (category, _) in categories {

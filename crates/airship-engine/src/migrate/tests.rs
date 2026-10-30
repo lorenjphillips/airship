@@ -37,7 +37,7 @@ impl Home {
     }
 
     fn check(&self) -> Result<Check, Box<dyn std::error::Error>> {
-        Ok(check(&self.0, fs::metadata(&self.0)?.uid()))
+        Ok(inventory_check(&self.0, fs::metadata(&self.0)?.uid()))
     }
 }
 

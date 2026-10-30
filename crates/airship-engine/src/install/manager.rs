@@ -35,7 +35,7 @@ pub struct OwnedDefinition {
 }
 
 impl OwnedDefinition {
-    fn validate(&self) -> io::Result<()> {
+    pub(crate) fn validate(&self) -> io::Result<()> {
         let metadata = fs::symlink_metadata(&self.path)?;
         let label_valid = match self.backend {
             Backend::Launchd => {
