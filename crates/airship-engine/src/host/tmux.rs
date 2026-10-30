@@ -14,6 +14,7 @@ mod format;
 #[path = "process/stop.rs"]
 mod process_stop;
 pub use format::{Pane, Session};
+pub use process_stop::StopMember;
 
 #[derive(Debug)]
 pub enum Error {
@@ -24,13 +25,14 @@ pub enum Error {
     Deadline,
     OutputLimit,
     IdentityChanged,
+    StopUnconfirmed(io::Error),
     GateClosed,
     HostingUnavailable,
 }
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Io(e) => e.fmt(f),
+            Self::Io(e) | Self::StopUnconfirmed(e) => e.fmt(f),
             Self::Invalid(e) => f.write_str(e),
             Self::CommandFailed(e) => write!(f, "tmux failed: {e}"),
             other => write!(f, "tmux {other:?}"),
@@ -559,6 +561,14 @@ impl ManagedServer {
             .map(|_| ())
     }
     pub fn stop(&self, owned: &OwnedPane) -> Result<()> {
+        self.stop_recorded(owned, &[], |_| Ok(()))
+    }
+    pub fn stop_recorded(
+        &self,
+        owned: &OwnedPane,
+        known: &[StopMember],
+        record: impl FnMut(&[StopMember]) -> io::Result<()>,
+    ) -> Result<()> {
         self.verify(owned)?;
         self.0.invoke(vec![
             "set-option".into(),
@@ -569,7 +579,7 @@ impl ManagedServer {
             "on".into(),
         ])?;
         self.verify(owned)?;
-        process_stop::stop_tree(&owned.identity, Duration::from_millis(500))?;
+        self.confirm_stopped_tree_recorded(&owned.identity, known, record)?;
         let until = Instant::now() + Duration::from_secs(2);
         loop {
             let rows = self.read().panes()?;
@@ -591,6 +601,19 @@ impl ManagedServer {
             }
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    pub fn confirm_stopped_tree(&self, root: &ProcessIdentity) -> Result<()> {
+        process_stop::stop_tree(root, Duration::from_millis(500)).map_err(Error::StopUnconfirmed)
+    }
+    pub fn confirm_stopped_tree_recorded(
+        &self,
+        root: &ProcessIdentity,
+        known: &[StopMember],
+        record: impl FnMut(&[StopMember]) -> io::Result<()>,
+    ) -> Result<()> {
+        process_stop::stop_tree_recorded(root, Duration::from_millis(500), known, record)
+            .map_err(Error::StopUnconfirmed)
     }
 
     pub fn respawn_stopped(

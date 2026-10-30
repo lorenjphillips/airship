@@ -57,6 +57,7 @@ pub fn run_suite() -> io::Result<()> {
         PathBuf::from("/bin/sh"),
         PathBuf::from("/bin/bash"),
         PathBuf::from("/bin/stty"),
+        PathBuf::from("/bin/sleep"),
     ])?;
     let exe = std::env::current_exe()?;
     let wrapper = fixture.root().join("tmux-helper");
@@ -548,6 +549,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     active["steps"] = json!([{"action":"ignore_sigterm","ms":10000},{"action":"screen","screen":{"kind":"ready"}},{"action":"hang"}]);
     fs::write(&active_path, serde_json::to_vec(&active)?)?;
     let tree_argv = vec![
+        "/bin/sh".into(),
+        "-c".into(),
+        "trap '' TERM; exec \"$@\"".into(),
+        "tree-root".into(),
         std::env::current_exe()?.display().to_string(),
         "tmux-scenario".into(),
         "--tree".into(),
@@ -600,6 +605,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             "launch-regression",
         )
         .map_err(error)?;
+    stop_birth_checks(&managed, root)?;
     regression_checks(&managed, root)?;
     println!(
         "Existing tmux checks, registered hosting, bracketed stdin paste, exec argv and post-gate identity regressions passed"
@@ -607,6 +613,137 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     fallback_checks(&args[0], root)?;
     println!("Detached fallback retains native identity across fixture service restart");
     fs::write(root.join("tmux-passed"), "passed")?;
+    Ok(())
+}
+
+fn stop_birth_checks(server: &ManagedServer, root: &std::path::Path) -> io::Result<()> {
+    let script = root.join("fork-on-term.sh");
+    let born = root.join("late-child");
+    fs::write(
+        &script,
+        format!(
+            "trap 'trap \"\" TERM; /bin/sh -c \"trap \\\"\\\" TERM; exec /bin/sleep 8\" & child=$!; printf %s \"$child\" > {}; wait \"$child\"' TERM\nprintf ready\nwhile :; do /bin/sleep 0.05; done\n",
+            quote(&born)
+        ),
+    )?;
+    server
+        .new_session(
+            "late-child",
+            "launch-late-child",
+            &["/bin/bash".into(), script.display().to_string()],
+        )
+        .map_err(error)?;
+    let pane = wait(|| {
+        Ok(server
+            .read()
+            .panes()
+            .map_err(error)?
+            .into_iter()
+            .find(|pane| pane.session == "late-child"))
+    })?;
+    wait(|| {
+        Ok(server
+            .read()
+            .capture(&pane.id, 40, false)
+            .map_err(error)?
+            .contains("ready")
+            .then_some(()))
+    })?;
+    let root_identity = NativeProcessInspector.inspect(pane.pid)?.identity;
+    let owned = server
+        .own(
+            &pane.id,
+            "late-child",
+            "launch-late-child",
+            root_identity.clone(),
+        )
+        .map_err(error)?;
+    let mut stale = root_identity.clone();
+    stale.boot_id = "00000000-0000-0000-0000-000000000000".into();
+    require(
+        server.confirm_stopped_tree(&stale).is_err()
+            && NativeProcessInspector.inspect(pane.pid)?.identity == root_identity,
+        "stale identity signalled replacement",
+    )?;
+    server.stop(&owned).map_err(error)?;
+    let child: u32 = fs::read_to_string(&born)?.parse().map_err(error)?;
+    require(
+        NativeProcessInspector.inspect(child).is_err(),
+        "child forked after traversal survived confirmed stop",
+    )?;
+    server
+        .close_stopped(&pane.id, "late-child", "launch-late-child")
+        .map_err(error)?;
+    let script = root.join("orphan.sh");
+    let exit = root.join("exit-root");
+    let child_file = root.join("orphan-child");
+    fs::write(
+        &script,
+        format!(
+            "/bin/sleep 6 &\nprintf %s \"$!\" > {}\nwhile [ ! -f {} ]; do /bin/sleep 0.02; done\n",
+            quote(&child_file),
+            quote(&exit)
+        ),
+    )?;
+    server
+        .new_session(
+            "orphan",
+            "launch-orphan",
+            &["/bin/bash".into(), script.display().to_string()],
+        )
+        .map_err(error)?;
+    wait(|| Ok(child_file.exists().then_some(())))?;
+    let pane = server
+        .read()
+        .panes()
+        .map_err(error)?
+        .into_iter()
+        .find(|pane| pane.session == "orphan")
+        .ok_or_else(|| error("orphan pane missing"))?;
+    let identity = NativeProcessInspector.inspect(pane.pid)?.identity;
+    let owned = server
+        .own(&pane.id, "orphan", "launch-orphan", identity.clone())
+        .map_err(error)?;
+    let child: u32 = fs::read_to_string(child_file)?.parse().map_err(error)?;
+    let child_identity = NativeProcessInspector.inspect(child)?.identity;
+    fs::write(exit, "exit")?;
+    wait(|| {
+        Ok(server
+            .read()
+            .panes()
+            .map_err(error)?
+            .iter()
+            .any(|pane| pane.session == "orphan" && pane.dead)
+            .then_some(()))
+    })?;
+    require(
+        server.stop(&owned).is_err(),
+        "dead pane skipped tree verification",
+    )?;
+    let stopped = server.confirm_stopped_tree(&identity);
+    if stopped.is_ok() {
+        require(
+            NativeProcessInspector
+                .inspect(child)
+                .map_or(true, |record| record.identity != child_identity),
+            "dead-root survivor escaped confirmation",
+        )?;
+    } else {
+        require(
+            matches!(stopped, Err(Error::StopUnconfirmed(_))),
+            "untyped survivor fence",
+        )?;
+        wait(|| {
+            Ok(NativeProcessInspector
+                .inspect(child)
+                .map_or(true, |record| record.identity != child_identity)
+                .then_some(()))
+        })?;
+        server.confirm_stopped_tree(&identity).map_err(error)?;
+    }
+    server
+        .close_stopped(&pane.id, "orphan", "launch-orphan")
+        .map_err(error)?;
     Ok(())
 }
 

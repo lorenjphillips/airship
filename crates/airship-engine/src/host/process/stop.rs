@@ -1,149 +1,531 @@
 use super::super::process::{NativeProcessInspector, ProcessIdentity, ProcessInspector};
-use std::io;
-
-#[cfg(target_os = "macos")]
-fn children(pid: u32) -> io::Result<Vec<u32>> {
-    nix::errno::Errno::clear();
-    libproc::processes::pids_by_type(libproc::processes::ProcFilter::ByParentProcess { ppid: pid })
-}
-
-#[cfg(target_os = "linux")]
-fn children(pid: u32) -> io::Result<Vec<u32>> {
-    let mut result = Vec::new();
-    for entry in std::fs::read_dir("/proc")? {
-        let entry = entry?;
-        let Some(candidate) = entry
-            .file_name()
-            .to_str()
-            .and_then(|name| name.parse().ok())
-        else {
-            continue;
-        };
-        match NativeProcessInspector.inspect_boundary(candidate) {
-            Ok(record) if record.parent_pid == pid => result.push(candidate),
-            Ok(_) => {}
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(result)
-}
+use nix::unistd::{Pid, getpgid, getsid};
+use std::{
+    io,
+    time::{Duration, Instant},
+};
 
 fn changed() -> io::Error {
     io::Error::other("process tree identity changed")
 }
+fn pid(value: u32) -> io::Result<Pid> {
+    i32::try_from(value)
+        .ok()
+        .filter(|pid| *pid > 1)
+        .map(Pid::from_raw)
+        .ok_or_else(changed)
+}
 
-fn live(identity: &ProcessIdentity) -> io::Result<bool> {
-    let until = std::time::Instant::now() + std::time::Duration::from_millis(100);
+#[cfg(target_os = "macos")]
+fn candidates(uid: u32) -> io::Result<Vec<u32>> {
+    nix::errno::Errno::clear();
+    libproc::processes::pids_by_type(libproc::processes::ProcFilter::ByUID { uid })
+}
+#[cfg(target_os = "linux")]
+fn candidates(_uid: u32) -> io::Result<Vec<u32>> {
+    std::fs::read_dir("/proc")?
+        .filter_map(|entry| match entry {
+            Ok(entry) => entry
+                .file_name()
+                .to_str()
+                .and_then(|name| name.parse().ok())
+                .map(Ok),
+            Err(error) => Some(Err(error)),
+        })
+        .collect()
+}
+
+fn inspect(value: u32) -> io::Result<Option<super::super::process::ProcessSnapshot>> {
+    let until = Instant::now() + Duration::from_millis(100);
     loop {
-        match NativeProcessInspector.inspect(identity.pid) {
-            Ok(record) => return Ok(record.identity == *identity),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        match NativeProcessInspector.inspect(value) {
+            Ok(record) => return Ok(Some(record)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
                 #[cfg(target_os = "macos")]
                 {
                     if libproc::libproc::proc_pid::pidinfo::<libproc::libproc::bsd_info::BSDInfo>(
-                        identity.pid as i32,
+                        value as i32,
                         0,
                     )
-                    .is_ok_and(|record| record.pbi_pid == identity.pid && record.pbi_status == 5)
+                    .is_ok_and(|record| record.pbi_pid == value && record.pbi_status == 5)
+                        || !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
+                            .contains(&value)
                     {
-                        return Ok(false);
-                    }
-                    if !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
-                        .contains(&identity.pid)
-                    {
-                        return Ok(false);
+                        return Ok(None);
                     }
                 }
-                if std::time::Instant::now() >= until {
+                if Instant::now() >= until {
                     return Err(error);
                 }
-                std::thread::sleep(std::time::Duration::from_millis(2));
+                std::thread::sleep(Duration::from_millis(2));
             }
         }
     }
 }
+fn live(identity: &ProcessIdentity) -> io::Result<bool> {
+    Ok(inspect(identity.pid)?.is_some_and(|record| record.identity == *identity))
+}
 
-pub fn stop_tree(root: &ProcessIdentity, grace: std::time::Duration) -> io::Result<()> {
-    use nix::sys::signal::{Signal, kill};
-    use nix::unistd::{Pid, getpgid};
-    use std::time::{Duration, Instant};
-    if grace > Duration::from_secs(5) || root.pid == std::process::id() || !live(root)? {
+#[derive(Clone)]
+pub struct StopMember {
+    pub process: ProcessIdentity,
+    pub parent: u32,
+    pub group: u32,
+    pub session: u32,
+}
+
+#[derive(Clone)]
+struct Member {
+    identity: ProcessIdentity,
+    parent: u32,
+    group: Pid,
+    session: Pid,
+}
+fn scan(
+    root: &ProcessIdentity,
+    known: &mut Vec<Member>,
+    groups: &mut Vec<Pid>,
+) -> io::Result<Vec<Member>> {
+    let root_pid = pid(root.pid)?;
+    if let Some(current) = inspect(root.pid)?
+        && (current.identity != *root
+            || getpgid(Some(root_pid)).map_err(io::Error::from)? != root_pid
+            || getsid(Some(root_pid)).map_err(io::Error::from)? != root_pid)
+    {
         return Err(changed());
     }
-    let pid = |value: u32| -> io::Result<Pid> {
-        i32::try_from(value)
-            .ok()
-            .filter(|pid| *pid > 1)
-            .map(Pid::from_raw)
-            .ok_or_else(changed)
-    };
-    let group = getpgid(Some(pid(root.pid)?)).map_err(io::Error::from)?;
-    if group != pid(root.pid)? {
-        return Err(changed());
-    }
-    let mut tree = vec![(root.clone(), group)];
-    let mut index = 0;
-    while index < tree.len() {
-        if tree.len() > 4096 {
-            return Err(io::Error::other("process tree exceeds bound"));
+    let mut records = Vec::new();
+    for candidate in candidates(root.uid)? {
+        if candidate <= 1 {
+            continue;
         }
-        let parent = tree[index].0.clone();
-        if !live(&parent)? {
-            return Err(changed());
-        }
-        for child in children(parent.pid)? {
-            let record = match NativeProcessInspector.inspect(child) {
+        #[cfg(target_os = "macos")]
+        let record = {
+            use super::super::process::NativeStartIdentity;
+            let info = match libproc::libproc::proc_pid::pidinfo::<
+                libproc::libproc::bsd_info::BSDInfo,
+            >(candidate as i32, 0)
+            {
+                Ok(info) => info,
+                Err(_) if !candidates(root.uid)?.contains(&candidate) => continue,
+                Err(error) => return Err(io::Error::other(error)),
+            };
+            if info.pbi_status == 5 || info.pbi_uid != root.uid {
+                continue;
+            }
+            if info.pbi_pid != candidate || info.pbi_start_tvusec >= 1_000_000 {
+                return Err(changed());
+            }
+            (
+                ProcessIdentity {
+                    boot_id: root.boot_id.clone(),
+                    pid: candidate,
+                    uid: info.pbi_uid,
+                    start: NativeStartIdentity::MacOs {
+                        seconds: info.pbi_start_tvsec,
+                        microseconds: info.pbi_start_tvusec,
+                    },
+                },
+                info.pbi_ppid,
+            )
+        };
+        #[cfg(target_os = "linux")]
+        let record = {
+            let boundary = match NativeProcessInspector.inspect_boundary(candidate) {
                 Ok(record) => record,
                 Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
                 Err(error) => return Err(error),
             };
-            if record.parent_pid != parent.pid || record.identity.uid != root.uid || !live(&parent)?
-            {
-                return Err(changed());
+            if boundary.identity.uid != root.uid {
+                continue;
             }
-            let child_group = getpgid(Some(pid(child)?)).map_err(io::Error::from)?;
-            if !live(&record.identity)? || tree.iter().any(|(known, _)| known.pid == child) {
-                return Err(changed());
-            }
-            tree.push((record.identity, child_group));
-        }
-        index += 1;
+            let Some(record) = inspect(candidate)? else {
+                continue;
+            };
+            (record.identity, record.parent_pid)
+        };
+        let current = pid(candidate)?;
+        let (group, session) = match (getpgid(Some(current)), getsid(Some(current))) {
+            (Ok(group), Ok(session)) => (group, session),
+            (Err(nix::errno::Errno::ESRCH), _) | (_, Err(nix::errno::Errno::ESRCH)) => continue,
+            _ => return Err(changed()),
+        };
+        records.push(Member {
+            identity: record.0,
+            parent: record.1,
+            group,
+            session,
+        });
     }
-    for signal in [Signal::SIGTERM, Signal::SIGKILL] {
-        for (identity, group) in tree.iter().rev() {
-            if live(identity)? {
-                if getpgid(Some(pid(identity.pid)?)).map_err(io::Error::from)? != *group
-                    || !live(identity)?
-                {
+    for leader in known
+        .iter()
+        .filter(|member| member.identity.pid == member.group.as_raw() as u32)
+    {
+        if let Some(current) = inspect(leader.identity.pid)?
+            && current.identity != leader.identity
+        {
+            return Err(changed());
+        }
+    }
+    let mut members = Vec::<Member>::new();
+    loop {
+        let before = members.len();
+        for record in &records {
+            if members
+                .iter()
+                .any(|member| member.identity == record.identity)
+            {
+                continue;
+            }
+            let parent_owned = known.iter().chain(members.iter()).any(|parent| {
+                parent.identity.pid == record.parent
+                    && records
+                        .iter()
+                        .any(|current| current.identity == parent.identity)
+            });
+            if record.identity == *root
+                || record.session == root_pid
+                || groups.contains(&record.group)
+                || known.iter().any(|known| known.identity == record.identity)
+                || parent_owned
+            {
+                if !groups.contains(&record.group) {
+                    groups.push(record.group);
+                }
+                members.push(record.clone());
+                if known.len() + members.len() > 8192 {
                     return Err(changed());
                 }
-                match kill(pid(identity.pid)?, signal) {
-                    Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
-                    Err(error) => return Err(error.into()),
-                }
             }
         }
-        let until = Instant::now()
-            + if signal == Signal::SIGTERM {
-                grace
-            } else {
-                Duration::from_secs(1)
-            };
-        loop {
-            let mut remaining = false;
-            for (identity, _) in &tree {
-                remaining |= live(identity)?;
-            }
-            if !remaining {
-                return Ok(());
-            }
-            if Instant::now() >= until {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(10));
+        if before == members.len() {
+            break;
         }
     }
-    Err(io::Error::other("process tree stop not confirmed"))
+    for previous in known.iter() {
+        if !records
+            .iter()
+            .any(|record| record.identity == previous.identity)
+            && let Some(current) = inspect(previous.identity.pid)?
+            && (current.identity == previous.identity
+                || (current.identity.start == previous.identity.start
+                    && current.identity.boot_id == previous.identity.boot_id))
+        {
+            return Err(changed());
+        }
+    }
+    for member in &members {
+        if !known.iter().any(|known| known.identity == member.identity) {
+            known.push(member.clone());
+        }
+    }
+    Ok(members)
+}
+
+#[cfg(target_os = "linux")]
+fn bound_pid(fd: &std::os::fd::OwnedFd) -> io::Result<Option<u32>> {
+    use std::os::fd::AsRawFd;
+    let info = std::fs::read_to_string(format!("/proc/self/fdinfo/{}", fd.as_raw_fd()))?;
+    Ok(info.lines().find_map(|line| {
+        line.strip_prefix("Pid:")
+            .and_then(|pid| pid.trim().parse::<u32>().ok())
+    }))
+}
+#[cfg(target_os = "linux")]
+fn bind_member(member: &Member) -> io::Result<Option<std::os::fd::OwnedFd>> {
+    use rustix::process::{PidfdFlags, pidfd_open};
+    let target = rustix::process::Pid::from_raw(member.identity.pid as i32).ok_or_else(changed)?;
+    let fd = match pidfd_open(target, PidfdFlags::empty()) {
+        Ok(fd) => fd,
+        Err(rustix::io::Errno::SRCH) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    if bound_pid(&fd)? != Some(member.identity.pid) || !live(&member.identity)? {
+        return Ok(None);
+    }
+    if bound_pid(&fd)? != Some(member.identity.pid) {
+        return Ok(None);
+    }
+    Ok(Some(fd))
+}
+#[cfg(target_os = "linux")]
+fn send_bound(fd: &std::os::fd::OwnedFd, kill: bool) -> io::Result<()> {
+    use rustix::process::{Signal, pidfd_send_signal};
+    match pidfd_send_signal(fd, if kill { Signal::KILL } else { Signal::TERM }) {
+        Ok(()) | Err(rustix::io::Errno::SRCH) => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+#[cfg(target_os = "linux")]
+fn signal_member(member: &Member, kill: bool) -> io::Result<()> {
+    if let Some(fd) = bind_member(member)? {
+        send_bound(&fd, kill)?;
+    }
+    Ok(())
+}
+#[cfg(target_os = "macos")]
+fn signal_members(members: &[Member], known: &[Member], kill: bool) -> io::Result<()> {
+    use nix::sys::signal::{Signal, killpg};
+    let mut signalled = Vec::new();
+    for member in members.iter().rev() {
+        if signalled.contains(&member.group) {
+            continue;
+        }
+        let Some(leader) = known
+            .iter()
+            .find(|leader| leader.identity.pid == member.group.as_raw() as u32)
+        else {
+            continue;
+        };
+        if !live(&leader.identity)? {
+            continue;
+        }
+        if getpgid(Some(pid(member.identity.pid)?)).ok() != Some(member.group)
+            || getsid(Some(pid(member.identity.pid)?)).ok() != Some(member.session)
+            || !live(&member.identity)?
+            || getpgid(Some(pid(leader.identity.pid)?)).ok() != Some(member.group)
+            || getsid(Some(pid(leader.identity.pid)?)).ok() != Some(leader.session)
+            || !live(&leader.identity)?
+        {
+            continue;
+        }
+        match killpg(
+            member.group,
+            if kill {
+                Signal::SIGKILL
+            } else {
+                Signal::SIGTERM
+            },
+        ) {
+            Ok(()) | Err(nix::errno::Errno::ESRCH) => {}
+            Err(error) => return Err(error.into()),
+        }
+        signalled.push(member.group);
+    }
+    Ok(())
+}
+
+pub fn stop_tree(root: &ProcessIdentity, grace: Duration) -> io::Result<()> {
+    stop_tree_recorded(root, grace, &[], |_| Ok(()))
+}
+
+pub fn stop_tree_recorded(
+    root: &ProcessIdentity,
+    grace: Duration,
+    saved: &[StopMember],
+    mut record: impl FnMut(&[StopMember]) -> io::Result<()>,
+) -> io::Result<()> {
+    if grace > Duration::from_secs(5) || root.pid == std::process::id() {
+        return Err(changed());
+    }
+    let owner = NativeProcessInspector.inspect(std::process::id())?.identity;
+    if owner.boot_id != root.boot_id || owner.uid != root.uid {
+        return Err(changed());
+    }
+    if saved.len() > 8192
+        || saved
+            .iter()
+            .any(|member| member.process.uid != root.uid || member.process.boot_id != root.boot_id)
+    {
+        return Err(changed());
+    }
+    let mut known = saved
+        .iter()
+        .map(|member| {
+            Ok(Member {
+                identity: member.process.clone(),
+                parent: member.parent,
+                group: pid(member.group)?,
+                session: pid(member.session)?,
+            })
+        })
+        .collect::<io::Result<Vec<_>>>()?;
+    let mut groups = vec![pid(root.pid)?];
+    for member in &known {
+        if !groups.contains(&member.group) {
+            groups.push(member.group);
+        }
+    }
+    let started = Instant::now();
+    let deadline = started + grace + Duration::from_secs(2);
+    let mut empty_passes = 0;
+    let mut term_started = None::<Instant>;
+    for _ in 0..256 {
+        let members = scan(root, &mut known, &mut groups)?;
+        let evidence: Vec<_> = known
+            .iter()
+            .map(|member| StopMember {
+                process: member.identity.clone(),
+                parent: member.parent,
+                group: member.group.as_raw() as u32,
+                session: member.session.as_raw() as u32,
+            })
+            .collect();
+        record(&evidence)?;
+        if members.is_empty() {
+            empty_passes += 1;
+            if empty_passes == 2 {
+                return Ok(());
+            }
+        } else {
+            empty_passes = 0;
+        }
+        if Instant::now() >= deadline {
+            break;
+        }
+        let kill = term_started.is_some_and(|started| started.elapsed() >= grace);
+        #[cfg(target_os = "linux")]
+        for member in members.iter().rev() {
+            signal_member(member, kill)?;
+        }
+        #[cfg(target_os = "macos")]
+        signal_members(&members, &known, kill)?;
+        term_started.get_or_insert_with(Instant::now);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::TimedOut,
+        "process tree stop not confirmed",
+    ))
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::process::{Command, Stdio};
+
+    #[test]
+    #[ignore = "requires disposable Linux containment"]
+    fn linux_stop_includes_term_birth_and_dead_root_members() -> io::Result<()> {
+        if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() != Ok("1")
+            || !std::path::Path::new("/tmp/pidfd-contained").is_file()
+        {
+            return Err(io::Error::other("contained process fixture required"));
+        }
+        let mut child=Command::new("/usr/bin/setsid").args(["/bin/sh","-c","trap 'trap \"\" TERM; /bin/sleep 6 & printf %s \"$!\" > /tmp/term-child; wait' TERM; printf ready > /tmp/term-root; while :; do /bin/sleep 0.05; done"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        let until = Instant::now() + Duration::from_secs(3);
+        while !std::path::Path::new("/tmp/term-root").exists() {
+            if Instant::now() >= until {
+                child.kill()?;
+                child.wait()?;
+                return Err(changed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let identity = NativeProcessInspector.inspect(child.id())?.identity;
+        stop_tree(&identity, Duration::from_millis(100))?;
+        child.wait()?;
+        let born: u32 = std::fs::read_to_string("/tmp/term-child")?
+            .parse()
+            .map_err(io::Error::other)?;
+        assert!(inspect(born)?.is_none());
+        let mut child=Command::new("/usr/bin/setsid").args(["/bin/sh","-c","/bin/sleep 6 & printf %s \"$!\" > /tmp/orphan-child; while [ ! -f /tmp/exit-root ]; do /bin/sleep 0.02; done"])
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
+        let until = Instant::now() + Duration::from_secs(3);
+        while !std::path::Path::new("/tmp/orphan-child").exists() {
+            if Instant::now() >= until {
+                child.kill()?;
+                child.wait()?;
+                return Err(changed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let identity = NativeProcessInspector.inspect(child.id())?.identity;
+        let orphan: u32 = std::fs::read_to_string("/tmp/orphan-child")?
+            .parse()
+            .map_err(io::Error::other)?;
+        std::fs::write("/tmp/exit-root", "exit")?;
+        child.wait()?;
+        assert!(inspect(orphan)?.is_some());
+        stop_tree(&identity, Duration::from_millis(100))?;
+        assert!(inspect(orphan)?.is_none());
+        let mut child = Command::new("/usr/bin/setsid")
+            .args([
+                "/bin/sh",
+                "-c",
+                "/usr/bin/setsid /bin/sleep 6 & printf %s \"$!\" > /tmp/detached-child; wait",
+            ])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let until = Instant::now() + Duration::from_secs(3);
+        while !std::path::Path::new("/tmp/detached-child").exists() {
+            if Instant::now() >= until {
+                child.kill()?;
+                child.wait()?;
+                return Err(changed());
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let identity = NativeProcessInspector.inspect(child.id())?.identity;
+        let detached: u32 = std::fs::read_to_string("/tmp/detached-child")?
+            .parse()
+            .map_err(io::Error::other)?;
+        let mut saved = Vec::new();
+        assert!(
+            stop_tree_recorded(&identity, Duration::from_millis(100), &[], |members| {
+                saved = members.to_vec();
+                Err(io::Error::other("fixture cut before signalling"))
+            })
+            .is_err()
+        );
+        child.kill()?;
+        child.wait()?;
+        stop_tree_recorded(&identity, Duration::from_millis(100), &saved, |_| Ok(()))?;
+        assert!(inspect(detached)?.is_none());
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires disposable Linux containment"]
+    fn pidfd_exit_between_verification_and_dispatch() -> io::Result<()> {
+        if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() != Ok("1")
+            || !std::path::Path::new("/tmp/pidfd-contained").is_file()
+        {
+            return Err(io::Error::other("contained pidfd fixture required"));
+        }
+        let mut original = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let identity = NativeProcessInspector.inspect(original.id())?.identity;
+        let member = Member {
+            identity: identity.clone(),
+            parent: std::process::id(),
+            group: getpgid(Some(pid(original.id())?)).map_err(io::Error::from)?,
+            session: getsid(Some(pid(original.id())?)).map_err(io::Error::from)?,
+        };
+        let fd = bind_member(&member)?.ok_or_else(changed)?;
+        let mut stale = member.clone();
+        stale.identity.boot_id.clear();
+        assert!(bind_member(&stale)?.is_none());
+        original.kill()?;
+        original.wait()?;
+        let mut replacement = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        let replacement_identity = NativeProcessInspector.inspect(replacement.id())?.identity;
+        let outcome = (|| {
+            assert_eq!(bound_pid(&fd)?, None);
+            send_bound(&fd, false)?;
+            send_bound(&fd, true)?;
+            assert!(replacement.try_wait()?.is_none());
+            assert_eq!(
+                NativeProcessInspector.inspect(replacement.id())?.identity,
+                replacement_identity
+            );
+            Ok(())
+        })();
+        replacement.kill()?;
+        replacement.wait()?;
+        outcome
+    }
 }
