@@ -181,13 +181,16 @@ impl<H: Host> Runner<'_, H> {
             if matching.len() == 1 && matching[0]["number"].as_u64().is_some() {
                 return self.checkpoint("pr", matching[0].clone());
             }
-            return Err(
-                "PR creation is uncertain; inspect the recorded attempt before recovery".into(),
-            );
-        }
-        let existing = self.forge("pr-list", json!({"head":branch}))?;
-        if let Some(pr) = rows(&existing).first() {
-            return self.checkpoint("pr", pr.clone());
+            if !matching.is_empty() || marker.is_empty() || rows(&found).len() >= 300 {
+                return Err(
+                    "PR creation is uncertain; inspect the recorded attempt before recovery".into(),
+                );
+            }
+        } else {
+            let existing = self.forge("pr-list", json!({"head":branch}))?;
+            if let Some(pr) = rows(&existing).first() {
+                return self.checkpoint("pr", pr.clone());
+            }
         }
         if truth(&self.spec["parent"]) {
             let label = format!(
@@ -205,9 +208,15 @@ impl<H: Host> Runner<'_, H> {
             {
                 return Err("label intent destination changed; inspect before recovery".into());
             }
-            self.delivery("owner-label", |r| {
+            self.step("owner-label", |r| {
                 r.forge("label-create", json!({"label":label}))
             })?;
+            if self.state["pending_delivery"]["step"] == "owner-label" {
+                if let Some(state) = self.state.as_object_mut() {
+                    state.remove("pending_delivery");
+                }
+                save(&self.dir.join("runner.json"), &self.state)?;
+            }
         }
         let attempt = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

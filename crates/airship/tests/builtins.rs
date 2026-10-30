@@ -125,6 +125,9 @@ fn native_reference_black_box_parity() -> Result<(), Box<dyn std::error::Error>>
     }
     let receipt: serde_json::Value = serde_json::from_str(&output)?;
     assert!(receipt["cases"].as_u64().is_some_and(|n| n >= 100));
+    assert_eq!(receipt["recovery_cases"], 12);
+    assert_eq!(receipt["uncertain_delivery_cases"], 2);
+    assert!(receipt["intended_differences"].get("PR_FAIL").is_none());
     eprintln!("{output}");
     fs::remove_dir_all(fixture)?;
     Ok(())

@@ -108,7 +108,10 @@ pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) ->
     }
     let output = invoke(host, spec, &args)?;
     if op == "label-create"
-        && (output.code == 0 || output.stderr.to_lowercase().contains("already exists"))
+        && (output.code == 0
+            || format!("{}{}", output.stdout, output.stderr)
+                .to_lowercase()
+                .contains("already exists"))
     {
         return Ok(json!({"label":data["label"]}));
     }
