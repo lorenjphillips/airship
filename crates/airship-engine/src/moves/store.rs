@@ -142,6 +142,14 @@ fn persist(
 }
 
 fn create(transaction: &Transaction<'_>, request: Create, now: u64) -> Result<Record> {
+    let upgrading: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM operations WHERE kind='host upgrade' AND outcome='unknown')",
+        [],
+        |row| row.get(0),
+    )?;
+    if upgrading {
+        return Err(Error::StoreBusy);
+    }
     validate_driver(&request.driver)?;
     let binding = &request.binding;
     for value in [

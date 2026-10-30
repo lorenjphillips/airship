@@ -376,6 +376,39 @@ KillMode=process. The tmux server is never a service child and remains independe
 Injected-manager stop/restart/upgrade tests must prove unit, runner, pane/process start identity,
 native session and authentication bootstrap survive while owned short-lived helpers drain.
 
+### Native host upgrades
+
+An enrolled controller delegates upgrade preparation and completion through a separately typed
+`_host apply` body bound to the worker's configured controller and authenticated destination.
+The local controller prepares the same writer operation and returns a private handoff to its
+verified invoking CLI. Workers complete sequentially before that controller handoff.
+Preparation checks active move records and every unfinished or unknown operation, verifies the
+unchanged owned host-service definition executes the stable home binary with unit-preserving
+manager semantics, and commits the artifact digest, previous digest, home, database generation,
+manager definition and a one-use helper token hash before staging or manager effects. The token
+is a narrowly scoped capability for that accepted upgrade job, never caller or general operator
+proof. It travels only in the private response or helper stdin, never argv, events or saved public
+results. An unverified SSH invocation cannot prepare an upgrade.
+
+Upgrade maintenance stops new mutations and periodic effects and is restored from the saved
+operation before startup reconciliation. Only authenticated completion and the original local
+CLI continuation may pass the upgrade maintenance gate. A bounded helper runs independently of
+the service, validates the saved capability and exact plan, retained SHA-256 and native version
+report, stops only the tracked host service through its manager, acquires the ordinary lifetime
+owner lock, and rechecks generation, operation phase and blockers before swapping. It retains
+an adjacent previous binary, commits each phase and event together, fsyncs the replacement and
+directory, and publishes by atomic rename. Neither manager action targets tmux or units.
+
+The restarted service must own the same home/database generation and answer a compatible fresh
+private handshake. Remote completion additionally requires a fresh enrolled authenticated
+request. Different native release strings are allowed under the public version-skew contract;
+legacy/Python responses and schema-major changes are refused. Failed verification or activation
+restores the retained previous bytes under the owner lock and restarts the previous service.
+Completion records success or a confirmed rollback only after the corresponding installed digest
+and service readiness are established. Interrupted or inconclusive effects remain unknown and
+fenced for explicit operation inspection; they never replay automatically. Upgrade does not
+rotate database generation or peer identity and never authorizes an offline legacy cutover.
+
 ## 6. SQLite authority, transactions and streams
 
 `state/control.sqlite3` on supported local filesystem; no network/shared mount. WAL, `synchronous=FULL`, `foreign_keys=ON`, `busy_timeout=250ms`, `trusted_schema=OFF`, no loadable extensions. On macOS set `fullfsync=ON`; supported durable VFS/fsync behavior is a release test. Never acknowledge a failed/ambiguous commit as success. One writable Connection on one dedicated thread; at most two read-only connections on bounded blocking contexts. Foreign callers never open mutable DB directly. Offline importer/repair takes the lifetime ownership lock too.

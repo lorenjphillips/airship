@@ -1110,7 +1110,7 @@ pub(super) async fn deploy_one(
     let result = async {
         let (copied,version) = tokio::task::spawn_blocking(move || {
             deploy::copy(&deploy::NativeRunner,&route,&target,&artifact)?;
-            let version=deploy::version(&deploy::NativeRunner,&route,&target)?;
+            let version=if existing.is_some() {upgrade_version(&route,&target)?} else {deploy::version(&deploy::NativeRunner,&route,&target)?};
             let peer=if existing.is_none() {Some(deploy::bootstrap(&deploy::NativeRunner,&route,&target,&saved)?)} else {None};
             Ok::<_,ErrorRecord>((peer,version))
         }).await.map_err(|_|error("internal","deployment transfer task failed"))??;
@@ -1319,10 +1319,6 @@ pub(super) async fn upgrade_control(
                 .as_str()
                 .ok_or_else(|| error("invalid_value", "upgrade artifact is missing"))?
                 .into(),
-            version: body["version"]
-                .as_str()
-                .ok_or_else(|| error("invalid_value", "upgrade version is missing"))?
-                .into(),
             token: body["token"]
                 .as_str()
                 .ok_or_else(|| error("invalid_value", "upgrade token is missing"))?
@@ -1359,7 +1355,7 @@ async fn upgrade_remote(
 ) -> Result<Value, ErrorRecord> {
     use airship_engine::host::deploy::{self, upgrade};
     let token = airship_engine::operations::random_hex(32).map_err(storage_error)?;
-    let body = json!({"schema":"airship/host-upgrade/v1","self":id,"phase":"prepare","artifact":artifact.sha256,"version":airship_protocol::VERSION,"token":token});
+    let body = json!({"schema":"airship/host-upgrade/v1","self":id,"phase":"prepare","artifact":artifact.sha256,"token":token});
     let prepared = remote_body(
         service,
         caller,
@@ -1379,7 +1375,6 @@ async fn upgrade_remote(
         || permit.plan.home != Path::new(&target.home)
         || permit.plan.artifact != artifact.sha256
         || permit.token != token
-        || permit.plan.version != airship_protocol::VERSION
     {
         return Err(error(
             "delegation_invalid",
@@ -1410,22 +1405,32 @@ async fn upgrade_remote(
     .await
     .map_err(|_| error("operation_outcome_unknown", "upgrade helper task failed"))?;
     let verified = match execution {
-        Ok(data) => match remote(service, caller, id, invocation(CommandId::Whoami)).await {
-            Ok(envelope)
-                if envelope.ok
-                    && envelope.schema == airship_protocol::SCHEMA
-                    && envelope.host == id =>
-            {
-                Ok(data)
+        Ok(data) => {
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                match remote(service, caller, id, invocation(CommandId::Whoami)).await {
+                    Ok(envelope)
+                        if envelope.ok
+                            && envelope.schema == airship_protocol::SCHEMA
+                            && envelope.host == id =>
+                    {
+                        break Ok(data);
+                    }
+                    Ok(envelope) => {
+                        break Err(envelope.error.unwrap_or_else(|| {
+                            error(
+                                "version_skew",
+                                "upgraded peer rejected its authenticated handshake",
+                            )
+                        }));
+                    }
+                    Err(_) if tokio::time::Instant::now() < deadline => {
+                        tokio::time::sleep(Duration::from_millis(200)).await
+                    }
+                    Err(failure) => break Err(failure),
+                }
             }
-            Ok(envelope) => Err(envelope.error.unwrap_or_else(|| {
-                error(
-                    "version_skew",
-                    "upgraded peer failed its authenticated readiness probe",
-                )
-            })),
-            Err(failure) => Err(failure),
-        },
+        }
         Err(failure) => Err(failure),
     };
     let succeeded = verified.is_ok();
@@ -1534,14 +1539,10 @@ async fn deploy_local(
     })
     .await
     .map_err(|_| error("internal", "local artifact inspection failed"))??;
-    let installed = airship_engine::operations::hash(
-        &std::fs::read(service.home.join("bin/airship")).map_err(|_| {
-            error(
-                "requirement_missing",
-                "controller native executable is not installed",
-            )
-        })?,
-    );
+    let home = service.home.clone();
+    let installed = tokio::task::spawn_blocking(move || deploy::installed_digest(&home))
+        .await
+        .map_err(|_| error("internal", "controller binary inspection failed"))??;
     if installed == artifact.sha256 {
         return Ok(
             json!({"ok":true,"version":airship_protocol::VERSION,"python":null,"framework_digest":null,"local":true,"upgraded":false}),
@@ -1561,7 +1562,6 @@ async fn deploy_local(
                 issued_at: key.issued_at,
             },
             artifact: artifact.sha256.clone(),
-            version: airship_protocol::VERSION.into(),
             token,
         },
     )
@@ -1576,4 +1576,18 @@ async fn deploy_local(
             )
         })??;
     Ok(json!({"local_upgrade":prepared,"python":null,"framework_digest":null,"local":true}))
+}
+
+fn upgrade_version(
+    route: &airship_engine::transport::ssh::SshRoute,
+    target: &airship_engine::host::deploy::Target,
+) -> Result<String, ErrorRecord> {
+    use airship_engine::host::deploy::{self, Runner};
+    let command = format!(
+        "AIRSHIP_HOME={} {} version --json",
+        deploy::quote(&target.home),
+        deploy::quote(&format!("{}/bin/airship", target.home))
+    );
+    let output = deploy::NativeRunner.run(route, &command, &[])?;
+    deploy::native_version_response(&output)
 }

@@ -1002,29 +1002,55 @@ pub fn version(
         quote(&format!("{}/bin/airship", target.home))
     );
     let output = runner.run(route, &command, &[])?;
-    let envelope: airship_protocol::public::Envelope =
-        serde_json::from_slice(&output).map_err(|_| {
-            error(
-                "version_skew",
-                "native deployment version response is invalid",
-            )
-        })?;
+    let version = native_version_response(&output)?;
+    if version != airship_protocol::VERSION {
+        return Err(error(
+            "version_skew",
+            "native bootstrap artifact does not match this controller version",
+        ));
+    }
+    Ok(version)
+}
+
+pub fn native_version_response(output: &[u8]) -> Result<String, ErrorRecord> {
+    let envelope: airship_protocol::public::Envelope = serde_json::from_slice(output)
+        .map_err(|_| error("version_skew", "native version response is invalid"))?;
     let version = envelope.data["version"]
         .as_str()
-        .ok_or_else(|| error("version_skew", "native deployment omitted its version"))?;
+        .filter(|version| {
+            !version.is_empty()
+                && version.len() <= 128
+                && version.bytes().all(|byte| byte.is_ascii_graphic())
+        })
+        .ok_or_else(|| {
+            error(
+                "version_skew",
+                "native version response omitted its version",
+            )
+        })?;
     if !envelope.ok
         || envelope.command != "version"
         || envelope.schema != airship_protocol::SCHEMA
-        || version != airship_protocol::VERSION
         || !envelope.data["python"].is_null()
         || envelope.data["zipapp"] != false
     {
         return Err(error(
             "version_skew",
-            "native deployment artifact does not match this controller version",
+            "native version response is incompatible",
         ));
     }
     Ok(version.into())
+}
+
+pub fn installed_digest(home: &Path) -> Result<String, ErrorRecord> {
+    read(&home.join("bin/airship"), MAX_ARTIFACT)
+        .map(|bytes| hash(&bytes))
+        .map_err(|_| {
+            error(
+                "requirement_missing",
+                "installed native executable cannot be inspected",
+            )
+        })
 }
 
 #[cfg(test)]
@@ -1084,6 +1110,31 @@ mod response_tests {
         data["version"] = json!(airship_protocol::VERSION);
         data["zipapp"] = json!(true);
         assert!(version(&response(data), &route(), &target).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn native_upgrade_version_accepts_release_changes_and_refuses_schema_changes()
+    -> Result<(), ErrorRecord> {
+        let mut report = Envelope::success(
+            "version",
+            "box-b",
+            json!({"version":"9.1.0","python":null,"zipapp":false}),
+        );
+        let encode = |report: &Envelope| {
+            serde_json::to_vec(report).map_err(|_| error("internal", "fixture encoding"))
+        };
+        assert_eq!(native_version_response(&encode(&report)?)?, "9.1.0");
+        report.schema = "airship/v2".into();
+        assert_eq!(
+            native_version_response(&encode(&report)?)
+                .err()
+                .map(|e| e.code),
+            Some("version_skew".into())
+        );
+        report.schema = airship_protocol::SCHEMA.into();
+        report.data["python"] = json!("3");
+        assert!(native_version_response(&encode(&report)?).is_err());
         Ok(())
     }
 

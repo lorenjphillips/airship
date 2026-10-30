@@ -27,7 +27,6 @@ pub struct Plan {
     pub generation: String,
     pub previous: String,
     pub artifact: String,
-    pub version: String,
     pub definition: OwnedDefinition,
     pub token_hash: String,
 }
@@ -46,7 +45,6 @@ pub enum Request {
         generation: String,
         key: RequestKey,
         artifact: String,
-        version: String,
         token: String,
     },
     Finish {
@@ -92,7 +90,7 @@ fn native(paths: &Paths, uid: u32) -> storage::Result<()> {
     Ok(())
 }
 
-fn definition(connection: &Connection, uid: u32) -> storage::Result<OwnedDefinition> {
+fn definition(connection: &Connection, home: &Path, uid: u32) -> storage::Result<OwnedDefinition> {
     let content: String = connection.query_row(
         "SELECT content FROM installation WHERE singleton=1",
         [],
@@ -126,15 +124,17 @@ fn definition(connection: &Connection, uid: u32) -> storage::Result<OwnedDefinit
         },
     };
     definition.validate()?;
-    let content = fs::read(&definition.path)?;
-    let text = std::str::from_utf8(&content).map_err(|_| storage::Error::Refused)?;
-    if !(match definition.backend {
-        Backend::Launchd => {
-            text.contains("<key>AbandonProcessGroup</key><true/>")
-                || text.contains("<key>AbandonProcessGroup</key>\n<true/>")
-        }
-        Backend::Systemd => text.lines().any(|line| line == "KillMode=process"),
-    }) {
+    let expected = crate::install::manager::definition(
+        definition.backend,
+        &definition.label,
+        &[
+            home.join("bin/airship").to_string_lossy().into_owned(),
+            "service".into(),
+            "run".into(),
+        ],
+        home,
+    )?;
+    if crate::install::manager::digest(expected.as_bytes()) != definition.digest {
         return Err(storage::Error::Refused);
     }
     Ok(definition)
@@ -172,20 +172,14 @@ pub(crate) fn apply(
             generation,
             key,
             artifact,
-            version,
             token,
         } => {
-            if !digest(&artifact)
-                || !digest(&token)
-                || version.is_empty()
-                || version.len() > 128
-                || !version.bytes().all(|b| b.is_ascii_graphic())
-            {
+            if !digest(&artifact) || !digest(&token) {
                 return Err(storage::Error::InvalidRequest("upgrade_digest"));
             }
             key.validate(now)?;
             let current = read(&paths.home().join("bin/airship"), MAX_ARTIFACT)?;
-            let definition = definition(connection, uid)?;
+            let definition = definition(connection, paths.home(), uid)?;
             let (host, actual): (String, String) = connection.query_row(
                 "SELECT host_identity,generation FROM meta WHERE singleton=1",
                 [],
@@ -200,7 +194,6 @@ pub(crate) fn apply(
                 generation,
                 previous: hash(&current),
                 artifact,
-                version,
                 definition,
                 token_hash: hash(token.as_bytes()),
             };
@@ -236,7 +229,15 @@ pub(crate) fn apply(
             {
                 return Err(storage::Error::RevisionChanged);
             }
-            let result = json!({"ok":succeeded,"version":if succeeded {Some(plan.version)} else {None},"python":null,"upgraded":succeeded,"rolled_back":!succeeded,"generation":plan.generation,"operation":operation});
+            let artifact_version: Option<String> = tx.query_row(
+                "SELECT json_extract(result,'$.artifact_version') FROM operations WHERE id=?1",
+                [&operation],
+                |r| r.get(0),
+            )?;
+            if succeeded && artifact_version.is_none() {
+                return Err(storage::Error::RevisionChanged);
+            }
+            let result = json!({"ok":succeeded,"version":if succeeded {artifact_version} else {None},"python":null,"upgraded":succeeded,"rolled_back":!succeeded && phase=="rollback","generation":plan.generation,"operation":operation});
             tx.execute("UPDATE operations SET phase=?2,outcome='confirmed',result=?3,revision=revision+1,updated_at=?4 WHERE id=?1", params![operation,if succeeded {"succeeded"} else {"failed"},result.to_string(),db(now)?])?;
             tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'host.upgrade_finished',?2,2,'operator',?3,?4)",params![operation,plan.host,result.to_string(),db(now)?])?;
             tx.commit()?;
@@ -277,9 +278,10 @@ pub fn stage(
         ));
     }
     let command = format!(
-        "set -eu; umask 077; h={}; test ! -L \"$h\"; test -d \"$h\"; test -O \"$h\"; test ! -L \"$h/bin\"; test -d \"$h/bin\"; test -O \"$h/bin\"; p=\"$h/bin/.upgrade-{}\"; test ! -e \"$p\"; trap 'rm -f \"$p\"' EXIT HUP INT TERM; (set -C; cat > \"$p\"); if command -v shasum >/dev/null 2>&1; then sum=$(shasum -a 256 \"$p\"); else sum=$(sha256sum \"$p\"); fi; test \"${{sum%% *}}\" = {}; chmod 700 \"$p\"; trap - EXIT HUP INT TERM",
+        "set -eu; umask 077; h={}; test ! -L \"$h\"; test -d \"$h\"; test -O \"$h\"; test ! -L \"$h/bin\"; test -d \"$h/bin\"; test -O \"$h/bin\"; p=\"$h/bin/.upgrade-{}\"; test ! -L \"$p\"; if [ -f \"$p\" ]; then if command -v shasum >/dev/null 2>&1; then old=$(shasum -a 256 \"$p\"); else old=$(sha256sum \"$p\"); fi; test \"${{old%% *}}\" = {}; cat >/dev/null; exit 0; fi; trap 'rm -f \"$p\"' EXIT HUP INT TERM; (set -C; cat > \"$p\"); if command -v shasum >/dev/null 2>&1; then sum=$(shasum -a 256 \"$p\"); else sum=$(sha256sum \"$p\"); fi; test \"${{sum%% *}}\" = {}; chmod 700 \"$p\"; trap - EXIT HUP INT TERM",
         quote(&target.home),
         artifact.sha256,
+        quote(&artifact.sha256),
         quote(&artifact.sha256)
     );
     runner.run(route, &command, &artifact.bytes)?;
@@ -300,7 +302,7 @@ fn previous(permit: &Permit) -> PathBuf {
 }
 
 pub trait Probe {
-    fn version(&self, home: &Path, executable: &Path, expected: &str) -> Result<(), ErrorRecord>;
+    fn version(&self, home: &Path, executable: &Path) -> Result<String, ErrorRecord>;
     fn ready(&self, plan: &Plan) -> Result<(), ErrorRecord>;
 }
 
@@ -325,14 +327,30 @@ fn rw(paths: &Paths) -> storage::Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA busy_timeout=250;")?;
+    #[cfg(target_os = "macos")]
+    connection.execute_batch("PRAGMA fullfsync=ON;")?;
     Ok(connection)
 }
-fn phase(connection: &mut Connection, permit: &Permit, phase: &str) -> storage::Result<()> {
+fn phase(
+    connection: &mut Connection,
+    permit: &Permit,
+    phase: &str,
+    version: Option<&str>,
+) -> storage::Result<()> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     tx.execute(
         "UPDATE operations SET phase=?2,revision=revision+1 WHERE id=?1 AND outcome='unknown'",
         params![permit.operation, phase],
     )?;
+    if let Some(version) = version {
+        tx.execute(
+            "UPDATE operations SET result=?2 WHERE id=?1",
+            params![
+                permit.operation,
+                json!({"artifact_version":version}).to_string()
+            ],
+        )?;
+    }
     tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) SELECT ?1,'host.upgrade_phase',?1,revision,'operator',?2,updated_at FROM operations WHERE id=?1", params![permit.operation,json!({"phase":phase}).to_string()])?;
     tx.commit()?;
     Ok(())
@@ -365,10 +383,51 @@ pub fn execute(
     let uid = fs::metadata(&permit.plan.home)
         .map_err(|_| failure())?
         .uid();
+    for directory in [
+        &permit.plan.home,
+        &permit.plan.home.join("run"),
+        &permit.plan.home.join("state"),
+        &permit.plan.home.join("bin"),
+    ] {
+        let metadata = fs::symlink_metadata(directory).map_err(|_| failure())?;
+        if !metadata.is_dir()
+            || metadata.file_type().is_symlink()
+            || metadata.uid() != uid
+            || metadata.mode() & 0o077 != 0
+        {
+            return Err(failure());
+        }
+    }
+    let database = fs::symlink_metadata(permit.plan.home.join("state/control.sqlite3"))
+        .map_err(|_| failure())?;
+    if !database.is_file()
+        || database.file_type().is_symlink()
+        || database.uid() != uid
+        || database.nlink() != 1
+        || database.mode() & 0o077 != 0
+    {
+        return Err(failure());
+    }
     let paths = Paths::resolve(&permit.plan.home, uid).map_err(|_| failure())?;
     map(native(&paths, uid))?;
+    let bin = fs::symlink_metadata(paths.home().join("bin")).map_err(|_| failure())?;
+    if !bin.is_dir() || bin.file_type().is_symlink() || bin.uid() != uid || bin.mode() & 0o022 != 0
+    {
+        return Err(failure());
+    }
     let connection = map(ro(&paths))?;
     let (plan, initial) = map(saved(&connection, &permit.operation, &permit.token))?;
+    let (host, generation): (String, String) = map(connection
+        .query_row(
+            "SELECT host_identity,generation FROM meta WHERE singleton=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(storage::Error::from))?;
+    if plan.host != host || plan.generation != generation || plan.home != paths.home() {
+        return Err(failure());
+    }
+    map(plan.definition.validate().map_err(storage::Error::from))?;
     if serde_json::to_vec(&plan).ok() != serde_json::to_vec(&permit.plan).ok()
         || (!rollback && initial != "prepared")
         || (rollback && initial != "starting")
@@ -388,14 +447,16 @@ pub fn execute(
         return Err(failure());
     }
     let binary = plan.home.join("bin/airship");
-    if !rollback {
+    let artifact_version = if !rollback {
         if hash(&read(&binary, MAX_ARTIFACT).map_err(|_| failure())?) != plan.previous
             || hash(&read(&staged(&plan), MAX_ARTIFACT).map_err(|_| failure())?) != plan.artifact
         {
             return Err(failure());
         }
-        probe.version(&plan.home, &staged(&plan), &plan.version)?;
-    }
+        Some(probe.version(&plan.home, &staged(&plan))?)
+    } else {
+        None
+    };
     File::open(if rollback {
         previous(permit)
     } else {
@@ -424,7 +485,7 @@ pub fn execute(
             {
                 return Err(failure());
             }
-            map(phase(&mut connection, permit, "rollback"))?;
+            map(phase(&mut connection, permit, "rollback", None))?;
             fs::rename(previous(permit), &binary).map_err(|_| failure())?;
         } else {
             if hash(&read(&binary, MAX_ARTIFACT).map_err(|_| failure())?) != plan.previous
@@ -440,7 +501,12 @@ pub fn execute(
             File::open(binary.parent().ok_or_else(failure)?)
                 .and_then(|f| f.sync_all())
                 .map_err(|_| failure())?;
-            map(phase(&mut connection, permit, "starting"))?;
+            map(phase(
+                &mut connection,
+                permit,
+                "starting",
+                artifact_version.as_deref(),
+            ))?;
             fs::rename(staged(&plan), &binary).map_err(|_| failure())?;
             swapped = true;
         }
@@ -452,32 +518,21 @@ pub fn execute(
         start(manager, &plan.definition).map_err(|_| failure())?;
         probe.ready(&plan)?;
         Ok(
-            json!({"ok":!rollback,"rolled_back":rollback,"version":plan.version,"python":null,"generation":plan.generation,"operation":permit.operation}),
+            json!({"ok":!rollback,"rolled_back":rollback,"version":artifact_version,"python":null,"generation":plan.generation,"operation":permit.operation}),
         )
     })();
-    if result.is_err() && !rollback && swapped {
-        let _ = manager.request(plan.definition.clone(), Action::Stop);
-        if let Ok(owner) = owner(&paths) {
-            if let Ok(mut connection) = rw(&paths) {
-                if previous(permit).is_file()
-                    && read(&previous(permit), MAX_ARTIFACT)
-                        .is_ok_and(|bytes| hash(&bytes) == plan.previous)
-                {
-                    if phase(&mut connection, permit, "rollback").is_ok()
-                        && fs::rename(previous(permit), &binary).is_ok()
-                    {
-                        let _ = File::open(plan.home.join("bin")).and_then(|f| f.sync_all());
-                    }
-                }
-            }
-            drop(owner);
+    match result {
+        Ok(value) => Ok(value),
+        Err(mut cause) => {
+            let restored = if !rollback && swapped {
+                restore(&paths, permit, manager, probe).is_ok()
+            } else {
+                start(manager, &plan.definition).is_ok() && probe.ready(&plan).is_ok()
+            };
+            cause.details = json!({"operation":permit.operation,"rolled_back":restored && !rollback,"outcome":if restored {"previous_service_ready"} else {"unknown"}});
+            Err(cause)
         }
-        let _ = start(manager, &plan.definition);
-        let _ = probe.ready(&plan);
-    } else if result.is_err() {
-        let _ = start(manager, &plan.definition);
     }
-    result
 }
 
 pub fn stage_local(home: &Path, artifact: &Artifact) -> Result<PathBuf, ErrorRecord> {
@@ -494,6 +549,12 @@ pub fn stage_local(home: &Path, artifact: &Artifact) -> Result<PathBuf, ErrorRec
         return Err(failure());
     }
     let path = directory.join(format!(".upgrade-{}", artifact.sha256));
+    if path.exists() {
+        if read(&path, MAX_ARTIFACT).is_ok_and(|bytes| hash(&bytes) == artifact.sha256) {
+            return Ok(path);
+        }
+        return Err(failure());
+    }
     let mut file = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -577,19 +638,9 @@ impl NativeProbe {
     }
 }
 impl Probe for NativeProbe {
-    fn version(&self, home: &Path, executable: &Path, expected: &str) -> Result<(), ErrorRecord> {
+    fn version(&self, home: &Path, executable: &Path) -> Result<String, ErrorRecord> {
         let envelope = Self::inspect(home, executable, &["version", "--json"])?;
-        if envelope.command != "version"
-            || envelope.data["version"] != expected
-            || !envelope.data["python"].is_null()
-            || envelope.data["zipapp"] != false
-        {
-            return Err(error(
-                "version_skew",
-                "staged native version does not match the requested artifact",
-            ));
-        }
-        Ok(())
+        super::native_version_response(&serde_json::to_vec(&envelope).map_err(|_| failure())?)
     }
     fn ready(&self, plan: &Plan) -> Result<(), ErrorRecord> {
         let deadline = Instant::now() + Duration::from_secs(20);
@@ -656,4 +707,551 @@ pub fn pending(home: &Path) -> storage::Result<bool> {
         [],
         |r| r.get(0),
     )?)
+}
+
+fn restore(
+    paths: &Paths,
+    permit: &Permit,
+    manager: &dyn ServiceManager,
+    probe: &dyn Probe,
+) -> Result<(), ErrorRecord> {
+    let plan = &permit.plan;
+    let observed = manager.inspect(&plan.definition).map_err(|_| failure())?;
+    if observed.loaded {
+        manager
+            .request(plan.definition.clone(), Action::Stop)
+            .map_err(|_| failure())?;
+    }
+    let owner = owner(paths)?;
+    let mut connection = map(rw(paths))?;
+    let (_, current_phase) = map(saved(&connection, &permit.operation, &permit.token))?;
+    if current_phase != "starting"
+        || hash(&read(&previous(permit), MAX_ARTIFACT).map_err(|_| failure())?) != plan.previous
+    {
+        return Err(failure());
+    }
+    map(phase(&mut connection, permit, "rollback", None))?;
+    fs::rename(previous(permit), plan.home.join("bin/airship")).map_err(|_| failure())?;
+    File::open(plan.home.join("bin"))
+        .and_then(|f| f.sync_all())
+        .map_err(|_| failure())?;
+    drop(connection);
+    drop(owner);
+    start(manager, &plan.definition).map_err(|_| failure())?;
+    probe.ready(plan)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        decisions::DecisionLimits,
+        install::{Registration, State, manager},
+        storage::{Clock, SystemClock, Writer},
+    };
+    use std::{
+        os::unix::fs::{DirBuilderExt, PermissionsExt},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct Fixture {
+        root: PathBuf,
+        paths: Paths,
+        artifact: Artifact,
+    }
+    impl Fixture {
+        fn new() -> Result<Self, Box<dyn std::error::Error>> {
+            let root = std::env::temp_dir().join(format!("airship-upgrade-{}", random_hex(16)?));
+            fs::DirBuilder::new().mode(0o700).create(&root)?;
+            let uid = fs::metadata(&root)?.uid();
+            let paths = Paths::resolve(&root.join("home"), uid)?;
+            let writer = Writer::open(
+                paths.clone(),
+                "box-b".into(),
+                Arc::new(SystemClock),
+                DecisionLimits::default(),
+            )?;
+            drop(writer);
+            fs::DirBuilder::new()
+                .mode(0o700)
+                .create(paths.home().join("bin"))?;
+            fs::write(paths.home().join("bin/airship"), b"old-native-fixture")?;
+            fs::set_permissions(
+                paths.home().join("bin/airship"),
+                fs::Permissions::from_mode(0o700),
+            )?;
+            let (backend, label) = if cfg!(target_os = "macos") {
+                (Backend::Launchd, "party.airship.service")
+            } else {
+                (Backend::Systemd, "airship.service")
+            };
+            let definition = manager::definition(
+                backend,
+                label,
+                &[
+                    paths
+                        .home()
+                        .join("bin/airship")
+                        .to_string_lossy()
+                        .into_owned(),
+                    "service".into(),
+                    "run".into(),
+                ],
+                paths.home(),
+            )?;
+            let path = root.join("service-definition");
+            fs::write(&path, &definition)?;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+            let state = State {
+                scheduler: true,
+                outside: vec![Registration {
+                    path,
+                    digest: manager::digest(definition.as_bytes()),
+                    label: label.into(),
+                }],
+                ..State::default()
+            };
+            let owner = paths.acquire_owner()?;
+            let connection = rw(&paths)?;
+            connection.execute(
+                "INSERT INTO installation(singleton,content) VALUES(1,?1)",
+                [serde_json::to_string(&state)?],
+            )?;
+            connection.execute("INSERT INTO units(id,name,host,spec,launch_id,session_id,pane,phase,revision,started,operation_id) VALUES('unit-fixture','fixture','box-b','{}','launch-fixture','session-fixture','%987','live',1,1,'op-unit')",[])?;
+            connection.execute("INSERT INTO launch_roots(launch_id,unit_id,pid,native_start,boot_id,uid,gid,restrictions,created_at) VALUES('launch-fixture','unit-fixture',9876,'fixture-start','fixture-boot',1000,1000,'{}',1)",[])?;
+            connection.execute("INSERT INTO unit_session_state(unit,payload) VALUES('unit-fixture',?1)",[json!({"runner_process":"fixture-runner-start","authentication_bootstrap":"fixture-context"}).to_string()])?;
+            drop(connection);
+            drop(owner);
+            let bytes = b"new-native-fixture".to_vec();
+            let artifact = Artifact {
+                sha256: hash(&bytes),
+                bytes,
+                source: root.join("artifact"),
+            };
+            Ok(Self {
+                root,
+                paths,
+                artifact,
+            })
+        }
+        fn auth(&self) -> Authorization {
+            Authorization {
+                principal_key: "external:box-b:fixture".into(),
+                asker_key: "fixture".into(),
+                policy_revision: 0,
+                inspect: InspectionScope::External,
+            }
+        }
+        fn request(&self) -> storage::Result<Request> {
+            let connection = ro(&self.paths)?;
+            let generation =
+                connection.query_row("SELECT generation FROM meta WHERE singleton=1", [], |r| {
+                    r.get(0)
+                })?;
+            Ok(Request::Prepare {
+                authorization: self.auth(),
+                generation,
+                key: RequestKey::generate(SystemClock.now())?,
+                artifact: self.artifact.sha256.clone(),
+                token: "a".repeat(64),
+            })
+        }
+        fn prepare(&self) -> Result<Permit, Box<dyn std::error::Error>> {
+            let owner = self.paths.acquire_owner()?;
+            let mut connection = rw(&self.paths)?;
+            let reply = apply(
+                &mut connection,
+                &self.paths,
+                self.request()?,
+                SystemClock.now(),
+            )?;
+            drop(connection);
+            drop(owner);
+            Ok(serde_json::from_value(reply)?)
+        }
+        fn unit(&self) -> storage::Result<Value> {
+            let connection = ro(&self.paths)?;
+            let unit: (String, String, String, String) = connection.query_row(
+                "SELECT launch_id,session_id,pane,phase FROM units WHERE id='unit-fixture'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )?;
+            let process:(u64,String,String)=connection.query_row("SELECT pid,native_start,boot_id FROM launch_roots WHERE launch_id='launch-fixture'",[],|r|Ok((crate::storage::unsigned(r,0)?,r.get(1)?,r.get(2)?)))?;
+            let session: String = connection.query_row(
+                "SELECT payload FROM unit_session_state WHERE unit='unit-fixture'",
+                [],
+                |r| r.get(0),
+            )?;
+            Ok(json!({"unit":unit,"process":process,"session":session}))
+        }
+        fn finish(&self, permit: &Permit, succeeded: bool) -> storage::Result<Value> {
+            let owner = self.paths.acquire_owner()?;
+            let mut connection = rw(&self.paths)?;
+            let value = apply(
+                &mut connection,
+                &self.paths,
+                Request::Finish {
+                    authorization: self.auth(),
+                    operation: permit.operation.clone(),
+                    token: permit.token.clone(),
+                    succeeded,
+                },
+                SystemClock.now(),
+            );
+            drop(connection);
+            drop(owner);
+            value
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    struct Manager {
+        actions: Mutex<Vec<Action>>,
+        definition: OwnedDefinition,
+        active: AtomicBool,
+        fail_start: AtomicBool,
+        inject_blocker: Option<PathBuf>,
+    }
+    impl Manager {
+        fn new(permit: &Permit) -> Self {
+            Self {
+                actions: Mutex::new(Vec::new()),
+                definition: permit.plan.definition.clone(),
+                active: AtomicBool::new(true),
+                fail_start: AtomicBool::new(false),
+                inject_blocker: None,
+            }
+        }
+    }
+    impl ServiceManager for Manager {
+        fn preflight(&self) -> io::Result<()> {
+            Ok(())
+        }
+        fn inspect(&self, definition: &OwnedDefinition) -> io::Result<manager::Inspection> {
+            assert_eq!(definition.path, self.definition.path);
+            assert!(!definition.label.contains("tmux"));
+            Ok(manager::Inspection {
+                loaded: self.active.load(Ordering::SeqCst),
+                active: self.active.load(Ordering::SeqCst),
+                definition_current: true,
+                loaded_path: Some(definition.path.clone()),
+                owner_uid: Some(definition.uid),
+                ..manager::Inspection::default()
+            })
+        }
+        fn request(&self, definition: OwnedDefinition, action: Action) -> io::Result<()> {
+            assert_eq!(definition.path, self.definition.path);
+            assert_eq!(definition.label, self.definition.label);
+            self.actions
+                .lock()
+                .map_err(|_| io::Error::other("fixture lock"))?
+                .push(action);
+            match action {
+                Action::Stop => {
+                    self.active.store(false, Ordering::SeqCst);
+                    if let Some(database) = &self.inject_blocker {
+                        let connection = Connection::open(database).map_err(io::Error::other)?;
+                        connection.execute("INSERT INTO move_records(id,role,state,revision,payload,terminal,updated_at) VALUES('mv-fixture','source','waiting',1,'{}',0,1)",[]).map_err(io::Error::other)?;
+                    }
+                }
+                Action::Start => {
+                    if self.fail_start.swap(false, Ordering::SeqCst) {
+                        return Err(io::Error::other("fixture start failure"));
+                    }
+                    self.active.store(true, Ordering::SeqCst);
+                }
+                Action::Register => {}
+                _ => return Err(io::Error::other("unexpected manager action")),
+            }
+            Ok(())
+        }
+    }
+    struct ProbeFixture {
+        version_ok: bool,
+        fail_new_ready: bool,
+        new_hash: String,
+    }
+    impl Probe for ProbeFixture {
+        fn version(&self, _: &Path, _: &Path) -> Result<String, ErrorRecord> {
+            if self.version_ok {
+                Ok("9.1.0".into())
+            } else {
+                Err(error("version_skew", "fixture incompatible version"))
+            }
+        }
+        fn ready(&self, plan: &Plan) -> Result<(), ErrorRecord> {
+            if self.fail_new_ready
+                && read(&plan.home.join("bin/airship"), MAX_ARTIFACT)
+                    .is_ok_and(|bytes| hash(&bytes) == self.new_hash)
+            {
+                Err(error("version_skew", "fixture handshake mismatch"))
+            } else {
+                Ok(())
+            }
+        }
+    }
+    fn probe(fixture: &Fixture) -> ProbeFixture {
+        ProbeFixture {
+            version_ok: true,
+            fail_new_ready: false,
+            new_hash: fixture.artifact.sha256.clone(),
+        }
+    }
+
+    #[test]
+    fn upgrade_swaps_verified_bytes_and_preserves_native_unit_identity() -> TestResult {
+        let fixture = Fixture::new()?;
+        let before = fixture.unit()?;
+        let permit = fixture.prepare()?;
+        stage_local(fixture.paths.home(), &fixture.artifact)
+            .map_err(|e| io::Error::other(e.message))?;
+        let manager = Manager::new(&permit);
+        let result = execute(&permit, false, &manager, &probe(&fixture))
+            .map_err(|e| io::Error::other(e.message))?;
+        assert_eq!(result["version"], "9.1.0");
+        assert_eq!(
+            fs::read(fixture.paths.home().join("bin/airship"))?,
+            fixture.artifact.bytes
+        );
+        assert_eq!(fs::read(previous(&permit))?, b"old-native-fixture");
+        assert_eq!(before, fixture.unit()?);
+        let finished = fixture.finish(&permit, true)?;
+        assert_eq!(finished["version"], "9.1.0");
+        assert!(manager.active.load(Ordering::SeqCst));
+        assert!(!pending(fixture.paths.home())?);
+        let actions = manager.actions.lock().map_err(|_| "fixture lock")?;
+        assert_eq!(actions.first(), Some(&Action::Stop));
+        assert_eq!(actions.last(), Some(&Action::Start));
+        Ok(())
+    }
+
+    #[test]
+    fn failed_handshake_restores_previous_bytes_and_service() -> TestResult {
+        let fixture = Fixture::new()?;
+        let before = fixture.unit()?;
+        let permit = fixture.prepare()?;
+        stage_local(fixture.paths.home(), &fixture.artifact)
+            .map_err(|e| io::Error::other(e.message))?;
+        let manager = Manager::new(&permit);
+        let mut probe = probe(&fixture);
+        probe.fail_new_ready = true;
+        let failure = execute(&permit, false, &manager, &probe)
+            .err()
+            .ok_or("expected rollback")?;
+        assert_eq!(failure.details["rolled_back"], true);
+        assert_eq!(
+            fs::read(fixture.paths.home().join("bin/airship"))?,
+            b"old-native-fixture"
+        );
+        assert_eq!(before, fixture.unit()?);
+        assert!(manager.active.load(Ordering::SeqCst));
+        assert_eq!(fixture.finish(&permit, false)?["rolled_back"], true);
+        assert!(execute(&permit, false, &manager, &probe).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn failed_manager_start_restores_the_previous_service() -> TestResult {
+        let fixture = Fixture::new()?;
+        let permit = fixture.prepare()?;
+        stage_local(fixture.paths.home(), &fixture.artifact)
+            .map_err(|e| io::Error::other(e.message))?;
+        let manager = Manager::new(&permit);
+        manager.fail_start.store(true, Ordering::SeqCst);
+        let failure = execute(&permit, false, &manager, &probe(&fixture))
+            .err()
+            .ok_or("expected failed start")?;
+        assert_eq!(failure.details["rolled_back"], true);
+        assert_eq!(
+            fs::read(fixture.paths.home().join("bin/airship"))?,
+            b"old-native-fixture"
+        );
+        assert!(manager.active.load(Ordering::SeqCst));
+        fixture.finish(&permit, false)?;
+        Ok(())
+    }
+
+    #[test]
+    fn checksum_and_version_failures_do_not_stop_the_service() -> TestResult {
+        let fixture = Fixture::new()?;
+        let permit = fixture.prepare()?;
+        let path = stage_local(fixture.paths.home(), &fixture.artifact)
+            .map_err(|e| io::Error::other(e.message))?;
+        let manager = Manager::new(&permit);
+        fs::write(&path, b"changed")?;
+        assert!(execute(&permit, false, &manager, &probe(&fixture)).is_err());
+        fs::write(&path, &fixture.artifact.bytes)?;
+        let mut probe = probe(&fixture);
+        probe.version_ok = false;
+        assert_eq!(
+            execute(&permit, false, &manager, &probe)
+                .err()
+                .map(|e| e.code),
+            Some("version_skew".into())
+        );
+        assert!(
+            manager
+                .actions
+                .lock()
+                .map_err(|_| "fixture lock")?
+                .is_empty()
+        );
+        fixture.finish(&permit, false)?;
+        Ok(())
+    }
+
+    #[test]
+    fn active_moves_and_unknown_operations_refuse_upgrade_intent() -> TestResult {
+        let fixture = Fixture::new()?;
+        let owner = fixture.paths.acquire_owner()?;
+        let mut connection = rw(&fixture.paths)?;
+        connection.execute("INSERT INTO move_records(id,role,state,revision,payload,terminal,updated_at) VALUES('mv-fixture','source','waiting',1,'{}',0,1)",[])?;
+        assert!(matches!(
+            apply(
+                &mut connection,
+                &fixture.paths,
+                fixture.request()?,
+                SystemClock.now()
+            ),
+            Err(storage::Error::InvalidRequest("upgrade_active_moves"))
+        ));
+        connection.execute("DELETE FROM move_records", [])?;
+        connection.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,created_at,updated_at,policy_revision) SELECT generation,'op-unknown','key-unknown',1,'fixture','digest','send','failed','unknown',1,1,1,0 FROM meta",[])?;
+        assert!(matches!(
+            apply(
+                &mut connection,
+                &fixture.paths,
+                fixture.request()?,
+                SystemClock.now()
+            ),
+            Err(storage::Error::InvalidRequest(
+                "upgrade_uncertain_operations"
+            ))
+        ));
+        assert_eq!(
+            connection.query_row(
+                "SELECT count(*) FROM operations WHERE kind='host upgrade'",
+                [],
+                |r| r.get::<_, u64>(0)
+            )?,
+            0
+        );
+        drop(connection);
+        drop(owner);
+        Ok(())
+    }
+
+    #[test]
+    fn move_started_during_shutdown_blocks_swap_and_restarts_old_service() -> TestResult {
+        let fixture = Fixture::new()?;
+        let permit = fixture.prepare()?;
+        stage_local(fixture.paths.home(), &fixture.artifact)
+            .map_err(|e| io::Error::other(e.message))?;
+        let mut manager = Manager::new(&permit);
+        manager.inject_blocker = Some(fixture.paths.database());
+        assert!(execute(&permit, false, &manager, &probe(&fixture)).is_err());
+        assert_eq!(
+            fs::read(fixture.paths.home().join("bin/airship"))?,
+            b"old-native-fixture"
+        );
+        assert!(manager.active.load(Ordering::SeqCst));
+        assert!(!previous(&permit).exists());
+        Ok(())
+    }
+
+    #[test]
+    fn permit_substitution_and_replay_never_reach_the_manager() -> TestResult {
+        let fixture = Fixture::new()?;
+        let permit = fixture.prepare()?;
+        stage_local(fixture.paths.home(), &fixture.artifact)
+            .map_err(|e| io::Error::other(e.message))?;
+        let manager = Manager::new(&permit);
+        let mut changed = permit.clone();
+        changed.plan.artifact = "b".repeat(64);
+        assert!(execute(&changed, false, &manager, &probe(&fixture)).is_err());
+        let mut changed = permit.clone();
+        changed.token = "b".repeat(64);
+        assert!(execute(&changed, false, &manager, &probe(&fixture)).is_err());
+        assert!(
+            manager
+                .actions
+                .lock()
+                .map_err(|_| "fixture lock")?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn forged_home_and_legacy_selector_never_reach_the_manager() -> TestResult {
+        let fixture = Fixture::new()?;
+        let permit = fixture.prepare()?;
+        let manager = Manager::new(&permit);
+        let mut forged = permit.clone();
+        forged.plan.home = fixture.root.join("unenrolled");
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&forged.plan.home)?;
+        assert!(execute(&forged, false, &manager, &probe(&fixture)).is_err());
+        assert!(!forged.plan.home.join("run").exists());
+        let uid = fs::metadata(fixture.paths.home())?.uid();
+        let mut selector =
+            crate::migrate::selector::load(fixture.paths.home(), uid)?.ok_or("selector missing")?;
+        selector.engine = "legacy".into();
+        crate::migrate::selector::save(fixture.paths.home(), &selector)?;
+        assert!(execute(&permit, false, &manager, &probe(&fixture)).is_err());
+        assert!(
+            manager
+                .actions
+                .lock()
+                .map_err(|_| "fixture lock")?
+                .is_empty()
+        );
+        Ok(())
+    }
+
+    struct ReplyRunner(Vec<u8>);
+    impl Runner for ReplyRunner {
+        fn run(&self, _: &SshRoute, _: &str, _: &[u8]) -> Result<Vec<u8>, ErrorRecord> {
+            Ok(self.0.clone())
+        }
+    }
+    #[test]
+    fn legacy_installation_remedy_is_offline_migration() -> TestResult {
+        let route = SshRoute {
+            executable: "/fixture/ssh".into(),
+            alias: "box-b".into(),
+            options: Vec::new(),
+            binary: String::new(),
+        };
+        let target = Target {
+            platform: super::super::Platform::LinuxIntel,
+            home: "/fixture/worker".into(),
+        };
+        let legacy = airship_protocol::public::Envelope::success(
+            "version",
+            "box-b",
+            json!({"version":"1.0.0","python":"3","zipapp":true}),
+        );
+        let response = format!("{}\n{}", "a".repeat(64), serde_json::to_string(&legacy)?);
+        let failure = installed(&ReplyRunner(response.into_bytes()), &route, &target)
+            .err()
+            .ok_or("expected migration refusal")?;
+        assert_eq!(failure.code, "migration_required");
+        assert_eq!(failure.hint.as_deref(), Some("airship migrate check"));
+        assert!(
+            installed(&ReplyRunner(b"absent\n".to_vec()), &route, &target)
+                .map_err(|e| io::Error::other(e.message))?
+                .is_none()
+        );
+        Ok(())
+    }
 }
