@@ -8,7 +8,12 @@
       "scenario": "CMD-guide-case-01",
       "expected": "Agent-facing guide to airship, rendered for the caller.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "e5b77cddf5458b5362da61ecd93bd5fdd20f0c13",
+          "check": "cargo run --locked -p xtask -- test-units (authorized Helper guide service IPC read; CLI guide routing and complete live guide rendering remain pending)"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-guide-case-01",
@@ -158,7 +163,12 @@
       "scenario": "CMD-whoami-case-01",
       "expected": "Who is calling, and what that caller may do.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "e5b77cddf5458b5362da61ecd93bd5fdd20f0c13",
+          "check": "cargo run --locked -p xtask -- test-units (recorded Helper scope survives forged/cleared hints; public external kind retained with restricted may values and additive callback scope)"
+        }
+      ],
       "scenarios": [
         {
           "id": "CMD-whoami-case-01",
@@ -2064,6 +2074,10 @@
         {
           "commit": "b63a6037911b4e5e7dc5bc83ad502b3d59ea3e8f",
           "check": "cargo run --locked -p xtask -- test-units; contained macOS Accepted before dispatch, disconnected client inspection, receipt-before-release recovery and replay after prompt/config changes; full command/reference parity remains pending"
+        },
+        {
+          "commit": "e5b77cddf5458b5362da61ecd93bd5fdd20f0c13",
+          "check": "cargo run --locked -p xtask -- test-units (external resolver starts through recorded Helper, builtin resolver uses the executable barrier; immutable parent and saved hook state retained; full start parity remains pending)"
         }
       ],
       "scenarios": [
@@ -19430,6 +19444,10 @@
         {
           "commit": "a098bd2fba09882a5ef145a9fdb93ce28d098069",
           "check": "cargo test -p airship --test builtins native_failure_boundaries_contained"
+        },
+        {
+          "commit": "e5b77cddf5458b5362da61ecd93bd5fdd20f0c13",
+          "check": "cargo run --locked -p xtask -- test-units (inherited builtin resolver executes as an admitted Helper child; root revokes on completion; complete framework role binding parity remains pending)"
         }
       ],
       "scenarios": [
@@ -30950,7 +30968,12 @@
       "scenario": "ACCEPT-G0-CB-01-case-01",
       "expected": "Each resolver/tick/status/refresh/install/move callback uses Helper{job}.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "e5b77cddf5458b5362da61ecd93bd5fdd20f0c13",
+          "check": "cargo run --locked -p xtask -- test-units (contained local Helper CLI/IPC reads and exhaustive denials; guide IPC only, CLI guide routing, delivery callbacks and SSH acceptance remain pending)"
+        }
+      ],
       "scenarios": [
         {
           "id": "ACCEPT-G0-CB-01-case-01",
@@ -30972,7 +30995,12 @@
       "scenario": "ACCEPT-G0-CB-02-case-01",
       "expected": "Synchronous callback completes while original hook waits, with no held writer/DB/unit/input claim. Hung hook times out on bounded worker, without blocking delivery/unrelated mutation/cached status.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "e5b77cddf5458b5362da61ecd93bd5fdd20f0c13",
+          "check": "cargo run --locked -p xtask -- test-units; cargo run --locked -p xtask -- test-service (synchronous callback reentrancy, bounded hung resolver, unrelated ask/status progress, typed failure isolation; delivery integration remains pending)"
+        }
+      ],
       "scenarios": [
         {
           "id": "ACCEPT-G0-CB-02-case-01",
@@ -30989,7 +31017,12 @@
       "scenario": "ACCEPT-G0-CB-03-case-01",
       "expected": "Custom/default runners stay Unit principals.",
       "status": "pending",
-      "evidence": [],
+      "evidence": [
+        {
+          "commit": "e5b77cddf5458b5362da61ecd93bd5fdd20f0c13",
+          "check": "cargo test --workspace --locked (identity::tests::runners_keep_unit_launch_step_and_session; pure Unit/launch/unfinished-step/session authorization only; persisted runner restart/move acceptance remains pending)"
+        }
+      ],
       "scenarios": [
         {
           "id": "ACCEPT-G0-CB-03-case-01",
