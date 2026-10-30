@@ -271,6 +271,7 @@ fn parsing_and_dispatch_fail_closed() {
                 | CommandId::Schema
                 | CommandId::ServiceRun
                 | CommandId::ServiceStatus
+                | CommandId::ConfigValidate
         )
     }) {
         let mut argv: Vec<String> = spec.path.iter().map(|s| (*s).into()).collect();
