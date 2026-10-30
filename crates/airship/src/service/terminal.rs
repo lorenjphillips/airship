@@ -1,5 +1,5 @@
 use super::*;
-use airship_engine::{host::tmux::Socket, runtimes::Observation, units::Unit};
+use airship_engine::{host::tmux::Socket, units::Unit};
 
 async fn unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
     let name = match target.split_once(':') {
@@ -36,9 +36,7 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
                 .ok()
                 .filter(|lines| (1..=2000).contains(lines))
                 .ok_or_else(|| error("invalid_value", "lines must be between 1 and 2000"))?;
-            if flag(invocation, "escapes") {
-                return Err(ErrorRecord::not_implemented("peek --escapes"));
-            }
+            let escapes = flag(invocation, "escapes");
             let output = if let Some(pane) = &unit.pane {
                 let pane = pane.clone();
                 context
@@ -47,7 +45,7 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
                     .read()
                     .on_blocking_pool(move |server| {
                         if server.panes()?.iter().any(|row| row.id == pane) {
-                            server.capture(&pane, lines, false)
+                            server.capture_with_escapes(&pane, lines, false, escapes)
                         } else {
                             Ok(String::new())
                         }
@@ -61,16 +59,11 @@ pub(super) async fn dispatch(service: &Service, invocation: &Invocation) -> Disp
         }
         CommandId::Wait => {
             let until = text(invocation, "until");
-            let projection = observations::projection(service, &unit).await?;
-            let observation =
-                serde_json::from_value::<Observation>(projection.data["observation"].clone()).ok();
-            let ready = activity == "idle"
-                && observation.as_ref().is_some_and(|observation| {
-                    context
-                        .read_adapters
-                        .get(&unit.spec.runtime)
-                        .is_some_and(|adapter| adapter.ready(observation, &projection.data))
-                });
+            let ready = until == "ready"
+                && activity == "idle"
+                && super::delivery::gate(service, &unit)
+                    .await
+                    .is_ok_and(|(reason, _)| reason.is_empty());
             let answered = !service.status().await?.decisions.iter().any(|decision| {
                 matches!(&decision.input.asker, Asker::Unit {unit:asker} if (asker == &unit.id || asker == &unit.name) && !matches!(decision.status.as_str(), "answered" | "resolved"))
             });

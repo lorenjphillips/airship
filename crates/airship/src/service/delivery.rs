@@ -113,7 +113,7 @@ fn adapter(service: &Service, unit: &Unit) -> Result<ReadAdapter, ErrorRecord> {
         .ok_or_else(|| error("not_running", "runtime adapter unavailable"))
 }
 
-async fn gate(service: &Service, unit: &Unit) -> Result<(String, Projection), ErrorRecord> {
+pub(super) async fn gate(service: &Service, unit: &Unit) -> Result<(String, Projection), ErrorRecord> {
     let context = service
         .units
         .as_ref()

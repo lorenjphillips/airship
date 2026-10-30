@@ -227,6 +227,15 @@ impl ForeignServer {
         }
     }
     pub fn capture(&self, pane: &str, lines: usize, alternate: bool) -> Result<String> {
+        self.capture_with_escapes(pane, lines, alternate, false)
+    }
+    pub fn capture_with_escapes(
+        &self,
+        pane: &str,
+        lines: usize,
+        alternate: bool,
+        escapes: bool,
+    ) -> Result<String> {
         pane_id(pane)?;
         if lines == 0 || lines > 50_000 {
             return Err(Error::Invalid("invalid capture line bound"));
@@ -241,6 +250,9 @@ impl ForeignServer {
         ];
         if alternate {
             args.push("-a".into());
+        }
+        if escapes {
+            args.push("-e".into());
         }
         let text = self.0.invoke(args)?;
         let rows: Vec<_> = text.trim_end_matches('\n').lines().collect();
