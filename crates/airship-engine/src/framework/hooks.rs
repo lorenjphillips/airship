@@ -11,36 +11,28 @@ use std::io::{Read, Write};
 use std::os::unix::{fs::PermissionsExt, process::CommandExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::{
-    Condvar, Mutex,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const OUTPUT_LIMIT: usize = 1024 * 1024;
-static ACTIVE: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+static ACTIVE: AtomicUsize = AtomicUsize::new(0);
 struct Slot;
 impl Slot {
-    fn acquire() -> Result<Self> {
-        let (lock, ready) = &ACTIVE;
-        let mut active = lock
-            .lock()
-            .map_err(|_| failed("hook admission unavailable"))?;
-        while *active >= 4 {
-            active = ready
-                .wait(active)
-                .map_err(|_| failed("hook admission unavailable"))?;
+    fn acquire(deadline: Instant) -> Result<Self> {
+        if Instant::now() >= deadline {
+            return Err(failed("framework hook timed out"));
         }
-        *active += 1;
+        ACTIVE
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |active| {
+                (active < 4).then_some(active + 1)
+            })
+            .map_err(|_| failed("hook execution capacity exhausted"))?;
         Ok(Self)
     }
 }
 impl Drop for Slot {
     fn drop(&mut self) {
-        if let Ok(mut active) = ACTIVE.0.lock() {
-            *active -= 1;
-            ACTIVE.1.notify_one();
-        }
+        ACTIVE.fetch_sub(1, Ordering::Release);
     }
 }
 fn failed(message: impl Into<String>) -> Failure {
@@ -136,10 +128,14 @@ fn capture(
     overflow: &AtomicBool,
     stop: &AtomicBool,
     tail: bool,
+    deadline: Instant,
 ) -> std::io::Result<Vec<u8>> {
     let mut bytes = Vec::new();
     let mut buffer = [0; 8192];
     loop {
+        if Instant::now() >= deadline {
+            return Ok(bytes);
+        }
         let count = match reader.read(&mut buffer) {
             Ok(count) => count,
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -197,17 +193,29 @@ fn run(
     timeout: Duration,
     stderr_tail: &mut String,
 ) -> Result<Value> {
-    let _slot = Slot::acquire()?;
+    let deadline = Instant::now()
+        .checked_add(timeout)
+        .ok_or_else(|| failed("hook deadline outside native range"))?;
+    let _slot = Slot::acquire(deadline)?;
     let invocation = invocation(entry, context.python.as_deref(), &context.path)?;
     let input = serde_json::to_vec(request).map_err(|e| failed(e.to_string()))?;
     if input.len() > OUTPUT_LIMIT {
         return Err(failed("hook request exceeds 1 MiB"));
     }
+    let cwd = if hook == "move.rehydrate" {
+        request["input"]["root"]
+            .as_str()
+            .map(Path::new)
+            .filter(|root| root.is_absolute())
+            .ok_or_else(|| failed("move.rehydrate requires an absolute workspace root"))?
+    } else {
+        &entry.directory
+    };
     let mut command = Command::new(invocation.program);
     command
         .args(invocation.arguments)
         .arg(hook)
-        .current_dir(&entry.directory)
+        .current_dir(cwd)
         .env_clear()
         .envs(&context.environment)
         .env_remove("AIRSHIP_UNIT")
@@ -227,6 +235,9 @@ fn run(
         .process_group(0);
     if std::env::var_os("AIRSHIP_TEST_NO_SERVICES").as_deref() == Some(OsStr::new("1")) {
         command.env("AIRSHIP_TEST_NO_SERVICES", "1");
+    }
+    if Instant::now() >= deadline {
+        return Err(failed("framework hook timed out"));
     }
     let mut child = command.spawn().map_err(|e| failed(e.to_string()))?;
     let pid = Pid::from_raw(
@@ -259,6 +270,9 @@ fn run(
             let mut stdin = stdin;
             let mut remaining = input.as_slice();
             while !remaining.is_empty() {
+                if Instant::now() >= deadline || stop_ref.load(Ordering::Acquire) {
+                    return Err(std::io::Error::from(std::io::ErrorKind::TimedOut));
+                }
                 match stdin.write(remaining) {
                     Ok(0) => return Err(std::io::Error::from(std::io::ErrorKind::WriteZero)),
                     Ok(count) => remaining = &remaining[count..],
@@ -273,11 +287,14 @@ fn run(
             }
             Ok(())
         });
-        let output = scope.spawn(|| capture(stdout, &overflow, &stop, false));
-        let errors = scope.spawn(|| capture(stderr, &overflow, &stop, true));
-        let deadline = Instant::now() + timeout;
+        let output = scope.spawn(|| capture(stdout, &overflow, &stop, false, deadline));
+        let errors = scope.spawn(|| capture(stderr, &overflow, &stop, true, deadline));
         let mut failure = None;
         loop {
+            if Instant::now() >= deadline {
+                failure = Some(failed("framework hook timed out"));
+                break;
+            }
             match running(pid) {
                 Ok(true) => {}
                 Ok(false) => break,
@@ -288,10 +305,6 @@ fn run(
             }
             if overflow.load(Ordering::Acquire) {
                 failure = Some(failed("hook output exceeds 1 MiB"));
-                break;
-            }
-            if Instant::now() >= deadline {
-                failure = Some(failed("framework hook timed out"));
                 break;
             }
             std::thread::sleep(Duration::from_millis(5));

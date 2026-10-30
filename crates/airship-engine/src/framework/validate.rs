@@ -1,6 +1,7 @@
 use super::{Failure, Result, Setting};
 use airship_protocol::public::Warning;
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 pub(super) fn name(value: &str) -> bool {
     !value.is_empty()
@@ -209,6 +210,18 @@ pub(super) fn overrides(value: &Value) -> Result<()> {
     walk(value)
 }
 pub(super) fn resolved(value: &Value) -> Result<()> {
+    if let Some(checks) = value["ticks"]["checks"].as_array() {
+        for check in checks {
+            if !check["every_minutes"]
+                .as_u64()
+                .is_some_and(|minutes| minutes > 0)
+            {
+                return Err(Failure::invalid(
+                    "tick every_minutes must be a positive integer",
+                ));
+            }
+        }
+    }
     if let Some(roles) = value["roles"].as_object() {
         for (name, role) in roles {
             if name.starts_with('$') {
@@ -459,7 +472,12 @@ pub(super) fn files_and_templates(
     Ok(())
 }
 
-pub(super) fn overlay(value: &Value, document: &Value) -> Result<()> {
+pub(super) fn overlay(
+    value: &Value,
+    document: &Value,
+    directory: &std::path::Path,
+) -> Result<BTreeMap<std::path::PathBuf, Vec<u8>>> {
+    let mut files = BTreeMap::new();
     let object = value
         .as_object()
         .ok_or_else(|| Failure::invalid("repo overlay must be an object"))?;
@@ -469,7 +487,73 @@ pub(super) fn overlay(value: &Value, document: &Value) -> Result<()> {
             "brief"
                 if value
                     .as_object()
-                    .is_some_and(|object| object.keys().all(|key| key == "sections")) => {}
+                    .is_some_and(|object| object.keys().all(|key| key == "sections")) =>
+            {
+                if let Some(sections) = value.get("sections") {
+                    let sections = sections
+                        .as_array()
+                        .ok_or_else(|| Failure::invalid("repo brief sections must be an array"))?;
+                    for section in sections {
+                        let section = section.as_object().ok_or_else(|| {
+                            Failure::invalid("repo brief section must be an object")
+                        })?;
+                        if section.keys().any(|key| {
+                            !matches!(
+                                key.as_str(),
+                                "id" | "file" | "for" | "when" | "before" | "after" | "remove"
+                            )
+                        }) || !section
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| !id.is_empty())
+                            || ["when", "before", "after"].iter().any(|key| {
+                                section.get(*key).is_some_and(|value| !value.is_string())
+                            })
+                            || section
+                                .get("remove")
+                                .is_some_and(|value| !value.is_boolean())
+                            || section.get("for").is_some_and(|value| {
+                                !value
+                                    .as_array()
+                                    .is_some_and(|items| items.iter().all(Value::is_string))
+                            })
+                        {
+                            return Err(Failure::invalid("invalid repo brief section fields"));
+                        }
+                        if let Some(file) = section.get("file") {
+                            let path =
+                                file.as_str().map(std::path::Path::new).ok_or_else(|| {
+                                    Failure::invalid("repo brief file must be a relative path")
+                                })?;
+                            if path.as_os_str().is_empty()
+                                || path.is_absolute()
+                                || path
+                                    .components()
+                                    .any(|part| part == std::path::Component::ParentDir)
+                            {
+                                return Err(Failure::invalid(
+                                    "repo brief file must be a confined relative path",
+                                ));
+                            }
+                            let root = directory
+                                .canonicalize()
+                                .map_err(|e| Failure::invalid(e.to_string()))?;
+                            let resolved = root
+                                .join(path)
+                                .canonicalize()
+                                .map_err(|e| Failure::invalid(e.to_string()))?;
+                            if !resolved.starts_with(&root) || !resolved.is_file() {
+                                return Err(Failure::invalid(
+                                    "repo brief file escapes overlay directory",
+                                ));
+                            }
+                            let bytes = std::fs::read(resolved)
+                                .map_err(|e| Failure::invalid(e.to_string()))?;
+                            files.insert(directory.join(path), bytes);
+                        }
+                    }
+                }
+            }
             "roles" if value.is_object() => {
                 for (name, role) in value.as_object().into_iter().flatten() {
                     if document["roles"].get(name).is_none()
@@ -486,5 +570,5 @@ pub(super) fn overlay(value: &Value, document: &Value) -> Result<()> {
             _ => return Err(Failure::invalid("repo overlay contains a forbidden block")),
         }
     }
-    Ok(())
+    Ok(files)
 }

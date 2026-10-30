@@ -217,6 +217,9 @@ fn hook_dispatch_contained() -> std::result::Result<(), Box<dyn std::error::Erro
     use std::os::unix::fs::PermissionsExt;
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
+    if std::env::var_os("AIRSHIP_FRAMEWORK_REVIEW_FIXTURE").is_some() {
+        return hook_review_cases();
+    }
     if std::env::var_os("AIRSHIP_FRAMEWORK_HOOK_FIXTURE").is_some() {
         return hook_cases();
     }
@@ -282,6 +285,7 @@ fn hook_cases() -> std::result::Result<(), Box<dyn std::error::Error>> {
     use hooks::{Context, dispatch};
     use std::os::unix::fs::PermissionsExt;
     use std::time::{Duration, Instant};
+    hook_review_cases()?;
     let fixture = Fixture::new()?;
     let context = Context {
         home: fixture.0.clone(),
@@ -512,5 +516,248 @@ fn repository_data_layer_cannot_add_roles_or_executables()
     assert_eq!(ignored.warnings.len(), 1);
     loader.repo_overlay = Some((fixture.0.clone(), json!({"status":{"exec":"bin/status"}})));
     assert!(loader.load("parent", &Value::Null).is_err());
+    Ok(())
+}
+
+#[test]
+fn repository_brief_confinement() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use std::os::unix::fs::symlink;
+    let fixture = Fixture::new()?;
+    fixture.layer("parent", json!({"roles":{"worker":{}}}))?;
+    let overlay = fixture.0.join(".airship");
+    fs::create_dir(&overlay)?;
+    let outside = fixture.0.join("outside.txt");
+    fs::write(&outside, "outside")?;
+    fs::write(overlay.join("inside.md"), "inside")?;
+    symlink(&outside, overlay.join("escape.md"))?;
+    let mut loader = Loader::new(&fixture.0);
+    for section in [
+        json!({"id":"outside","file":outside,"for":["lane"]}),
+        json!({"id":"outside","file":"../outside.txt"}),
+        json!({"id":"outside","file":"escape.md"}),
+        json!({"id":"outside","file":{"builtin":"fixture"}}),
+        json!({"id":"outside","file":"inside.md","exec":"bin/untrusted"}),
+        json!({"id":"outside","run":"bin/untrusted"}),
+        json!({"id":"outside","resolve":"bin/untrusted"}),
+        json!({"id":"outside","for":"lane"}),
+        json!({"id":5,"file":"inside.md"}),
+        json!({"id":"outside","when":false}),
+    ] {
+        loader.repo_overlay = Some((overlay.clone(), json!({"brief":{"sections":[section]}})));
+        assert_eq!(
+            loader
+                .load("parent", &Value::Null)
+                .err()
+                .ok_or("accepted invalid overlay")?
+                .code,
+            "framework_invalid"
+        );
+        let active = loader.active("parent", &Value::Null);
+        assert!(active.failure.is_none());
+        assert_eq!(active.role_order, ["worker"]);
+        assert!(active.document["brief"].is_null());
+        assert_eq!(active.warnings[0].code, "framework_invalid");
+    }
+    loader.repo_overlay = Some((
+        overlay.clone(),
+        json!({"brief":{"sections":[{"id":"inside","file":"inside.md","for":["lane"]}]}}),
+    ));
+    let loaded = loader.load("parent", &Value::Null)?;
+    fs::remove_file(overlay.join("inside.md"))?;
+    symlink(outside, overlay.join("inside.md"))?;
+    assert_eq!(
+        loaded.read_text("/brief/sections/0/file")?.as_deref(),
+        Some("inside")
+    );
+    Ok(())
+}
+
+#[test]
+fn tick_interval_is_a_positive_integer() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::new()?;
+    let loader = Loader::new(&fixture.0);
+    for minutes in [
+        json!(0),
+        json!(-1),
+        json!(0.5),
+        json!(1.0),
+        json!(true),
+        json!("1"),
+    ] {
+        fixture.layer("ticks", json!({"ticks":{"checks":[{"id":"fixture","exec":"bin/check","every_minutes":minutes}]}}))?;
+        assert_eq!(
+            loader
+                .load("ticks", &Value::Null)
+                .err()
+                .ok_or("accepted invalid interval")?
+                .code,
+            "framework_invalid"
+        );
+        let active = loader.active("ticks", &Value::Null);
+        assert!(active.identity.starts_with("none@"));
+        assert!(active.ticks.is_empty());
+        assert_eq!(active.warnings[0].code, "framework_invalid");
+    }
+    fixture.layer(
+        "ticks",
+        json!({"ticks":{"checks":[{"id":"fixture","exec":"bin/check","every_minutes":1}]}}),
+    )?;
+    assert_eq!(
+        loader.load("ticks", &Value::Null)?.ticks[0].every_minutes,
+        1.0
+    );
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn hook_review_cases() -> std::result::Result<(), Box<dyn std::error::Error>> {
+    use hooks::{Context, dispatch};
+    use std::time::{Duration, Instant};
+    let fixture = Fixture::new()?;
+    let declaring = fixture.0.join("declaring");
+    let workspace = fixture.0.join("workspace");
+    fs::create_dir(&declaring)?;
+    fs::create_dir(&workspace)?;
+    fs::write(workspace.join("workspace.marker"), "workspace")?;
+    let context = Context {
+        home: fixture.0.clone(),
+        airship_bin: std::env::current_exe()?,
+        host: "fixture-host".into(),
+        path: "relative-bin".into(),
+        python: None,
+        environment: BTreeMap::new(),
+    };
+    fs::create_dir(declaring.join("relative-bin"))?;
+    std::os::unix::fs::symlink("/bin/sh", declaring.join("relative-bin/python3"))?;
+    let entry = EntryPoint {
+        builtin: None,
+        path: declaring.join("hook.py"),
+        directory: declaring.clone(),
+        framework: "fixture@1.0.0".into(),
+    };
+    fs::write(
+        &entry.path,
+        "[ -f workspace.marker ] && marker=true || marker=false\nprintf '{\"api\":1,\"ok\":true,\"cwd\":\"%s\",\"declaring\":\"%s\",\"marker\":%s}' \"$PWD\" \"$AIRSHIP_FRAMEWORK_DIR\" \"$marker\"\n",
+    )?;
+    let request = json!({"api":1,"input":{"root":workspace}});
+    for hook in ["move.rehydrate", "status.collect"] {
+        let reply = dispatch(&entry, hook, &request, &context, Duration::from_secs(1))
+            .map_err(|failure| failure.failure)?;
+        assert_eq!(
+            reply.response["cwd"],
+            if hook == "move.rehydrate" {
+                workspace.to_string_lossy()
+            } else {
+                declaring.to_string_lossy()
+            }
+            .as_ref()
+        );
+        assert_eq!(
+            reply.response["declaring"],
+            declaring.to_string_lossy().as_ref()
+        );
+        assert_eq!(reply.response["marker"], hook == "move.rehydrate");
+    }
+    assert!(
+        dispatch(
+            &entry,
+            "move.rehydrate",
+            &json!({"input":{}}),
+            &context,
+            Duration::from_secs(1)
+        )
+        .is_err()
+    );
+    fs::write(
+        &entry.path,
+        "printf started > expired.marker\nprintf '%s' '{\"api\":1,\"ok\":true}'\n",
+    )?;
+    assert_eq!(
+        dispatch(&entry, "refresh.busy", &request, &context, Duration::ZERO)
+            .err()
+            .ok_or("expired hook accepted")?
+            .failure
+            .code,
+        "framework_hook_failed"
+    );
+    assert!(!declaring.join("expired.marker").exists());
+    fs::write(
+        &entry.path,
+        "printf started > \"$1.marker\"\n/bin/sleep 2\nprintf '%s' '{\"api\":1,\"ok\":true}'\n",
+    )?;
+    std::thread::scope(
+        |scope| -> std::result::Result<(), Box<dyn std::error::Error>> {
+            let mut workers = Vec::new();
+            for index in 0..4 {
+                let entry = &entry;
+                let context = &context;
+                let request = &request;
+                workers.push(scope.spawn(move || {
+                    dispatch(
+                        entry,
+                        &format!("collector-{index}"),
+                        request,
+                        context,
+                        Duration::from_secs(2),
+                    )
+                }));
+            }
+            let deadline = Instant::now() + Duration::from_secs(1);
+            while !(0..4).all(|index| {
+                declaring
+                    .join(format!("collector-{index}.marker"))
+                    .is_file()
+            }) {
+                if Instant::now() >= deadline {
+                    return Err("collector admission deadline".into());
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let start = Instant::now();
+            for hook in ["refresh.busy", "role.resolve"] {
+                let failure = dispatch(&entry, hook, &request, &context, Duration::from_millis(50))
+                    .err()
+                    .ok_or("saturated hook admitted")?;
+                assert_eq!(failure.failure.code, "framework_hook_failed");
+                assert!(!declaring.join(format!("{hook}.marker")).exists());
+            }
+            assert!(start.elapsed() < Duration::from_millis(250));
+            let pool = tokio::runtime::Builder::new_current_thread()
+                .max_blocking_threads(1)
+                .build()?;
+            let pooled_entry = entry.clone();
+            let pooled_request = request.clone();
+            let pooled_context = Context {
+                home: context.home.clone(),
+                airship_bin: context.airship_bin.clone(),
+                host: context.host.clone(),
+                path: context.path.clone(),
+                python: context.python.clone(),
+                environment: context.environment.clone(),
+            };
+            let callback_start = Instant::now();
+            let rejected = pool.spawn_blocking(move || {
+                dispatch(
+                    &pooled_entry,
+                    "refresh.busy",
+                    &pooled_request,
+                    &pooled_context,
+                    Duration::from_millis(50),
+                )
+            });
+            let callback = pool.spawn_blocking(|| 42);
+            pool.block_on(async {
+                assert!(rejected.await?.is_err());
+                assert_eq!(callback.await?, 42);
+                Ok::<(), tokio::task::JoinError>(())
+            })?;
+            assert!(callback_start.elapsed() < Duration::from_millis(250));
+            for worker in workers {
+                let _ = worker.join().map_err(|_| "collector panicked")?;
+            }
+            assert!(!declaring.join("refresh.busy.marker").exists());
+            Ok(())
+        },
+    )?;
     Ok(())
 }

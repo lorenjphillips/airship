@@ -110,6 +110,7 @@ pub struct EntryPoint {
 pub struct Framework {
     pub document: Value,
     assets: BTreeMap<PathBuf, Vec<u8>>,
+    repo_assets: BTreeMap<PathBuf, Vec<u8>>,
     pub identity: String,
     pub source: String,
     pub chain: Vec<Provenance>,
@@ -160,9 +161,12 @@ impl Framework {
         if entry.builtin.is_some() {
             return Err(Failure::invalid("native entrypoint is not a text file"));
         }
-        let bytes = match self.assets.get(&entry.path) {
-            Some(bytes) if !entry.directory.is_dir() => bytes.clone(),
-            _ => std::fs::read(&entry.path).map_err(|e| Failure::invalid(e.to_string()))?,
+        let bytes = match self.repo_assets.get(&entry.path) {
+            Some(bytes) => bytes.clone(),
+            None => match self.assets.get(&entry.path) {
+                Some(bytes) if !entry.directory.is_dir() => bytes.clone(),
+                _ => std::fs::read(&entry.path).map_err(|e| Failure::invalid(e.to_string()))?,
+            },
         };
         String::from_utf8(bytes)
             .map(Some)
@@ -316,15 +320,27 @@ impl<'a> Loader<'a> {
                 &document["tiers"]["levels"],
             );
         }
+        let mut repo_assets = BTreeMap::new();
         if let Some((directory, overlay)) = &self.repo_overlay {
-            validate::overlay(overlay, &document)?;
+            repo_assets = validate::overlay(overlay, &document, directory)?;
             hash.update(overlay.to_string().as_bytes());
+            for (path, bytes) in &repo_assets {
+                hash.update(
+                    path.strip_prefix(directory)
+                        .map_err(|e| Failure::invalid(e.to_string()))?
+                        .as_os_str()
+                        .as_encoded_bytes(),
+                );
+                hash.update([0]);
+                hash.update(bytes);
+                hash.update([0]);
+            }
             let origin = Provenance {
                 identity: "repo".into(),
                 directory: directory.clone(),
             };
             let mut overlay = overlay.clone();
-            if let Some(roles) = overlay["roles"].as_object_mut() {
+            if let Some(roles) = overlay.get_mut("roles").and_then(Value::as_object_mut) {
                 for role in roles.values_mut() {
                     role["$merge"] = Value::Bool(true);
                 }
@@ -384,6 +400,7 @@ impl<'a> Loader<'a> {
                 .iter()
                 .map(|(path, bytes)| (self.home.join("lib/frameworks").join(path), bytes.to_vec()))
                 .collect(),
+            repo_assets,
             document,
             identity,
             source,
@@ -420,6 +437,7 @@ impl<'a> Loader<'a> {
             Err(failure) => Framework {
                 document: json!({"api": 1, "name": "none", "version": "1.0.0"}),
                 assets: BTreeMap::new(),
+                repo_assets: BTreeMap::new(),
                 identity: "none@1.0.0".into(),
                 source: "builtin".into(),
                 chain: Vec::new(),
