@@ -1,3 +1,5 @@
+mod service;
+
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io;
@@ -16,6 +18,8 @@ const CASES: &[&[&str]] = &[
 ];
 
 struct Options {
+    case: String,
+    seconds: Option<u64>,
     binary: Option<PathBuf>,
     samples: usize,
     warmup: usize,
@@ -24,6 +28,8 @@ struct Options {
 
 fn options(args: &[String]) -> io::Result<Options> {
     let mut result = Options {
+        case: String::new(),
+        seconds: None,
         binary: None,
         samples: 100,
         warmup: 10,
@@ -33,7 +39,19 @@ fn options(args: &[String]) -> io::Result<Options> {
     let mut case = None;
     let mut seconds = None;
     let mut seen = std::collections::BTreeSet::new();
-    let mut args = args.iter();
+    let normalized = if args.first().is_some_and(|arg| !arg.starts_with('-')) {
+        let mut normalized = vec![
+            "--profile".into(),
+            "gate0".into(),
+            "--case".into(),
+            args[0].clone(),
+        ];
+        normalized.extend_from_slice(&args[1..]);
+        normalized
+    } else {
+        args.to_vec()
+    };
+    let mut args = normalized.iter();
     while let Some(flag) = args.next() {
         if !seen.insert(flag.as_str()) {
             return Err(io::Error::other(format!(
@@ -70,19 +88,27 @@ fn options(args: &[String]) -> io::Result<Options> {
     if profile != Some("gate0") {
         return Err(io::Error::other("bench requires --profile gate0"));
     }
-    match case {
-        Some("offline") => {}
-        Some("status-100" | "observation" | "remote" | "idle" | "slow-subscriber" | "soak") => {
+    result.case = match case {
+        Some("offline" | "status-100" | "observation" | "remote" | "idle" | "slow-subscriber") => {
+            case.unwrap_or_default().into()
+        }
+        Some("soak") => return Err(io::Error::other("soak is deferred")),
+        _ => return Err(io::Error::other("bench requires a recognized --case")),
+    };
+    result.seconds = seconds
+        .map(|value| value.parse::<u64>().map_err(io::Error::other))
+        .transpose()?;
+    if let Some(seconds) = result.seconds {
+        let maximum = match result.case.as_str() {
+            "idle" => 600,
+            "slow-subscriber" => 90,
+            _ => 0,
+        };
+        if seconds == 0 || seconds > maximum {
             return Err(io::Error::other(
-                "benchmark needs the service (w1-service) / later wave",
+                "--seconds is supported for idle (1..600) and slow-subscriber (1..90)",
             ));
         }
-        _ => return Err(io::Error::other("bench requires a recognized --case")),
-    }
-    if seconds.is_some() {
-        return Err(io::Error::other(
-            "--seconds requires a later-wave service benchmark",
-        ));
     }
     if result.samples == 0 || result.samples > 10_000 || result.warmup > 10_000 {
         return Err(io::Error::other(
@@ -202,6 +228,12 @@ fn sample(
 }
 
 pub fn run(args: &[String]) -> io::Result<()> {
+    if args.first().is_some_and(|arg| arg == "--environment") {
+        return service::environment();
+    }
+    if args.first().is_some_and(|arg| arg == "--worker") {
+        return service::worker(&args[1..]);
+    }
     let options = options(args)?;
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -210,6 +242,9 @@ pub fn run(args: &[String]) -> io::Result<()> {
         Some(ref path) => executable(path.as_os_str())?,
         None => candidate(root)?,
     };
+    if options.case != "offline" {
+        return service::run(&options, &program, root);
+    }
     let commit = Command::new("git")
         .args(["rev-parse", "HEAD"])
         .current_dir(root)
@@ -320,35 +355,31 @@ mod tests {
     }
 
     #[test]
-    fn service_profiles_refuse_explicitly() {
+    fn service_profiles_accept_disposable_cases_and_defer_soak() {
         for case in [
             "status-100",
             "observation",
             "remote",
             "idle",
             "slow-subscriber",
-            "soak",
         ] {
-            let error = options(&args(&["--profile", "gate0", "--case", case])).err();
-            assert!(error.is_some_and(|e| {
-                e.to_string()
-                    .contains("needs the service (w1-service) / later wave")
-            }));
+            assert!(options(&args(&["--profile", "gate0", "--case", case])).is_ok());
+            assert_eq!(
+                options(&args(&[case])).map(|options| options.case).ok(),
+                Some(case.into())
+            );
         }
-        assert!(
-            options(&args(&[
-                "--profile",
-                "gate0",
-                "--case",
-                "soak",
-                "--seconds",
-                "28800"
-            ]))
-            .err()
-            .is_some_and(|e| e
-                .to_string()
-                .contains("needs the service (w1-service) / later wave"))
-        );
+        assert!(options(&args(&["soak"])).is_err_and(|e| e.to_string().contains("deferred")));
+        assert!(options(&args(&["idle", "--seconds", "600"])).is_ok());
+        assert!(options(&args(&["slow-subscriber", "--seconds", "90"])).is_ok());
+        for arguments in [
+            vec!["idle", "--seconds", "0"],
+            vec!["idle", "--seconds", "601"],
+            vec!["offline", "--seconds", "1"],
+            vec!["slow-subscriber", "--seconds", "91"],
+        ] {
+            assert!(options(&args(&arguments)).is_err());
+        }
     }
 
     #[test]
