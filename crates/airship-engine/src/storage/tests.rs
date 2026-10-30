@@ -1329,3 +1329,157 @@ fn sqlite_first_step_and_empty_read_are_interrupted_by_deadline_and_pressure() -
     }
     Ok(())
 }
+
+#[test]
+#[ignore]
+fn sequential_ask_latency() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    database.limits = DecisionLimits {
+        max_open: 1000,
+        max_open_external: 1000,
+    };
+    let generation = cursor(&database.connection)?.0.generation;
+    let mut samples = Vec::with_capacity(1000);
+    for _ in 0..1000 {
+        let request = request(&generation, fixture.clock.now())?;
+        let start = Instant::now();
+        database.create_decision(request)?;
+        samples.push(start.elapsed().as_nanos());
+    }
+    samples.sort_unstable();
+    println!(
+        "1000 sequential asks: p50={} ns p95={} ns",
+        samples[499], samples[949]
+    );
+    Ok(())
+}
+
+#[test]
+fn small_mutations_skip_checkpoints_until_clock_cadence() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    database.limits = DecisionLimits {
+        max_open: 50,
+        max_open_external: 50,
+    };
+    let generation = cursor(&database.connection)?.0.generation;
+    for _ in 0..50 {
+        database.create_decision(request(&generation, fixture.clock.now())?)?;
+        database.checkpoint_if_due(0)?;
+    }
+    assert!(database.outstanding_wal_bytes < 4 * 1024 * 1024);
+    assert_eq!(database.checkpoint_count, 0);
+    fixture.clock.set(fixture.clock.now() + 29);
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 0);
+    fixture.clock.set(fixture.clock.now() + 1);
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 1);
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 1);
+    Ok(())
+}
+
+#[test]
+fn wal_growth_checkpoints_once_per_four_mib_of_outstanding_growth() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    database
+        .connection
+        .execute_batch("CREATE TABLE pressure(bytes BLOB)")?;
+    database
+        .connection
+        .execute("INSERT INTO pressure VALUES(zeroblob(3000000))", [])?;
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 0);
+    let pinned =
+        Connection::open_with_flags(fixture.paths.database(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    pinned.execute_batch("BEGIN")?;
+    cursor(&pinned)?;
+    database
+        .connection
+        .execute("INSERT INTO pressure VALUES(zeroblob(1500000))", [])?;
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 1);
+    assert!(database.outstanding_wal_bytes > 0);
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 1);
+    database
+        .connection
+        .execute("INSERT INTO pressure VALUES(zeroblob(4500000))", [])?;
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 2);
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 2);
+    pinned.execute_batch("ROLLBACK")?;
+    Ok(())
+}
+
+#[test]
+fn write_backpressure_checkpoints_before_refusing_reserved_growth() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    let generation = cursor(&database.connection)?.0.generation;
+    database
+        .connection
+        .execute_batch("CREATE TABLE pressure(bytes BLOB)")?;
+    let pinned =
+        Connection::open_with_flags(fixture.paths.database(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    pinned.execute_batch("BEGIN")?;
+    cursor(&pinned)?;
+    database
+        .connection
+        .execute("INSERT INTO pressure VALUES(zeroblob(63000000))", [])?;
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 1);
+    assert!(database.outstanding_wal_bytes < 64 * 1024 * 1024);
+    let before = cursor(&database.connection)?.0;
+    assert!(matches!(
+        database.create_decision(request(&generation, fixture.clock.now())?),
+        Err(Error::StoreBusy)
+    ));
+    assert_eq!(database.checkpoint_count, 2);
+    assert_eq!(cursor(&database.connection)?.0, before);
+    pinned.execute_batch("ROLLBACK")?;
+    database.create_decision(request(&generation, fixture.clock.now())?)?;
+    assert_eq!(database.checkpoint_count, 3);
+    assert_eq!(cursor(&database.connection)?.0.seq, before.seq + 1);
+    Ok(())
+}
+
+#[test]
+fn read_pressure_cancels_without_waiting_for_checkpoint_cadence() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    database
+        .connection
+        .execute_batch("CREATE TABLE pressure(bytes BLOB)")?;
+    let (pinned, receiver) = mpsc::sync_channel(1);
+    let (reply, result) = oneshot::channel();
+    database.readers[0].submit(ReadJob::Stall {
+        empty: true,
+        pinned,
+        reply: Reply(reply),
+    });
+    receiver.recv_timeout(Duration::from_secs(2))?;
+    database
+        .connection
+        .execute("INSERT INTO pressure VALUES(zeroblob(31000000))", [])?;
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 1);
+    assert!(database.outstanding_wal_bytes < 32 * 1024 * 1024);
+    database
+        .connection
+        .execute("INSERT INTO pressure VALUES(zeroblob(3000000))", [])?;
+    let start = Instant::now();
+    database.checkpoint_if_due(0)?;
+    assert_eq!(database.checkpoint_count, 1);
+    assert!(database.outstanding_wal_bytes >= 32 * 1024 * 1024);
+    assert!(matches!(
+        result.blocking_recv()?.result,
+        Err(Error::StoreBusy)
+    ));
+    assert!(start.elapsed() < Duration::from_secs(2));
+    Ok(())
+}

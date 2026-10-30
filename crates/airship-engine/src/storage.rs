@@ -526,6 +526,11 @@ struct Database {
     initial_bytes: Arc<AtomicUsize>,
     last_maintenance: Instant,
     outstanding_wal_bytes: u64,
+    checkpoint_wal_bytes: u64,
+    last_checkpoint: u64,
+    wal_frame_bytes: u64,
+    #[cfg(test)]
+    checkpoint_count: usize,
     uncertain_commit: Option<(String, String)>,
     _owner: OwnerLock,
     #[cfg(test)]
@@ -592,6 +597,9 @@ impl Database {
                 .map(|reader| reader.deadline.clone())
                 .collect(),
         )?;
+        let last_checkpoint = clock.now();
+        let wal_frame_bytes =
+            connection.query_row("PRAGMA page_size", [], |row| unsigned(row, 0))? + 24;
         Ok(Self {
             _watchdog: watchdog,
             connection,
@@ -606,6 +614,11 @@ impl Database {
             initial_bytes: Arc::new(AtomicUsize::new(0)),
             last_maintenance: Instant::now(),
             outstanding_wal_bytes: 0,
+            checkpoint_wal_bytes: 0,
+            last_checkpoint,
+            wal_frame_bytes,
+            #[cfg(test)]
+            checkpoint_count: 0,
             uncertain_commit: None,
             _owner: owner,
             #[cfg(test)]
@@ -624,7 +637,7 @@ impl Database {
                 let _ = self.maintain();
                 self.last_maintenance = Instant::now();
             }
-            let _ = self.checkpoint();
+            let _ = self.checkpoint_if_due(0);
         }
         for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
             subscriber.close();
@@ -643,7 +656,7 @@ impl Database {
             return;
         }
         if matches!(request, DbRequest::SnapshotAndSubscribe { .. })
-            && let Err(error) = self.checkpoint()
+            && let Err(error) = self.checkpoint_if_due(0)
         {
             reply.send(Err(error));
             return;
@@ -717,6 +730,37 @@ impl Database {
         std::fs::metadata(self.paths.wal()).map_or(0, |metadata| metadata.len())
     }
 
+    fn refresh_wal_pressure(&mut self) -> Result<()> {
+        let (frames, checkpointed): (i64, i64) = self
+            .connection
+            .prepare_cached("PRAGMA wal_checkpoint(NOOP)")?
+            .query_row([], |row| Ok((row.get(1)?, row.get(2)?)))?;
+        self.outstanding_wal_bytes = u64::try_from(frames.saturating_sub(checkpointed).max(0))
+            .map_err(|_| Error::SchemaMismatch)?
+            .saturating_mul(self.wal_frame_bytes);
+        if self.outstanding_wal_bytes >= 32 * 1024 * 1024 {
+            for reader in &self.readers {
+                reader.deadline.cancel();
+            }
+        }
+        Ok(())
+    }
+
+    fn checkpoint_if_due(&mut self, write_reserve: u64) -> Result<()> {
+        self._owner.validate()?;
+        self.refresh_wal_pressure()?;
+        if self.clock.now().saturating_sub(self.last_checkpoint) >= 30
+            || self
+                .outstanding_wal_bytes
+                .saturating_sub(self.checkpoint_wal_bytes)
+                >= 4 * 1024 * 1024
+            || self.outstanding_wal_bytes.saturating_add(write_reserve) > 64 * 1024 * 1024
+        {
+            self.checkpoint()?;
+        }
+        Ok(())
+    }
+
     fn checkpoint(&mut self) -> Result<()> {
         self._owner.validate()?;
         let (_, frames, checkpointed): (i64, i64, i64) =
@@ -724,12 +768,15 @@ impl Database {
                 .query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |row| {
                     Ok((row.get(0)?, row.get(1)?, row.get(2)?))
                 })?;
-        let page_size: u64 = self
-            .connection
-            .query_row("PRAGMA page_size", [], |row| unsigned(row, 0))?;
         self.outstanding_wal_bytes = u64::try_from(frames.saturating_sub(checkpointed).max(0))
             .map_err(|_| Error::SchemaMismatch)?
-            .saturating_mul(page_size + 24);
+            .saturating_mul(self.wal_frame_bytes);
+        self.checkpoint_wal_bytes = self.outstanding_wal_bytes;
+        self.last_checkpoint = self.clock.now();
+        #[cfg(test)]
+        {
+            self.checkpoint_count += 1;
+        }
         if self.outstanding_wal_bytes >= 32 * 1024 * 1024 {
             for reader in &self.readers {
                 reader.deadline.cancel();
@@ -752,8 +799,8 @@ impl Database {
         self._owner.validate()?;
         self.reconcile_commit()?;
         request.input.validate()?;
-        self.checkpoint()?;
-        if self.outstanding_wal_bytes >= 64 * 1024 * 1024 {
+        self.checkpoint_if_due(4 * 1024 * 1024)?;
+        if self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024) > 64 * 1024 * 1024 {
             return Err(Error::StoreBusy);
         }
         let canonical = serde_json::to_vec(&(
@@ -985,7 +1032,7 @@ impl Database {
                 break;
             }
         }
-        self.checkpoint()
+        self.checkpoint_if_due(0)
     }
 }
 
