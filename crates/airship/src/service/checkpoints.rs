@@ -531,6 +531,9 @@ mod tests {
                 let mut reader=identity::verify_local(PeerCredentials {uid,gid:uid,pid:Some(42)},&Inspector(uid),&scope("local",uid,&[]))?;
                 let (listed,_)=dispatch(&service,&mut reader,&invocation(CommandId::CheckpointLs)).await.map_err(|e|e.message)?;
                 assert_eq!(listed["checkpoints"],json!([]));
+                reader.narrow(&identity::CallerHints {restrictions:identity::Restrictions {read_only:true,..Default::default()},..Default::default()});
+                let mut forbidden=invocation(CommandId::CheckpointCapture);forbidden.arguments.insert("target".into(),json!("work"));
+                assert_eq!(dispatch(&service,&mut reader,&forbidden).await.err().ok_or("restricted checkpoint capture accepted")?.code,"operator_only");
                 assert!(!service.home.join("checkpoints").exists());
                 std::fs::write(service.home.join("config.json"),json!({"version":1,"self":"local","hosts":{"local":{}},"checkpoints":{"enabled":true,"units":["work"],"interval_seconds":300}}).to_string())?;
                 pass(&service).await.map_err(|e|e.message)?;

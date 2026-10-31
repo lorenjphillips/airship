@@ -828,12 +828,29 @@ mod tests {
         fs::write(fixture.source.join("untracked"), b"new work\n")?;
         fs::write(fixture.source.join("ignored"), b"excluded\n")?;
         fs::write(fixture.source.join(".env"), b"SYNTHETIC_TOKEN=private\n")?;
-        let saved = fixture.capture(100)?;
+        let runtime_home = fixture.source.join("runtime-home");
+        fs::create_dir(&runtime_home)?;
+        fs::write(
+            runtime_home.join("session.jsonl"),
+            b"mutable synthetic session\n",
+        )?;
+        let saved = capture(
+            &fixture.retained,
+            &fixture.source,
+            fixture.metadata(100),
+            std::slice::from_ref(&runtime_home),
+        )?;
         assert!(
             !location(&fixture.retained, &saved.id)?
                 .join("files/.env")
                 .exists()
         );
+        assert!(
+            !location(&fixture.retained, &saved.id)?
+                .join("files/runtime-home")
+                .exists()
+        );
+        fs::remove_dir_all(runtime_home)?;
         fs::remove_file(fixture.source.join(".env"))?;
         let expected = git(&fixture.source, &words(&["status", "--porcelain=v1", "-z"]))?;
         let receipt = export(&fixture.retained, &saved.id)?;
@@ -1099,6 +1116,10 @@ mod additional_tests {
         assert!(validate_receipt(&receipt).is_err());
         receipt.files[0].bytes = MAX_BYTES + 1;
         receipt.bytes = MAX_BYTES + 1;
+        assert!(validate_receipt(&receipt).is_err());
+        receipt.files[0].bytes = 1;
+        receipt.bytes = 1;
+        receipt.metadata.unit = "x".repeat(4097);
         assert!(validate_receipt(&receipt).is_err());
         Ok(())
     }
