@@ -1327,7 +1327,12 @@ fn cleared_conversation_scenario(
         ],
     )?;
     wait(|| {
-        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        let bytes = match fs::read(directory.join("stub-state.json")) {
+            Ok(bytes) => bytes,
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(failure) => return Err(failure),
+        };
+        let state: Value = serde_json::from_slice(&bytes)?;
         let queue = cli(executable, &["queue", "ls", immutable])?;
         Ok((state["draft"] == "user edited draft"
             && queue["messages"][0]["status"] == "delivery_unknown")
@@ -1512,7 +1517,12 @@ fn unobserved_native_input_scenario(
         )?;
     }
     let state = wait(|| {
-        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        let bytes = match fs::read(directory.join("stub-state.json")) {
+            Ok(bytes) => bytes,
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(failure) => return Err(failure),
+        };
+        let state: Value = serde_json::from_slice(&bytes)?;
         Ok((state["received"] == 1 && state["session_id"].is_string()).then_some(state))
     })?;
     let native = state["session_id"]
@@ -1554,17 +1564,53 @@ fn unobserved_native_input_scenario(
             && after["unit"]["session_id"] == before["unit"]["session_id"],
         "restart refusal replaced original identity",
     )?;
-    let transcript = cli(executable, &["transcript", &name, "--session", native])?;
+    let adapter = match runtime {
+        "claude" => airship_engine::runtimes::ReadAdapter::Claude,
+        "codex" => airship_engine::runtimes::ReadAdapter::Codex,
+        _ => return Err(io::Error::other("native adapter")),
+    };
+    let config = root.join(format!("home/.{runtime}"));
+    let path = adapter
+        .retained_transcript(&config, &workspace, native)
+        .map_err(io::Error::other)?
+        .ok_or_else(|| io::Error::other("retained native transcript"))?;
+    let transcript = adapter
+        .read_transcript(&path, native)
+        .map_err(io::Error::other)?;
     require(
-        transcript["events"].as_array().is_some_and(|events| {
-            events
-                .iter()
-                .filter(|event| event["kind"] == "user" && event["text"] == "@exit 17")
-                .count()
-                == 1
-        }),
+        transcript
+            .events
+            .iter()
+            .filter(|event| event["kind"] == "user" && event["text"] == "@exit 17")
+            .count()
+            == 1,
         "unobserved native input disappeared",
     )?;
+    if before["unit"]["session_id"].is_null() {
+        let public = cli(executable, &["transcript", &name])?;
+        require(
+            public["session_id"].is_null()
+                && public["events"].as_array().is_some_and(Vec::is_empty),
+            "unobserved identity was invented for public transcript",
+        )?;
+        require(
+            envelope(executable, &["transcript", &name, "--session", native])?["error"]["code"]
+                == "invalid_value",
+            "unbound native identity acquired retained ownership without proof",
+        )?;
+    } else {
+        let public = cli(executable, &["transcript", &name, "--session", native])?;
+        require(
+            public["events"].as_array().is_some_and(|events| {
+                events
+                    .iter()
+                    .filter(|event| event["kind"] == "user" && event["text"] == "@exit 17")
+                    .count()
+                    == 1
+            }),
+            "retained assigned conversation lost public history",
+        )?;
+    }
     require(
         fs::read_to_string(directory.join("stub-received.jsonl"))?
             .lines()
@@ -1961,8 +2007,12 @@ fn first_message_scenario(
     if mode == "edit" {
         let expected_draft = "user edited draft";
         wait(|| {
-            let state: Value =
-                serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+            let bytes = match fs::read(directory.join("stub-state.json")) {
+                Ok(bytes) => bytes,
+                Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(failure) => return Err(failure),
+            };
+            let state: Value = serde_json::from_slice(&bytes)?;
             Ok((state["draft"] == expected_draft).then_some(()))
         })?;
         thread::sleep(Duration::from_secs(1));

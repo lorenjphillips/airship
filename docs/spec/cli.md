@@ -869,6 +869,12 @@ references establish ownership. Session changes recorded after installation reta
 including `/clear` and refresh; preexisting closed history supplies older IDs. Unknown earlier ownership
 cannot be reconstructed safely. Codex lookup includes `archived_sessions`.
 
+A native file created while the service was offline may remain unbound after its process exits.
+Its path, ID, timestamp and working directory do not establish retained unit ownership.
+`transcript --session` refuses such an unrecorded binding with `invalid_value`; current transcript
+keeps `session_unknown`. Restart preserves the file and refuses a fresh replacement when it may
+belong to that launch. This refusal does not claim public transcript recovery or native receipt.
+
 Only literal Unicode case-folded substring matching is supported. There are no regexes, globbing, word
 operators, stemming or fuzzy matching. Whitespace is significant. A query must contain non-whitespace
 and have at most 256 Unicode scalars. Put `--` before a query beginning with a dash. Search covers

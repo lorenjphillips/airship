@@ -44,14 +44,14 @@ impl ReadAdapter {
         cwd: &Path,
         started: u64,
     ) -> crate::storage::Result<bool> {
-        let (valid, root) = match self {
+        let (valid, mut directories) = match self {
             Self::Claude => (
                 session.is_none_or(claude::session::valid_id),
-                config.join("projects"),
+                vec![config.join("projects")],
             ),
             Self::Codex => (
                 session.is_none_or(codex::session::valid_id),
-                config.join("sessions"),
+                vec![config.join("sessions"), config.join("archived_sessions")],
             ),
         };
         if !valid {
@@ -60,7 +60,6 @@ impl ReadAdapter {
         let deadline = std::time::Instant::now() + Duration::from_millis(250);
         let cwd = cwd.canonicalize()?;
         let mut remaining = 50_000usize;
-        let mut directories = vec![root];
         while let Some(directory) = directories.pop() {
             match std::fs::symlink_metadata(&directory) {
                 Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
@@ -600,6 +599,16 @@ mod receipt_tests {
             assert!(!adapter.session_uncreated(&root, None, &root, 0)?);
             std::fs::remove_file(link)?;
             assert!(adapter.session_uncreated(&root, Some(session), &root, 0)?);
+            if matches!(adapter, ReadAdapter::Codex) {
+                let archive = root.join("archived_sessions");
+                std::fs::create_dir(&archive)?;
+                std::fs::write(
+                    archive.join(format!("rollout-{session}.jsonl")),
+                    "incomplete archived native output",
+                )?;
+                assert!(!adapter.session_uncreated(&root, Some(session), &root, 0)?);
+                assert!(!adapter.session_uncreated(&root, None, &root, 0)?);
+            }
         }
         std::fs::remove_dir_all(root)?;
         Ok(())
