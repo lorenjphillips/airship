@@ -22,7 +22,7 @@ pub fn descendants_with_budget(
 
 #[derive(Default)]
 pub struct DescendantDiscovery {
-    processes: Vec<crate::host::process::ProcessSnapshot>,
+    processes: Vec<crate::host::process::ProcessMetadata>,
     next: usize,
     children: Option<(Vec<u32>, usize)>,
     verified: Vec<ProcessIdentity>,
@@ -45,7 +45,7 @@ impl DescendantDiscovery {
         inspector: &impl ProcessInspector,
         mut children: impl FnMut(u32) -> io::Result<Vec<u32>>,
     ) -> io::Result<Option<Vec<ProcessIdentity>>> {
-        let current = inspector.inspect(root.pid)?;
+        let current = inspector.inspect_metadata(root.pid)?;
         if current.identity != *root
             || self
                 .processes
@@ -64,7 +64,7 @@ impl DescendantDiscovery {
             let parent = &self.processes[self.next].identity;
             if self.children.is_none() {
                 if !inspector
-                    .inspect(parent.pid)
+                    .inspect_metadata(parent.pid)
                     .is_ok_and(|current| current.identity == *parent)
                 {
                     self.next += 1;
@@ -91,7 +91,7 @@ impl DescendantDiscovery {
             let pid = pids[*next];
             *next += 1;
             budget.consume(1);
-            let Ok(child) = inspector.inspect(pid) else {
+            let Ok(child) = inspector.inspect_metadata(pid) else {
                 continue;
             };
             if child.parent_pid == parent.pid
@@ -114,19 +114,22 @@ impl DescendantDiscovery {
             let saved = &self.processes[self.verification];
             self.verification += 1;
             budget.consume(1);
-            if inspector.inspect(saved.identity.pid).is_ok_and(|current| {
-                current.identity == saved.identity
-                    && current.parent_pid == saved.parent_pid
-                    && (saved.identity == *root
-                        || self
-                            .verified
-                            .iter()
-                            .any(|parent| parent.pid == current.parent_pid))
-            }) {
+            if inspector
+                .inspect_metadata(saved.identity.pid)
+                .is_ok_and(|current| {
+                    current.identity == saved.identity
+                        && current.parent_pid == saved.parent_pid
+                        && (saved.identity == *root
+                            || self
+                                .verified
+                                .iter()
+                                .any(|parent| parent.pid == current.parent_pid))
+                })
+            {
                 self.verified.push(saved.identity.clone());
             }
         }
-        if inspector.inspect(root.pid)?.identity != *root {
+        if inspector.inspect_metadata(root.pid)?.identity != *root {
             return Err(io::Error::other("launch identity changed"));
         }
         let complete = std::mem::take(&mut self.verified);
@@ -176,11 +179,11 @@ pub fn open_files_with_budget(
         ));
     }
     let inspector = NativeProcessInspector;
-    if inspector.inspect(process.pid)?.identity != *process {
+    if inspector.inspect_metadata(process.pid)?.identity != *process {
         return Err(io::Error::other("runtime identity changed"));
     }
     let paths = native_open_files(process.pid, budget)?;
-    if inspector.inspect(process.pid)?.identity != *process {
+    if inspector.inspect_metadata(process.pid)?.identity != *process {
         return Err(io::Error::other("runtime identity changed"));
     }
     Ok(paths
@@ -252,11 +255,11 @@ fn native_open_files(
 
 pub fn launch_details(identity: &ProcessIdentity) -> io::Result<(Vec<String>, PathBuf)> {
     let inspector = NativeProcessInspector;
-    if inspector.inspect(identity.pid)?.identity != *identity {
+    if inspector.inspect_metadata(identity.pid)?.identity != *identity {
         return Err(io::Error::other("runtime identity changed"));
     }
     let details = native_launch_details(identity.pid)?;
-    if inspector.inspect(identity.pid)?.identity != *identity {
+    if inspector.inspect_metadata(identity.pid)?.identity != *identity {
         return Err(io::Error::other("runtime identity changed"));
     }
     Ok(details)
@@ -356,7 +359,7 @@ mod discovery_tests {
             (3, snapshot(3, 1)),
             (4, snapshot(4, 3)),
         ])));
-        let root = inspector.inspect(1)?.identity;
+        let root = inspector.inspect_metadata(1)?.identity;
         let mut discovery = DescendantDiscovery::default();
         let mut root_walks = 0;
         let mut result = None;
@@ -384,7 +387,10 @@ mod discovery_tests {
         }
         let processes = result.ok_or_else(|| io::Error::other("discovery never completed"))?;
         assert_eq!(root_walks, 1);
-        assert_eq!(processes, vec![root, inspector.inspect(2)?.identity]);
+        assert_eq!(
+            processes,
+            vec![root, inspector.inspect_metadata(2)?.identity]
+        );
         Ok(())
     }
 }

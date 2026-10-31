@@ -1146,7 +1146,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         Ok(paths) => paths,
                         Err(_)
                             if !NativeProcessInspector
-                                .inspect(process.pid)
+                                .inspect_metadata(process.pid)
                                 .is_ok_and(|current| current.identity == *process) =>
                         {
                             let mut processes = pending.processes.clone();
@@ -1279,7 +1279,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         if running
             && !processes.iter().all(|process| {
                 NativeProcessInspector
-                    .inspect(process.pid)
+                    .inspect_metadata(process.pid)
                     .is_ok_and(|current| current.identity == *process)
             })
         {

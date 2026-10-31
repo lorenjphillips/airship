@@ -393,6 +393,10 @@ revision and socket; request handling or a revision change restores the normal a
 Stored authority roots may be reused only at an unchanged writer revision, checked before
 and after loading the roots. Native caller ancestry and PID/start identity are revalidated
 independently on every admission; cached storage rows never substitute for that native proof.
+Audit and fallback identity checks read fresh boot/PID/start/UID and parent/group metadata
+without fetching executable paths that those checks do not consume. Caller and boundary
+inspection retains full executable-path resolution. Both paths share the same native liveness
+and start-identity validation.
 On macOS, runtime file discovery reads bounded native vnode descriptors through the safe process
 inspection binding. Both descriptor reads and path metadata must agree on device and inode;
 process start identity remains verified before and after discovery. No polling helper is spawned.

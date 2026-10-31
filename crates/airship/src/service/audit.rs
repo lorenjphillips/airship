@@ -171,7 +171,7 @@ impl Stable {
                 let process = root.managed()?.process;
                 let current = processes.entry(process.pid).or_insert_with(|| {
                     NativeProcessInspector
-                        .inspect(process.pid)
+                        .inspect_metadata(process.pid)
                         .ok()
                         .map(|current| current.identity)
                 });

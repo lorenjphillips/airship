@@ -23,6 +23,23 @@ pub struct ProcessSnapshot {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProcessMetadata {
+    pub identity: ProcessIdentity,
+    pub parent_pid: u32,
+    pub gid: u32,
+}
+
+impl From<ProcessSnapshot> for ProcessMetadata {
+    fn from(snapshot: ProcessSnapshot) -> Self {
+        Self {
+            identity: snapshot.identity,
+            parent_pid: snapshot.parent_pid,
+            gid: snapshot.gid,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PublicProcessIdentity {
     pub boot_id: String,
     pub pid: u32,
@@ -49,29 +66,37 @@ pub struct BoundaryProcess {
 
 pub trait ProcessInspector {
     fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot>;
+    fn inspect_metadata(&self, pid: u32) -> io::Result<ProcessMetadata> {
+        self.inspect(pid).map(ProcessMetadata::from)
+    }
     fn inspect_boundary(&self, pid: u32) -> io::Result<BoundaryProcess>;
 }
 
 pub struct NativeProcessInspector;
 
+fn validate_pid(pid: u32) -> io::Result<()> {
+    if pid == 0 || pid > i32::MAX as u32 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "invalid process ID",
+        ));
+    }
+    Ok(())
+}
+
 impl ProcessInspector for NativeProcessInspector {
     fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot> {
-        if pid == 0 || pid > i32::MAX as u32 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid process ID",
-            ));
-        }
+        validate_pid(pid)?;
         inspect_native(pid)
     }
 
+    fn inspect_metadata(&self, pid: u32) -> io::Result<ProcessMetadata> {
+        validate_pid(pid)?;
+        inspect_metadata_native(pid)
+    }
+
     fn inspect_boundary(&self, pid: u32) -> io::Result<BoundaryProcess> {
-        if pid == 0 || pid > i32::MAX as u32 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "invalid process ID",
-            ));
-        }
+        validate_pid(pid)?;
         inspect_boundary_native(pid)
     }
 }
@@ -218,11 +243,8 @@ fn validate_macos_start(seconds: u64, microseconds: u64) -> io::Result<()> {
 }
 
 #[cfg(target_os = "macos")]
-fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
-    use libproc::libproc::{
-        bsd_info::BSDInfo,
-        proc_pid::{pidinfo, pidpath},
-    };
+fn inspect_metadata_native(pid: u32) -> io::Result<ProcessMetadata> {
+    use libproc::libproc::{bsd_info::BSDInfo, proc_pid::pidinfo};
     let boot_id = native_boot_id()?;
     let info = pidinfo::<BSDInfo>(pid as i32, 0)
         .map_err(|error| io::Error::other(format!("read process metadata: {error}")))?;
@@ -233,9 +255,9 @@ fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
         ));
     }
     validate_macos_start(info.pbi_start_tvsec, info.pbi_start_tvusec)?;
-    Ok(ProcessSnapshot {
+    Ok(ProcessMetadata {
         identity: ProcessIdentity {
-            boot_id: boot_uuid(&boot_id)?,
+            boot_id,
             pid,
             start: NativeStartIdentity::MacOs {
                 seconds: info.pbi_start_tvsec,
@@ -245,8 +267,18 @@ fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
         },
         parent_pid: info.pbi_ppid,
         gid: info.pbi_gid,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
+    let metadata = inspect_metadata_native(pid)?;
+    Ok(ProcessSnapshot {
+        identity: metadata.identity,
+        parent_pid: metadata.parent_pid,
+        gid: metadata.gid,
         executable: PathBuf::from(
-            pidpath(pid as i32).map_err(|error| {
+            libproc::libproc::proc_pid::pidpath(pid as i32).map_err(|error| {
                 io::Error::other(format!("read process executable path: {error}"))
             })?,
         ),
@@ -283,6 +315,16 @@ fn linux_metadata(pid: u32) -> io::Result<LinuxMetadata> {
     let status = read_linux(&format!("{base}/status"), 65536)?;
     let boot = read_linux("/proc/sys/kernel/random/boot_id", 128)?;
     parse_linux(pid, &stat, &status, &boot)
+}
+
+#[cfg(target_os = "linux")]
+fn inspect_metadata_native(pid: u32) -> io::Result<ProcessMetadata> {
+    let metadata = linux_metadata(pid)?;
+    Ok(ProcessMetadata {
+        identity: metadata.identity,
+        parent_pid: metadata.parent_pid,
+        gid: metadata.gid,
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -360,6 +402,14 @@ fn parse_linux(pid: u32, stat: &str, status: &str, boot: &str) -> io::Result<Lin
         parent_pid: u32::try_from(number(1)?).map_err(|_| invalid())?,
         gid: effective("Gid:")?,
     })
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn inspect_metadata_native(_pid: u32) -> io::Result<ProcessMetadata> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "native process identity unavailable",
+    ))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -484,6 +534,19 @@ mod tests {
         let first = inspector.inspect(std::process::id())?;
         assert_eq!(first, inspector.inspect(std::process::id())?);
         assert_eq!(first.identity.pid, std::process::id());
+        assert_eq!(
+            inspector.inspect_metadata(std::process::id())?,
+            ProcessMetadata::from(first.clone())
+        );
+        for pid in [0, u32::MAX] {
+            assert_eq!(
+                inspector
+                    .inspect_metadata(pid)
+                    .err()
+                    .map(|error| error.kind()),
+                Some(io::ErrorKind::InvalidInput)
+            );
+        }
         #[cfg(target_os = "macos")]
         {
             use libproc::libproc::{bsd_info::BSDInfo, proc_pid::pidinfo};
