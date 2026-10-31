@@ -198,7 +198,31 @@ async fn check(
         if !config_host(service, &id)? {
             return Err(error("host_not_found", "host is absent from inventory"));
         }
-        let result = if id == service.host {
+        let document = Document::load(&service.home)?;
+        let controller = if document.controller {
+            String::new()
+        } else {
+            airship_engine::config::document::read(&document.path)?["controller"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned()
+        };
+        let optional = if optional_controller_route(
+            &controller,
+            &id,
+            document.raw["hosts"][&id]["ssh"].as_str(),
+            true,
+        ) {
+            use airship_engine::transport::inventory::{self, Reply, Request};
+            matches!(inventory::request(&service.writer, Request::List).await.map_err(storage_error)?,
+                Reply::Inventory(peers) if peers.iter().any(|peer| peer.state == "active" && peer.enrollment.endpoint.identity.host == id))
+        } else {
+            false
+        };
+        let result = if optional {
+            Report::new(vec![Check::new("ssh.route", Level::Info, "Controller has no outbound SSH route")
+                .detail("Enrollment permits the controller to reach this host; a reverse route is optional. Controller health was not probed.")], false).value()
+        } else if id == service.host {
             Report::new(super::doctor::local(service).await?, false).value()
         } else {
             remote(service, caller, &id, invocation(CommandId::Doctor))
@@ -216,6 +240,15 @@ async fn check(
         }
     }
     Ok((json!({"hosts":reports}), None))
+}
+
+fn optional_controller_route(
+    controller: &str,
+    id: &str,
+    route: Option<&str>,
+    enrolled: bool,
+) -> bool {
+    !controller.is_empty() && controller == id && route.is_none() && enrolled
 }
 
 fn config_host(service: &Service, id: &str) -> Result<bool, ErrorRecord> {
@@ -749,6 +782,27 @@ pub(super) async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_enrolled_controller_without_a_route_is_optional() {
+        assert!(optional_controller_route("box-a", "box-a", None, true));
+        assert!(!optional_controller_route(
+            "box-a",
+            "box-a",
+            Some("controller"),
+            true
+        ));
+        assert!(!optional_controller_route("box-a", "box-b", None, true));
+        assert!(!optional_controller_route("box-a", "box-a", None, false));
+        assert!(!optional_controller_route("", "box-a", None, true));
+        let mut rows = Vec::new();
+        mesh_failure(
+            &mut rows,
+            "mesh.box-a.box-b",
+            error("unreachable", "synthetic route failed"),
+        );
+        assert!(rows.iter().any(|row| row.level == Level::Fail));
+    }
 
     struct Inspector(u32);
 
