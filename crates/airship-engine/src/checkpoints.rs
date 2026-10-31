@@ -323,10 +323,10 @@ pub fn list(root: &Path, now: u64) -> Result<Vec<Summary>> {
     for entry in fs::read_dir(root).map_err(fail)? {
         let entry = entry.map_err(fail)?;
         let id = entry.file_name().to_string_lossy().into_owned();
-        if valid_id(&id) {
-            if let Ok(receipt) = receipt(root, &id) {
-                result.push(summary(id, &receipt, now));
-            }
+        if valid_id(&id)
+            && let Ok(receipt) = receipt(root, &id)
+        {
+            result.push(summary(id, &receipt, now));
         }
         if result.len() > MAX_COUNT {
             return Err(fail(

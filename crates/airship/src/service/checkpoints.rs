@@ -40,10 +40,10 @@ async fn exclusions(service: &Service) -> Result<Vec<PathBuf>, ErrorRecord> {
             .collect::<Vec<_>>();
         environments.push(Default::default());
         for mut env in environments {
-            if !env.contains_key("HOME") {
-                if let Some(home) = std::env::var_os("HOME") {
-                    env.insert("HOME".into(), home.to_string_lossy().into_owned());
-                }
+            if !env.contains_key("HOME")
+                && let Some(home) = std::env::var_os("HOME")
+            {
+                env.insert("HOME".into(), home.to_string_lossy().into_owned());
             }
             for adapter in context.read_adapters.values() {
                 let path = adapter.config_home(&env);
@@ -306,7 +306,7 @@ pub(super) async fn dispatch(
                 } else {
                     0
                 };
-                json!({"bytes":blocking(move ||engine::chunk(&root,&id,index as usize,offset)).await?})
+                json!({"bytes":blocking(move ||engine::chunk(&root,&id,index,offset)).await?})
             } else {
                 json!({"receipt":blocking(move ||engine::export(&root,&id)).await?})
             }
@@ -545,7 +545,7 @@ mod tests {
                 let after=units::snapshot(&service).await.map_err(|e|e.message)?;
                 assert_eq!(after.units.len(),1);assert_eq!(after.units[0].launch_id,unit.launch_id);assert!(after.units[0].session_id.is_none());
                 let destination=root.join("restored");
-                engine::restore(&checkpoint_root,&saved[0].id,&destination,&[service.home.clone()])?;
+                engine::restore(&checkpoint_root,&saved[0].id,&destination,std::slice::from_ref(&service.home))?;
                 assert_eq!(std::fs::read(destination.join("work"))?,b"saved\n");
                 Ok::<_,Box<dyn std::error::Error>>(())
             }).await?
