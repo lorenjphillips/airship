@@ -1584,7 +1584,7 @@ async fn launch_unit(
     tokio::task::spawn_blocking(move || {
         if matches!(launch.phase.as_str(), "receipt" | "released" | "client") {
             return launcher
-                .receipt(&unit, &launch, true)
+                .receipt(&unit, &launch, launch.phase != "released")
                 .map_err(storage_error);
         }
         if launch.phase != "intent" {
