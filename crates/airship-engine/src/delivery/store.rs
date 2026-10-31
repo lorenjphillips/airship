@@ -517,13 +517,17 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     }
     let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
     if !valid
-        || fence.session.as_deref().is_none_or(str::is_empty)
+        || fence.session.as_deref() == Some("")
         || intent.process.unit_id != fence.unit
         || intent.process.launch_id != fence.launch
     {
         return Err(Error::RevisionChanged);
     }
-    let observation:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4 AND json_extract(data,'$.complete')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1 AND coalesce(json_extract(data,'$.reconciliation'),0)<>1)",params![fence.unit,fence.launch,fence.session,integer(fence.revision)?],|row|row.get(0))?;
+    let first_input = fence.session.is_none()
+        && intent.source.is_none()
+        && matches!(intent.channel.as_str(), "terminal" | "tick" | "draft")
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS NULL AND revision=?3 AND json_extract(data,'$.first_input_ready')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1)", params![fence.unit,fence.launch,integer(fence.revision)?], |row| row.get::<_,bool>(0))?;
+    let observation = first_input || fence.session.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4 AND json_extract(data,'$.complete')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1 AND coalesce(json_extract(data,'$.reconciliation'),0)<>1)",params![fence.unit,fence.launch,fence.session,integer(fence.revision)?],|row|row.get::<_,bool>(0))?;
     if !observation {
         let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4)", params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get(0))?;
         if !current || !matches!(intent.channel.as_str(), "Stop" | "SessionStart") {
@@ -676,6 +680,57 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     event(&tx, "delivery.intent", &attempt.id, 1, now)?;
     tx.commit()?;
     Ok(Reply::Attempt(Some(Box::new(attempt))))
+}
+
+pub(crate) fn bind_first_input(
+    tx: &Connection,
+    root: &storage::LaunchRoot,
+    runtime: &str,
+    pane: &str,
+    session: &str,
+    evidence: &crate::units::SessionEvidence,
+) -> Result<()> {
+    let crate::units::SessionEvidence::StartingTranscript {
+        path,
+        device,
+        inode,
+    } = evidence
+    else {
+        return Ok(());
+    };
+    let mut statement = tx.prepare(
+        "SELECT payload FROM delivery_attempts WHERE unit=?1 AND launch=?2 AND confirmed=0",
+    )?;
+    let attempts = statement
+        .query_map(params![root.unit_id, root.launch_id], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(statement);
+    for payload in attempts {
+        let mut attempt: Attempt = serde_json::from_str(&payload)?;
+        if attempt.fence.session.is_some()
+            || attempt.source.is_some()
+            || attempt.runtime != runtime
+            || attempt.pane != pane
+            || attempt.process.managed()?.process != root.managed()?.process
+            || !matches!(attempt.channel.as_str(), "terminal" | "tick")
+        {
+            continue;
+        }
+        attempt.fence.session = Some(session.into());
+        attempt.source = Some(Source {
+            path: path.clone(),
+            device: *device,
+            inode: *inode,
+            offset: 0,
+        });
+        tx.execute(
+            "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+            params![serde_json::to_string(&attempt)?, attempt.id],
+        )?;
+    }
+    Ok(())
 }
 
 fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
@@ -845,7 +900,7 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
                 return Ok(Reply::Updated(false));
             }
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units u JOIN delivery_input_tokens t ON t.unit=u.id WHERE u.id=?1 AND u.launch_id=?2 AND u.session_id=?3 AND u.closed IS NULL AND t.token=?4)", params![fence.unit,fence.launch,fence.session,attempt], |row| row.get(0))?;
+            let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units u JOIN delivery_input_tokens t ON t.unit=u.id WHERE u.id=?1 AND u.launch_id=?2 AND u.session_id IS ?3 AND u.closed IS NULL AND t.token=?4)", params![fence.unit,fence.launch,fence.session,attempt], |row| row.get(0))?;
             if !valid {
                 return Ok(Reply::Updated(false));
             }
@@ -1113,6 +1168,91 @@ mod tests {
             Reply::Updated(changed) => Ok(changed),
             _ => Err(Error::NotFound),
         }
+    }
+    #[test]
+    fn first_input_requires_ready_launch_and_binds_only_observed_receipt() -> Result<()> {
+        let mut db = database()?;
+        db.execute("UPDATE units SET session_id=NULL", [])?;
+        db.execute("UPDATE runtime_observations SET session=NULL,data='{}'", [])?;
+        let message = enqueue(&mut db, "first exact input")?;
+        let mut intent = intent_request(Some(message.clone()), "terminal");
+        intent.fence.session = None;
+        intent.source = None;
+        assert!(matches!(
+            super::intent(&mut db, intent.clone(), 1000)?,
+            Reply::Attempt(None)
+        ));
+        db.execute("UPDATE runtime_observations SET data='{\"first_input_ready\":true,\"complete\":false}'", [])?;
+        let mut stale = intent.clone();
+        stale.fence.launch = "stale-launch".into();
+        assert!(matches!(
+            super::intent(&mut db, stale, 1000),
+            Err(Error::RevisionChanged)
+        ));
+        let Reply::Attempt(Some(attempt)) = super::intent(&mut db, intent.clone(), 1000)? else {
+            return Err(Error::NotFound);
+        };
+        assert!(matches!(
+            super::intent(&mut db, intent, 1000)?,
+            Reply::Attempt(None)
+        ));
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        let binding = crate::units::SessionEvidence::StartingTranscript {
+            path: "/fixture/transcript".into(),
+            device: 1,
+            inode: 2,
+        };
+        let mut stale_root = attempt.process.clone();
+        stale_root.native_start = "ticks:8".into();
+        bind_first_input(&db, &stale_root, "fixture", "%1", "session", &binding)?;
+        let payload: String = db.query_row(
+            "SELECT payload FROM delivery_attempts WHERE id=?1",
+            [&attempt.id],
+            |row| row.get(0),
+        )?;
+        assert!(
+            serde_json::from_str::<Attempt>(&payload)?
+                .fence
+                .session
+                .is_none()
+        );
+        bind_first_input(&db, &attempt.process, "fixture", "%1", "session", &binding)?;
+        db.execute("UPDATE units SET session_id='session'", [])?;
+        let mut old = evidence(&attempt);
+        old.ts = 998.0;
+        assert!(!confirmed(&mut db, old)?);
+        let mut wrong = evidence(&attempt);
+        if let Some(source) = wrong.source.as_mut() {
+            source.inode = 3;
+        }
+        assert!(!confirmed(&mut db, wrong)?);
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        let queue = queue(&db, "unit")?;
+        assert_eq!(queue.messages[0].status, "delivered");
+        assert_eq!(queue.messages[0].session_id.as_deref(), Some("session"));
+        bind_first_input(
+            &db,
+            &attempt.process,
+            "fixture",
+            "%1",
+            "replacement",
+            &binding,
+        )?;
+        let payload: String = db.query_row(
+            "SELECT payload FROM delivery_attempts WHERE id=?1",
+            [&attempt.id],
+            |row| row.get(0),
+        )?;
+        assert_eq!(
+            serde_json::from_str::<Attempt>(&payload)?
+                .fence
+                .session
+                .as_deref(),
+            Some("session")
+        );
+        Ok(())
     }
     #[test]
     fn stop_intent_survives_reopen_without_stdout_and_never_replays() -> Result<()> {

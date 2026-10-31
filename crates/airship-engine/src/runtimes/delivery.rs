@@ -10,6 +10,21 @@ use std::{
 };
 
 impl ReadAdapter {
+    pub fn first_input_ready(self, frame: &str, observation: &Observation) -> bool {
+        match self {
+            Self::Claude => false,
+            Self::Codex => {
+                observation.session_id.is_none()
+                    && observation.transcript.is_none()
+                    && observation.turn_active.is_none()
+                    && observation.last_message.is_empty()
+                    && observation.activity == "idle"
+                    && observation.blocked.is_none()
+                    && codex::screen::first_input_ready(frame)
+            }
+        }
+    }
+
     pub(super) fn recorded_turn_active(
         self,
         input: &super::ReadInput<'_>,

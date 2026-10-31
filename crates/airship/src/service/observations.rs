@@ -558,6 +558,7 @@ fn deferred(
         observation.turn_active = Some(false);
     }
     airship_engine::runtimes::ReadTurn {
+        first_input_ready: false,
         observation,
         events: vec![],
         retained: None,
@@ -1325,6 +1326,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let (reader, mut turn, exit, dead, binding, activity_at) = match result {
         Ok(result) => result,
         Err(failure) => {
+            projection.data["first_input_ready"] = json!(false);
             projection.data["complete"] = json!(false);
             projection.data["diagnostic"] = json!("runtime observation unavailable");
             if projection.data["observation"].is_object() {
@@ -1439,6 +1441,17 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     projection.data["pane_activity_at"] = json!(activity_at);
     projection.data["observation"] = observation;
     projection.data["complete"] = json!(turn.complete);
+    let first_input_ready = turn.first_input_ready
+        && !dead
+        && unit.session_id.is_none()
+        && unit.spec.launch.session_id.is_none()
+        && unit.spec.runner.is_none()
+        && projection.data["degraded"].is_null()
+        && super::session_cmds::state(service, &unit.id)
+            .await?
+            .adoption
+            .is_none();
+    projection.data["first_input_ready"] = json!(first_input_ready);
     projection.data["continuation"] = json!(turn.continuation);
     projection.data["reconciliation"] = json!(turn.reconciliation);
     projection.data["diagnostic"] = json!(turn.diagnostic);
@@ -1470,6 +1483,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             files.attention.insert(unit.launch_id.clone());
         }
         let mut projection = fallback;
+        projection.data["first_input_ready"] = json!(false);
         projection.data["complete"] = json!(false);
         projection.data["reconciliation"] = json!(true);
         projection.data["diagnostic"] = json!("runtime observation commit unavailable");

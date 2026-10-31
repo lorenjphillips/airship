@@ -36,12 +36,30 @@ pub struct Tui {
     resume: bool,
     last_output: Option<PathBuf>,
     startup_trust: bool,
+    session_on_input: bool,
 }
 
 fn append(path: &Path, value: &Value) -> io::Result<()> {
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     serde_json::to_writer(&mut file, value)?;
     file.write_all(b"\n")
+}
+
+fn new_session() -> String {
+    let number = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos()
+        ^ (u128::from(std::process::id()) << 64);
+    let hex = format!("{number:032x}");
+    format!(
+        "{}-{}-4{}-8{}-{}",
+        &hex[..8],
+        &hex[8..12],
+        &hex[13..16],
+        &hex[17..20],
+        &hex[20..]
+    )
 }
 
 fn timestamp() -> String {
@@ -114,6 +132,7 @@ impl Tui {
         let mut last_output = None;
         let mut resume = false;
         let mut startup_trust = false;
+        let mut session_on_input = false;
         let expanded: Vec<String> = args
             .iter()
             .flat_map(|arg| {
@@ -142,6 +161,7 @@ impl Tui {
                     }
                 }
                 "--startup-trust" => startup_trust = true,
+                "--session-on-input" => session_on_input = true,
                 "--session-id" => session = Some(value()?.clone()),
                 "--resume" | "resume" => {
                     session = Some(value()?.clone());
@@ -181,23 +201,19 @@ impl Tui {
             }
         }
         cwd = cwd.canonicalize()?;
+        if session_on_input && (emulation != Emulation::Codex || session.is_some() || resume) {
+            return Err(io::Error::other(
+                "deferred session requires a fresh rollout runtime",
+            ));
+        }
         let session = session.unwrap_or_else(|| {
-            let number = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos()
-                ^ (u128::from(std::process::id()) << 64);
-            let hex = format!("{number:032x}");
-            format!(
-                "{}-{}-4{}-8{}-{}",
-                &hex[..8],
-                &hex[8..12],
-                &hex[13..16],
-                &hex[17..20],
-                &hex[20..]
-            )
+            if session_on_input {
+                String::new()
+            } else {
+                new_session()
+            }
         });
-        if session.is_empty()
+        if session.is_empty() && !session_on_input
             || matches!(session.as_str(), "." | "..")
             || session.contains(['/', '\\', '\0'])
         {
@@ -252,9 +268,12 @@ impl Tui {
                 &json!({"argv":args,"cwd":cwd,"pid":std::process::id(),"env_subset":std::env::vars().filter(|(key,_)|key.starts_with("AIRSHIP_")||key=="HOME"||key=="CODEX_HOME"||key=="CLAUDE_CONFIG_DIR").collect::<std::collections::BTreeMap<_,_>>() }),
             )?;
         }
-        let state = if resume {
+        let mut state = if resume {
             fs::read(directory.join("stub-state.json")).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).filter(|state|state["session_id"]==session)
         } else { None }.unwrap_or_else(|| json!({"status":"idle","received":0,"session_id":session,"tokens":0,"last_message":"","draft":""}));
+        if session_on_input {
+            state["session_id"] = Value::Null;
+        }
         let mut tui = Self {
             directory,
             transcript,
@@ -274,16 +293,23 @@ impl Tui {
             headless,
             last_output,
             startup_trust,
+            session_on_input,
             record,
             resume,
         };
-        if !startup_trust {
+        if !startup_trust && !session_on_input {
             tui.activate()?;
         }
         Ok(tui)
     }
 
     fn activate(&mut self) -> io::Result<()> {
+        if self.session.is_empty() {
+            self.session = new_session();
+            self.transcript
+                .set_file_name(format!("rollout-{}.jsonl", self.session));
+            self.state["session_id"] = json!(self.session);
+        }
         if self.emulation == Emulation::Codex && (!self.resume || !self.transcript.exists()) {
             self.event(
                 "session_meta",
@@ -508,6 +534,10 @@ impl Tui {
         output: &mut impl Write,
         continuation: bool,
     ) -> io::Result<()> {
+        if self.session_on_input {
+            self.session_on_input = false;
+            self.activate()?;
+        }
         if !continuation {
             self.state["received"] = json!(self.state["received"].as_u64().unwrap_or(0) + 1);
             append(
@@ -743,17 +773,23 @@ impl Tui {
                     }
                     self.dialog = None;
                     self.startup_trust = false;
-                    self.activate()?;
+                    if !self.session_on_input {
+                        self.activate()?;
+                    }
                     break;
                 } else {
                     return Err(io::Error::other("input arrived before trust confirmation"));
                 }
             }
         }
-        let start = self.hook(
-            "SessionStart",
-            json!({"source":if self.resume {"resume"}else{"startup"}}),
-        )?;
+        let start = if self.session_on_input {
+            None
+        } else {
+            self.hook(
+                "SessionStart",
+                json!({"source":if self.resume {"resume"}else{"startup"}}),
+            )?
+        };
         if let Some(context) = start
             .as_ref()
             .and_then(|value| value["hookSpecificOutput"]["additionalContext"].as_str())

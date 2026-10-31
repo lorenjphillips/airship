@@ -197,16 +197,38 @@ pub(super) async fn gate(
     .await
     .map_err(|_| error("internal", "ready gate failed"))??;
     adapter.delivery_screen(&frame, &mut observation, now() as i64);
+    let reason = input_gate(adapter, unit, &projection, &observation, &frame, running);
+    Ok((reason, projection))
+}
+
+fn input_gate(
+    adapter: ReadAdapter,
+    unit: &Unit,
+    projection: &Projection,
+    observation: &Observation,
+    frame: &str,
+    running: bool,
+) -> String {
+    let first_input = unit.session_id.is_none()
+        && projection.fence.session.is_none()
+        && projection.data["first_input_ready"] == true
+        && projection.data["continuation"] != true
+        && adapter.first_input_ready(frame, observation);
     let complete = projection.data["complete"] == true
         && projection.data["continuation"] != true
         && projection.data["reconciliation"] != true
         && observation.session_id == unit.session_id
         && unit.session_id.is_some();
-    let mut reason = delivery::ready(running, &unit.phase, complete, &observation).to_owned();
-    if reason.is_empty() && !adapter.ready(&observation, &projection.data) {
+    let mut reason = if first_input {
+        delivery::first_input_ready(running, &unit.phase, observation)
+    } else {
+        delivery::ready(running, &unit.phase, complete, observation)
+    }
+    .to_owned();
+    if reason.is_empty() && !adapter.ready(observation, &projection.data) {
         reason = "busy".into();
     }
-    Ok((reason, projection))
+    reason
 }
 async fn revalidate(service: &Service, caller: &mut VerifiedCaller) -> Result<(), ErrorRecord> {
     caller
@@ -875,7 +897,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    reconcile(service, &unit).await?;
+                    reconcile(service, &find_unit(service, &unit.id).await?).await?;
                 }
             }
         }
@@ -1315,13 +1337,12 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             }
             let storage::DbReply::Observations(ObservationReply::Projection(Some(latest))) = writer.submit_blocking(
                 storage::DbRequest::Observations(ObservationRequest::Read(proof.fence.unit.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
-            if latest.fence.launch != proof.fence.launch || latest.fence.session != proof.fence.session
-                || latest.data["complete"] != true || latest.data["continuation"] == true || latest.data["reconciliation"] == true { return Err(GateClosed); }
+            if latest.fence.launch != proof.fence.launch || latest.fence.session != proof.fence.session { return Err(GateClosed); }
             let frame = server.read().capture_screen(&proof.pane, true)?;
             let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone()).map_err(|_| GateClosed)?;
             adapter.delivery_screen(&frame, &mut observed, now() as i64);
             if pasted { observed.draft.clear(); }
-            if delivery::ready(true, &saved.phase, true, &observed).is_empty() && adapter.ready(&observed, &latest.data) { Ok(()) }
+            if input_gate(adapter, &saved, &latest, &observed, &frame, true).is_empty() { Ok(()) }
             else { Err(GateClosed) }
         };
         server.send_literal(&owned, &proof.text, || check(false))

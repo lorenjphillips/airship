@@ -157,16 +157,20 @@ mod discovery_tests {
 
     #[test]
     fn runtime_codex_discovery_fresh_idle_without_sessions_directory() -> Result {
+        use crate::host::process::ProcessInspector;
         let root = Fixture::new()?;
         let fixture: Value = serde_json::from_str(include_str!("fixtures/discovery.json"))?;
         let mut reader = ReadAdapter::Codex.reader(None);
-        let input = ReadInput {
+        let processes = [crate::host::process::NativeProcessInspector
+            .inspect(std::process::id())?
+            .identity];
+        let mut input = ReadInput {
             config: &root.0,
             cwd: &root.0,
             launch: "fixture-launch",
             pane: "%1",
             pane_pid: 900001,
-            processes: &[],
+            processes: &processes,
             opened: &[],
             expected_session: None,
             frame: fixture["frame"].as_str().ok_or("frame")?,
@@ -181,11 +185,31 @@ mod discovery_tests {
         assert!(turn.observation.session_id.is_none());
         assert!(turn.observation.transcript.is_none());
         assert!(!turn.complete);
+        assert!(turn.first_input_ready);
+        assert!(turn.observation.turn_active.is_none());
         assert!(!turn.continuation);
         assert!(
             super::super::screen::ready_reason(&turn.observation, true, input.state, true)
                 .is_empty()
         );
+        input.expected_session = Some("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+        assert!(!reader.poll(&input).first_input_ready);
+        input.expected_session = None;
+        input.running = false;
+        assert!(!reader.poll(&input).first_input_ready);
+        input.running = true;
+        input.processes = &[];
+        assert!(!reader.poll(&input).first_input_ready);
+        input.processes = &processes;
+        for frame in [
+            "",
+            "Starting runtime",
+            "• Working (esc to interrupt)\n› prompt",
+            "• Previous response\n› prompt",
+        ] {
+            input.frame = frame;
+            assert!(!reader.poll(&input).first_input_ready, "{frame}");
+        }
         Ok(())
     }
 

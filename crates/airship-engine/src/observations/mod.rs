@@ -70,6 +70,7 @@ impl Request {
 }
 
 pub(crate) fn mark_bound(data: &mut Value) {
+    data["first_input_ready"] = serde_json::json!(false);
     data["complete"] = serde_json::json!(false);
     data["reconciliation"] = serde_json::json!(true);
     data["degraded"] = serde_json::json!("transcript store bound reached");

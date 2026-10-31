@@ -56,7 +56,13 @@ fn envelope(executable: &Path, args: &[&str]) -> io::Result<Value> {
         .stdout(fs::File::create(&output)?)
         .stderr(fs::File::create(&errors)?);
     let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(20))?;
-    let value: Value = serde_json::from_slice(&fs::read(output)?)?;
+    let values = serde_json::Deserializer::from_slice(&fs::read(output)?)
+        .into_iter::<Value>()
+        .collect::<Result<Vec<_>, _>>()?;
+    let value = values
+        .into_iter()
+        .last()
+        .ok_or_else(|| io::Error::other("missing CLI envelope"))?;
     require(
         status.success() == (value["ok"] == true),
         "delivery CLI status/envelope mismatch",
@@ -216,7 +222,7 @@ pub fn run_suite() -> io::Result<()> {
     )?;
     fixture.cleanup()?;
     println!(
-        "contained answer Stop relay, non-replay, ready-gated outbox, queue CAS, attachments, forgery and operator resolution passed; 2 startup trust flows, 4 messages, 0 duplicates, 4 startup login/picker screens passed"
+        "contained first-message readiness, stale-launch refusal, one native input/reply and exact persisted session passed; answer Stop relay, non-replay, ready-gated outbox, queue CAS, attachments, forgery and operator resolution passed; 2 startup trust flows, 4 messages, 0 duplicates, 4 startup login/picker screens passed"
     );
     Ok(())
 }
@@ -468,6 +474,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .stderr(fs::File::create(root.join("service.stderr"))?);
     let _daemon = OwnedChild::spawn(&mut command)?;
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
+    first_message_scenario(root, executable, tmux)?;
     let session = "12345678-1234-4234-8234-123456789abc";
     let project = airship_engine::runtimes::claude::session::project_key(root)
         .ok_or_else(|| io::Error::other("project key"))?;
@@ -1113,6 +1120,14 @@ fn startup_trust_scenario(root: &Path, executable: &Path) -> io::Result<()> {
             !directory.join("stub-received.jsonl").exists(),
             "kickoff sent into trust menu",
         )?;
+        require(
+            envelope(
+                executable,
+                &["wait", &name, "--until", "ready", "--timeout", "0"],
+            )?["ok"]
+                == false,
+            "trust menu passed ready gate",
+        )?;
         let queued = cli(
             executable,
             &["send", &name, "--text", "after-trust-once", "--queue"],
@@ -1174,6 +1189,151 @@ fn startup_trust_scenario(root: &Path, executable: &Path) -> io::Result<()> {
         cli(executable, &["stop", &name])?;
     }
     println!("startup trust: 2 runtimes, 2 trust choices, 4 messages, 0 duplicates");
+    Ok(())
+}
+
+fn first_message_scenario(root: &Path, executable: &Path, tmux: &Path) -> io::Result<()> {
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("binary directory"))?
+        .join("airship-fake-runtime");
+    let directory = root.join("first-message");
+    fs::write(
+        root.join("bin/codex"),
+        format!(
+            "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate codex --session-on-input \"$@\"\n",
+            quote(&directory),
+            quote(&fake)
+        ),
+    )?;
+    let started = cli(
+        executable,
+        &[
+            "start",
+            "first-message",
+            "--runtime",
+            "codex",
+            "--idle",
+            "--cwd",
+            root.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+        ],
+    )?;
+    require(
+        started["unit"]["session_id"].is_null(),
+        "fresh start invented a session",
+    )?;
+    cli(
+        executable,
+        &[
+            "wait",
+            "first-message",
+            "--until",
+            "ready",
+            "--timeout",
+            "5",
+        ],
+    )?;
+    let shown = cli(executable, &["show", "first-message"])?;
+    require(
+        shown["unit"]["session_id"].is_null() && shown["unit"]["observation_complete"] == false,
+        "ready invented a session or complete transcript",
+    )?;
+    let runtime_home = root.join("home/.codex/sessions");
+    require(
+        fs::read_dir(&runtime_home)?.next().is_none(),
+        "runtime created a rollout before input",
+    )?;
+    let pane = shown["unit"]["pane"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("missing pane"))?;
+    let launch = shown["unit"]["launch_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("missing launch"))?;
+    let stamp = |launch: &str| -> io::Result<()> {
+        let mut command = Command::new(tmux);
+        command
+            .arg("-S")
+            .arg(root.join("run/tmux.sock"))
+            .args(["set-option", "-p", "-t", pane, "@airship_launch", launch])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        require(
+            OwnedChild::spawn(&mut command)?
+                .wait(Duration::from_secs(5))?
+                .success(),
+            "fixture launch stamp failed",
+        )
+    };
+    stamp("stale-launch")?;
+    let stale = envelope(
+        executable,
+        &["send", "first-message", "--text", "must not deliver"],
+    )?;
+    require(
+        stale["ok"] == false && !directory.join("stub-received.jsonl").exists(),
+        "stale launch delivered input",
+    )?;
+    stamp(launch)?;
+    let text = "@reply first native reply";
+    let sent = cli(
+        executable,
+        &["send", "first-message", "--text", text, "--queue"],
+    )?;
+    let message = sent["message_id"].clone();
+    let shown = wait(|| {
+        let shown = cli(executable, &["show", "first-message"])?;
+        Ok((shown["unit"]["session_id"].is_string()
+            && shown["unit"]["observation_complete"] == true)
+            .then_some(shown))
+    })?;
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    require(
+        shown["unit"]["session_id"] == state["session_id"]
+            && shown["spec"]["session_id"] == state["session_id"],
+        "native session binding was not persisted exactly",
+    )?;
+    wait(|| {
+        let transcript = cli(executable, &["transcript", "first-message"])?;
+        let events = transcript["events"]
+            .as_array()
+            .ok_or_else(|| io::Error::other("transcript events"))?;
+        require(
+            events
+                .iter()
+                .filter(|event| event["kind"] == "user" && event["text"] == text)
+                .count()
+                <= 1,
+            "duplicate native first message",
+        )?;
+        Ok((events
+            .iter()
+            .any(|event| event["kind"] == "user" && event["text"] == text)
+            && events.iter().any(|event| {
+                event["kind"] == "assistant" && event["text"] == "first native reply"
+            }))
+        .then_some(()))
+    })?;
+    for _ in 0..3 {
+        cli(executable, &["tick", "--fast"])?;
+    }
+    let queue = cli(executable, &["queue", "ls", "first-message"])?;
+    require(
+        queue["messages"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["id"] == message
+                    && row["status"] == "delivered"
+                    && row["session_id"] == state["session_id"]
+            })
+        }),
+        format!("first delivery not confirmed: {queue}"),
+    )?;
+    let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
+    require(received.lines().count() == 1, "first message replayed")?;
+    cli(executable, &["stop", "first-message"])?;
+    println!(
+        "first message: ready without session, one input, native reply, exact persisted session"
+    );
     Ok(())
 }
 
@@ -1250,6 +1410,14 @@ fn startup_screen_scenario(root: &Path, executable: &Path) -> io::Result<()> {
             shown["unit"]["activity"] == "needs_you"
                 && shown["unit"]["observation_complete"] == false,
             format!("interactive screen lost without transcript: {shown}"),
+        )?;
+        require(
+            envelope(
+                executable,
+                &["wait", &name, "--until", "ready", "--timeout", "0"],
+            )?["ok"]
+                == false,
+            "startup block passed ready gate",
         )?;
         cli(executable, &["stop", &name])?;
     }

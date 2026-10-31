@@ -716,6 +716,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             if !valid || session.is_empty() || session.len()>256 || session.contains(['/', '\\', '\0']) || session=="." || session==".." {return Err(Error::InvalidRequest("session_binding"));}
             let current=storage::load_launch_roots(&transaction)?.into_iter().find(|current|current.launch_id==launch && current.unit_id==unit).ok_or(Error::RevisionChanged)?;
             if current.managed()?.process != root.managed()?.process || root.launch_id!=launch || root.unit_id!=unit {return Err(Error::RevisionChanged);}
+            crate::delivery::store::bind_first_input(&transaction, &root, &runtime, &pane, &session, &evidence)?;
             let mut spec=saved.spec;
             spec.launch.session_id=Some(session.clone());
             let payload=serde_json::to_string(&spec)?;

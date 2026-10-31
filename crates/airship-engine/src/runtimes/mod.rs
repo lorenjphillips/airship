@@ -249,6 +249,7 @@ pub struct ReadTurn {
     pub retained: Option<Vec<String>>,
     pub continuation: bool,
     pub complete: bool,
+    pub first_input_ready: bool,
     pub reconciliation: bool,
     pub reset: bool,
     pub diagnostic: Option<String>,
@@ -709,6 +710,7 @@ impl Reader {
                         },
                     ));
                 ReadTurn {
+                    first_input_ready: false,
                     observation,
                     events: if complete {
                         reader.parser.events.clone()
@@ -786,6 +788,17 @@ impl Reader {
                     && reader.buffered_bytes() == 0
                     && !reader.parser.reconcile
                     && !reader.parser.usage.reconcile;
+                let first_input_ready = input.running
+                    && !input.processes.is_empty()
+                    && input.expected_session.is_none()
+                    && input.state["session_id"].is_null()
+                    && budget.available()
+                    && selected.is_none()
+                    && !input
+                        .opened
+                        .iter()
+                        .any(|file| file.path.starts_with(input.config.join("sessions")))
+                    && ReadAdapter::Codex.first_input_ready(input.frame, &observation);
                 let reset = batch.as_ref().is_some_and(|batch| batch.reset);
                 let (events, continuation, reconciliation, diagnostic) = batch
                     .map(|batch| {
@@ -816,6 +829,7 @@ impl Reader {
                     diagnostic
                 };
                 ReadTurn {
+                    first_input_ready,
                     observation,
                     events: if complete {
                         reader.parser.snapshot()

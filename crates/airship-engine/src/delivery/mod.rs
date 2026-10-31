@@ -83,6 +83,36 @@ pub fn ready(
     complete: bool,
     observation: &crate::runtimes::Observation,
 ) -> &'static str {
+    input_gate(
+        running,
+        phase,
+        complete && observation.turn_active == Some(false),
+        observation,
+    )
+}
+
+pub fn first_input_ready(
+    running: bool,
+    phase: &str,
+    observation: &crate::runtimes::Observation,
+) -> &'static str {
+    input_gate(
+        running,
+        phase,
+        observation.activity == "idle"
+            && observation.turn_active.is_none()
+            && observation.session_id.is_none()
+            && observation.transcript.is_none(),
+        observation,
+    )
+}
+
+fn input_gate(
+    running: bool,
+    phase: &str,
+    ready: bool,
+    observation: &crate::runtimes::Observation,
+) -> &'static str {
     if !running {
         "not_running"
     } else if phase == "moving" {
@@ -93,7 +123,7 @@ pub fn ready(
         "dialog_open"
     } else if observation.activity == "starting" {
         "starting"
-    } else if !complete || observation.turn_active != Some(false) {
+    } else if !ready {
         "busy"
     } else if !observation.draft.is_empty() {
         "draft_in_input"

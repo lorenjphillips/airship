@@ -644,6 +644,18 @@ current viewport, excluding scrollback; historical interrupt hints or dialogs ca
 cleared screen busy or blocked. Supervisor capture accepts a `screen_only` option that defaults to false,
 preserving ordinary bounded history capture.
 
+A fresh owned runtime may expose a ready composer before creating its native conversation.
+First-input readiness is separate from transcript completeness: completed process/file discovery,
+the current launch root and pane, no expected or observed session, no open native rollout, and the
+adapter's current ready composer are required. Boot, trust, login, other dialogs, working state,
+drafts and incomplete discovery remain closed. Both paste and submit revalidate that evidence.
+The durable attempt retains a null session and unknown outcome until authentic observation binds
+the first native transcript to that same launch, process and pane. That binding atomically pins
+the pending attempt to the real session and transcript file identity; an exact new native user
+event confirms delivery. No session ID or completed transcript is synthesized, and an unknown
+first input is never automatically replayed. Established sessions retain exact-session readiness
+and receipt fences.
+
 Acceptance means durable intent, not external completion. Accepted operation survives disconnect. `operation show <operation_id> [--operator]` and `operation ls [--state unknown|running|all] [--unit NAME] [--operator]` are principal-scoped agent-safe reads of the stored operation phase/outcome/result; they never resume input. The operation ID is the inspection reference in unknown-outcome details. Reply means stored public result; a final success follows existing command completion semantics. Read timeout is harmless. Mutation timeout/disconnect after acceptance gives operation_outcome_unknown plus operation_id and the exact inspection command; operation ls is the scoped discovery route if that ID was lost. Cancel before effect is durable Cancelled; cancel during/after effect returns current phase/unknown and may request future cooperative stop, never rolls back reality. Authorization policy is rechecked immediately before a new privileged effect; revocation prevents not-yet-attempted effects but does not erase accepted outcomes.
 
 Moves retain current source/destination state machines and exact thirteen phases. Driver is a durable service job; source/destination records authoritative, driver progress derived. Each host step uses `(move_id, role, phase, phase_epoch)` as idempotency key and CAS revision, checks active driver generation, target launch and placement reservation. All unit input/restart/refresh/stop/clear attempts share the durable unit move fence. Freeze requires verified process-tree death and runtime session quiescence as separate recorded facts; stale PID is never death/signaling authority. Destination may not start without authenticated source fence proof bound to move ID, source/destination generations and manifest digest. Source `snapshotted→committing` and pre-fence self-heal race through the same DB transaction/CAS. Abort/start race is destination CAS. Destination `verified` is irreversible commit point; `verified→aborted` is forbidden. Unknown go prompt stays fenced, never replayed.

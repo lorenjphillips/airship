@@ -907,6 +907,12 @@ selects context in the current transcript. Existing tail/full/follow behavior st
 
 **`wait <target> --until COND`** — block until the condition holds. Conditions: `idle` (activity idle), `ready` (idle, no dialog, no draft — the send gate), `exited` (pane dead or unit stopped/done/failed), `needs_you`, `answered` (all decisions the unit asked are answered). `--timeout` default 600. Emits `waiting` events. `data`: `{unit, until, met:true, activity, waited_s}`. On timeout: exit 5 `timeout` with `data.met:false` and the current activity.
 
+For a fresh verified-owned runtime, `ready` may precede creation of the native session ID.
+The adapter must verify its first-input composer under the current launch/process fence;
+`session_id` stays null and `observation_complete` stays false until the native transcript exists.
+Trust/login/dialog blocks still prevent readiness. The first queued send is confirmed only by
+the real session's exact native receipt, with no automatic retry of uncertain input.
+
 **`history ls`** — `data`: `{records:[history]}`, newest first, `--limit` default 60.
 
 **`decisions ls`** — `data`: `{decisions:[decision]}`. `--status` default `open`. Includes `moving` and `delivery_unknown` decisions when `open` is requested.

@@ -460,6 +460,23 @@ pub fn ready_reason(obs: &Observation, running: bool, state: &Value, recent: boo
     }
 }
 
+pub(crate) fn first_input_ready(frame: &str) -> bool {
+    let observation = observe(
+        &PaneEvidence {
+            frame,
+            running: true,
+            binding: None,
+            rollout: None,
+            recent: false,
+            now: 0,
+        },
+        &serde_json::json!({}),
+    );
+    observation.activity == "idle"
+        && observation.reason == "Ready for first message"
+        && observation.last_message.is_empty()
+}
+
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Null | Value::Bool(false) => false,
