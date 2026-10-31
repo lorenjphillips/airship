@@ -3,6 +3,8 @@
 use std::ffi::OsStr;
 use std::os::unix::process::CommandExt;
 use std::process::{Command, ExitCode, Stdio};
+#[cfg(target_os = "linux")]
+use xtask::process_ownership;
 
 #[cfg(target_os = "macos")]
 mod bench;

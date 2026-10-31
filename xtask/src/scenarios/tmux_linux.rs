@@ -1,3 +1,4 @@
+use crate::process_ownership as boundary;
 pub(super) use boundary::OwnedChild;
 use std::{
     ffi::OsString,
@@ -11,7 +12,6 @@ use std::{
     process::{Command, Stdio},
     time::Duration,
 };
-use xtask::process_ownership as boundary;
 
 pub(super) fn verify() -> io::Result<()> {
     boundary::verify_boundary()
