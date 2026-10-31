@@ -47,7 +47,7 @@ final class CLIInstallTests: XCTestCase {
     }
 
     func testInstallerClosesInputAndPreservesIsolation() async throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("airship-install-\(UUID().uuidString)")
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-install-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let script = """
@@ -71,7 +71,7 @@ final class CLIInstallTests: XCTestCase {
               let bundle = Bundle(path: staged), let cli = BundledCLI.directory(bundle: bundle) else {
             throw XCTSkip("PENDING: contained staged native bundle required")
         }
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("airship-native-install-\(UUID().uuidString)")
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-native-install-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
         let result = await CLIInstaller.install(home: root.path, cli: cli)

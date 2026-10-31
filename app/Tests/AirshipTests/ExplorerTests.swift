@@ -17,7 +17,7 @@ final class ExplorerTests: XCTestCase {
     }
 
     func testListingSortsFoldersFirstAndKeepsHiddenFoldersOnTheUnitsPath() throws {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("explorer-\(UUID().uuidString)")
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("explorer-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: root) }
         for d in ["b-dir", ".hidden/inner", ".git"] { try FileManager.default.createDirectory(at: root.appendingPathComponent(d), withIntermediateDirectories: true) }
         for f in ["a.txt", ".env", ".DS_Store"] { FileManager.default.createFile(atPath: root.appendingPathComponent(f).path, contents: Data()) }

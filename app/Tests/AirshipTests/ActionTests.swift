@@ -85,7 +85,7 @@ final class ActionTests: XCTestCase {
         XCTAssertEqual(AttachPlan.arguments(for: shell), ["attach", "worker", "--shell", "--dry-run"])
     }
     func testQueuedAnswersPersistVerbatimAndReplaceByID() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("answers.json")
         let q = AnswerQueue(url: url)

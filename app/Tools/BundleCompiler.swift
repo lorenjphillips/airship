@@ -28,7 +28,7 @@ struct BundleCompiler {
                 let contents = try String(contentsOf: response, encoding: .utf8)
                 sources += try inputs(words(contents), visited: visited.union([response.path]))
             } else if URL(fileURLWithPath: argument).lastPathComponent == "resource_bundle_accessor.swift" {
-                sources.append(URL(fileURLWithPath: argument).standardizedFileURL)
+                sources.append(URL(fileURLWithPath: argument))
             }
         }
         return sources
@@ -51,7 +51,7 @@ struct BundleCompiler {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
             let mapped = directory.appendingPathComponent(source.lastPathComponent)
             try write(Data(adjusted.utf8), to: mapped)
-            let names = Set([source.path, source.resolvingSymlinksInPath().path]).sorted()
+            let names = Set([source.path, source.standardizedFileURL.path, source.resolvingSymlinksInPath().path]).sorted()
             let roots = names.map { ["type": "file", "name": $0, "external-contents": mapped.resolvingSymlinksInPath().path] }
             let overlay = directory.appendingPathComponent("overlay.json")
             try write(JSONSerialization.data(withJSONObject: ["version": 0, "use-external-names": false, "roots": roots], options: .sortedKeys), to: overlay)

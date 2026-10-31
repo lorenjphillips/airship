@@ -68,7 +68,7 @@ import Foundation
     }
 
     @MainActor static func checkFeed() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship"), starts = dir.appendingPathComponent("starts")
@@ -95,7 +95,7 @@ import Foundation
     }
 
     @MainActor static func checkClosedFeedInput() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-feed-\(UUID().uuidString)")
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-feed-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
@@ -116,7 +116,7 @@ import Foundation
     }
 
     @MainActor static func checkSaturatedFeedInput() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-feed-\(UUID().uuidString)")
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-feed-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")

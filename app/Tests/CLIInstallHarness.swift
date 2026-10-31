@@ -39,7 +39,7 @@ import Foundation
         check(CLIInstaller.command(cli: URL(fileURLWithPath: "/bundle/cli")) == ["/bundle/cli/install.sh", "--from", "/bundle/cli", "--no-init"], "native install command")
         check(await CLIInstaller.install(home: "/fixture/never", cli: nil) == .notBundled, "not bundled")
         if let staged = ProcessInfo.processInfo.environment["AIRSHIP_STAGED_APP"], let bundle = Bundle(path: staged), let directory = BundledCLI.directory(bundle: bundle) {
-            let root = FileManager.default.temporaryDirectory.appendingPathComponent("airship-staged-install-\(UUID().uuidString)")
+            let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-staged-install-\(UUID().uuidString)")
             try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: root) }
             let result = await CLIInstaller.install(home: root.path, cli: directory)

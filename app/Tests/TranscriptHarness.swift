@@ -20,7 +20,7 @@ struct TermTarget: Equatable, Sendable { var host: String; var target: String; v
         for i in 0..<100 { history.apply([TranscriptEvent(id: "append-\(i)", kind: "assistant", text: "New **message** with `code`.")]) }
         precondition(history.items.count == 400 && history.preparations == prior + 100)
         print(String(format: "5000 events: decode %.2f ms, prepare retained 400 %.2f ms, 100 appends %.2f ms; preparations %d", decoded.timeIntervalSince(start) * 1000, prepared.timeIntervalSince(decoded) * 1000, Date().timeIntervalSince(appendStart) * 1000, history.preparations))
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-chat-harness-\(UUID().uuidString)")
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-chat-harness-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship"), pidFile = dir.appendingPathComponent("pid")

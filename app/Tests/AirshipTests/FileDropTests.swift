@@ -32,7 +32,7 @@ final class FileDropTests: XCTestCase {
         return (store, runner, target)
     }
     private func files() throws -> (root: URL, files: [URL], folder: URL) {
-        let root = FileManager.default.temporaryDirectory.appendingPathComponent("airship-drop-\(UUID().uuidString)")
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-drop-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         addTeardownBlock { try FileManager.default.removeItem(at: root) }
         let files = ["design notes.txt", "source.swift"].map { root.appendingPathComponent($0) }

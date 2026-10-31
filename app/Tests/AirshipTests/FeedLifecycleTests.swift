@@ -3,7 +3,7 @@ import XCTest
 
 final class FeedLifecycleTests: XCTestCase {
     @MainActor func testOneWatchProcessRefreshAndHashDiff() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-feed-test-\(UUID().uuidString)")
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-feed-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
@@ -32,7 +32,7 @@ final class FeedLifecycleTests: XCTestCase {
         XCTAssertEqual(invocations.first, "status --host all --watch --interval 5 --json")
     }
     @MainActor func testFeedReconnectsWithBackoffAndRetainsStaleState() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-feed-test-\(UUID().uuidString)")
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-feed-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
@@ -50,7 +50,7 @@ final class FeedLifecycleTests: XCTestCase {
 
     /// Restarts and stops must detach the old pipe: a handler left on a dead pipe fires forever and pins a core.
     @MainActor func testRestartsLeaveNoSpinningPipeMonitors() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-feed-test-\(UUID().uuidString)")
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-feed-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")

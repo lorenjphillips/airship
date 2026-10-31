@@ -127,7 +127,7 @@ final class HardeningTests: XCTestCase {
     }
 
     func testQueueReportsPersistenceFailure() throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent(UUID().uuidString)
         try Data().write(to: dir)
         defer { try? FileManager.default.removeItem(at: dir) }
         let queue = AnswerQueue(url: dir.appendingPathComponent("answers.json"))

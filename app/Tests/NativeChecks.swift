@@ -33,8 +33,8 @@ final class NativeChecks {
     func run(_ arguments: [String], environment: [String: String] = [:], timeout: TimeInterval = 120, directory: URL? = nil) throws -> CheckOutput {
         sequence += 1
         let stdout = work.appendingPathComponent("stdout-\(sequence)"), stderr = work.appendingPathComponent("stderr-\(sequence)")
-        FileManager.default.createFile(atPath: stdout.path, contents: nil)
-        FileManager.default.createFile(atPath: stderr.path, contents: nil)
+        try Data().write(to: stdout)
+        try Data().write(to: stderr)
         let out = try FileHandle(forWritingTo: stdout), err = try FileHandle(forWritingTo: stderr)
         defer { try? out.close(); try? err.close() }
         let process = Process()
@@ -69,8 +69,8 @@ final class NativeChecks {
     }
 
     func compile(_ name: String, sources: [String], extra: [String] = [], arguments: [String] = []) throws {
-        let executable = work.appendingPathComponent(name).path
-        try run(["swiftc", "-swift-version", "5", "-parse-as-library"] + sources + extra + ["-o", executable], timeout: 600)
+        let executable = work.appendingPathComponent(name + "-" + work.pathExtension).path
+        try run(["swiftc", "-O", "-assert-config", "Debug", "-swift-version", "5", "-parse-as-library"] + sources + extra + ["-o", executable], timeout: 600)
         let result = try run([executable] + arguments, timeout: 120)
         print(result.out.trimmingCharacters(in: .whitespacesAndNewlines))
     }
@@ -142,8 +142,9 @@ final class NativeChecks {
 
     func compilerOverlay() throws {
         let compiler = try run(["xcrun", "--find", "swiftc"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
-        let wrapper = work.appendingPathComponent("bundle-swiftc").path
-        try run([compiler, "-parse-as-library", app.appendingPathComponent("Tools/BundleCompiler.swift").path, "-o", wrapper])
+        let sdk = try run(["xcrun", "--show-sdk-path"]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+        let wrapper = work.appendingPathComponent("bundle-swiftc-" + work.pathExtension).path
+        try run([compiler, "-sdk", sdk, "-parse-as-library", app.appendingPathComponent("Tools/BundleCompiler.swift").path, "-o", wrapper])
         let real = work.appendingPathComponent("overlay-real"), alias = work.appendingPathComponent("overlay-alias")
         try FileManager.default.createDirectory(at: real, withIntermediateDirectories: true)
         try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: real)
@@ -154,13 +155,17 @@ final class NativeChecks {
             let bundle = real.appendingPathComponent("Probe.app"), executable = bundle.appendingPathComponent("Contents/MacOS/Probe")
             try FileManager.default.createDirectory(at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
             try FileManager.default.createDirectory(at: bundle.appendingPathComponent("Contents/Resources"), withIntermediateDirectories: true)
+            let metadata = ["CFBundleExecutable": "Probe", "CFBundleIdentifier": "party.airship.probe", "CFBundlePackageType": "APPL"]
+            try PropertyListSerialization.data(fromPropertyList: metadata, format: .xml, options: 0).write(to: bundle.appendingPathComponent("Contents/Info.plist"))
             let response = alias.appendingPathComponent("sources")
             try ShellQuote.quote(source.path).write(to: response, atomically: true, encoding: .utf8)
-            try run([wrapper, "-parse-as-library", responseFile ? "@" + response.path : source.path, "-o", executable.path], environment: ["AIRSHIP_REAL_SWIFTC": compiler])
+            try run([wrapper, "-sdk", sdk, "-parse-as-library", responseFile ? "@" + response.path : source.path, "-o", executable.path], environment: ["AIRSHIP_REAL_SWIFTC": compiler])
+            let mapped = real.appendingPathComponent(".airship-bundle-inputs/resource_bundle_accessor.swift")
+            try require(String(contentsOf: mapped, encoding: .utf8).contains("Bundle.main.resourceURL"), "Compiler overlay was not generated")
             let relocated = work.appendingPathComponent("Relocated.app")
             try FileManager.default.moveItem(at: bundle, to: relocated)
             let result = try run([relocated.appendingPathComponent("Contents/MacOS/Probe").path])
-            try require(URL(fileURLWithPath: result.out.trimmingCharacters(in: .whitespacesAndNewlines)).resolvingSymlinksInPath() == relocated.appendingPathComponent("Contents/Resources/assets").resolvingSymlinksInPath(), "Relocated resources failed")
+            try require(URL(fileURLWithPath: result.out.trimmingCharacters(in: .whitespacesAndNewlines)).resolvingSymlinksInPath() == relocated.appendingPathComponent("Contents/Resources/assets").resolvingSymlinksInPath(), "Relocated resources failed: " + result.out)
             try require(String(contentsOf: source, encoding: .utf8) == original, "Compiler wrapper changed its input")
             try FileManager.default.removeItem(at: relocated)
         }
@@ -202,6 +207,7 @@ struct NativeChecksMain {
         let mode = CommandLine.arguments.dropFirst(2).first ?? "harnesses"
         switch mode {
         case "harnesses": try checks.harnesses()
+        case "overlay": try checks.compilerOverlay()
         case "full": try checks.fullHarness()
         case "gui": try checks.previews()
         case "dist": try checks.distribution()

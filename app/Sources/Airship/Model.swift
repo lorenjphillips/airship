@@ -32,7 +32,7 @@ private struct Lossy<T: Decodable>: Decodable {
 }
 
 /// Any JSON value, for `data` payloads, `details` and free-form fields.
-enum JSONValue: Codable, Equatable, Hashable {
+enum JSONValue: Codable, Equatable, Hashable, Sendable {
     case null, bool(Bool), number(Double), string(String), array([JSONValue]), object([String: JSONValue])
 
     init(from d: Decoder) throws {
@@ -91,7 +91,7 @@ enum JSONValue: Codable, Equatable, Hashable {
 
 // MARK: Envelope
 
-struct CLIError: Codable, Equatable {
+struct CLIError: Codable, Equatable, Sendable {
     var kind: String?
     var code: String?
     var message: String?
@@ -99,13 +99,13 @@ struct CLIError: Codable, Equatable {
     var details: JSONValue?
 }
 
-struct CLIWarning: Codable, Equatable, Hashable {
+struct CLIWarning: Codable, Equatable, Hashable, Sendable {
     var code: String?
     var message: String?
     var hint: String?
 }
 
-struct Envelope: Codable, Equatable {
+struct Envelope: Codable, Equatable, Sendable {
     var schema: String?
     var ok: Bool?
     var command: String?

@@ -40,7 +40,7 @@ final class TranscriptTests: XCTestCase {
     }
 
     @MainActor func testClosingChatEndsFollowerAndLeavesNoPipeSpin() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-transcript-test-\(UUID().uuidString)")
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-transcript-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship"), pid = dir.appendingPathComponent("pid"), calls = dir.appendingPathComponent("calls")
@@ -147,7 +147,7 @@ final class TranscriptTests: XCTestCase {
     }
 
     @MainActor func testImmediateEOFRetainsFinalResetBeforeEnded() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("airship-transcript-eof-\(UUID().uuidString)")
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-transcript-eof-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
