@@ -21,6 +21,7 @@ pub struct Context {
     pub launcher: Launcher,
     pub framework: String,
     pub gate: tokio::sync::Mutex<()>,
+    reconciled: std::sync::Mutex<Option<std::time::Instant>>,
     pub runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>>,
     pub read_adapters: BTreeMap<String, airship_engine::runtimes::ReadAdapter>,
 }
@@ -205,6 +206,7 @@ pub fn initialize(
         framework,
         observers: Default::default(),
         gate: tokio::sync::Mutex::new(()),
+        reconciled: Default::default(),
         runtimes,
         read_adapters: BTreeMap::from([
             (
@@ -1653,12 +1655,60 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
     Ok(result)
 }
 
+fn reconciliation_due(
+    last: &mut Option<std::time::Instant>,
+    urgent: bool,
+    now: std::time::Instant,
+) -> bool {
+    if !urgent
+        && last.is_some_and(|last| now.saturating_duration_since(last) < Duration::from_secs(5))
+    {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+#[cfg(test)]
+mod reconciliation_tests {
+    use super::*;
+
+    #[test]
+    fn unfinished_work_bypasses_the_stable_audit_interval() {
+        let start = std::time::Instant::now();
+        let mut last = None;
+        assert!(reconciliation_due(&mut last, false, start));
+        assert!(!reconciliation_due(&mut last, false, start + Duration::from_millis(250)));
+        assert!(reconciliation_due(&mut last, true, start + Duration::from_millis(250)));
+        assert!(reconciliation_due(&mut last, true, start + Duration::from_millis(500)));
+        assert!(!reconciliation_due(&mut last, false, start + Duration::from_secs(5)));
+        assert!(reconciliation_due(&mut last, false, start + Duration::from_millis(5500)));
+    }
+}
+
 pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
     let context = service
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let guard = context.gate.lock().await;
+    let current = snapshot(service).await?;
+    let urgent = current.units.iter().any(|unit| {
+        unit.closed.is_none()
+            && (!matches!(unit.phase.as_str(), "live" | "stopped") || unit.spec.runner.is_some())
+    }) || current
+        .jobs
+        .iter()
+        .any(|job| !["finished", "cancelled"].contains(&job.phase.as_str()));
+    {
+        let mut last = context
+            .reconciled
+            .lock()
+            .map_err(|_| error("internal", "reconciliation clock unavailable"))?;
+        if !reconciliation_due(&mut last, urgent, std::time::Instant::now()) {
+            return Ok(());
+        }
+    }
     units::request(&service.writer, Request::ExpireAccepted)
         .await
         .map_err(unit_error)?;

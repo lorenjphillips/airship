@@ -1,9 +1,7 @@
 use crate::host::process::{NativeProcessInspector, ProcessIdentity, ProcessInspector};
-use std::{
-    io,
-    path::PathBuf,
-    time::{Duration, Instant},
-};
+use std::{io, path::PathBuf};
+#[cfg(test)]
+use std::time::Duration;
 
 pub fn descendants(root: &ProcessIdentity) -> io::Result<Vec<ProcessIdentity>> {
     descendants_with_budget(root, &mut crate::runtimes::ReadBudget::default())
@@ -239,139 +237,10 @@ fn native_open_files(
 }
 
 #[cfg(target_os = "macos")]
-fn native_open_files(
-    pid: u32,
-    budget: &mut crate::runtimes::ReadBudget,
-) -> io::Result<Vec<(PathBuf, u64, u64)>> {
-    use std::{
-        io::Read,
-        process::{Command, Stdio},
-        thread,
-    };
-    let mut command = Command::new("/usr/sbin/lsof");
-    command
-        .args(["-nP", "-a", "-p", &pid.to_string(), "-F0fnDi"])
-        .env_clear()
-        .env("PATH", "/usr/bin:/bin")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    if let Some(value) = std::env::var_os("AIRSHIP_TEST_NO_SERVICES") {
-        command.env("AIRSHIP_TEST_NO_SERVICES", value);
-    }
-    let mut child = command.spawn()?;
-    let result = (|| -> io::Result<Vec<u8>> {
-        use nix::fcntl::{FcntlArg, OFlag, fcntl};
-        let mut stdout = child
-            .stdout
-            .take()
-            .ok_or_else(|| io::Error::other("missing open file output"))?;
-        let flags = fcntl(&stdout, FcntlArg::F_GETFL).map_err(io::Error::other)?;
-        fcntl(
-            &stdout,
-            FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
-        )
-        .map_err(io::Error::other)?;
-        let deadline = Instant::now() + Duration::from_secs(1);
-        let mut bytes = Vec::new();
-        let mut buffer = [0; 8192];
-        loop {
-            loop {
-                match stdout.read(&mut buffer) {
-                    Ok(0) => break,
-                    Ok(count) => {
-                        if bytes.len() + count > 65536 {
-                            return Err(io::Error::other("open file observation bound reached"));
-                        }
-                        bytes.extend_from_slice(&buffer[..count]);
-                    }
-                    Err(failure) if failure.kind() == io::ErrorKind::WouldBlock => break,
-                    Err(failure) => return Err(failure),
-                }
-            }
-            if let Some(status) = child.try_wait()? {
-                if status.success() {
-                    return Ok(bytes);
-                }
-                return Err(io::Error::other("open file observation unavailable"));
-            }
-            if Instant::now() >= deadline {
-                return Err(io::Error::other("open file observation deadline"));
-            }
-            thread::sleep(Duration::from_millis(5));
-        }
-    })();
-    if result.is_err() {
-        let _ = child.kill();
-        let _ = child.wait();
-    }
-    let bytes = result?;
-    budget.consume(bytes.len());
-    parse_open_files(&bytes, pid)
-}
-
-#[cfg(any(target_os = "macos", test))]
-fn parse_open_files(bytes: &[u8], pid: u32) -> io::Result<Vec<(PathBuf, u64, u64)>> {
-    use std::os::unix::fs::MetadataExt;
-    let mut paths = Vec::new();
-    let mut owner = false;
-    let mut fd = false;
-    let mut count = 0;
-    let mut path = None;
-    let mut device = None;
-    let mut inode = None;
-    let flush = |paths: &mut Vec<_>,
-                 owner: bool,
-                 fd: bool,
-                 path: &Option<PathBuf>,
-                 device: Option<u64>,
-                 inode: Option<u64>| {
-        if owner
-            && fd
-            && let (Some(path), Some(device), Some(inode)) = (path, device, inode)
-            && path.metadata().is_ok_and(|metadata| {
-                metadata.is_file() && metadata.dev() == device && metadata.ino() == inode
-            })
-        {
-            paths.push((path.clone(), device, inode));
-        }
-    };
-    for field in bytes.split(|byte| *byte == 0) {
-        let field = field.strip_prefix(b"\n").unwrap_or(field);
-        let Some((&kind, value)) = field.split_first() else {
-            continue;
-        };
-        let Ok(value) = std::str::from_utf8(value) else {
-            continue;
-        };
-        match kind {
-            b'p' | b'f' => {
-                flush(&mut paths, owner, fd, &path, device, inode);
-                path = None;
-                device = None;
-                inode = None;
-                if kind == b'p' {
-                    owner = value.parse::<u32>().ok() == Some(pid);
-                    fd = false;
-                } else {
-                    count += 1;
-                    if count > 1024 {
-                        return Err(io::Error::other("open file observation bound reached"));
-                    }
-                    fd = value.parse::<u32>().is_ok();
-                }
-            }
-            b'n' => path = Some(PathBuf::from(value)),
-            b'D' => {
-                device = u64::from_str_radix(value.strip_prefix("0x").unwrap_or(value), 16).ok()
-            }
-            b'i' => inode = value.parse().ok(),
-            _ => {}
-        }
-    }
-    flush(&mut paths, owner, fd, &path, device, inode);
-    Ok(paths)
-}
+#[path = "process/macos.rs"]
+mod macos;
+#[cfg(target_os = "macos")]
+use macos::native_open_files;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn native_open_files(

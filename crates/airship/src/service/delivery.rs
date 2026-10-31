@@ -1209,11 +1209,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     if pending.is_empty() {
         return Ok(());
     }
-    for unit in units::snapshot(service)
-        .await?
-        .units
-        .iter()
-        .filter(|unit| unit.closed.is_none() && unit.phase == "live" && pending.contains(&unit.id))
+    for unit in
+        units::snapshot(service).await?.units.iter().filter(|unit| {
+            unit.closed.is_none() && unit.phase == "live" && pending.contains(&unit.id)
+        })
     {
         flush_channel(service, unit, "tick").await?;
     }

@@ -375,6 +375,12 @@ matching launch token. Expiry exits the pane without starting the runtime. A bou
 pass runs every 250 milliseconds, serialized with lifecycle jobs; it reconciles starting and
 unknown launches while the service remains running. A matching late birth is registered and
 released under its original generation. An uncertain spawn is never dispatched again.
+Stable live and stopped units without unfinished jobs are audited at most five seconds apart;
+new lifecycle work bypasses that interval. Admission still verifies current process and launch
+identity before effects, independently of the periodic audit.
+On macOS, runtime file discovery reads bounded native vnode descriptors through the safe process
+inspection binding. Both descriptor reads and path metadata must agree on device and inode;
+process start identity remains verified before and after discovery. No polling helper is spawned.
 
 Stop repeats bounded process enumeration and signalling until a complete pass finds no live
 member, including descendants discovered after earlier signals, the recorded session and its

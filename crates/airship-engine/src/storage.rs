@@ -984,6 +984,7 @@ struct Database {
     #[cfg(test)]
     checkpoint_count: usize,
     uncertain_commit: Option<(String, String)>,
+    unit_snapshot: Option<(u64, crate::units::Snapshot)>,
     rename_pending: bool,
     uninstall_pending: bool,
     release_owner: bool,
@@ -1144,6 +1145,7 @@ impl Database {
             #[cfg(test)]
             checkpoint_count: 0,
             uncertain_commit: None,
+            unit_snapshot: None,
             rename_pending,
             uninstall_pending,
             release_owner: false,
@@ -1625,8 +1627,18 @@ impl Database {
                         |row| unsigned(row, 0),
                     )?;
                     let now = self.clock.now().max(floor);
-
-                    let reply = crate::units::store::apply(&mut self.connection, request, now)?;
+                    let read = matches!(request, crate::units::Request::Read);
+                    let revision = self.connection.total_changes();
+                    let reply = if let Some((_, snapshot)) = self.unit_snapshot.as_ref()
+                        .filter(|(saved, _)| read && *saved == revision) {
+                        crate::units::Reply::Snapshot(snapshot.clone())
+                    } else {
+                        let reply = crate::units::store::apply(&mut self.connection, request, now)?;
+                        if let crate::units::Reply::Snapshot(snapshot) = &reply {
+                            self.unit_snapshot = Some((self.connection.total_changes(), snapshot.clone()));
+                        }
+                        reply
+                    };
                     changed = before.as_ref().is_ok_and(|before| {
                         cursor(&self.connection).is_ok_and(|value| value.0.seq > *before)
                     });

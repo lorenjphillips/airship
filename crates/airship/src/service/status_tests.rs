@@ -111,10 +111,12 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let frame = crate::client::complete_status_snapshot("fixture-host", &mut host).map_err(|e| io::Error::other(e.message))?;
             assert_eq!(frame["units"].as_array().map(Vec::len), Some(100));
             bound_status(&frame).map_err(|e| io::Error::other(e.message))?;
+            assert_eq!(units::snapshot(&service).await.map_err(|e| io::Error::other(e.message))?.units.len(), 100);
             engine_units::request(&service.writer, Request::Transition {
                 unit: first.id.clone(), operation: first.operation_id.clone(), phase: "stopped".into(), diagnostic: None,
             }).await?;
             assert!(matches!(subscription.next().await, Some(Frame::Event(_))));
+            assert_eq!(units::snapshot(&service).await.map_err(|e| io::Error::other(e.message))?.units.iter().find(|unit| unit.id == first.id).map(|unit| unit.phase.as_str()), Some("stopped"));
             let stopped = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
             let stopped = &stopped.units[0].unit;
             airship_engine::observations::request(&service.writer, airship_engine::observations::Request::Commit {
