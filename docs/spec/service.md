@@ -816,6 +816,10 @@ service releases its lifetime lock before this independent maintenance process o
 The maintenance process exposes the existing authenticated private IPC and transport endpoints
 for the bounded completion request; it exits after thirty seconds without one.
 
+Uninstall and identity-migration maintenance admit the read-only unit revision alongside
+verification roots so fresh caller admission can fence its cached authority rows. These reads
+retain owner validation; ordinary mutations remain fenced throughout maintenance.
+
 The completion request closes the maintenance writer and reacquires the same exclusive owner
 lock, retaining the accepted authenticated connection while performing cleanup. The transport
 identity and channel authority remain in memory until the final reply. Native tmux registration

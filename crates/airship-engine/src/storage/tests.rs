@@ -1257,6 +1257,7 @@ fn unit_and_observation_admission_rejects_a_substituted_owner() -> TestResult {
     std::fs::rename(&path, fixture.paths.home().join("run/owner.saved"))?;
     std::fs::write(&path, [])?;
     for request in [
+        DbRequest::UnitsRevision,
         DbRequest::Units(crate::units::Request::Read),
         DbRequest::UnitsAudit,
         DbRequest::Observations(crate::observations::Request::Read("unit".into())),

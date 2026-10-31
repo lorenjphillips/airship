@@ -1239,6 +1239,7 @@ impl Database {
             && !matches!(
                 &request,
                 DbRequest::ReadStatus
+                    | DbRequest::UnitsRevision
                     | DbRequest::LoadLaunchRoots
                     | DbRequest::Maintain
                     | DbRequest::Install(_)
@@ -1279,6 +1280,7 @@ impl Database {
             && !matches!(
                 &request,
                 DbRequest::ReadStatus
+                    | DbRequest::UnitsRevision
                     | DbRequest::LoadLaunchRoots
                     | DbRequest::Maintain
                     | DbRequest::Install(_)

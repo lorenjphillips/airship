@@ -484,6 +484,10 @@ mod tests {
             };
             assert_ne!(plan.replacement.certificate, original.certificate);
             assert_eq!(plan.peers.len(), 1);
+            assert!(matches!(
+                controller_writer.submit_blocking(DbRequest::UnitsRevision)?,
+                DbReply::UnitsRevision(_)
+            ));
             assert!(request(&controller_writer, Request::ActivateRename("box-a".into())).is_err());
             assert!(
                 controller_writer

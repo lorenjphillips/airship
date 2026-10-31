@@ -463,6 +463,43 @@ fn uninstall_fences_writer_jobs_and_releases_owner_without_dropping_handle() -> 
 }
 
 #[test]
+fn uninstall_maintenance_keeps_authority_reads_available_after_restart() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    apply(&writer, fixture.request())?;
+    remove(&writer, true, false)?;
+    drop(writer);
+    let maintenance = fixture.writer()?;
+    let DbReply::UnitsRevision(before) = maintenance.submit_blocking(DbRequest::UnitsRevision)?
+    else {
+        return Err("missing authority revision".into());
+    };
+    assert!(matches!(
+        maintenance.submit_blocking(DbRequest::Units(crate::units::Request::VerificationRoots))?,
+        DbReply::Units(crate::units::Reply::VerificationRoots(roots)) if roots.is_empty()
+    ));
+    assert!(matches!(
+        maintenance.submit_blocking(DbRequest::UnitsRevision)?,
+        DbReply::UnitsRevision(after) if after == before
+    ));
+    assert!(matches!(
+        maintenance.submit_blocking(DbRequest::RotateGeneration),
+        Err(storage::Error::StoreBusy)
+    ));
+    assert!(matches!(
+        maintenance.submit_blocking(DbRequest::UninstallHandoff)?,
+        DbReply::Maintained
+    ));
+    drop(maintenance);
+    let result = uninstall::complete(&fixture.paths, &manager::NativeServiceManager)?;
+    assert_eq!(result["completed"], true);
+    assert!(fixture.paths.database().is_file());
+    assert!(fixture.paths.home().join("config.json").is_file());
+    assert!(!fixture.paths.home().join("run").exists());
+    Ok(())
+}
+
+#[test]
 fn registered_uninstall_quiesces_and_verifies_injected_manager_before_completion() -> TestResult {
     struct MaintenanceManager(std::sync::Mutex<Vec<(String, manager::Action)>>);
     impl manager::ServiceManager for MaintenanceManager {
