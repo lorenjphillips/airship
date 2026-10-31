@@ -239,7 +239,7 @@ fn move_profile(binary: &Path, root: &Path, home: &Path) -> io::Result<()> {
     let mut last = String::new();
     let completed = loop {
         let rows = connection.prepare("SELECT role,phase,json_extract(payload,'$.outcome') FROM move_steps WHERE move_id=?1 ORDER BY role,phase").map_err(error)?
-            .query_map([id], |row| Ok(json!({"role":row.get::<_,String>(0)?,"phase":row.get::<_,String>(1)?,"outcome":row.get::<_,String>(2)?}))).map_err(error)?
+            .query_map([id], |row| Ok(json!({"role":row.get::<_,String>(0)?,"phase":row.get::<_,String>(1)?,"outcome":row.get::<_,Option<String>>(2)?}))).map_err(error)?
             .collect::<rusqlite::Result<Vec<_>>>().map_err(error)?;
         let encoded = serde_json::to_string(&rows)?;
         if encoded != last {
