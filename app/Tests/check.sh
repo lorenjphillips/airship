@@ -22,6 +22,7 @@ profile="(version 1)(allow default)(deny network*)(deny file-write*)(allow file-
 if [ "${1:-}" = dist ]; then
   profile="$profile(deny file-read* (subpath \"$(CDPATH= cd -- "$app" && pwd -P)/.build\"))"
   export AIRSHIP_BUILD_READS_DENIED=1
+  unset AIRSHIP_APP_ICONS
 fi
 if [ "${1:-}" = swiftpm ] || [ "${1:-}" = build ]; then
   action=test
