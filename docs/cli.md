@@ -127,6 +127,16 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: service-
 | Argument | Required | Meaning |
 |---|---|---|
 
+## service ensure
+
+Connect to or start the recorded owned host service
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: service-ensure.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--operator` | false | Confirm service recovery from a verified external caller |
+
 ## service stop
 
 Stop the host service while preserving units

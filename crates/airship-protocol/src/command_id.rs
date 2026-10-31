@@ -26,6 +26,8 @@ pub enum CommandId {
     ServiceRun,
     #[serde(rename = "service status")]
     ServiceStatus,
+    #[serde(rename = "service ensure")]
+    ServiceEnsure,
     #[serde(rename = "service stop")]
     ServiceStop,
     #[serde(rename = "operation show")]
@@ -323,6 +325,7 @@ impl CommandId {
         Self::MigrateAbort,
         Self::ServiceRun,
         Self::ServiceStatus,
+        Self::ServiceEnsure,
         Self::ServiceStop,
         Self::OperationShow,
         Self::OperationLs,
@@ -481,6 +484,7 @@ impl CommandId {
             Self::MigrateAbort => "migrate abort",
             Self::ServiceRun => "service run",
             Self::ServiceStatus => "service status",
+            Self::ServiceEnsure => "service ensure",
             Self::ServiceStop => "service stop",
             Self::OperationShow => "operation show",
             Self::OperationLs => "operation ls",

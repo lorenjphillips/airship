@@ -28,6 +28,10 @@ pub const SCHEMAS: &[(&str, &str)] = &[
         include_str!("../data/schemas/service-status.json"),
     ),
     (
+        "service-ensure",
+        include_str!("../data/schemas/service-ensure.json"),
+    ),
+    (
         "service-stop",
         include_str!("../data/schemas/service-stop.json"),
     ),

@@ -64,6 +64,155 @@ fn apply(writer: &Writer, request: Request) -> Result<Value, Box<dyn std::error:
         _ => Err("unexpected reply".into()),
     }
 }
+
+struct RecoveryManager {
+    paths: Paths,
+    observed: std::sync::Mutex<Option<manager::Inspection>>,
+    calls: std::sync::Mutex<Vec<manager::Action>>,
+}
+
+impl manager::ServiceManager for RecoveryManager {
+    fn preflight(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn inspect(
+        &self,
+        definition: &manager::OwnedDefinition,
+    ) -> std::io::Result<manager::Inspection> {
+        Ok(self
+            .observed
+            .lock()
+            .map_err(|_| std::io::Error::other("inspection"))?
+            .clone()
+            .unwrap_or(manager::Inspection {
+                loaded: true,
+                enabled: true,
+                active: false,
+                pid: None,
+                definition_current: true,
+                loaded_path: Some(definition.path.clone()),
+                owner_uid: Some(definition.uid),
+            }))
+    }
+    fn request(&self, _: manager::OwnedDefinition, action: manager::Action) -> std::io::Result<()> {
+        let _owner = self.paths.acquire_owner().map_err(std::io::Error::other)?;
+        self.calls
+            .lock()
+            .map_err(|_| std::io::Error::other("calls"))?
+            .push(action);
+        Ok(())
+    }
+}
+
+#[test]
+fn recovery_starts_only_recorded_inactive_service_after_releasing_owner() -> TestResult {
+    let fixture = Fixture::new()?;
+    let recorder = Arc::new(RecoveryManager {
+        paths: fixture.paths.clone(),
+        observed: Default::default(),
+        calls: Default::default(),
+    });
+    let writer = fixture.writer()?;
+    let mut request = fixture.request();
+    request.options.scheduler = Some(true);
+    request.manager = recorder.clone();
+    request.tmux_executable = Some(fixture.root.join("bin/tmux"));
+    apply(&writer, request)?;
+    let uid = fs::metadata(fixture.paths.home())?.uid();
+    assert!(
+        !recovery::start_registered(fixture.paths.home(), uid, recorder.as_ref(), false)
+            .map_err(|e| e.message)?
+    );
+    assert!(recorder.calls.lock().map_err(|_| "calls")?.is_empty());
+    drop(writer);
+    assert!(
+        recovery::start_registered(fixture.paths.home(), uid, recorder.as_ref(), false)
+            .map_err(|e| e.message)?
+    );
+    assert_eq!(
+        *recorder.calls.lock().map_err(|_| "calls")?,
+        vec![manager::Action::Start]
+    );
+    recorder.calls.lock().map_err(|_| "calls")?.clear();
+    *recorder.observed.lock().map_err(|_| "inspection")? = Some(manager::Inspection::default());
+    assert!(
+        recovery::start_registered(fixture.paths.home(), uid, recorder.as_ref(), false)
+            .map_err(|e| e.message)?
+    );
+    assert_eq!(
+        *recorder.calls.lock().map_err(|_| "calls")?,
+        vec![manager::Action::Register, manager::Action::Start]
+    );
+    recorder.calls.lock().map_err(|_| "calls")?.clear();
+    let saved = state(fixture.paths.home())?.ok_or("installation")?;
+    let registration = saved
+        .outside
+        .iter()
+        .find(|r| r.label == "party.airship.service" || r.label == "airship.service")
+        .ok_or("registration")?;
+    *recorder.observed.lock().map_err(|_| "inspection")? = Some(manager::Inspection {
+        loaded: true,
+        enabled: true,
+        active: true,
+        pid: Some(42),
+        definition_current: true,
+        loaded_path: Some(registration.path.clone()),
+        owner_uid: Some(uid),
+    });
+    assert!(
+        !recovery::start_registered(fixture.paths.home(), uid, recorder.as_ref(), false)
+            .map_err(|e| e.message)?
+    );
+    assert!(recorder.calls.lock().map_err(|_| "calls")?.is_empty());
+    recorder
+        .observed
+        .lock()
+        .map_err(|_| "inspection")?
+        .as_mut()
+        .ok_or("inspection")?
+        .owner_uid = Some(uid.saturating_add(1));
+    let failure = recovery::start_registered(fixture.paths.home(), uid, recorder.as_ref(), false)
+        .err()
+        .ok_or("accepted foreign owner")?;
+    assert_eq!(failure.details["reason"], "manager_mismatch");
+    fs::write(&registration.path, b"changed")?;
+    let failure = recovery::start_registered(fixture.paths.home(), uid, recorder.as_ref(), false)
+        .err()
+        .ok_or("accepted edited definition")?;
+    assert_eq!(failure.details["reason"], "definition_changed");
+    assert!(recorder.calls.lock().map_err(|_| "calls")?.is_empty());
+    assert_eq!(fs::read(&registration.path)?, b"changed");
+    Ok(())
+}
+
+#[test]
+fn recovery_preserves_no_scheduler_and_missing_installation() -> TestResult {
+    let fixture = Fixture::new()?;
+    let uid = fs::metadata(fixture.paths.home())?.uid();
+    let missing = recovery::start_registered(
+        fixture.paths.home(),
+        uid,
+        &manager::NativeServiceManager,
+        false,
+    )
+    .err()
+    .ok_or("started missing install")?;
+    assert_eq!(missing.details["reason"], "not_registered");
+    let writer = fixture.writer()?;
+    apply(&writer, fixture.request())?;
+    drop(writer);
+    let disabled = recovery::start_registered(
+        fixture.paths.home(),
+        uid,
+        &manager::NativeServiceManager,
+        false,
+    )
+    .err()
+    .ok_or("started disabled service")?;
+    assert_eq!(disabled.details["reason"], "scheduler_disabled");
+    assert!(!fixture.root.join("Library").exists());
+    Ok(())
+}
 #[test]
 fn fresh_repeated_init_persists_choice_and_releases_owner() -> TestResult {
     let fixture = Fixture::new()?;

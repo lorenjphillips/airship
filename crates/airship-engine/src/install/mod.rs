@@ -1,5 +1,6 @@
 pub mod manager;
 mod publish;
+pub mod recovery;
 pub mod terminfo;
 pub mod uninstall;
 

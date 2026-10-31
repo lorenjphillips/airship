@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/service-ensure",
+  "title": "service-ensure",
+  "type": "object",
+  "required": ["running", "ready", "state", "host", "started"],
+  "properties": {
+    "running": {"type": "boolean"},
+    "ready": {"type": "boolean"},
+    "state": {"enum": ["ready", "stopped"]},
+    "host": {"type": "string"},
+    "generation": {"type": "string"},
+    "started": {"type": "boolean"},
+    "dry_run": {"type": "boolean"}
+  }
+}

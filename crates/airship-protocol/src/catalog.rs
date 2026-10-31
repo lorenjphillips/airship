@@ -149,6 +149,22 @@ pub struct CommandSpec {
     pub required_groups: &'static [&'static str],
 }
 impl CommandSpec {
+    pub fn effect_for(&self, arguments: &serde_json::Map<String, Value>) -> Effect {
+        let writes = match self.id {
+            CommandId::Doctor => ["repair", "canary", "live"]
+                .iter()
+                .any(|name| arguments.get(*name) == Some(&Value::Bool(true))),
+            CommandId::FrameworkSettings => {
+                arguments.get("value").is_some_and(|value| !value.is_null())
+            }
+            CommandId::Dialog => arguments
+                .get("choose")
+                .is_some_and(|value| !value.is_null()),
+            _ => false,
+        };
+        if writes { Effect::Write } else { self.effects }
+    }
+
     pub fn public(&self) -> bool {
         !self.internal && self.group != "runner"
     }

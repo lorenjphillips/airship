@@ -8,6 +8,9 @@
     "host"
   ],
   "properties": {
+    "ready": {"type": "boolean"},
+    "state": {"enum": ["stopped", "connecting", "ready", "failed"]},
+    "connection_error": {"type": "object"},
     "running": {
       "type": "boolean"
     },

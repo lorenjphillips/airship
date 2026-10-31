@@ -508,20 +508,37 @@ fn external(caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
 
 async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result<()> {
     let peer = PeerCredentials::from_stream(&stream)?;
-    let mut caller = {
-        let roots = service
-            .current_roots()
-            .await
-            .map_err(|failure| io::Error::other(failure.message))?;
+    let admission = async {
+        let roots = service.current_roots().await?;
         identity::verify_local_with_helpers(
             peer,
             &NativeProcessInspector,
             &scope(&service.host, service.uid, &roots),
-            &framework::roots(&service)
-                .await
-                .map_err(|failure| io::Error::other(failure.message))?,
+            &framework::roots(&service).await?,
         )
-        .map_err(io::Error::other)?
+        .map_err(|failure| {
+            error(
+                failure.code(),
+                "service caller identity could not be verified",
+            )
+        })
+    }
+    .await;
+    let mut caller = match admission {
+        Ok(caller) => caller,
+        Err(failure) => {
+            let envelope = Envelope::failure("hello", &service.host, failure);
+            return wire::send(
+                &mut stream,
+                Message::Reply {
+                    id: "hello".into(),
+                    exit: envelope.exit_code(),
+                    envelope,
+                    operation_id: None,
+                },
+            )
+            .await;
+        }
     };
     let hello = tokio::time::timeout(
         Duration::from_secs(2),
@@ -1559,18 +1576,7 @@ async fn dispatch_inner(
             | CommandId::QueueReorder
             | CommandId::DecisionsResolve
             | CommandId::Interrupt
-    ) || (invocation.command == CommandId::Doctor
-        && (flag(invocation, "repair") || flag(invocation, "canary")))
-        || (invocation.command == CommandId::FrameworkSettings
-            && invocation
-                .arguments
-                .get("value")
-                .is_some_and(|value| !value.is_null()))
-        || (invocation.command == CommandId::Dialog
-            && invocation
-                .arguments
-                .get("choose")
-                .is_some_and(|value| !value.is_null()));
+    ) || spec.effect_for(&invocation.arguments) != spec.effects;
     let upgrade_resume = service
         .upgrade_maintenance
         .load(std::sync::atomic::Ordering::Acquire)

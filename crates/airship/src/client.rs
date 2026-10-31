@@ -1,3 +1,6 @@
+#[cfg(test)]
+#[path = "client_reliability_tests.rs"]
+mod reliability_tests;
 #[path = "service/delivery/follow.rs"]
 mod transcript_follow;
 use crate::{
@@ -32,42 +35,93 @@ pub fn runtime() -> Result<tokio::runtime::Runtime, ErrorRecord> {
 }
 
 fn unavailable() -> ErrorRecord {
-    let mut failure = error("service_unavailable", "host service is unavailable");
-    failure.hint = Some("start airship service run in the foreground".into());
+    connection_failure("transport", "disconnected", true)
+}
+
+fn connection_failure(stage: &str, reason: &str, retryable: bool) -> ErrorRecord {
+    let mut failure = error(
+        "service_unavailable",
+        format!("host service {stage} failed ({reason})"),
+    );
+    failure.details = json!({"stage":stage,"reason":reason,"retryable":retryable});
+    failure.hint = Some("Reconnect with airship service ensure --operator; inspect persistent failures with airship doctor --json".into());
     failure
 }
 
+fn connection_io(stage: &str, failure: io::Error) -> ErrorRecord {
+    let (reason, retryable) = match failure.kind() {
+        io::ErrorKind::NotFound => ("socket_missing", true),
+        io::ErrorKind::ConnectionRefused => ("connection_refused", true),
+        io::ErrorKind::PermissionDenied => ("permission_denied", false),
+        io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock => ("timeout", true),
+        io::ErrorKind::UnexpectedEof
+        | io::ErrorKind::ConnectionReset
+        | io::ErrorKind::BrokenPipe => ("disconnected", true),
+        _ => ("invalid_transport", false),
+    };
+    connection_failure(stage, reason, retryable)
+}
+
 pub(crate) async fn connect(home: &Path) -> Result<(UnixStream, String, String), ErrorRecord> {
-    let mut stream = tokio::time::timeout(
-        Duration::from_secs(2),
-        UnixStream::connect(home.join("run/service.sock")),
+    connect_with_timeout(home, Duration::from_secs(5)).await
+}
+
+async fn connect_with_timeout(
+    home: &Path,
+    timeout: Duration,
+) -> Result<(UnixStream, String, String), ErrorRecord> {
+    let mut stream =
+        tokio::time::timeout(timeout, UnixStream::connect(home.join("run/service.sock")))
+            .await
+            .map_err(|_| connection_failure("connect", "timeout", true))?
+            .map_err(|failure| connection_io("connect", failure))?;
+    let peer = airship_engine::identity::PeerCredentials::from_stream(&stream)
+        .map_err(|failure| connection_io("peer", failure))?;
+    if peer.uid != nix::unistd::Uid::effective().as_raw() || peer.pid.is_none() {
+        return Err(connection_failure("peer", "owner_mismatch", false));
+    }
+    tokio::time::timeout(
+        timeout,
+        wire::send(
+            &mut stream,
+            Message::Hello {
+                supported_minor: vec![0],
+                host_id: String::new(),
+                generation: String::new(),
+                capabilities: Vec::new(),
+                limits: json!({}),
+            },
+        ),
     )
     .await
-    .map_err(|_| unavailable())?
-    .map_err(|_| unavailable())?;
-    wire::send(
-        &mut stream,
-        Message::Hello {
-            supported_minor: vec![0],
-            host_id: String::new(),
-            generation: String::new(),
-            capabilities: Vec::new(),
-            limits: json!({}),
-        },
-    )
-    .await
-    .map_err(|_| unavailable())?;
-    let hello = tokio::time::timeout(Duration::from_secs(2), wire::receive(&mut stream))
+    .map_err(|_| connection_failure("hello_send", "timeout", true))?
+    .map_err(|failure| connection_io("hello_send", failure))?;
+    let hello = tokio::time::timeout(timeout, wire::receive(&mut stream))
         .await
-        .map_err(|_| unavailable())?
-        .map_err(|_| unavailable())?;
+        .map_err(|_| connection_failure("hello_receive", "timeout", true))?
+        .map_err(|failure| connection_io("hello_receive", failure))?;
     match hello {
         Message::Hello {
             generation,
             host_id,
+            supported_minor,
             ..
-        } => Ok((stream, generation, host_id)),
-        _ => Err(unavailable()),
+        } if !generation.is_empty()
+            && airship_engine::config::valid_id(&host_id)
+            && supported_minor.contains(&0) =>
+        {
+            Ok((stream, generation, host_id))
+        }
+        Message::Reply { envelope, .. } if !envelope.ok => {
+            let mut failure = envelope
+                .error
+                .ok_or_else(|| connection_failure("hello_receive", "invalid_reply", false))?;
+            failure.details =
+                json!({"stage":"authentication","reason":failure.code,"retryable":false});
+            failure.hint = Some("Run airship doctor --json from the local signed-in session to inspect service access".into());
+            Err(failure)
+        }
+        _ => Err(connection_failure("hello_receive", "invalid_reply", false)),
     }
 }
 
@@ -75,20 +129,101 @@ pub async fn status(home: &Path, host: &str) -> Result<Value, ErrorRecord> {
     let owner = match std::fs::File::open(home.join("run/owner.lock")) {
         Ok(file) => file,
         Err(failure) if failure.kind() == io::ErrorKind::NotFound => {
-            return Ok(json!({"running": false, "host": host}));
+            return Ok(json!({"running": false, "ready":false,"state":"stopped", "host": host}));
         }
         Err(failure) => return Err(error("internal", failure.to_string())),
     };
     match owner.try_lock() {
-        Ok(()) => return Ok(json!({"running": false, "host": host})),
+        Ok(()) => {
+            return Ok(json!({"running": false,"ready":false,"state":"stopped", "host": host}));
+        }
         Err(std::fs::TryLockError::WouldBlock) => {}
         Err(failure) => return Err(error("internal", failure.to_string())),
     }
     match connect(home).await {
-        Ok((_, generation, host)) => Ok(
-            json!({"running": true, "host": host, "generation": generation, "socket": home.join("run/service.sock"), "schema_version": 2}),
+        Ok((_, generation, connected_host)) if connected_host == host => Ok(
+            json!({"running": true,"ready":true,"state":"ready", "host": host, "generation": generation, "socket": home.join("run/service.sock"), "schema_version": 2}),
         ),
-        Err(_) => Ok(json!({"running": false, "host": host})),
+        Ok(_) => Ok(
+            json!({"running":true,"ready":false,"state":"failed","host":host,"connection_error":connection_failure("hello_receive", "host_mismatch", false)}),
+        ),
+        Err(failure) => Ok(
+            json!({"running": true,"ready":false,"state":if failure.details["retryable"] == true {"connecting"} else {"failed"}, "host": host,"connection_error":failure}),
+        ),
+    }
+}
+
+async fn ensure(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, ErrorRecord> {
+    if invocation.arguments.get("operator") != Some(&Value::Bool(true)) {
+        return Err(error(
+            "operator_only",
+            "service recovery requires --operator",
+        ));
+    }
+    let (own, _) = service::admit_run(
+        home,
+        host,
+        &airship_engine::host::process::NativeProcessInspector,
+    )?;
+    match connect(home).await {
+        Ok((_, generation, connected_host)) => {
+            if connected_host != host {
+                return Err(connection_failure("hello_receive", "host_mismatch", false));
+            }
+            return Ok(
+                json!({"running":true,"ready":true,"state":"ready","host":host,"generation":generation,"started":false}),
+            );
+        }
+        Err(failure) if failure.details["retryable"] != true => return Err(failure),
+        Err(_) => {}
+    }
+    let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+    let recovery_home = home.to_owned();
+    let started = tokio::task::spawn_blocking(move || {
+        airship_engine::install::recovery::start_registered(
+            &recovery_home,
+            own.identity.uid,
+            &airship_engine::install::manager::NativeServiceManager,
+            dry_run,
+        )
+    })
+    .await
+    .map_err(|_| error("internal", "service recovery worker failed"))??;
+    if dry_run {
+        return Ok(
+            json!({"running":false,"ready":false,"state":"stopped","host":host,"started":false,"dry_run":true}),
+        );
+    }
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let mut delay = Duration::from_millis(100);
+    loop {
+        match connect_with_timeout(
+            home,
+            deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(Duration::from_secs(5)),
+        )
+        .await
+        {
+            Ok((_, generation, connected_host)) if connected_host == host => {
+                return Ok(
+                    json!({"running":true,"ready":true,"state":"ready","host":host,"generation":generation,"started":started}),
+                );
+            }
+            Ok(_) => return Err(connection_failure("hello_receive", "host_mismatch", false)),
+            Err(mut failure) => {
+                failure.details["host"] = json!(host);
+                failure.details["start_requested"] = json!(started);
+                if failure.details["retryable"] != true || tokio::time::Instant::now() >= deadline {
+                    return Err(failure);
+                }
+            }
+        }
+        tokio::time::sleep(
+            delay.min(deadline.saturating_duration_since(tokio::time::Instant::now())),
+        )
+        .await;
+        delay = (delay * 2).min(Duration::from_secs(1));
     }
 }
 
@@ -110,7 +245,42 @@ pub(crate) async fn request_envelope(
     if invocation.command == CommandId::MoveWait {
         return poll_move(home, invocation).await;
     }
-    request_envelope_key(home, invocation, None, true).await
+    let retryable = safe_read(&invocation);
+    let mut attempt = 0;
+    let mut expected_host = None;
+    loop {
+        let result = request_envelope_key(
+            home,
+            invocation.clone(),
+            None,
+            true,
+            expected_host.as_deref(),
+        )
+        .await;
+        if retryable
+            && attempt < 2
+            && result.as_ref().is_err_and(|failure| {
+                failure.code == "service_unavailable" && failure.details["retryable"] == true
+            })
+        {
+            if let Err(failure) = &result
+                && let Some(host) = failure.details["host"].as_str()
+            {
+                expected_host = Some(host.to_owned());
+            }
+            tokio::time::sleep(Duration::from_millis(150 << attempt)).await;
+            attempt += 1;
+            continue;
+        }
+        return result;
+    }
+}
+
+fn safe_read(invocation: &Invocation) -> bool {
+    airship_protocol::catalog::find(invocation.command.wire()).is_some_and(|spec| {
+        spec.effect_for(&invocation.arguments) == airship_protocol::catalog::Effect::Read
+            && !spec.reads_stdin
+    })
 }
 
 async fn poll_move(
@@ -135,7 +305,13 @@ async fn poll_move(
             .insert("timeout".into(), json!(wait.as_secs_f64().to_string()));
         let response = tokio::time::timeout(
             wait + Duration::from_secs(2),
-            Box::pin(request_envelope_key(home, invocation.clone(), None, false)),
+            Box::pin(request_envelope_key(
+                home,
+                invocation.clone(),
+                None,
+                false,
+                None,
+            )),
         )
         .await;
         match response {
@@ -189,6 +365,7 @@ async fn request_envelope_key(
     mut invocation: Invocation,
     saved_key: Option<RequestKey>,
     allow_upgrade: bool,
+    expected_host: Option<&str>,
 ) -> Result<airship_protocol::public::Envelope, ErrorRecord> {
     prepare_input(&mut invocation)?;
     wire::validate_content(
@@ -232,6 +409,9 @@ async fn request_envelope_key(
         Duration::from_secs(30)
     };
     let (mut stream, generation, origin) = connect(home).await?;
+    if expected_host.is_some_and(|expected| expected != origin) {
+        return Err(connection_failure("hello_receive", "host_mismatch", false));
+    }
     let destination = invocation
         .options
         .get("host")
@@ -259,6 +439,7 @@ async fn request_envelope_key(
         None => RequestKey::generate(service::now()).map_err(service::storage_error)?,
     };
     let upgrade_invocation = invocation.clone();
+    let read_only = safe_read(&invocation);
     wire::send(
         &mut stream,
         Message::Request {
@@ -274,12 +455,23 @@ async fn request_envelope_key(
         },
     )
     .await
-    .map_err(|_| unavailable())?;
+    .map_err(|failure| {
+        if read_only {
+            let mut failure = connection_io("request_send", failure);
+            failure.details["host"] = json!(origin);
+            return failure;
+        }
+        let mut failure = error("operation_outcome_unknown", "request connection ended before delivery could be confirmed");
+        failure.details = json!({"request_key":{"random":key.random,"issued_at":key.issued_at},"operation_id":null,"inspect":inspect(None),"stage":"request_send"});
+        failure
+    })?;
     let mut accepted = None;
     loop {
         let message = tokio::time::timeout(response_timeout, wire::receive(&mut stream)).await;
         match message {
-            Ok(Ok(Message::Accepted { operation_id, .. })) => {
+            Ok(Ok(Message::Accepted {
+                id, operation_id, ..
+            })) if id == key.random => {
                 if adoption {
                     return poll_adoption(
                         home,
@@ -293,7 +485,9 @@ async fn request_envelope_key(
                 eprintln!("operation: {}", operation_id.as_str());
                 accepted = Some(operation_id);
             }
-            Ok(Ok(Message::Reply { mut envelope, .. })) => {
+            Ok(Ok(Message::Reply {
+                id, mut envelope, ..
+            })) if id == key.random => {
                 if allow_upgrade && upgrade_invocation.command == CommandId::HostDeploy {
                     complete_local_upgrade(home, &mut envelope, &upgrade_invocation, key.clone())
                         .await?;
@@ -321,15 +515,21 @@ async fn request_envelope_key(
                 }
                 return Ok(envelope);
             }
-            _ => {
-                if waited_decision {
-                    return Err(unavailable());
+            response => {
+                if read_only && accepted.is_none() {
+                    let mut failure = match response {
+                        Err(_) => connection_failure("response", "timeout", true),
+                        Ok(Err(failure)) => connection_io("response", failure),
+                        _ => connection_failure("response", "invalid_reply", false),
+                    };
+                    failure.details["host"] = json!(origin);
+                    return Err(failure);
                 }
                 let mut failure = error(
                     "operation_outcome_unknown",
                     "connection ended before a result was received",
                 );
-                failure.details = json!({"request_key": {"random": key.random, "issued_at": key.issued_at}, "operation_id": accepted.as_ref().map(|id| id.as_str()), "inspect": inspect(accepted.as_ref())});
+                failure.details = json!({"request_key": {"random": key.random, "issued_at": key.issued_at}, "operation_id": accepted.as_ref().map(|id| id.as_str()), "inspect": inspect(accepted.as_ref()),"stage":"response"});
                 return Err(failure);
             }
         }
@@ -741,6 +941,7 @@ pub fn execute(
             | CommandId::Uninstall
             | CommandId::ServiceRun
             | CommandId::ServiceStatus
+            | CommandId::ServiceEnsure
             | CommandId::Upload
             | CommandId::InternalUpload
     ) || command == CommandId::Status
@@ -822,6 +1023,7 @@ pub fn run(
             invocation.options.get("dry_run") == Some(&Value::Bool(true)),
         )),
         CommandId::ServiceStatus => runtime.block_on(status(home, &config.host)),
+        CommandId::ServiceEnsure => runtime.block_on(ensure(home, &config.host, &invocation)),
         CommandId::Status if invocation.arguments.get("watch") == Some(&Value::Bool(true)) => {
             let interval = invocation
                 .arguments
@@ -1633,6 +1835,7 @@ async fn complete_local_upgrade(
         continuation.clone(),
         Some(key.clone()),
         false,
+        None,
     ))
     .await?;
     while !finalized.ok
@@ -1647,6 +1850,7 @@ async fn complete_local_upgrade(
             continuation.clone(),
             Some(key.clone()),
             false,
+            None,
         ))
         .await?;
     }

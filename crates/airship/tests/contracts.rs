@@ -127,7 +127,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 401);
+    assert_eq!(tested, 402);
 }
 
 #[test]
@@ -335,6 +335,7 @@ fn parsing_and_dispatch_fail_closed() {
                 | CommandId::MigrateAbort
                 | CommandId::ServiceRun
                 | CommandId::ServiceStatus
+                | CommandId::ServiceEnsure
                 | CommandId::ConfigValidate
                 | CommandId::Init
                 | CommandId::Uninstall
@@ -528,7 +529,7 @@ fn native_service_operation_catalog() -> Result<(), Box<dyn std::error::Error>> 
         assert!(!spec.dry_run);
         assert!(!spec.operator_only);
     }
-    for path in ["service run", "service stop"] {
+    for path in ["service run", "service stop", "service ensure"] {
         let spec = catalog::find(path).ok_or("missing write")?;
         assert!(!spec.agent_safe);
         assert!(spec.dry_run);

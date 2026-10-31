@@ -640,6 +640,7 @@ fn dispatch(
         | CommandId::MigrateAbort
         | CommandId::ServiceRun
         | CommandId::ServiceStatus
+        | CommandId::ServiceEnsure
         | CommandId::ServiceStop
         | CommandId::OperationShow
         | CommandId::OperationLs
