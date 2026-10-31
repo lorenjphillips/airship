@@ -55,7 +55,7 @@ pub(super) async fn state(
         .await
         .map_err(failure)?
     {
-        Reply::State(state) => Ok(state),
+        Reply::State(state) => Ok(*state),
         _ => Err(error("internal", "unexpected session state reply")),
     }
 }
@@ -1193,7 +1193,7 @@ pub(super) async fn health(
                     unit: unit.id.clone(),
                     launch: unit.launch_id.clone(),
                     revision: unit.revision,
-                    state: next.clone(),
+                    state: Box::new(next.clone()),
                 },
             )
             .await

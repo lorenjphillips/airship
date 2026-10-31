@@ -68,8 +68,10 @@ fn blocked(report: &Check, reason: &str, source: &str) -> bool {
         .any(|blocker| blocker.reason == reason && blocker.source == source)
 }
 
-fn snapshot(home: &Path) -> Result<Vec<(PathBuf, u32, Vec<u8>)>, Box<dyn std::error::Error>> {
-    fn visit(root: &Path, path: &Path, entries: &mut Vec<(PathBuf, u32, Vec<u8>)>) -> TestResult {
+type SnapshotEntry = (PathBuf, u32, Vec<u8>);
+
+fn snapshot(home: &Path) -> Result<Vec<SnapshotEntry>, Box<dyn std::error::Error>> {
+    fn visit(root: &Path, path: &Path, entries: &mut Vec<SnapshotEntry>) -> TestResult {
         let metadata = fs::symlink_metadata(path)?;
         entries.push((
             path.strip_prefix(root)?.to_owned(),

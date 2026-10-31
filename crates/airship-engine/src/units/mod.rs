@@ -247,7 +247,7 @@ pub enum Reply {
         heavy_used: u64,
     },
     Session(session_ops::Reply),
-    Runner(Option<steps::Step>),
+    Runner(Option<Box<steps::Step>>),
     Missing,
     StopEvidence(Value),
     VerificationRoots(Vec<crate::identity::ManagedRoot>),

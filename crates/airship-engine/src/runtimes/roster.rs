@@ -774,7 +774,7 @@ pub fn load_native(
                         }
                     }
                 }
-                transcripts.sort_by(|left, right| right.0.cmp(&left.0));
+                transcripts.sort_by_key(|entry| std::cmp::Reverse(entry.0));
                 for (_, path) in transcripts.into_iter().take(20) {
                     if started.elapsed().as_millis() >= 500 {
                         break;

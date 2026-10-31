@@ -218,7 +218,7 @@ fn resolve(
             driver,
             outcome,
             failure: None,
-            evidence,
+            evidence: Box::new(evidence),
         },
         1002,
     )? {
@@ -930,7 +930,7 @@ fn failed_pre_freeze_step_is_terminal_and_inspection_preserves_its_cause() -> Te
             driver: export.driver.clone(),
             outcome: Outcome::Failed,
             failure: Some("session export failed before stop".into()),
-            evidence: Evidence::None,
+            evidence: Box::new(Evidence::None),
         },
         1002,
     )?;
@@ -2254,7 +2254,7 @@ fn destination_failure_reason_survives_abort_and_source_restoration() -> TestRes
             driver,
             outcome: Outcome::Failed,
             failure: Some("resumed session is blocked by trust".into()),
-            evidence: Evidence::None,
+            evidence: Box::new(Evidence::None),
         },
         1003,
     )?;

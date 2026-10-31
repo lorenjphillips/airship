@@ -574,7 +574,8 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         return super::session_ops::apply(connection, *request, now).map(Reply::Session);
     }
     if let Request::Runner(request) = request {
-        return super::steps::apply(connection, *request, now).map(Reply::Runner);
+        return super::steps::apply(connection, *request, now)
+            .map(|step| Reply::Runner(step.map(Box::new)));
     }
     if matches!(request, Request::VerificationRoots) {
         return Ok(Reply::VerificationRoots(verification_roots(connection)?));

@@ -1951,7 +1951,7 @@ async fn resolve_effect(
             driver: source.driver.clone(),
             outcome: outcome.clone(),
             failure: message,
-            evidence,
+            evidence: Box::new(evidence),
         },
     )
     .await
@@ -4290,7 +4290,7 @@ async fn pure_transition(
             driver: step.driver,
             outcome: moves::Outcome::Completed,
             failure: None,
-            evidence,
+            evidence: Box::new(evidence),
         },
     )
     .await
@@ -4355,7 +4355,7 @@ async fn recover_rollback_transition(
                 driver: source.driver.clone(),
                 outcome: moves::Outcome::Completed,
                 failure: None,
-                evidence: attempt.step.evidence.clone(),
+                evidence: Box::new(attempt.step.evidence.clone()),
             },
         )
         .await
@@ -5869,7 +5869,7 @@ async fn abort_local(service: &Service, destination: &Record) -> Result<(), Erro
                 failure: attempt
                     .failure
                     .or_else(|| Some("destination aborted with confirmed process death".into())),
-                evidence: moves::Evidence::None,
+                evidence: Box::new(moves::Evidence::None),
             },
         )
         .await

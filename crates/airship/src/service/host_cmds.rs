@@ -1320,7 +1320,7 @@ pub(super) async fn deploy_one(
     }
     let intent = match inventory::request(
         &service.writer,
-        Request::DeployIntent(deploy::Intent {
+        Request::DeployIntent(Box::new(deploy::Intent {
             authorization: Authorization::for_caller(caller, false, None)
                 .map_err(storage_error)?
                 .at_policy(framework::policy(service).await?),
@@ -1336,7 +1336,7 @@ pub(super) async fn deploy_one(
             artifact: artifact.sha256.clone(),
             bootstrap,
             proposal: proposal.map(|(id, revision)| (id.to_owned(), revision)),
-        }),
+        })),
     )
     .await
     .map_err(storage_error)?

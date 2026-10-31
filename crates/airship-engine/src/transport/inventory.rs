@@ -29,7 +29,7 @@ pub enum Request {
         peers: Vec<Enrollment>,
     },
     Upgrade(crate::host::deploy::upgrade::Request),
-    DeployIntent(crate::host::deploy::Intent),
+    DeployIntent(Box<crate::host::deploy::Intent>),
     DeployFinished(crate::host::deploy::Finished),
     Bootstrap(crate::host::deploy::Bootstrap),
     Open,
@@ -257,7 +257,7 @@ pub(crate) fn apply(
             .map(Reply::Deployment);
     }
     if let Request::DeployIntent(request) = request {
-        return crate::host::deploy::intent(connection, request, now).map(Reply::Deployment);
+        return crate::host::deploy::intent(connection, *request, now).map(Reply::Deployment);
     }
     if let Request::DeployFinished(request) = request {
         return crate::host::deploy::finished(connection, request, now).map(Reply::Deployment);

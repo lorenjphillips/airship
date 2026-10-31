@@ -942,21 +942,26 @@ mod enrollment_tests {
         denied.proposal = Some(("missing-proposal".into(), 1));
         assert!(
             writer
-                .submit_blocking(DbRequest::Transport(Request::DeployIntent(denied)))
+                .submit_blocking(DbRequest::Transport(Request::DeployIntent(Box::new(
+                    denied
+                ))))
                 .is_err()
         );
         let DbReply::Status(after) = writer.submit_blocking(DbRequest::ReadStatus)? else {
             return Err("missing status".into());
         };
         assert_eq!(after.cursor, status.cursor);
-        let DbReply::Transport(Reply::Deployment(intent)) =
-            writer.submit_blocking(DbRequest::Transport(Request::DeployIntent(make("box-c"))))?
+        let DbReply::Transport(Reply::Deployment(intent)) = writer.submit_blocking(
+            DbRequest::Transport(Request::DeployIntent(Box::new(make("box-c")))),
+        )?
         else {
             return Err("missing intent".into());
         };
         assert!(
             writer
-                .submit_blocking(DbRequest::Transport(Request::DeployIntent(make("other"))))
+                .submit_blocking(DbRequest::Transport(Request::DeployIntent(Box::new(make(
+                    "other"
+                )))))
                 .is_err()
         );
         let operation = intent["operation"]
@@ -969,8 +974,9 @@ mod enrollment_tests {
             result: json!({"ok":false,"error":{"code":"unreachable"}}),
             succeeded: false,
         })))?;
-        let DbReply::Transport(Reply::Deployment(retry)) =
-            writer.submit_blocking(DbRequest::Transport(Request::DeployIntent(make("box-c"))))?
+        let DbReply::Transport(Reply::Deployment(retry)) = writer.submit_blocking(
+            DbRequest::Transport(Request::DeployIntent(Box::new(make("box-c")))),
+        )?
         else {
             return Err("missing retry".into());
         };

@@ -9,7 +9,7 @@ use std::{
 
 pub enum Parser {
     Claude(claude::transcript::Parser),
-    Codex(codex::transcript::Parser),
+    Codex(Box<codex::transcript::Parser>),
 }
 
 impl Parser {
@@ -44,7 +44,9 @@ impl ReadAdapter {
     pub fn index_parser(self, session: &str, pending: Vec<TranscriptEvent>) -> Parser {
         match self {
             Self::Claude => Parser::Claude(claude::transcript::Parser::for_index(session, pending)),
-            Self::Codex => Parser::Codex(codex::transcript::Parser::for_index(session, pending)),
+            Self::Codex => Parser::Codex(Box::new(codex::transcript::Parser::for_index(
+                session, pending,
+            ))),
         }
     }
     pub fn retained_tokens(self, record: &Value, session: &str) -> Option<Tokens> {

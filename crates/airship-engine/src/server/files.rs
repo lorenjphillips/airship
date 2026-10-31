@@ -13,17 +13,26 @@ use std::{
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS surface_files(path TEXT PRIMARY KEY,before_hash TEXT NOT NULL,content BLOB NOT NULL,digest TEXT NOT NULL,label TEXT NOT NULL,phase TEXT NOT NULL,principal TEXT NOT NULL); CREATE TABLE IF NOT EXISTS server_hosting(singleton INTEGER PRIMARY KEY CHECK(singleton=1),content TEXT NOT NULL);";
 
+pub(crate) struct Publication<'a> {
+    pub path: &'a Path,
+    pub content: &'a [u8],
+    pub label: &'a str,
+}
+
 pub(crate) fn publish(
     connection: &mut Connection,
     paths: &Paths,
     owner: &OwnerLock,
-    path: &Path,
-    content: &[u8],
-    label: &str,
+    publication: Publication<'_>,
     principal: &str,
     now: u64,
     dry_run: bool,
 ) -> storage::Result<()> {
+    let Publication {
+        path,
+        content,
+        label,
+    } = publication;
     owner.validate()?;
     crate::install::external_parents(path, false)?;
     let before = crate::install::external_source(path, fs::metadata(paths.home())?.uid())?;

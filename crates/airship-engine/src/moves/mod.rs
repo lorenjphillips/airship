@@ -390,7 +390,7 @@ pub enum Request {
         driver: Driver,
         outcome: Outcome,
         failure: Option<String>,
-        evidence: Evidence,
+        evidence: Box<Evidence>,
     },
 }
 

@@ -50,7 +50,7 @@ fn call(launcher: &Launcher, request: steps::Request) -> storage::Result<Option<
         .submit_blocking(storage::DbRequest::Units(Request::Runner(Box::new(
             request,
         ))))? {
-        storage::DbReply::Units(Reply::Runner(step)) => Ok(step),
+        storage::DbReply::Units(Reply::Runner(step)) => Ok(step.map(|step| *step)),
         _ => Err(storage::Error::Closed),
     }
 }

@@ -1082,6 +1082,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             failure,
             evidence,
         } => {
+            let evidence = *evidence;
             let mut record = read(&transaction, &key.move_id, key.role)?;
             check_owner(&record, &driver)?;
             if super::rollback::quarantined(&record) {

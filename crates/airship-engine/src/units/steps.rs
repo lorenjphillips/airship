@@ -135,7 +135,7 @@ impl Request {
 
 pub async fn request(writer: &storage::Writer, request: Request) -> Result<Option<Step>> {
     match super::request(writer, super::Request::Runner(Box::new(request))).await? {
-        Reply::Runner(step) => Ok(step),
+        Reply::Runner(step) => Ok(step.map(|step| *step)),
         _ => Err(Error::Closed),
     }
 }

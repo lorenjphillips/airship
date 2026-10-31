@@ -115,7 +115,7 @@ pub enum Request {
         unit: String,
         launch: String,
         revision: u64,
-        state: State,
+        state: Box<State>,
     },
     Mutate(Box<Mutation>),
     Finish {
@@ -126,7 +126,7 @@ pub enum Request {
 
 #[derive(Clone, Debug)]
 pub enum Reply {
-    State(State),
+    State(Box<State>),
     Work(Value),
     Intent(String),
     Complete { operation: String, result: Value },
@@ -294,7 +294,7 @@ fn apply_action(
 
 pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     if let Request::Read(unit) = request {
-        return Ok(Reply::State(state(connection, &unit)?));
+        return Ok(Reply::State(Box::new(state(connection, &unit)?)));
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
@@ -319,7 +319,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 "UPDATE unit_session_state SET payload=?1 WHERE unit=?2",
                 params![serde_json::to_string(&saved)?, unit],
             )?;
-            Reply::State(saved)
+            Reply::State(Box::new(saved))
         }
         Request::FrameworkMessage {
             unit,
@@ -339,7 +339,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             }
             saved.framework_sent_at = now;
             transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
-            Reply::State(saved)
+            Reply::State(Box::new(saved))
         }
 
         Request::AdoptionComplete {
@@ -370,7 +370,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             saved.in_place = true;
             saved.origin = Some("adopted".into());
             transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
-            Reply::State(saved)
+            Reply::State(Box::new(saved))
         }
 
         Request::Claim(operation) => {
@@ -467,7 +467,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             saved.cooldown_until = cooldown_until;
             transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
             changed(&transaction, &unit, now)?;
-            Reply::State(saved)
+            Reply::State(Box::new(saved))
         }
         Request::Health {
             unit,
@@ -527,7 +527,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             saved.restart_launch = next.restart_launch;
             transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
             changed(&transaction, &unit, now)?;
-            Reply::State(saved)
+            Reply::State(Box::new(saved))
         }
         Request::Mutate(mutation) => {
             let payload = serde_json::to_vec(&(
