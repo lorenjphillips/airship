@@ -80,7 +80,7 @@ struct ProjectPicker: View {
                         HStack(spacing: Space.x6) { ASpinner(size: 10, color: P.text3); Text("Loading folders…").textStyle(.small).foregroundStyle(P.text3) }
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(maxHeight: 200)
+            }.frame(height: 200)
             AButton("Use this folder", kind: .primary, size: .sm, help: "Choose this folder for the draft; no session starts") {
                 guard let page = folders.page, !folders.loading, folders.failure == nil else { return }
                 choose(page.path, host)
