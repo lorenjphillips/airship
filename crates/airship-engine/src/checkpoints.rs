@@ -229,10 +229,12 @@ fn receipt(root: &Path, id: &str) -> Result<Receipt> {
     Ok(receipt)
 }
 pub fn validate_receipt(receipt: &Receipt) -> Result<()> {
+    let metadata_bytes = serde_json::to_vec(receipt).map_err(fail)?.len() as u64;
     if receipt.version != 1
         || receipt.files.len() > MAX_FILES + 3
         || receipt.bytes > MAX_BYTES
-        || serde_json::to_vec(receipt).map_err(fail)?.len() > 512 * 1024
+        || metadata_bytes > 512 * 1024
+        || receipt.bytes.saturating_add(metadata_bytes) > MAX_BYTES
     {
         return Err(fail("checkpoint bounds exceeded"));
     }
@@ -643,7 +645,12 @@ pub fn chunk(root: &Path, id: &str, file: usize, offset: u64) -> Result<Vec<u8>>
 }
 pub fn begin_import(root: &Path, receipt: &Receipt) -> Result<PathBuf> {
     validate_receipt(receipt)?;
-    gc(root, receipt.bytes)?;
+    gc(
+        root,
+        receipt
+            .bytes
+            .saturating_add(serde_json::to_vec(receipt).map_err(fail)?.len() as u64),
+    )?;
     let target = root.join("import-pending");
     match fs::DirBuilder::new().mode(0o700).create(&target) {
         Ok(()) => {}
@@ -1081,6 +1088,9 @@ mod additional_tests {
         };
         assert!(validate_receipt(&receipt).is_err());
         receipt.files.pop();
+        receipt.files[0].bytes = MAX_BYTES;
+        receipt.bytes = MAX_BYTES;
+        assert!(validate_receipt(&receipt).is_err());
         receipt.files[0].bytes = MAX_BYTES + 1;
         receipt.bytes = MAX_BYTES + 1;
         assert!(validate_receipt(&receipt).is_err());
