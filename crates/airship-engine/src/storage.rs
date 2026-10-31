@@ -440,6 +440,7 @@ pub enum DbRequest {
     Observations(crate::observations::Request),
     Units(crate::units::Request),
     UnitsRevision,
+    UnitsAudit,
     Sessions(crate::sessions::Request),
     ReadStatus,
     ListOperations {
@@ -497,6 +498,7 @@ pub enum DbReply {
     Observations(crate::observations::Reply),
     Units(crate::units::Reply),
     UnitsRevision(u64),
+    UnitsAudit(Option<Box<crate::units::Snapshot>>),
     Sessions(serde_json::Value),
     Status(Status),
     Operations(Vec<Operation>),
@@ -647,6 +649,7 @@ impl RequestCharge {
                 DbRequest::LoadLaunchRoots => 0,
                 DbRequest::ReadStatus
                 | DbRequest::UnitsRevision
+                | DbRequest::UnitsAudit
                 | DbRequest::Maintain
                 | DbRequest::RotateGeneration
                 | DbRequest::UninstallHandoff => 0,
@@ -1641,6 +1644,19 @@ impl Database {
                 for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                     subscriber.invalidate();
                 }
+                reply.send(result);
+            }
+            DbRequest::UnitsAudit => {
+                let result = (|| {
+                    self.reconcile_commit()?;
+                    let snapshot = crate::units::store::snapshot(&self.connection)?;
+                    let eligible = crate::units::audit::eligible(
+                        &mut self.connection,
+                        &snapshot,
+                        self.clock.now(),
+                    )?;
+                    Ok(DbReply::UnitsAudit(eligible.then(|| Box::new(snapshot))))
+                })();
                 reply.send(result);
             }
             DbRequest::UnitsRevision => {

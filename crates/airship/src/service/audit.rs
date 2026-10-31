@@ -1,7 +1,7 @@
 use super::*;
 use airship_engine::{
     host::tmux::Pane,
-    units::{self, Launcher, Reply, Request, Snapshot},
+    units::{self, Launcher, Snapshot},
 };
 use std::collections::BTreeMap;
 
@@ -89,53 +89,6 @@ pub(super) struct Stable {
     pub(super) panes: Option<(std::time::Instant, Arc<Vec<Pane>>)>,
 }
 
-fn request(launcher: &Launcher, request: Request) -> storage::Result<Reply> {
-    match launcher.writer.submit_blocking(DbRequest::Units(request))? {
-        DbReply::Units(reply) => Ok(reply),
-        _ => Err(storage::Error::Closed),
-    }
-}
-
-fn eligible(launcher: &Launcher, snapshot: &Snapshot) -> storage::Result<bool> {
-    if snapshot
-        .jobs
-        .iter()
-        .any(|job| !["finished", "cancelled"].contains(&job.phase.as_str()))
-    {
-        return Ok(false);
-    }
-    for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
-        if !matches!(unit.phase.as_str(), "live" | "stopped") || unit.spec.runner.is_some() {
-            return Ok(false);
-        }
-        let Reply::Session(units::session_ops::Reply::State(state)) = request(
-            launcher,
-            Request::Session(Box::new(units::session_ops::Request::Read(unit.id.clone()))),
-        )?
-        else {
-            return Err(storage::Error::Closed);
-        };
-        if state.adoption.is_some() {
-            return Ok(false);
-        }
-        if units::step_exec::current(launcher, &unit.id)?.is_some_and(|step| {
-            step.execution
-                .as_ref()
-                .is_some_and(|execution| execution.dispatching && !execution.stopped)
-        }) {
-            return Ok(false);
-        }
-        if unit.phase == "live"
-            && !snapshot.launches.iter().any(|launch| {
-                launch.id == unit.launch_id && launch.phase == "released" && launch.root.is_some()
-            })
-        {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
 fn pane_matches(unit: &units::Unit, pane: &Pane) -> bool {
     Some(&pane.id) == unit.pane.as_ref()
         && pane.session == unit.name
@@ -157,10 +110,11 @@ impl Stable {
             .as_ref()
             .is_none_or(|(saved, _)| *saved != revision)
         {
-            let Reply::Snapshot(snapshot) = request(launcher, Request::Read)? else {
+            let DbReply::UnitsAudit(snapshot) =
+                launcher.writer.submit_blocking(DbRequest::UnitsAudit)?
+            else {
                 return Err(storage::Error::Closed);
             };
-            let eligible = eligible(launcher, &snapshot)?;
             let DbReply::UnitsRevision(after) =
                 launcher.writer.submit_blocking(DbRequest::UnitsRevision)?
             else {
@@ -170,7 +124,7 @@ impl Stable {
                 self.eligible = None;
                 return Ok(false);
             }
-            self.eligible = Some((revision, eligible.then_some(snapshot)));
+            self.eligible = Some((revision, snapshot.map(|snapshot| *snapshot)));
         }
         let Some((_, Some(snapshot))) = &self.eligible else {
             return Ok(false);
@@ -245,8 +199,15 @@ mod tests {
     use super::*;
     use airship_engine::{
         host::tmux::{Client, Hosting, Socket},
-        units::{Begin, Spec},
+        units::{Begin, Reply, Request, Spec},
     };
+
+    fn request(launcher: &Launcher, request: Request) -> storage::Result<Reply> {
+        match launcher.writer.submit_blocking(DbRequest::Units(request))? {
+            DbReply::Units(reply) => Ok(reply),
+            _ => Err(storage::Error::Closed),
+        }
+    }
 
     #[test]
     fn background_cache_reuses_empty_work_and_retains_positive_work()

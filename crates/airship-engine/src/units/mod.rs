@@ -1,3 +1,4 @@
+pub(crate) mod audit;
 pub mod brief;
 mod launch;
 pub mod move_hooks;

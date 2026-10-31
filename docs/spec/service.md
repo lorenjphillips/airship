@@ -379,7 +379,7 @@ Stable live and stopped units without unfinished jobs are audited at most five s
 new lifecycle work bypasses that interval. Admission still verifies current process and launch
 identity before effects, independently of the periodic audit.
 Stable audit eligibility is cached only at an unchanged writer revision, with matching revisions
-before and after reading unit, adoption and runner state. Every audit still reads all native
+before and after reading unit, adoption and runner state in one writer turn. Every audit still reads all native
 panes and authoritative birth receipts together, verifies PID/start identities, checks active
 move ownership and refreshes authority roots. Changed or incomplete evidence runs full launch
 reconciliation under the same lifecycle gate and five-second deadline.
@@ -929,7 +929,8 @@ allow a local CLI body to establish caller authority.
 Runtime transcript file notifications on macOS and directory notifications elsewhere wake the shared
 incremental observation readers. Duplicate notifications with unchanged native file identity, size
 and modification timestamps do not repeat observation work. Removed or renamed watched files rearm
-the watcher through reconciliation.
+the watcher through reconciliation. Watch registration sets are rebuilt only when the active
+transcript map changes; failed registrations and rescan hints still rearm existing paths.
 The dirty-path set is bounded to 1024 paths; watcher errors and rescan hints invalidate
 observation timing and request reconciliation. Watched transcripts reconcile every 30 seconds;
 unavailable watchers and unresolved transcript paths fall back to one-second observation.

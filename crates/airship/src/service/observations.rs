@@ -170,6 +170,8 @@ struct FileWatches {
     watcher: Option<NativeWatcher>,
     changes: Arc<std::sync::Mutex<FileChanges>>,
     roots: BTreeSet<PathBuf>,
+    registered: BTreeMap<String, PathBuf>,
+    wanted: BTreeSet<PathBuf>,
     checked: BTreeMap<String, tokio::time::Instant>,
     transcripts: BTreeMap<String, PathBuf>,
     stamps: BTreeMap<String, FileStamp>,
@@ -220,6 +222,8 @@ impl FileWatches {
             watcher,
             changes,
             roots: BTreeSet::new(),
+            registered: BTreeMap::new(),
+            wanted: BTreeSet::new(),
             checked: BTreeMap::new(),
             transcripts: BTreeMap::new(),
             stamps: BTreeMap::new(),
@@ -252,17 +256,24 @@ impl FileWatches {
             }
             self.roots.clear();
         }
-        let transcripts = &self.transcripts;
-        let wanted: BTreeSet<_> = transcripts
-            .values()
-            .filter_map(|path| watch_root(path).map(Path::to_path_buf))
-            .collect();
-        if let Some(watcher) = self.watcher.as_mut() {
-            for root in self.roots.difference(&wanted) {
+        let registration_changed = self.registered != self.transcripts;
+        if registration_changed {
+            self.wanted = self
+                .transcripts
+                .values()
+                .filter_map(|path| watch_root(path).map(Path::to_path_buf))
+                .collect();
+            self.registered.clone_from(&self.transcripts);
+        }
+        if (registration_changed || self.roots.len() != self.wanted.len())
+            && let Some(watcher) = self.watcher.as_mut()
+        {
+            for root in self.roots.difference(&self.wanted) {
                 let _ = watcher.unwatch(root);
             }
-            self.roots.retain(|root| wanted.contains(root));
-            for root in wanted
+            self.roots.retain(|root| self.wanted.contains(root));
+            for root in self
+                .wanted
                 .difference(&self.roots)
                 .take(1024usize.saturating_sub(self.roots.len()))
                 .cloned()
@@ -276,6 +287,7 @@ impl FileWatches {
                 }
             }
         }
+        let transcripts = &self.transcripts;
         for (launch, path) in transcripts {
             if changes
                 .paths
@@ -1562,6 +1574,66 @@ mod tests {
             .insert(path);
         assert_eq!(files.select(&live, 0, None), Some(0));
         assert!(files.fresh);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn registration_reuses_paths_and_rearms_replacements_and_rescans()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let units = units()?;
+        let live = vec![&units[0]];
+        let launch = &units[0].launch_id;
+        let root = std::env::temp_dir().join(airship_engine::units::new_launch_id()?);
+        std::fs::create_dir(&root)?;
+        let first = root.join("first.jsonl");
+        let second = root.join("second.jsonl");
+        std::fs::write(&first, b"first")?;
+        std::fs::write(&second, b"second")?;
+        let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+        files.watcher.as_ref().ok_or("native watcher unavailable")?;
+        files.transcripts.insert(launch.clone(), first.clone());
+        assert_eq!(files.select(&live, 0, None), Some(0));
+        assert!(
+            files
+                .roots
+                .contains(watch_root(&first).ok_or("watch root")?)
+        );
+        let cached = files
+            .registered
+            .get(launch)
+            .ok_or("registered path")?
+            .as_os_str()
+            .as_encoded_bytes()
+            .as_ptr();
+        files.select(&live, 0, None);
+        assert_eq!(
+            cached,
+            files
+                .registered
+                .get(launch)
+                .ok_or("registered path")?
+                .as_os_str()
+                .as_encoded_bytes()
+                .as_ptr()
+        );
+        files.transcripts.insert(launch.clone(), second.clone());
+        files.checked.remove(launch);
+        assert_eq!(files.select(&live, 0, None), Some(0));
+        assert_eq!(files.registered.get(launch), Some(&second));
+        assert!(
+            files
+                .roots
+                .contains(watch_root(&second).ok_or("watch root")?)
+        );
+        files.changes.lock().map_err(|_| "changes lock")?.rescan = true;
+        assert_eq!(files.select(&live, 0, None), Some(0));
+        assert!(
+            files
+                .roots
+                .contains(watch_root(&second).ok_or("watch root")?)
+        );
+        drop(files);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }
