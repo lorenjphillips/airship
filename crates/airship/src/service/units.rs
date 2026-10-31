@@ -1775,10 +1775,13 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
     .await
     .map_err(|failure| error("internal", failure.to_string()))?
     .map_err(unit_error)?;
-    if let Some((checked, panes)) = panes {
-        context
-            .observers
-            .audited_panes(context.launcher.server.socket().clone(), checked, panes);
+    if let Some((checked, panes, revision)) = panes {
+        context.observers.audited_panes(
+            context.launcher.server.socket().clone(),
+            checked,
+            panes,
+            revision,
+        );
     }
     let jobs = shared_snapshot(service).await?;
     for job in jobs

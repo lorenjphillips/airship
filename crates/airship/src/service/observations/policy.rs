@@ -204,7 +204,30 @@ pub async fn queue(
     }
 }
 
+async fn present(service: &Service) -> Result<bool, ErrorRecord> {
+    let Some(context) = service.units.as_ref() else {
+        return Ok(true);
+    };
+    let mut cached = context.observers.policy_presence.lock().await;
+    let revision = super::super::units::background_revision(service).await?;
+    if let Some((_, present)) = cached.as_ref().filter(|(saved, _)| *saved == revision) {
+        return Ok(*present);
+    }
+    let Reply::Policy(policy::Reply::Presence(present)) =
+        observations::request(&service.writer, Request::Policy(policy::Request::Presence))
+            .await
+            .map_err(storage_error)?
+    else {
+        return Err(error("internal", "pending policy presence unavailable"));
+    };
+    *cached = Some((revision, present));
+    Ok(present)
+}
+
 pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    if !present(service).await? {
+        return Ok(());
+    }
     let Some(pending) = pending(service, &unit.id)
         .await?
         .filter(|pending| !pending.applied && pending.armed)

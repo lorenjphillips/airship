@@ -386,6 +386,9 @@ reconciliation under the same lifecycle gate and five-second deadline.
 The native tmux audit collects pane fields and authoritative session-environment receipts in
 one invocation. Its immutable pane snapshot also serves fallback observation on the same socket;
 sharing retains the original snapshot time and never extends the next fallback deadline.
+The audit also proves that those units use the native default socket rather than adopted
+sessions. Observation may reuse that stored binding proof only at the same completed writer
+revision and socket; any writer activity or revision change restores the normal adoption read.
 Stored authority roots may be reused only at an unchanged writer revision, checked before
 and after loading the roots. Native caller ancestry and PID/start identity are revalidated
 independently on every admission; cached storage rows never substitute for that native proof.
@@ -949,7 +952,8 @@ observation commits do not rewrite retained-session metadata or invalidate reade
 Acceptance expiry is requested only while accepted lifecycle jobs exist; stable audits do
 not advance the database clock floor through an empty expiry transaction.
 Empty move, delivery and controller-tag work sets are reused only while the writer revision
-is unchanged. Nonempty work retains its existing polling cadence, including timed retries and
+is unchanged. An empty pending runtime-policy set follows the same revision gate; nonempty
+sets still read and verify each unit policy before application. Nonempty work retains its existing polling cadence, including timed retries and
 retention. New committed work invalidates the empty result on the next 250-millisecond pass.
 Background caches may sample the last completed writer revision in memory while the actor is
 idle; it is unavailable throughout request handling, maintenance and checkpoint work, which

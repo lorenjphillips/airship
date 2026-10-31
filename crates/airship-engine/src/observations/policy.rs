@@ -84,6 +84,7 @@ impl Pending {
 }
 
 pub enum Request {
+    Presence,
     Read(String),
     Queue(Box<Change>),
     Operation {
@@ -103,6 +104,7 @@ pub enum Request {
 }
 #[derive(Clone, Debug)]
 pub enum Reply {
+    Presence(bool),
     Pending(Option<Box<Pending>>),
     Queued { operation: String, result: Value },
     Updated,
@@ -111,6 +113,7 @@ pub enum Reply {
 impl Request {
     pub(crate) fn bytes(&self) -> Result<usize> {
         Ok(match self {
+            Self::Presence => 0,
             Self::Read(unit) => unit.len(),
             Self::Queue(change) => {
                 serde_json::to_vec(&change.spec)?.len()
@@ -140,6 +143,14 @@ pub(crate) fn read(connection: &Connection, unit: &str) -> Result<Option<Pending
 }
 pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
+        Request::Presence => connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM runtime_pending_policy)",
+                [],
+                |row| row.get(0),
+            )
+            .map(Reply::Presence)
+            .map_err(Error::from),
         Request::Read(unit) => Ok(Reply::Pending(read(connection, &unit)?.map(Box::new))),
         Request::Queue(change) => queue(connection, *change, now),
         request => {

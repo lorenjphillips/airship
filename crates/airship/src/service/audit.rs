@@ -86,7 +86,7 @@ impl Background {
 pub(super) struct Stable {
     eligible: Option<(u64, Option<Snapshot>)>,
     roots_revision: Option<u64>,
-    pub(super) panes: Option<(std::time::Instant, Arc<Vec<Pane>>)>,
+    pub(super) panes: Option<(std::time::Instant, Arc<Vec<Pane>>, u64)>,
 }
 
 fn pane_matches(unit: &units::Unit, pane: &Pane) -> bool {
@@ -184,7 +184,7 @@ impl Stable {
                     return Ok(false);
                 }
             }
-            self.panes = Some((checked, Arc::new(panes)));
+            self.panes = Some((checked, Arc::new(panes), revision));
         }
         if self.roots_revision != Some(revision) {
             launcher.verification_roots()?;

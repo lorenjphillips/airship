@@ -28,6 +28,7 @@ pub struct Observers {
     files: std::sync::Mutex<FileWatches>,
     changed: Arc<tokio::sync::Notify>,
     idle: std::sync::atomic::AtomicBool,
+    policy_presence: tokio::sync::Mutex<Option<(u64, bool)>>,
     terminal: Arc<std::sync::Mutex<TerminalEvidence>>,
 }
 
@@ -41,6 +42,19 @@ struct PaneEvidence {
     checked: std::time::Instant,
     socket: airship_engine::host::tmux::Socket,
     rows: Arc<Vec<airship_engine::host::tmux::Pane>>,
+    default_revision: Option<u64>,
+}
+
+impl PaneEvidence {
+    fn default_binding(
+        &self,
+        socket: &airship_engine::host::tmux::Socket,
+        revision: Option<u64>,
+    ) -> bool {
+        self.socket == *socket
+            && self.default_revision.is_some()
+            && self.default_revision == revision
+    }
 }
 
 struct ScreenEvidence {
@@ -75,12 +89,14 @@ impl Observers {
         socket: airship_engine::host::tmux::Socket,
         checked: std::time::Instant,
         rows: Arc<Vec<airship_engine::host::tmux::Pane>>,
+        revision: u64,
     ) {
         if let Ok(mut terminal) = self.terminal.lock() {
             terminal.panes = Some(PaneEvidence {
                 checked,
                 socket,
                 rows,
+                default_revision: Some(revision),
             });
         }
     }
@@ -93,6 +109,24 @@ mod terminal_tests {
         process::{NativeStartIdentity, ProcessIdentity},
         tmux::Pane,
     };
+
+    #[test]
+    fn native_binding_proof_requires_the_completed_revision_and_socket() {
+        use airship_engine::host::tmux::Socket;
+        let socket = Socket::Name("fixture".into());
+        let mut panes = PaneEvidence {
+            checked: std::time::Instant::now(),
+            socket: socket.clone(),
+            rows: Arc::new(vec![]),
+            default_revision: Some(7),
+        };
+        assert!(panes.default_binding(&socket, Some(7)));
+        assert!(!panes.default_binding(&socket, Some(8)));
+        assert!(!panes.default_binding(&socket, None));
+        assert!(!panes.default_binding(&Socket::Name("replacement".into()), Some(7)));
+        panes.default_revision = None;
+        assert!(!panes.default_binding(&socket, Some(7)));
+    }
 
     #[test]
     fn screen_reuse_requires_quiet_native_identity_and_geometry() {
@@ -150,6 +184,7 @@ impl Default for Observers {
             files: std::sync::Mutex::new(FileWatches::new(changed.clone())),
             changed,
             idle: std::sync::atomic::AtomicBool::new(false),
+            policy_presence: Default::default(),
             terminal: Default::default(),
             readers: tokio::sync::Mutex::new(BTreeMap::new()),
             next: std::sync::atomic::AtomicUsize::new(0),
@@ -889,7 +924,24 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .iter()
         .find(|launch| launch.id == unit.launch_id)
         .and_then(|launch| launch.root.clone());
-    let managed_server = super::session_cmds::server(service, &unit).await?;
+    let default_binding = context
+        .observers
+        .terminal
+        .lock()
+        .map_err(|_| error("internal", "terminal evidence unavailable"))?
+        .panes
+        .as_ref()
+        .is_some_and(|panes| {
+            panes.default_binding(
+                context.launcher.server.socket(),
+                service.writer.completed_revision(),
+            )
+        });
+    let managed_server = if default_binding {
+        context.launcher.server.clone()
+    } else {
+        super::session_cmds::server(service, &unit).await?
+    };
     let server = managed_server.read();
     let socket = managed_server.socket().clone();
     let saved = unit.clone();
@@ -949,6 +1001,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                     checked,
                     socket,
                     rows: panes.clone(),
+                    default_revision: None,
                 });
                 panes
             }

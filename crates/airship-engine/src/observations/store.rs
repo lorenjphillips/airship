@@ -192,6 +192,30 @@ mod tests {
         db.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch','operation','unit','released',1000)",[])?;
         Ok(db)
     }
+    #[test]
+    fn policy_presence_tracks_new_and_removed_work() -> Result<()> {
+        let mut connection = database()?;
+        let presence = || Request::Policy(super::super::policy::Request::Presence);
+        assert!(matches!(
+            apply(&mut connection, presence(), 1000)?,
+            Reply::Policy(super::super::policy::Reply::Presence(false))
+        ));
+        connection.execute(
+            "INSERT INTO runtime_pending_policy(unit,payload) VALUES('unit','{}')",
+            [],
+        )?;
+        assert!(matches!(
+            apply(&mut connection, presence(), 1000)?,
+            Reply::Policy(super::super::policy::Reply::Presence(true))
+        ));
+        connection.execute("DELETE FROM runtime_pending_policy WHERE unit='unit'", [])?;
+        assert!(matches!(
+            apply(&mut connection, presence(), 1000)?,
+            Reply::Policy(super::super::policy::Reply::Presence(false))
+        ));
+        Ok(())
+    }
+
     fn commit(revision: u64, text: &str) -> Request {
         Request::Commit {
             projection: Box::new(Projection {
