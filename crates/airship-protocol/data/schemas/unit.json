@@ -184,6 +184,12 @@
             {
               "type": "object",
               "properties": {
+        "unit_id": {
+          "type": "string"
+        },
+        "launch_id": {
+          "type": "string"
+        },
                 "kind": {
                   "enum": [
                     "operator"
@@ -263,6 +269,12 @@
     "history": {
       "type": "object",
       "properties": {
+        "unit_id": {
+          "type": "string"
+        },
+        "launch_id": {
+          "type": "string"
+        },
         "id": {
           "type": "string",
           "pattern": "^h-[0-9a-f]{12}$"
@@ -857,6 +869,9 @@
                   },
                   "created": {
                     "type": "number"
+                  },
+                  "native_event_id": {
+                    "type": "string"
                   },
                   "delivered_at": {
                     "type": "number"

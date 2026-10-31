@@ -203,6 +203,7 @@ fn create(transaction: &Transaction<'_>, request: Create, now: u64) -> Result<Re
     }
     match request.role {
         Role::Source => {
+            crate::units::move_hooks::require_settled_delivery(transaction, &binding.unit)?;
             let revision = request
                 .expected_unit_revision
                 .ok_or(Error::InvalidRequest("unit_revision"))?;

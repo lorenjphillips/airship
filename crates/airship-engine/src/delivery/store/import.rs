@@ -22,6 +22,7 @@ pub(crate) fn import(tx: &Transaction<'_>, queues: &[Queue], decisions: &[Decisi
                 &message.operation,
                 &Action::Send {
                     unit: queue.unit.clone(),
+                    launch: None,
                     text: message.text.clone(),
                     attachments: message.attachments.clone(),
                     draft: message.draft,
@@ -119,6 +120,7 @@ mod tests {
                 error: None,
                 delivered_at: None,
                 session_id: None,
+                native_event_id: None,
                 operation: format!("message-{id}"),
                 draft: false,
             })

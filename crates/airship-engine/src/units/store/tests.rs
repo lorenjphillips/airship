@@ -6,6 +6,7 @@ fn database() -> Result<Connection> {
     connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(SCHEMA)?;
     connection.execute_batch(crate::delivery::store::SCHEMA)?;
+    connection.execute_batch(crate::observations::store::SCHEMA)?;
     connection.execute_batch(super::super::move_hooks::SCHEMA)?;
     connection.execute(
         "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",
@@ -268,9 +269,13 @@ fn live(connection: &mut Connection, name: &str) -> Result<Unit> {
         Request::Receipt {
             launch: unit.launch_id,
             pane: "%1".into(),
-            root,
+            root: root.clone(),
         },
         1001,
+    )?;
+    connection.execute(
+        "INSERT INTO unit_session_bindings VALUES(?1,'session-fixture','{}')",
+        [&root.launch_id],
     )?;
     snapshot(connection)?
         .units
@@ -403,6 +408,10 @@ fn applied_inputs_check_revision_and_leave_identity_unchanged() -> Result<()> {
 fn session_binding_requires_current_launch_revision_prior_session_and_transition() -> Result<()> {
     let mut connection = database()?;
     let unit = live(&mut connection, "binding")?;
+    connection.execute(
+        "DELETE FROM unit_session_bindings WHERE launch=?1",
+        [&unit.launch_id],
+    )?;
     connection.execute("UPDATE units SET session_id=NULL WHERE id=?1", [&unit.id])?;
     let current = snapshot(&connection)?;
     let root = current.launches[0].root.clone().ok_or(Error::NotFound)?;
@@ -1477,5 +1486,118 @@ fn retired_terminal_reference_is_fenced_and_repeatable_without_losing_history() 
         snapshot(&connection)?.units[0].revision,
         retired.units[0].revision
     );
+    Ok(())
+}
+
+#[test]
+fn fresh_conversation_boundary_survives_input_and_excludes_resumes() -> Result<()> {
+    let mut connection = database()?;
+    let request = begin_request("fixture")?;
+    let Reply::Accepted { unit, launch, .. } =
+        apply(&mut connection, Request::Begin(Box::new(request)), 1000)?
+    else {
+        return Err(Error::Closed);
+    };
+    let state = |connection: &Connection| {
+        super::super::conversation::read(connection, &unit.id, &launch.id)
+    };
+    assert!(state(&connection)?.first_input());
+    for spec in [
+        serde_json::json!({"launch":{"mode":"tui","resume_id":"expected"}}),
+        serde_json::json!({"launch":{"mode":"tui","prompt":"initial input"}}),
+        serde_json::json!({"launch":{"mode":"exec"}}),
+        serde_json::json!({"runner":{"program":"fixture"},"launch":{"mode":"tui"}}),
+    ] {
+        connection.execute("UPDATE unit_jobs SET spec=?1", [spec.to_string()])?;
+        assert!(!state(&connection)?.first_input());
+    }
+    connection.execute(
+        "UPDATE unit_jobs SET spec=?1",
+        [serde_json::json!({"launch":{"mode":"tui"}}).to_string()],
+    )?;
+    for command in ["restart", "adopt"] {
+        connection.execute("UPDATE unit_jobs SET command=?1", [command])?;
+        assert!(!state(&connection)?.first_input());
+    }
+    connection.execute("UPDATE unit_jobs SET command='start'", [])?;
+    assert!(state(&connection)?.first_input());
+    super::super::conversation::record_input(&connection, &launch.id)?;
+    assert!(state(&connection)?.input_seen);
+    assert!(!state(&connection)?.first_input());
+    connection.execute_batch(SCHEMA)?;
+    assert!(!state(&connection)?.first_input());
+    Ok(())
+}
+
+#[test]
+fn unused_launch_restart_requires_distinct_native_identity_evidence() -> Result<()> {
+    for assigned in [false, true] {
+        let mut connection = database()?;
+        let unit = live(&mut connection, "unused")?;
+        connection.execute("DELETE FROM unit_session_bindings", [])?;
+        if !assigned {
+            connection.execute("UPDATE units SET session_id=NULL", [])?;
+        }
+        let mut restart = begin_request("unused")?;
+        restart.command = "restart".into();
+        restart.spec = None;
+        let result = apply(&mut connection, Request::Begin(Box::new(restart)), 1002);
+        if assigned {
+            assert!(matches!(
+                result,
+                Err(Error::InvalidRequest("conversation_unbound"))
+            ));
+            assert_eq!(snapshot(&connection)?.units[0].launch_id, unit.launch_id);
+            assert_eq!(snapshot(&connection)?.units[0].phase, "live");
+        } else {
+            assert!(matches!(result?, Reply::Accepted { .. }));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn old_launch_proof_and_observed_history_fail_closed_when_absent() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "legacy")?;
+    connection.execute("DELETE FROM unit_session_bindings", [])?;
+    connection.execute("DELETE FROM unit_fresh_launches", [])?;
+    let state = |connection: &Connection| {
+        super::super::conversation::read(connection, &unit.id, &unit.launch_id)
+    };
+    assert!(state(&connection)?.first_input());
+    connection.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES('observed','runtime.observed',?1,2,'public',?2,1001)", params![unit.id, serde_json::json!({"launch":unit.launch_id,"complete":true,"events":0}).to_string()])?;
+    assert!(state(&connection)?.transcript_bound);
+    assert!(!state(&connection)?.first_input());
+    connection.execute("DELETE FROM events", [])?;
+    assert!(!state(&connection)?.fresh_launch);
+    assert!(!state(&connection)?.first_input());
+    Ok(())
+}
+
+#[test]
+fn close_preserves_pending_and_unknown_input_before_lifecycle_intent() -> Result<()> {
+    for status in ["pending", "delivery_unknown"] {
+        let mut connection = database()?;
+        let unit = live(&mut connection, "preserved")?;
+        let payload = serde_json::json!({"messages":[{"id":"message","text":"retained work","status":status}]}).to_string();
+        connection.execute(
+            "INSERT INTO delivery_queues VALUES(?1,1,?2)",
+            params![unit.id, payload],
+        )?;
+        let mut close = begin_request("preserved")?;
+        close.command = "close".into();
+        close.spec = None;
+        assert!(matches!(
+            apply(&mut connection, Request::Begin(Box::new(close)), 1002),
+            Err(Error::InvalidRequest("delivery_unsettled"))
+        ));
+        let after = snapshot(&connection)?;
+        assert_eq!(after.units[0].revision, unit.revision);
+        assert_eq!(after.units[0].phase, "live");
+        let saved: String =
+            connection.query_row("SELECT payload FROM delivery_queues", [], |row| row.get(0))?;
+        assert_eq!(saved, payload);
+    }
     Ok(())
 }

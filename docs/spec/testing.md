@@ -93,6 +93,18 @@ AIRSHIP_TEST_NO_SERVICES=1 cargo xtask lint-boundary < /dev/null
 `cargo xtask docs --write` generates `docs/cli.md` from the Rust catalog; `--check` rejects drift
 and validates README translation navigation, shared assets and executable examples.
 
+`cargo xtask test-delivery` exercises deferred-transcript first input for both native adapters,
+including preallocated and late IDs, enabled/absent/delayed startup hooks, service restart,
+same-ID runtime resume and continued input, one continuous transcript follower, stale launch
+refusal and crash-after-input non-replay. Multiline code, tabs, leading/trailing whitespace, Unicode
+wrapping and supported collapsed pastes retain their exact native text. Edited composers remain
+unsubmitted and preserved across service restart. Each completed turn checks the exact native receive
+count, persisted native identity, public user and assistant events and queue receipt. The fixture
+asserts native transcript absence before readiness and first input. `AIRSHIP_DELIVERY_BASELINE`
+optionally names an older executable to launch and queue under the old schema before upgrading
+only the contained foreground service; the original pending row, pane, launch and ID must survive
+with one native input, one receipt and one reply. Neither executable uses the host service or homes.
+
 ## 2. Unit tests
 
 Unit tests use the fakes. They never use real tmux, ssh or agent CLIs, with two exceptions: the substrate tests in `host/*` run against throwaway tmux sockets, and the move tests in `moves/*` use real git in temp dirs. Every module listed in `porting-map.md` §3 has a test file. Rows explicitly labeled legacy reference retain the temporary Python argparse/catalog.py,

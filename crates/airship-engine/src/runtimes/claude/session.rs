@@ -240,3 +240,80 @@ pub fn last_assistant_text(records: &[Value]) -> String {
         })
         .unwrap_or_default()
 }
+
+#[cfg(test)]
+mod first_input_tests {
+    use super::*;
+    use crate::runtimes::{ReadAdapter, ReadInput};
+
+    #[test]
+    fn assigned_session_requires_live_empty_composer_and_completed_discovery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-first-input-{}",
+            crate::operations::random_hex(8)?
+        ));
+        fs::create_dir(&root)?;
+        let session = "12345678-1234-4234-8234-123456789abc";
+        let processes = [crate::host::process::ProcessIdentity {
+            pid: 900001,
+            uid: 501,
+            boot_id: "fixture".into(),
+            start: crate::host::process::NativeStartIdentity::LinuxTicks(42),
+        }];
+        let frame = "Ready\n❯ \u{1b}[2mType a message\u{1b}[0m\n";
+        for state in [
+            serde_json::json!({"session_id":session}),
+            serde_json::json!({"session_id":session,"state":"idle"}),
+            serde_json::json!({"session_id":session,"hooks_disabled":true}),
+        ] {
+            let mut reader = ReadAdapter::Claude.reader(Some(session));
+            let mut input = ReadInput {
+                config: &root,
+                cwd: &root,
+                launch: "launch",
+                pane: "%1",
+                pane_pid: 900001,
+                processes: &processes,
+                opened: &[],
+                expected_session: Some(session),
+                frame,
+                running: true,
+                recent: true,
+                now: 1000,
+                state: &state,
+            };
+            let turn = reader.poll(&input);
+            assert!(turn.first_input_ready);
+            assert!(!turn.complete);
+            assert_eq!(turn.observation.session_id.as_deref(), Some(session));
+            assert!(turn.observation.transcript.is_none());
+            assert!(ReadAdapter::Claude.first_input_ready(frame, &turn.observation));
+            for frame in [
+                "",
+                "Starting",
+                "Connecting to tools\n❯ ",
+                "Discovering tools\n❯ ",
+                "Working (esc to interrupt)\n❯ ",
+                "❯ existing draft",
+                "Login expired · Please run /login\n❯ ",
+                "Trust this folder?\n❯ 1. Yes\n2. No\nEnter to select",
+            ] {
+                input.frame = frame;
+                assert!(!reader.poll(&input).first_input_ready, "{frame}");
+            }
+            input.frame = frame;
+            input.running = false;
+            assert!(!reader.poll(&input).first_input_ready);
+            input.running = true;
+            input.processes = &[];
+            assert!(!reader.poll(&input).first_input_ready);
+            input.processes = &processes;
+            let mut budget = crate::runtimes::ReadBudget::new(0, std::time::Duration::ZERO);
+            let turn = reader.poll_with_budget(&input, &mut budget);
+            assert!(!turn.first_input_ready && !turn.complete && turn.continuation);
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+}

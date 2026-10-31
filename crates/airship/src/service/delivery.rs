@@ -71,6 +71,14 @@ pub(super) async fn public_decision(
     Ok(value)
 }
 async fn find_unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
+    find_retained_unit(service, target, false).await
+}
+
+async fn find_retained_unit(
+    service: &Service,
+    target: &str,
+    retained: bool,
+) -> Result<Unit, ErrorRecord> {
     let name = target
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(target);
@@ -78,7 +86,10 @@ async fn find_unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord>
         .await?
         .units
         .into_iter()
-        .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
+        .find(|unit| {
+            (unit.closed.is_none() && unit.name == name)
+                || unit.id == name && (unit.closed.is_none() || retained)
+        })
         .ok_or_else(|| {
             error(
                 if name.contains('%') {
@@ -150,6 +161,14 @@ pub(super) async fn gate(
     {
         return Ok(("unit_moving".into(), projection));
     }
+    ready_projection(service, unit, projection).await
+}
+
+async fn ready_projection(
+    service: &Service,
+    unit: &Unit,
+    projection: Projection,
+) -> Result<(String, Projection), ErrorRecord> {
     let mut observation: Observation =
         serde_json::from_value(projection.data["observation"].clone()).unwrap_or(Observation {
             activity: "unknown".into(),
@@ -197,7 +216,16 @@ pub(super) async fn gate(
     .await
     .map_err(|_| error("internal", "ready gate failed"))??;
     adapter.delivery_screen(&frame, &mut observation, now() as i64);
-    let reason = input_gate(adapter, unit, &projection, &observation, &frame, running);
+    let mut reason = input_gate(adapter, unit, &projection, &observation, &frame, running);
+    if reason.is_empty()
+        && projection.data["first_input_ready"] == true
+        && !airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
+            .await
+            .map_err(storage_error)?
+            .first_input()
+    {
+        reason = "busy".into();
+    }
     Ok((reason, projection))
 }
 
@@ -209,8 +237,7 @@ fn input_gate(
     frame: &str,
     running: bool,
 ) -> String {
-    let first_input = unit.session_id.is_none()
-        && projection.fence.session.is_none()
+    let first_input = unit.session_id == projection.fence.session
         && projection.data["first_input_ready"] == true
         && projection.data["continuation"] != true
         && adapter.first_input_ready(frame, observation);
@@ -362,7 +389,7 @@ pub async fn dispatch(
             Some(requested.to_owned())
         };
         let projection = observations::projection(service, &unit).await?;
-        let base = json!({"unit":unit.name,"host":service.host,"runtime":unit.spec.runtime,"session_id":selected_session,"events":[],"before":null,"cursor":null});
+        let base = json!({"unit":unit.name,"unit_id":unit.id,"launch_id":unit.launch_id,"host":service.host,"runtime":unit.spec.runtime,"session_id":selected_session,"events":[],"before":null,"cursor":null});
         let Some(session) = selected_session.as_ref() else {
             let mut value = base;
             value["reason"] = json!("session_unknown");
@@ -451,7 +478,14 @@ pub async fn dispatch(
             | CommandId::Dialog
             | CommandId::Interrupt
     ) {
-        Some(find_unit(service, text(invocation, "target")).await?)
+        Some(
+            find_retained_unit(
+                service,
+                text(invocation, "target"),
+                invocation.command == CommandId::QueueLs,
+            )
+            .await?,
+        )
     } else {
         None
     };
@@ -578,6 +612,11 @@ pub async fn dispatch(
             }
             Action::Send {
                 unit: unit.id.clone(),
+                launch: invocation
+                    .arguments
+                    .get("launch_id")
+                    .and_then(Value::as_str)
+                    .map(String::from),
                 text,
                 attachments,
                 draft: flag(invocation, "draft"),
@@ -854,6 +893,9 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
     let action: Action = serde_json::from_value(job["action"].clone())
         .map_err(|failure| error("internal", failure.to_string()))?;
     let mut result = job["result"].clone();
+    if result["result"] == "cancelled" {
+        return Ok(result);
+    }
     match action {
         Action::Send { unit, .. } => {
             if let Ok(unit) = find_unit(service, &unit).await {
@@ -1100,34 +1142,9 @@ pub async fn hook(
     service: &Service,
     unit: &Unit,
     event: &str,
-    payload: &Value,
+    _payload: &Value,
 ) -> Result<Value, ErrorRecord> {
     reconcile(service, unit).await?;
-    if event == "UserPromptSubmit" {
-        let pending = attempts(service, &unit.id).await?;
-        if let Some(attempt) = pending.last().filter(|attempt| {
-            attempt.attachments.is_empty()
-                && matches!(attempt.channel.as_str(), "terminal" | "tick")
-                && payload["prompt"].as_str() == Some(&attempt.text)
-        }) {
-            request(
-                service,
-                Request::Confirm(Box::new(Evidence {
-                    attempt: attempt.id.clone(),
-                    unit: unit.id.clone(),
-                    launch: unit.launch_id.clone(),
-                    session: unit.session_id.clone().unwrap_or_default(),
-                    source: None,
-                    native_id: String::new(),
-                    ts: now() as f64,
-                    text: attempt.text.clone(),
-                    user: true,
-                    token: Some(attempt.id.clone()),
-                })),
-            )
-            .await?;
-        }
-    }
     if event == "UserPromptSubmit" {
         let projection = observations::projection(service, unit).await?;
         request(
@@ -1322,6 +1339,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         .iter()
         .any(|message| Some(&message.id) == attempt.message.as_ref() && message.draft);
     let writer = service.writer.clone();
+    let admitted_projection = projection.clone();
     let _result = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
         use airship_engine::host::tmux::Error::GateClosed;
         use airship_engine::observations::{Reply as ObservationReply, Request as ObservationRequest};
@@ -1335,13 +1353,20 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 if decisions.iter().any(|decision| decision.status == "answered" && !decision.delivered
                     && matches!(&decision.input.asker, Asker::Unit { unit } if unit == &proof.fence.unit)) { return Err(GateClosed); }
             }
-            let storage::DbReply::Observations(ObservationReply::Projection(Some(latest))) = writer.submit_blocking(
+            let storage::DbReply::Observations(ObservationReply::Projection(Some(mut latest))) = writer.submit_blocking(
                 storage::DbRequest::Observations(ObservationRequest::Read(proof.fence.unit.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
             if latest.fence.launch != proof.fence.launch || latest.fence.session != proof.fence.session { return Err(GateClosed); }
+            if proof.source.is_none() && latest.data["complete"] != true && admitted_projection.data["first_input_ready"] == true {
+                latest = admitted_projection.clone();
+            }
             let frame = server.read().capture_screen(&proof.pane, true)?;
             let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone()).map_err(|_| GateClosed)?;
             adapter.delivery_screen(&frame, &mut observed, now() as i64);
-            if pasted { observed.draft.clear(); }
+            if pasted {
+                let pane = server.read().panes()?.into_iter().find(|pane| pane.id == proof.pane && pane.launch == proof.fence.launch).ok_or(GateClosed)?;
+                if !adapter.pasted_input_matches(&frame, &proof.text, pane.width) { return Err(GateClosed); }
+                observed.draft.clear();
+            }
             if input_gate(adapter, &saved, &latest, &observed, &frame, true).is_empty() { Ok(()) }
             else { Err(GateClosed) }
         };

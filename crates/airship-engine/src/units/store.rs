@@ -12,6 +12,10 @@ CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES u
 CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_job_origins(operation TEXT PRIMARY KEY REFERENCES operations(id),phase TEXT NOT NULL,prior_operation TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_session_bindings(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),session TEXT NOT NULL,evidence TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS unit_conversation_events ON events(entity_id,kind,revision);
+CREATE TABLE IF NOT EXISTS unit_conversation_transcripts(launch TEXT PRIMARY KEY REFERENCES unit_launches(id));
+CREATE TABLE IF NOT EXISTS unit_conversation_inputs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id));
+CREATE TABLE IF NOT EXISTS unit_fresh_launches(launch TEXT PRIMARY KEY REFERENCES unit_launches(id));
 CREATE TABLE IF NOT EXISTS unit_launch_specs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),spec TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runner_steps(unit TEXT NOT NULL REFERENCES units(id),key TEXT NOT NULL,revision INTEGER NOT NULL,launch TEXT NOT NULL REFERENCES unit_launches(id),unfinished INTEGER NOT NULL,payload TEXT NOT NULL,created_at INTEGER NOT NULL,PRIMARY KEY(unit,key,revision));
 CREATE TABLE IF NOT EXISTS unit_stop_evidence(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
@@ -199,6 +203,8 @@ pub(super) fn history(connection: &Connection, limit: u32) -> Result<Vec<History
         }
         let imported: Option<String> = connection.query_row("SELECT payload FROM unit_history_details WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
         if let Some(imported) = imported { row.record = serde_json::from_str(&imported)?; }
+        row.record["unit_id"] = serde_json::json!(row.unit_id);
+        row.record["launch_id"] = serde_json::json!(row.launch_id);
         history_bytes+=serde_json::to_vec(&row)?.len();if history_bytes>8*1024*1024 {return Err(Error::StoreBusy);} history.push(row); }
     if serde_json::to_vec(&history)?.len() > 8 * 1024 * 1024 {
         return Err(Error::StoreBusy);
@@ -448,6 +454,25 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
                 return Err(Error::RevisionChanged);
             }
         }
+        if request.command == "close"
+            && super::move_hooks::unsettled_delivery(&transaction, &unit.id)?
+        {
+            return Err(Error::InvalidRequest("delivery_unsettled"));
+        }
+        if request.command == "restart" {
+            let conversation = super::conversation::read(&transaction, &unit.id, &unit.launch_id)?;
+            if unit.session_id.is_none()
+                && (!conversation.first_input() || unit.spec.launch.prompt.is_some())
+            {
+                return Err(Error::DeliveryCode("not_submitted"));
+            }
+            if unit.session_id.is_some()
+                && conversation.fresh_launch
+                && !conversation.transcript_bound
+            {
+                return Err(Error::InvalidRequest("conversation_unbound"));
+            }
+        }
         if request.command == "restart" && unit.phase == "stopped" {
             let (used, heavy) = super::move_hooks::capacity(&transaction, now)?;
             if used >= request.slots
@@ -549,6 +574,17 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             params![unit.launch_id, serde_json::to_string(&unit.spec)?],
         )?;
     }
+    if request.command == "start"
+        && unit.spec.runner.is_none()
+        && unit.spec.launch.mode == "tui"
+        && unit.spec.launch.resume_id.is_none()
+        && unit.spec.launch.prompt.is_none()
+    {
+        transaction.execute(
+            "INSERT INTO unit_fresh_launches VALUES(?1)",
+            [&unit.launch_id],
+        )?;
+    }
     event(&transaction, &unit.id, &unit.phase, now)?;
     let snapshot = snapshot(&transaction)?;
     let launch = snapshot
@@ -629,6 +665,11 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 .unwrap_or_else(|| serde_json::json!([])),
         ));
     }
+    if let Request::Conversation { unit, launch } = &request {
+        return Ok(Reply::Conversation(super::conversation::read(
+            connection, unit, launch,
+        )?));
+    }
     if matches!(request, Request::Capacity) {
         let (occupied, heavy_used) = super::move_hooks::capacity(connection, now)?;
         let used: u64 = connection.query_row(
@@ -707,7 +748,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                     let saved:super::session_ops::State=serde_json::from_str(&payload)?;
                     expected.is_none() && !path.is_empty() && path.len()<=4096 && saved.adoption.is_some_and(|adoption|adoption.runtime.pid==*runtime_pid && adoption.pane_root.pid==*pane_pid && adoption.pane==pane)
                 },
-                SessionEvidence::StartingTranscript {path,..} => expected.is_none() && !path.is_empty() && path.len()<=4096,
+                SessionEvidence::StartingTranscript {path,..} => expected.as_deref().is_none_or(|expected| expected == session) && !path.is_empty() && path.len()<=4096 && !super::conversation::read(&transaction, &unit, &launch)?.transcript_bound,
                 SessionEvidence::ClearingHook => {
                     super::move_hooks::require_available(&transaction, &unit)?;
                     expected.is_some() && expected.as_deref()!=Some(session.as_str())
@@ -798,6 +839,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             let mut spec: Spec=serde_json::from_str(&payload)?;
             if spec.permissions != permissions {return Err(Error::RevisionChanged);}
             spec.launch.prompt=None;
+            if saved.session_id.is_none() && super::conversation::read(&transaction, &unit, &saved.launch_id)?.first_input() {
+                transaction.execute("INSERT INTO unit_fresh_launches VALUES(?1)", [&launch])?;
+            }
             transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2)",params![launch,serde_json::to_string(&spec)?])?;
             transaction.execute("UPDATE units SET launch_id=?1,phase='launch_intent',revision=revision+1,spec=?3 WHERE id=?2",params![launch,unit,serde_json::to_string(&spec)?])?;
             transaction.execute("UPDATE unit_jobs SET phase='prepared' WHERE operation=?1",[&operation])?;
@@ -921,7 +965,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&operation])?;
             event(&transaction, &unit, &saved.phase, now)?;
         }
-        Request::Capacity | Request::Session(_) | Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read | Request::View => return Err(Error::InvalidRequest("request")),
+        Request::Conversation { .. } | Request::Capacity | Request::Session(_) | Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read | Request::View => return Err(Error::InvalidRequest("request")),
     }
     transaction.commit()?;
     Ok(Reply::Updated)

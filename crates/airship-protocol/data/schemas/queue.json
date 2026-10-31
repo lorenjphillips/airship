@@ -43,6 +43,9 @@
         "created": {
           "type": "number"
         },
+        "native_event_id": {
+          "type": "string"
+        },
         "delivered_at": {
           "type": "number"
         },

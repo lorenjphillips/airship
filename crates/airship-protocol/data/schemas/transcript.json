@@ -7,6 +7,12 @@
     "data_transcript": {
       "type": "object",
       "properties": {
+        "unit_id": {
+          "type": "string"
+        },
+        "launch_id": {
+          "type": "string"
+        },
         "unit": {
           "type": "string"
         },

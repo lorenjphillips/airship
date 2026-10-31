@@ -28,6 +28,12 @@ fn scope(data: &Value) -> &str {
         .map_or("", |(scope, _)| scope)
 }
 
+fn terminal_reason(data: &Value) -> bool {
+    data["reason"]
+        .as_str()
+        .is_some_and(|reason| !matches!(reason, "session_unknown" | "transcript_missing"))
+}
+
 pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value, ErrorRecord> {
     if invocation
         .arguments
@@ -51,6 +57,11 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
     }
     invocation.arguments.remove("follow");
     let mut data = request(home, invocation.clone()).await?;
+    if let (Some(host), Some(unit)) = (data["host"].as_str(), data["unit_id"].as_str()) {
+        invocation
+            .arguments
+            .insert("target".into(), json!(format!("{host}:{unit}")));
+    }
     let mut seen = BTreeMap::new();
     let mut anchor = None;
     for event in data["events"].as_array().into_iter().flatten() {
@@ -63,7 +74,7 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
             return Ok(Value::Null);
         }
     }
-    if data["reason"].is_string() {
+    if terminal_reason(&data) {
         return Ok(Value::Null);
     }
     let (closed_tx, mut closed) = tokio::sync::oneshot::channel();
@@ -96,14 +107,6 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
             Left(_) => return Ok(Value::Null),
             Right(result) => result?,
         };
-        if next["session_id"] != data["session_id"] {
-            emit(
-                &next,
-                "transcript_reset",
-                json!({"session_id":next["session_id"]}),
-            )?;
-            return Ok(Value::Null);
-        }
         let length = |data: &Value| {
             data["cursor"]
                 .as_str()
@@ -111,8 +114,9 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
                 .and_then(|length| length.parse::<u64>().ok())
                 .unwrap_or(0)
         };
-        let reset = !scope(&data).is_empty()
-            && (scope(&next) != scope(&data) || length(&next) < length(&data));
+        let reset = next["session_id"] != data["session_id"]
+            || !scope(&data).is_empty()
+                && (scope(&next) != scope(&data) || length(&next) < length(&data));
         if reset {
             if !emit(
                 &next,
@@ -162,7 +166,7 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
             seen.clear();
             anchor = None;
         }
-        if next["reason"].is_string() {
+        if terminal_reason(&next) {
             return Ok(Value::Null);
         }
         let start = anchor

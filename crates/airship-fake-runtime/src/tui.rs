@@ -37,6 +37,10 @@ pub struct Tui {
     last_output: Option<PathBuf>,
     startup_trust: bool,
     session_on_input: bool,
+    delayed_start: bool,
+    crash_on_input: bool,
+    edit_on_paste: bool,
+    collapse_paste: bool,
 }
 
 fn append(path: &Path, value: &Value) -> io::Result<()> {
@@ -133,6 +137,11 @@ impl Tui {
         let mut resume = false;
         let mut startup_trust = false;
         let mut session_on_input = false;
+        let mut hooks_disabled = false;
+        let mut delayed_start = false;
+        let mut crash_on_input = false;
+        let mut edit_on_paste = false;
+        let mut collapse_paste = false;
         let expanded: Vec<String> = args
             .iter()
             .flat_map(|arg| {
@@ -162,6 +171,11 @@ impl Tui {
                 }
                 "--startup-trust" => startup_trust = true,
                 "--session-on-input" => session_on_input = true,
+                "--hooks-disabled" => hooks_disabled = true,
+                "--startup-hook-delayed" => delayed_start = true,
+                "--crash-on-input" => crash_on_input = true,
+                "--edit-on-paste" => edit_on_paste = true,
+                "--collapse-paste" => collapse_paste = true,
                 "--session-id" => session = Some(value()?.clone()),
                 "--resume" | "resume" => {
                     session = Some(value()?.clone());
@@ -201,11 +215,15 @@ impl Tui {
             }
         }
         cwd = cwd.canonicalize()?;
-        if session_on_input && (emulation != Emulation::Codex || session.is_some() || resume) {
+        if hooks_disabled {
+            settings = Value::Null;
+        }
+        if session_on_input && emulation == Emulation::Stub {
             return Err(io::Error::other(
-                "deferred session requires a fresh rollout runtime",
+                "deferred transcript requires a native runtime",
             ));
         }
+        session_on_input &= !resume;
         let session = session.unwrap_or_else(|| {
             if session_on_input {
                 String::new()
@@ -253,7 +271,7 @@ impl Tui {
         if let Some(parent) = transcript.parent() {
             fs::create_dir_all(parent)?;
         }
-        if emulation != Emulation::Codex && !startup_trust {
+        if emulation != Emulation::Codex && !startup_trust && !session_on_input {
             OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -271,7 +289,7 @@ impl Tui {
         let mut state = if resume {
             fs::read(directory.join("stub-state.json")).ok().and_then(|bytes|serde_json::from_slice::<Value>(&bytes).ok()).filter(|state|state["session_id"]==session)
         } else { None }.unwrap_or_else(|| json!({"status":"idle","received":0,"session_id":session,"tokens":0,"last_message":"","draft":""}));
-        if session_on_input {
+        if session.is_empty() {
             state["session_id"] = Value::Null;
         }
         let mut tui = Self {
@@ -294,6 +312,10 @@ impl Tui {
             last_output,
             startup_trust,
             session_on_input,
+            delayed_start,
+            crash_on_input,
+            edit_on_paste,
+            collapse_paste,
             record,
             resume,
         };
@@ -509,10 +531,17 @@ impl Tui {
             } else {
                 "❯"
             };
-            if draft.is_empty() {
+            if self.collapse_paste && !draft.is_empty() {
+                let summary = if self.emulation == Emulation::Codex {
+                    format!("[Pasted Content {} chars]", draft.chars().count())
+                } else {
+                    format!("[Pasted text #1 +{} lines]", draft.lines().count())
+                };
+                write!(output, "{marker} {summary}\r\n")?;
+            } else if draft.is_empty() {
                 write!(output, "{marker} \x1b[2mTry a synthetic prompt\x1b[0m\r\n")?;
             } else {
-                write!(output, "{marker} {draft}\r\n")?;
+                write!(output, "{marker} {}\r\n", draft.replace('\n', "\r\n  "))?;
             }
         }
         output.flush()
@@ -534,10 +563,6 @@ impl Tui {
         output: &mut impl Write,
         continuation: bool,
     ) -> io::Result<()> {
-        if self.session_on_input {
-            self.session_on_input = false;
-            self.activate()?;
-        }
         if !continuation {
             self.state["received"] = json!(self.state["received"].as_u64().unwrap_or(0) + 1);
             append(
@@ -545,10 +570,22 @@ impl Tui {
                 &json!({"text":prompt}),
             )?;
         }
+        if self.crash_on_input {
+            self.exit = Some(17);
+            return Ok(());
+        }
+        if self.session_on_input {
+            self.session_on_input = false;
+            self.activate()?;
+        }
         self.state["status"] = json!("busy");
         self.state["draft"] = json!("");
         self.message("user", prompt)?;
         self.save()?;
+        if self.delayed_start {
+            self.delayed_start = false;
+            self.hook("SessionStart", json!({"source":"startup"}))?;
+        }
         self.hook("UserPromptSubmit", json!({"prompt":prompt}))?;
         if self.emulation == Emulation::Codex {
             self.event("event_msg", json!({"type":"task_started"}))?;
@@ -782,7 +819,7 @@ impl Tui {
                 }
             }
         }
-        let start = if self.session_on_input {
+        let start = if self.session.is_empty() || self.delayed_start {
             None
         } else {
             self.hook(
@@ -848,6 +885,12 @@ impl Tui {
                     }
                     b"\x1b[201~" => {
                         pasted = false;
+                        if self.edit_on_paste {
+                            self.edit_on_paste = false;
+                            pending = b"user edited draft".to_vec();
+                            self.state["draft"] = json!("user edited draft");
+                            self.save()?;
+                        }
                         escape.clear();
                         self.draw(output)?;
                     }

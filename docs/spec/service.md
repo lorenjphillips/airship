@@ -645,16 +645,49 @@ cleared screen busy or blocked. Supervisor capture accepts a `screen_only` optio
 preserving ordinary bounded history capture.
 
 A fresh owned runtime may expose a ready composer before creating its native conversation.
-First-input readiness is separate from transcript completeness: completed process/file discovery,
-the current launch root and pane, no expected or observed session, no open native rollout, and the
-adapter's current ready composer are required. Boot, trust, login, other dialogs, working state,
-drafts and incomplete discovery remain closed. Both paste and submit revalidate that evidence.
-The durable attempt retains a null session and unknown outcome until authentic observation binds
-the first native transcript to that same launch, process and pane. That binding atomically pins
-the pending attempt to the real session and transcript file identity; an exact new native user
-event confirms delivery. No session ID or completed transcript is synthesized, and an unknown
-first input is never automatically replayed. Established sessions retain exact-session readiness
-and receipt fences.
+Process launch, input readiness, assigned identity, native transcript binding, durable message
+acceptance, terminal attempt and native receipt are distinct facts. The service derives fresh
+eligibility from its original idle TUI launch job, excluding adoption, resume, runner execution,
+initial prompts and any recorded input or transcript binding. An unused launch without an ID
+may explicitly restart fresh; an uncertain input without an authentic ID cannot. These boundaries
+survive service restart. An assigned ID is an expectation, not transcript or delivery evidence.
+New launches persist their fresh boundary. Legacy launches require their original start job and
+retained launch-intent event; missing proof produces a visible diagnostic and preserves pending
+input without attempting it. Observed transcript existence and input consumption are separately
+latched before observation replacement so transcript loss and event retention cannot reopen a
+known conversation. An assigned but unbound ID cannot be passed to native resume on restart.
+Queue admission optionally compares the captured launch under the same writer transaction;
+immutable unit IDs prevent name reuse from redirecting acceptance. Delivered rows retain the
+verified native user event ID. Prompt hooks never synthesize an attempt proof from matching text.
+Close and source-move lease admission atomically refuse unresolved delivery state; concurrent
+acceptance cannot cross either fence. Stop retains the inspectable queue and unknown attempts.
+
+Adapters supply first-input evidence after bounded process/session discovery: an empty live
+composer, no busy/startup discovery state or dialog, and no contradictory native identity or
+open rollout. The service binds that evidence to the current owned launch, process and pane.
+Transcript absence does not prevent first input. Trust, login, pickers, drafts, stale roots and
+incomplete discovery close the gate. Both paste and submit revalidate the current viewport.
+The TUI compatibility adapter compares the expected rendered projection before Enter using terminal
+width, Unicode cells, whitespace rendering and supported native paste summaries. The submitted
+bytes remain unchanged, including tabs, leading/trailing spaces and multiline text. A visibly
+changed, cleared or unrecognized composer leaves the attempt unknown without Enter or replay.
+Screen equivalence cannot exclude edits that render identically and never confirms delivery;
+only the exact native user-event receipt does. This is screen evidence, not a structured runtime
+input acknowledgement. Transcripts remain an output/read model.
+Already-closed legacy queues remain readable by immutable source ID. History resume refuses
+their unresolved input and never transfers or replays it into a new unit.
+Cancelling an unattempted pending row also marks its original send operation cancelled with the
+message ID and outcome. A lost cancellation reply remains recoverable through that operation;
+queue omission alone is not proof. An attempted or unknown row cannot be cancelled or replayed.
+
+The writer consumes fresh-input eligibility atomically with the terminal attempt. Hook submissions
+and authentic native user observations also consume it permanently. A crash after paste or Enter
+leaves delivery unknown; no hook, tick, queued retry or service restart replays that attempt.
+The attempt retains its expected ID, which may be absent, until authentic observation pins its
+first transcript file identity to the same launch, process and pane. A preallocated ID must match
+exactly. Only an exact new native user event confirms delivery. No session, transcript file,
+completed observation or reply is synthesized. Established and resumed sessions require their
+exact native transcript and retain their ordinary readiness and receipt fences.
 
 Acceptance means durable intent, not external completion. Accepted operation survives disconnect. `operation show <operation_id> [--operator]` and `operation ls [--state unknown|running|all] [--unit NAME] [--operator]` are principal-scoped agent-safe reads of the stored operation phase/outcome/result; they never resume input. The operation ID is the inspection reference in unknown-outcome details. Reply means stored public result; a final success follows existing command completion semantics. Read timeout is harmless. Mutation timeout/disconnect after acceptance gives operation_outcome_unknown plus operation_id and the exact inspection command; operation ls is the scoped discovery route if that ID was lost. Cancel before effect is durable Cancelled; cancel during/after effect returns current phase/unknown and may request future cooperative stop, never rolls back reality. Authorization policy is rechecked immediately before a new privileged effect; revocation prevents not-yet-attempted effects but does not erase accepted outcomes.
 
@@ -1114,7 +1147,8 @@ and captured identity metadata, and make no native-runtime resume promise. Exact
 continues to require the existing move fencing contract. Listing reports retained receipt metadata;
 restore/export/GC additionally verify payload integrity and refuse damaged content.
 
-A startup hook does not publish idle readiness before the current native observation is complete.
+A startup hook alone does not publish idle readiness before the current native observation is complete
+or the adapter and fresh-launch boundary verify first-input readiness.
 Working and attention hooks remain visible while transcript verification is pending. A fresh unit
 may retire a terminal left by a closed unit with the same name only after matching the immutable
 unit, pane and launch identities, confirming the recorded process tree is stopped, and checking

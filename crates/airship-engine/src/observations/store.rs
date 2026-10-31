@@ -237,6 +237,20 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             if current.map_or(0, |saved| saved.fence.revision) != fence.revision {
                 return Err(Error::RevisionChanged);
             }
+            if current.is_some_and(|saved| saved.fence.launch == fence.launch && saved.data["complete"] == true)
+                || projection.data["complete"] == true
+                || !events.is_empty()
+                || transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)", params![fence.unit, fence.launch], |row| row.get::<_,bool>(0))?
+            {
+                transaction.execute("INSERT OR IGNORE INTO unit_conversation_transcripts VALUES(?1)", [&fence.launch])?;
+            }
+            if transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND json_extract(payload,'$.kind')='user')", params![fence.unit, fence.launch], |row| row.get::<_,bool>(0))?
+                || !projection.data["submitted_at"].is_null()
+                || events.iter().any(|event| event.kind == "user")
+            {
+                crate::units::conversation::record_input(&transaction, &fence.launch)?;
+                projection.data["first_input_ready"] = json!(false);
+            }
             let mut changed = current.is_none_or(|saved| {
                 saved.data != projection.data || saved.runtime != projection.runtime
             });
@@ -306,6 +320,34 @@ mod tests {
         db.execute("INSERT INTO units VALUES('unit','fixture','local','{}','launch','session','%1','live',NULL,2,1000,NULL,'operation')",[])?;
         db.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch','operation','unit','released',1000)",[])?;
         Ok(db)
+    }
+    #[test]
+    fn observed_conversation_survives_transcript_reset_and_event_retention() -> Result<()> {
+        let mut connection = database()?;
+        apply(&mut connection, commit(0, "manual user input"), 1000)?;
+        connection.execute("DELETE FROM events", [])?;
+        let mut missing = commit(1, "unused");
+        if let Request::Commit {
+            projection,
+            events,
+            retain,
+            reset,
+        } = &mut missing
+        {
+            projection.data["complete"] = json!(false);
+            projection.data["first_input_ready"] = json!(true);
+            events.clear();
+            *retain = Some(Vec::new());
+            *reset = true;
+        }
+        apply(&mut connection, missing, 1001)?;
+        let retained: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM unit_conversation_transcripts WHERE launch='launch') AND EXISTS(SELECT 1 FROM unit_conversation_inputs WHERE launch='launch')", [], |row| row.get(0))?;
+        assert!(retained);
+        assert_eq!(
+            read(&connection, "unit")?.ok_or(Error::NotFound)?.data["first_input_ready"],
+            false
+        );
+        Ok(())
     }
     #[test]
     fn identical_commit_proofs_survive_retention_and_reject_changed_fences() -> Result<()> {

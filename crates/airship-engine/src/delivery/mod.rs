@@ -100,8 +100,7 @@ pub fn first_input_ready(
         running,
         phase,
         observation.activity == "idle"
-            && observation.turn_active.is_none()
-            && observation.session_id.is_none()
+            && observation.turn_active != Some(true)
             && observation.transcript.is_none(),
         observation,
     )
@@ -146,6 +145,8 @@ pub struct Message {
     pub delivered_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_event_id: Option<String>,
     pub operation: String,
     pub draft: bool,
 }
@@ -160,6 +161,8 @@ pub struct Queue {
 pub enum Action {
     Send {
         unit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        launch: Option<String>,
         text: String,
         attachments: Vec<attachments::Attachment>,
         draft: bool,
@@ -280,6 +283,7 @@ pub struct NativeReceipt {
 }
 
 pub enum Request {
+    Unsettled(String),
     Control(controls::Request),
     Mutate(Box<Mutation>),
     Queue(String),
@@ -330,7 +334,8 @@ pub enum Reply {
 impl Request {
     pub(crate) fn changes_state(&self) -> bool {
         match self {
-            Self::Queue(_)
+            Self::Unsettled(_)
+            | Self::Queue(_)
             | Self::TurnToken(_)
             | Self::Decisions
             | Self::Job(_)

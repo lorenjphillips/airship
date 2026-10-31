@@ -846,6 +846,24 @@ async fn resume(
     if history.record["resumable"] == false {
         return Err(error("not_adoptable", "history record is not resumable"));
     }
+    let reply = airship_engine::delivery::request(
+        &service.writer,
+        airship_engine::delivery::Request::Unsettled(history.unit_id.clone()),
+    )
+    .await
+    .map_err(storage_error)?;
+    if !matches!(
+        reply,
+        airship_engine::delivery::Reply::Result(Value::Bool(false))
+    ) {
+        return Err(error(
+            "busy",
+            format!(
+                "archived input is pending or uncertain; inspect queue ls {} and its operations before resuming",
+                history.unit_id
+            ),
+        ));
+    }
     let session = history.record["session_id"]
         .as_str()
         .filter(|session| !session.is_empty())

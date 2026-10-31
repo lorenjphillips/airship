@@ -121,6 +121,7 @@ fn database() -> Result<Connection> {
     connection.execute_batch(storage::SCHEMA)?;
     connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(crate::units::store::SCHEMA)?;
+    connection.execute_batch(crate::delivery::store::SCHEMA)?;
     connection.execute_batch(store::SCHEMA)?;
     connection.execute(
         "INSERT INTO meta VALUES(1,2,'host-test','generation-test',0,0,1,0,0)",
@@ -2301,5 +2302,39 @@ fn destination_failure_reason_survives_abort_and_source_restoration() -> TestRes
         source.error.as_deref(),
         Some("resumed session is blocked by trust")
     );
+    Ok(())
+}
+
+#[test]
+fn source_move_preserves_unsettled_queue_before_lease() -> TestResult {
+    for status in ["pending", "delivery_unknown"] {
+        let mut connection = database()?;
+        let payload =
+            json!({"messages":[{"id":"message-fixture","text":"exact input","status":status}]})
+                .to_string();
+        connection.execute(
+            "INSERT INTO delivery_queues VALUES('u-sample',1,?1)",
+            [&payload],
+        )?;
+        assert!(matches!(
+            store::apply(
+                &mut connection,
+                Request::Create(Box::new(create(Role::Source))),
+                1000
+            ),
+            Err(storage::Error::DeliveryCode("busy"))
+        ));
+        let stored: String =
+            connection.query_row("SELECT payload FROM delivery_queues", [], |row| row.get(0))?;
+        assert_eq!(stored, payload);
+        let leases: i64 =
+            connection.query_row("SELECT count(*) FROM move_unit_leases", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(leases, 0);
+        let revision: i64 =
+            connection.query_row("SELECT revision FROM units", [], |row| row.get(0))?;
+        assert_eq!(revision, 1);
+    }
     Ok(())
 }

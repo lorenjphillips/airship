@@ -73,6 +73,10 @@ attempt are destination rows. Placement reservations and move lease commit with 
 state transition and event commit together. Internal host calls carry authenticated job scope,
 move ID, source/destination database generations, manifest digest and phase epoch.
 
+Source lease admission refuses pending or uncertain delivery state atomically with the lease.
+Queue and attempt transfer is not part of the move carry contract; the source remains available
+for inspection. A native session without an authentic conversation ID cannot move until its first input completes on the current launch. Unknown input cannot become a fresh destination conversation.
+
 ## 3. CLI
 
 ```

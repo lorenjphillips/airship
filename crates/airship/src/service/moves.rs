@@ -5439,6 +5439,12 @@ async fn empty_session(
     service: &Service,
     saved: &airship_engine::units::Unit,
 ) -> Result<(moves::session::SessionRef, String, bool), ErrorRecord> {
+    if saved.spec.runner.is_none() && !airship_engine::units::plain::is_plain(&saved.spec) {
+        return Err(error(
+            "preflight_failed",
+            "native conversation is not established; first input must complete on the current launch before moving, and pending or uncertain input must remain inspectable",
+        ));
+    }
     let context = service
         .units
         .as_ref()

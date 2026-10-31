@@ -131,6 +131,23 @@ pub(crate) fn has_composer(frame: &str) -> bool {
     composer(&lines(frame))
 }
 
+pub(crate) fn first_input_ready(frame: &str) -> bool {
+    has_composer(frame)
+        && !busy(frame)
+        && detect(frame, 0).is_none()
+        && !lines(frame).iter().any(|line| {
+            let line = line.to_lowercase();
+            [
+                "connecting to",
+                "discovering tools",
+                "loading tools",
+                "starting mcp",
+            ]
+            .iter()
+            .any(|marker| line.contains(marker))
+        })
+}
+
 fn footer(line: &str) -> bool {
     let lower = line.to_lowercase();
     [
@@ -511,7 +528,8 @@ pub fn observe(pane: &PaneEvidence<'_>, state: &Value) -> Observation {
     }
     let (activity, reason, active) = if let Some(block) = &block {
         ("needs_you", block.text.clone(), Some(false))
-    } else if hook == "working"
+    } else if busy(frame)
+        || hook == "working"
         || (!["idle", "waiting"].contains(&hook) && native == "busy")
         || (native.is_empty()
             && !["idle", "waiting"].contains(&hook)

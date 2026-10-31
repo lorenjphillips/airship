@@ -11,7 +11,8 @@
       "enum": [
         "sent",
         "queued",
-        "drafted"
+        "drafted",
+        "cancelled"
       ]
     },
     "message_id": {
@@ -19,7 +20,8 @@
     },
     "status": {
       "enum": [
-        "pending"
+        "pending",
+        "cancelled"
       ]
     },
     "revision": {

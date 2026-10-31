@@ -421,8 +421,10 @@ newest rollout in a shared repository establish ownership. The saved launch dire
 for managed units, with realpath comparison preserving symlink equivalence and keeping linked worktrees
 separate. Discovery does not use exec events for TUI sessions.
 
-A unit that has never had a first prompt has no session yet. Status shows `session_id: null`,
-moves use `strategy: "fresh"`, and restart starts it fresh from its launch spec.
+Before first input, the assigned session ID may already be present or may remain null. Neither
+case proves that a native transcript exists. Only a service-owned unused fresh launch can use
+adapter first-input evidence without a transcript; a resume is never converted into a fresh
+conversation. An uncertain first input without an authentic session ID prevents fresh restart.
 
 **Transcript paths:**
 - **claude:** `<config>/projects/<slug(realpath(cwd))>/<sid>.jsonl`, where `slug` replaces every
@@ -1065,8 +1067,13 @@ assistant transcript bullets and a subsequent live composer. A live Claude compo
 stale waiting hooks/session records. Process detection recognizes direct CLI children of shells
 and simple shell command wrappers, never arbitrary mentions in echo/editor arguments.
 
-A fresh Codex input box with no native turn/message and no busy marker is ready immediately.
-The 20-second recency fence remains for later turns and ambiguous output; active turns and busy
+Fresh-input evidence is adapter-owned. Claude accepts its empty composer with the assigned
+ID before the transcript file exists, including when startup hooks are absent or delayed.
+Contradictory PID/session records, native busy state, startup tool discovery and live dialogs
+prevent that evidence. Codex accepts its empty initial composer only after open-file discovery
+finds no rollout or earlier native output. The service separately verifies unused fresh-launch
+eligibility; these screen rules cannot relax resume or established-session checks. The
+20-second recency fence remains for later turns and ambiguous output; active turns and busy
 markers always close the gate.
 
 `RuntimeCaps.interrupt` defaults to false. Adapters that support turn interruption opt in;

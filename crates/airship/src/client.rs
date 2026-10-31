@@ -371,7 +371,14 @@ async fn request_envelope_key(
     wire::validate_content(
         &serde_json::to_value(&invocation).map_err(|e| error("internal", e.to_string()))?,
     )?;
-    let secret_input = provider_input(&invocation, &mut io::stdin().lock())?;
+    let secret_input = if matches!(
+        invocation.command,
+        CommandId::ProvidersAdd | CommandId::ProvidersKey
+    ) {
+        provider_input(&invocation, &mut io::stdin().lock())?
+    } else {
+        None
+    };
     let adoption = invocation.command == CommandId::Adopt;
     let adoption_options = invocation.options.clone();
     let adoption_wait = invocation

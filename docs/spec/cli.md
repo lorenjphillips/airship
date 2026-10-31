@@ -755,14 +755,17 @@ airship transcript <unit> [--host H] [--tail N] [--before CURSOR] [--follow] [--
   the runtime adapters already locate both) and normalizes it. Read-only. `agent_safe`, scope `remote`
   (forwarded to the unit's host like `peek`), `AIRSHIP_CLIENT` honoured.
 - Default: the last `--tail` events (default 200). `--before CURSOR` pages earlier history.
-- `--follow`: emit the tail, then stream new events as the file grows, until stdin closes or the unit's
-  session changes. Never busy-poll: block on file growth (kqueue/inotify where available, else a sleep of
+- `--follow`: emit the tail, then stream new events as the file grows, until stdin closes, the pipe
+  breaks or the immutable unit becomes unavailable. A follower stays alive while the session or
+  transcript is unavailable, and emits `transcript_reset` followed by native events when authenticated
+  session binding or source identity changes. It continues within that same unit. Missing source data does
+  not imply input is unready or accepted. Never busy-poll: block on file growth (kqueue/inotify where available, else a sleep of
   at least 250 ms between stat checks), and exit cleanly on EOF of stdin or a broken pipe without a traceback.
 - `--full EVENT_ID`: one event with untruncated `text` / `result.text` / `result.diff`.
 - In-place adoptees use their recorded session and working directory through the runtime adapter.
   Missing transcripts return empty events with optional `reason`: `session_unknown`,
   `transcript_missing`, or `runtime_unsupported` (protocol.md §8.1). Known session IDs are
-  retained. Unavailable `--follow` returns immediately. Missing units use the existing not-found exit.
+  retained. Unsupported-runtime `--follow` returns immediately. Missing units use the existing not-found exit.
 
 ## Output
 
@@ -907,11 +910,30 @@ selects context in the current transcript. Existing tail/full/follow behavior st
 
 **`wait <target> --until COND`** — block until the condition holds. Conditions: `idle` (activity idle), `ready` (idle, no dialog, no draft — the send gate), `exited` (pane dead or unit stopped/done/failed), `needs_you`, `answered` (all decisions the unit asked are answered). `--timeout` default 600. Emits `waiting` events. `data`: `{unit, until, met:true, activity, waited_s}`. On timeout: exit 5 `timeout` with `data.met:false` and the current activity.
 
-For a fresh verified-owned runtime, `ready` may precede creation of the native session ID.
+For a fresh verified-owned runtime, `ready` may precede creation of the native transcript and session ID.
 The adapter must verify its first-input composer under the current launch/process fence;
-`session_id` stays null and `observation_complete` stays false until the native transcript exists.
+`session_id` may be preallocated or null and `observation_complete` stays false until the native transcript exists.
 Trust/login/dialog blocks still prevent readiness. The first queued send is confirmed only by
 the real session's exact native receipt, with no automatic retry of uncertain input.
+
+Public unit rows expose immutable `unit_id` alongside display `id` and current `launch_id`.
+Clients may use `unit_id` as a target and `send --launch-id ID` to require that launch atomically
+when accepting input. A stale launch returns `busy` before queue mutation or native input.
+Non-draft delivered queue rows include `native_event_id` identifying the exact public transcript user event
+in `session_id`; older retained rows and draft-paste receipts may omit it. Text and client time are not receipt identity.
+Close refuses with `busy` while pending or uncertain input would become inaccessible through history.
+Stop preserves the unit and its inspectable queue. An unused assigned ID without a verified native
+transcript refuses restart with `busy`; an unused no-ID launch can restart fresh only
+with durable unused-launch proof. Unknown input never grants that proof.
+
+Native input preserves the exact submitted text, including tabs, trailing whitespace and multiline
+code. Before Enter the adapter compares its rendered projection, including supported paste summaries.
+Visible changes or an unrecognized projection suppress Enter and leave the attempt unknown.
+Rendered equivalence is not a receipt; delivery requires the exact native user event.
+`queue ls <unit_id>` can inspect an already-closed legacy queue; history resume refuses its
+pending or unknown input instead of starting another unit with detached delivery state.
+Cancellation retains `result:cancelled`, `status:cancelled` and the original `message_id` on the
+original send operation, so operation inspection can recover a lost cancellation response.
 
 **`history ls`** — `data`: `{records:[history]}`, newest first, `--limit` default 60.
 

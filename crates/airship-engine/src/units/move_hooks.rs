@@ -23,6 +23,20 @@ pub fn require_available(connection: &Connection, unit: &str) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn unsettled_delivery(connection: &Connection, unit: &str) -> Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE q.unit=?1 AND json_extract(m.value,'$.status')<>'delivered') OR EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND confirmed=0)",
+        [unit], |row| row.get(0),
+    )?)
+}
+
+pub(crate) fn require_settled_delivery(connection: &Connection, unit: &str) -> Result<()> {
+    if unsettled_delivery(connection, unit)? {
+        return Err(Error::DeliveryCode("busy"));
+    }
+    Ok(())
+}
+
 pub(crate) fn admit(connection: &Connection, name: &str, now: u64) -> Result<()> {
     let leased: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM units u JOIN move_unit_leases l ON l.unit_id=u.id WHERE u.name=?1 AND u.closed IS NULL) OR EXISTS(SELECT 1 FROM move_reservations WHERE name=?1 AND expires_at>?2)",

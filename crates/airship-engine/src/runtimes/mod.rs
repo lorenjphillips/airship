@@ -668,6 +668,24 @@ impl Reader {
                     observation.session_id = None;
                 }
                 observation.transcript = selected.as_ref().map(|path| path.display().to_string());
+                let first_input_ready = exact
+                    && budget.available()
+                    && input.running
+                    && !input.processes.is_empty()
+                    && selected.is_none()
+                    && !matches!(
+                        input.state["state"].as_str(),
+                        Some("working" | "compacting" | "ended")
+                    )
+                    && records.iter().all(|record| record["status"] != "busy")
+                    && observation.draft.is_empty()
+                    && claude::screen::first_input_ready(input.frame);
+                if first_input_ready {
+                    observation.activity = "idle".into();
+                    observation.reason = "Ready for first message".into();
+                    observation.turn_active = Some(false);
+                    observation.last_message.clear();
+                }
                 observation.ctx_tokens = complete.then_some(*context).flatten();
                 *context_due = complete && !context_turn;
                 {
@@ -710,7 +728,7 @@ impl Reader {
                         },
                     ));
                 ReadTurn {
-                    first_input_ready: false,
+                    first_input_ready,
                     observation,
                     events: if complete {
                         reader.parser.events.clone()

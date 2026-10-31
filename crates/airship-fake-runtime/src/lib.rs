@@ -522,7 +522,19 @@ impl<'a> Session<'a> {
                     output.flush()?;
                 }
                 Step::Input => {
-                    let text = read_input(input)?;
+                    let text = read_input_observed(input, |draft| {
+                        let marker = if self.scenario.runtime == Runtime::Codex {
+                            "›"
+                        } else {
+                            "❯"
+                        };
+                        write!(
+                            output,
+                            "\x1b[2J\x1b[H{marker} {}\r\n",
+                            draft.replace('\n', "\r\n  ")
+                        )?;
+                        output.flush()
+                    })?;
                     self.stop_blocked = false;
                     self.last_user = text.clone();
                     self.record("user", &text)?;
@@ -572,7 +584,15 @@ impl<'a> Session<'a> {
     }
 }
 
+#[cfg(test)]
 fn read_input(input: &mut impl BufRead) -> Result<String> {
+    read_input_observed(input, |_| Ok(()))
+}
+
+fn read_input_observed(
+    input: &mut impl BufRead,
+    mut observed: impl FnMut(&str) -> Result<()>,
+) -> Result<String> {
     let mut bytes = Vec::new();
     let mut escape = Vec::new();
     let mut pasted = false;
@@ -589,6 +609,7 @@ fn read_input(input: &mut impl BufRead) -> Result<String> {
                 }
                 b"\x1b[201~" => {
                     pasted = false;
+                    observed(std::str::from_utf8(&bytes).map_err(io::Error::other)?)?;
                     escape.clear();
                 }
                 _ if [b"\x1b[200~", b"\x1b[201~"]
@@ -659,6 +680,27 @@ impl Prepared {
         output: &mut impl Write,
         signals: &SignalWindow,
     ) -> Result<Outcome> {
+        use nix::sys::termios::{self, LocalFlags, SetArg, Termios};
+        use std::io::IsTerminal;
+        struct Restore(Option<Termios>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                if let Some(mode) = &self.0 {
+                    let _ = termios::tcsetattr(io::stdin(), SetArg::TCSADRAIN, mode);
+                }
+            }
+        }
+        let saved = if io::stdin().is_terminal() {
+            Some(termios::tcgetattr(io::stdin()).map_err(io::Error::other)?)
+        } else {
+            None
+        };
+        let _restore = Restore(saved.clone());
+        if let Some(mut mode) = saved {
+            mode.local_flags
+                .remove(LocalFlags::ICANON | LocalFlags::ECHO);
+            termios::tcsetattr(io::stdin(), SetArg::TCSADRAIN, &mode).map_err(io::Error::other)?;
+        }
         Session::open(&self.scenario, self.launch, &self.argv)?.run(input, output, signals)
     }
 }

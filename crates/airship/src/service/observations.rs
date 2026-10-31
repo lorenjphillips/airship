@@ -826,7 +826,8 @@ pub async fn hook(
             &scope(&service.host, service.uid, &service.current_roots().await?),
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
-    let screen_blocked = projection.data["observation"]["blocked"].is_object();
+    let screen_attention = projection.data["observation"]["blocked"].is_object()
+        || projection.data["observation"]["turn_active"] == true;
     observations::request(
         &service.writer,
         Request::Commit {
@@ -839,7 +840,7 @@ pub async fn hook(
     .await
     .map_err(storage_error)?;
     if let Ok(mut files) = context.observers.files.lock() {
-        if screen_blocked {
+        if screen_attention {
             if files.attention.insert(unit.launch_id.clone()) {
                 files.checked.remove(&unit.launch_id);
                 context.observers.changed.notify_one();
@@ -923,6 +924,11 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .next
         .store(index + 1, std::sync::atomic::Ordering::Relaxed);
     let mut unit = live[index].clone();
+    let conversation =
+        airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
+            .await
+            .map_err(storage_error)?;
+    let transcript_bound = conversation.transcript_bound;
     let mut projection = projection(service, &unit).await?;
     let Some(adapter) = context.read_adapters.get(&unit.spec.runtime) else {
         return Ok(());
@@ -1294,7 +1300,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         {
             return Err(error("caller_unverified", "runtime observation changed"));
         }
-        let binding = if saved.session_id.is_none() && running && turn.complete {
+        let binding = if !transcript_bound && running && turn.complete {
             turn.observation
                 .transcript
                 .as_deref()
@@ -1376,7 +1382,11 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         if let Some(checked) = terminal_checked {
             files.observed_terminal(&unit.launch_id, checked);
         }
-        if !dead && (turn.observation.blocked.is_some() || settling) {
+        if !dead
+            && (turn.observation.blocked.is_some()
+                || turn.observation.turn_active == Some(true)
+                || settling)
+        {
             files.attention.insert(unit.launch_id.clone());
         } else {
             files.attention.remove(&unit.launch_id);
@@ -1436,21 +1446,33 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         turn.observation.activity = "stopped".into();
         turn.observation.turn_active = Some(false);
     }
+    let first_input_ready = turn.first_input_ready
+        && !dead
+        && conversation.first_input()
+        && unit.spec.runner.is_none()
+        && projection.data["degraded"].is_null()
+        && !turn.continuation
+        && super::session_cmds::state(service, &unit.id)
+            .await?
+            .adoption
+            .is_none();
+    if turn.first_input_ready && !first_input_ready && !dead {
+        let reason = if conversation.input_seen {
+            "Input was already attempted; inspect the queue and operation before further input"
+        } else if conversation.transcript_bound {
+            "Established conversation transcript is unavailable; restore the same native conversation"
+        } else {
+            "Unused launch proof is unavailable; pending input is preserved and cannot be submitted safely"
+        };
+        turn.observation.activity = "unknown".into();
+        turn.observation.reason = reason.into();
+        turn.diagnostic = Some(reason.into());
+    }
     let observation = serde_json::to_value(&turn.observation)
         .map_err(|_| error("internal", "observation serialization failed"))?;
     projection.data["pane_activity_at"] = json!(activity_at);
     projection.data["observation"] = observation;
     projection.data["complete"] = json!(turn.complete);
-    let first_input_ready = turn.first_input_ready
-        && !dead
-        && unit.session_id.is_none()
-        && unit.spec.launch.session_id.is_none()
-        && unit.spec.runner.is_none()
-        && projection.data["degraded"].is_null()
-        && super::session_cmds::state(service, &unit.id)
-            .await?
-            .adoption
-            .is_none();
     projection.data["first_input_ready"] = json!(first_input_ready);
     projection.data["continuation"] = json!(turn.continuation);
     projection.data["reconciliation"] = json!(turn.reconciliation);

@@ -104,6 +104,13 @@ fn require_unit(db: &Connection, unit: &str) -> Result<()> {
     if !exists {
         return Err(code("unit_not_found"));
     }
+    if db.query_row(
+        "SELECT phase='close_intent' FROM units WHERE id=?1",
+        [unit],
+        |row| row.get::<_, bool>(0),
+    )? {
+        return Err(code("busy"));
+    }
     Ok(())
 }
 fn pending(db: &Connection, unit: &str) -> Result<Vec<Decision>> {
@@ -182,12 +189,19 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
     let result = match &action {
         Action::Send {
             unit,
+            launch,
             text,
             attachments,
             draft,
         } => {
             kind = "send";
             require_unit(&tx, unit)?;
+            if let Some(launch) = launch {
+                let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL)", params![unit, launch], |row| row.get(0))?;
+                if !current {
+                    return Err(code("busy"));
+                }
+            }
             forbid_forgery(text)?;
             if text.trim().is_empty() && attachments.is_empty() {
                 return Err(Error::InvalidRequest("empty message"));
@@ -213,6 +227,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                 error: None,
                 delivered_at: None,
                 session_id: None,
+                native_event_id: None,
                 operation: operation.clone(),
                 draft: *draft,
             });
@@ -252,6 +267,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                     if message.status != "pending" {
                         return Err(code("queue_delivering"));
                     }
+                    tx.execute("UPDATE operations SET phase='cancelled',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3", params![integer(now)?,json!({"unit":unit,"result":"cancelled","message_id":id,"status":"cancelled"}).to_string(),message.operation])?;
                     queue.messages.retain(|message| message.id != *id);
                 }
                 Action::Reorder { ids, .. } => {
@@ -523,10 +539,10 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     {
         return Err(Error::RevisionChanged);
     }
-    let first_input = fence.session.is_none()
-        && intent.source.is_none()
+    let first_input = intent.source.is_none()
         && matches!(intent.channel.as_str(), "terminal" | "tick" | "draft")
-        && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS NULL AND revision=?3 AND json_extract(data,'$.first_input_ready')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1)", params![fence.unit,fence.launch,integer(fence.revision)?], |row| row.get::<_,bool>(0))?;
+        && crate::units::conversation::read(&tx, &fence.unit, &fence.launch)?.first_input()
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS ?3 AND revision=?4 AND json_extract(data,'$.first_input_ready')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1)", params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get::<_,bool>(0))?;
     let observation = first_input || fence.session.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4 AND json_extract(data,'$.complete')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1 AND coalesce(json_extract(data,'$.reconciliation'),0)<>1)",params![fence.unit,fence.launch,fence.session,integer(fence.revision)?],|row|row.get::<_,bool>(0))?;
     if !observation {
         let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4)", params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get(0))?;
@@ -639,6 +655,7 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         original,
         confirmed: false,
     };
+    crate::units::conversation::record_input(&tx, &attempt.fence.launch)?;
     tx.execute(
         "INSERT INTO delivery_attempts VALUES(?1,?2,?3,?4,0,?5)",
         params![
@@ -709,7 +726,11 @@ pub(crate) fn bind_first_input(
     drop(statement);
     for payload in attempts {
         let mut attempt: Attempt = serde_json::from_str(&payload)?;
-        if attempt.fence.session.is_some()
+        if attempt
+            .fence
+            .session
+            .as_deref()
+            .is_some_and(|expected| expected != session)
             || attempt.source.is_some()
             || attempt.runtime != runtime
             || attempt.pane != pane
@@ -756,16 +777,6 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
         }
         _ => false,
     };
-    let latest: Option<String> = tx
-        .query_row(
-            "SELECT token FROM delivery_input_tokens WHERE unit=?1",
-            [&attempt.fence.unit],
-            |row| row.get(0),
-        )
-        .optional()?;
-    let token = evidence.token.as_ref() == Some(&attempt.id)
-        && latest.as_ref() == Some(&attempt.id)
-        && matches!(attempt.channel.as_str(), "terminal" | "tick" | "draft");
     if attempt.confirmed
         || !current
         || evidence.unit != attempt.fence.unit
@@ -775,10 +786,9 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
         || evidence.text != attempt.text
         || !evidence.ts.is_finite()
         || evidence.ts + 1.0 < (attempt.created_at as f64)
-        || (!token
-            && (!source
-                || evidence.native_id.is_empty()
-                || attempt.baseline.contains(&evidence.native_id)))
+        || !source
+        || evidence.native_id.is_empty()
+        || attempt.baseline.contains(&evidence.native_id)
     {
         return Ok(Reply::Updated(false));
     }
@@ -809,6 +819,7 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
             message.status = "delivered".into();
             message.delivered_at = Some(now);
             message.session_id = attempt.fence.session.clone();
+            message.native_event_id = Some(evidence.native_id.clone());
             tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":attempt.fence.unit,"result":"sent","message_id":id,"status":"delivered"}).to_string(),message.operation])?;
             save_queue(&tx, &mut queue, now)?;
         }
@@ -847,6 +858,9 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             ))
         }
         Request::Queue(unit) => Ok(Reply::Queue(queue(db, &unit)?)),
+        Request::Unsettled(unit) => Ok(Reply::Result(json!(
+            crate::units::move_hooks::unsettled_delivery(db, &unit)?
+        ))),
         Request::TurnToken(unit) => {
             let token: Option<String> = db
                 .query_row(
@@ -1057,6 +1071,7 @@ mod tests {
             db,
             Action::Send {
                 unit: "unit".into(),
+                launch: None,
                 text: text.into(),
                 attachments: vec![],
                 draft: false,
@@ -1170,88 +1185,144 @@ mod tests {
         }
     }
     #[test]
-    fn first_input_requires_ready_launch_and_binds_only_observed_receipt() -> Result<()> {
+    fn cancelling_pending_input_updates_the_original_operation() -> Result<()> {
         let mut db = database()?;
-        db.execute("UPDATE units SET session_id=NULL", [])?;
-        db.execute("UPDATE runtime_observations SET session=NULL,data='{}'", [])?;
-        let message = enqueue(&mut db, "first exact input")?;
-        let mut intent = intent_request(Some(message.clone()), "terminal");
-        intent.fence.session = None;
-        intent.source = None;
-        assert!(matches!(
-            super::intent(&mut db, intent.clone(), 1000)?,
-            Reply::Attempt(None)
-        ));
-        db.execute("UPDATE runtime_observations SET data='{\"first_input_ready\":true,\"complete\":false}'", [])?;
-        let mut stale = intent.clone();
-        stale.fence.launch = "stale-launch".into();
-        assert!(matches!(
-            super::intent(&mut db, stale, 1000),
-            Err(Error::RevisionChanged)
-        ));
-        let Reply::Attempt(Some(attempt)) = super::intent(&mut db, intent.clone(), 1000)? else {
-            return Err(Error::NotFound);
-        };
-        assert!(matches!(
-            super::intent(&mut db, intent, 1000)?,
-            Reply::Attempt(None)
-        ));
-        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
-        assert!(!confirmed(&mut db, evidence(&attempt))?);
-        let binding = crate::units::SessionEvidence::StartingTranscript {
-            path: "/fixture/transcript".into(),
-            device: 1,
-            inode: 2,
-        };
-        let mut stale_root = attempt.process.clone();
-        stale_root.native_start = "ticks:8".into();
-        bind_first_input(&db, &stale_root, "fixture", "%1", "session", &binding)?;
-        let payload: String = db.query_row(
-            "SELECT payload FROM delivery_attempts WHERE id=?1",
-            [&attempt.id],
-            |row| row.get(0),
+        let id = enqueue(&mut db, "cancelled input")?;
+        let before = queue(&db, "unit")?;
+        let operation = before.messages[0].operation.clone();
+        mutate(
+            &mut db,
+            Action::Cancel {
+                unit: "unit".into(),
+                revision: before.revision,
+                id: id.clone(),
+            },
+            false,
         )?;
-        assert!(
-            serde_json::from_str::<Attempt>(&payload)?
-                .fence
-                .session
-                .is_none()
-        );
-        bind_first_input(&db, &attempt.process, "fixture", "%1", "session", &binding)?;
-        db.execute("UPDATE units SET session_id='session'", [])?;
-        let mut old = evidence(&attempt);
-        old.ts = 998.0;
-        assert!(!confirmed(&mut db, old)?);
-        let mut wrong = evidence(&attempt);
-        if let Some(source) = wrong.source.as_mut() {
-            source.inode = 3;
+        assert!(queue(&db, "unit")?.messages.is_empty());
+        let (phase, result): (String, String) = db.query_row(
+            "SELECT phase,result FROM operations WHERE id=?1",
+            [&operation],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        let result: Value = serde_json::from_str(&result)?;
+        assert_eq!(phase, "cancelled");
+        assert_eq!(result["message_id"], id);
+        assert_eq!(result["result"], "cancelled");
+        assert_eq!(result["status"], "cancelled");
+        assert!(attempts(&db, "unit")?.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn first_input_requires_ready_launch_and_binds_only_observed_receipt() -> Result<()> {
+        for expected in [None, Some("session")] {
+            let mut db = database()?;
+            db.execute("INSERT INTO unit_fresh_launches VALUES('launch')", [])?;
+            db.execute("INSERT INTO unit_jobs VALUES('start','unit','start','launch','{\"launch\":{\"mode\":\"tui\"}}','finished')", [])?;
+            db.execute("UPDATE units SET session_id=?1", [expected])?;
+            db.execute(
+                "UPDATE runtime_observations SET session=?1,data='{}'",
+                [expected],
+            )?;
+            let message = enqueue(&mut db, "first exact input")?;
+            let mut intent = intent_request(Some(message.clone()), "terminal");
+            intent.fence.session = expected.map(String::from);
+            intent.source = None;
+            assert!(matches!(
+                super::intent(&mut db, intent.clone(), 1000)?,
+                Reply::Attempt(None)
+            ));
+            db.execute("UPDATE runtime_observations SET data='{\"first_input_ready\":true,\"complete\":false}'", [])?;
+            let mut stale = intent.clone();
+            stale.fence.launch = "stale-launch".into();
+            assert!(matches!(
+                super::intent(&mut db, stale, 1000),
+                Err(Error::RevisionChanged)
+            ));
+            let Reply::Attempt(Some(attempt)) = super::intent(&mut db, intent.clone(), 1000)?
+            else {
+                return Err(Error::NotFound);
+            };
+            assert!(matches!(
+                super::intent(&mut db, intent, 1000)?,
+                Reply::Attempt(None)
+            ));
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+            assert!(!confirmed(&mut db, evidence(&attempt))?);
+            let binding = crate::units::SessionEvidence::StartingTranscript {
+                path: "/fixture/transcript".into(),
+                device: 1,
+                inode: 2,
+            };
+            let mut stale_root = attempt.process.clone();
+            stale_root.native_start = "ticks:8".into();
+            bind_first_input(&db, &stale_root, "fixture", "%1", "session", &binding)?;
+            let payload: String = db.query_row(
+                "SELECT payload FROM delivery_attempts WHERE id=?1",
+                [&attempt.id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(
+                serde_json::from_str::<Attempt>(&payload)?
+                    .fence
+                    .session
+                    .as_deref(),
+                expected
+            );
+            if expected.is_some() {
+                bind_first_input(
+                    &db,
+                    &attempt.process,
+                    "fixture",
+                    "%1",
+                    "foreign-session",
+                    &binding,
+                )?;
+                let unchanged: String = db.query_row(
+                    "SELECT payload FROM delivery_attempts WHERE id=?1",
+                    [&attempt.id],
+                    |row| row.get(0),
+                )?;
+                let unchanged: Attempt = serde_json::from_str(&unchanged)?;
+                assert!(unchanged.source.is_none());
+                assert_eq!(unchanged.fence.session.as_deref(), expected);
+            }
+            bind_first_input(&db, &attempt.process, "fixture", "%1", "session", &binding)?;
+            db.execute("UPDATE units SET session_id='session'", [])?;
+            let mut old = evidence(&attempt);
+            old.ts = 998.0;
+            assert!(!confirmed(&mut db, old)?);
+            let mut wrong = evidence(&attempt);
+            if let Some(source) = wrong.source.as_mut() {
+                source.inode = 3;
+            }
+            assert!(!confirmed(&mut db, wrong)?);
+            assert!(confirmed(&mut db, evidence(&attempt))?);
+            assert!(!confirmed(&mut db, evidence(&attempt))?);
+            let queue = queue(&db, "unit")?;
+            assert_eq!(queue.messages[0].status, "delivered");
+            assert_eq!(queue.messages[0].session_id.as_deref(), Some("session"));
+            bind_first_input(
+                &db,
+                &attempt.process,
+                "fixture",
+                "%1",
+                "replacement",
+                &binding,
+            )?;
+            let payload: String = db.query_row(
+                "SELECT payload FROM delivery_attempts WHERE id=?1",
+                [&attempt.id],
+                |row| row.get(0),
+            )?;
+            assert_eq!(
+                serde_json::from_str::<Attempt>(&payload)?
+                    .fence
+                    .session
+                    .as_deref(),
+                Some("session")
+            );
         }
-        assert!(!confirmed(&mut db, wrong)?);
-        assert!(confirmed(&mut db, evidence(&attempt))?);
-        assert!(!confirmed(&mut db, evidence(&attempt))?);
-        let queue = queue(&db, "unit")?;
-        assert_eq!(queue.messages[0].status, "delivered");
-        assert_eq!(queue.messages[0].session_id.as_deref(), Some("session"));
-        bind_first_input(
-            &db,
-            &attempt.process,
-            "fixture",
-            "%1",
-            "replacement",
-            &binding,
-        )?;
-        let payload: String = db.query_row(
-            "SELECT payload FROM delivery_attempts WHERE id=?1",
-            [&attempt.id],
-            |row| row.get(0),
-        )?;
-        assert_eq!(
-            serde_json::from_str::<Attempt>(&payload)?
-                .fence
-                .session
-                .as_deref(),
-            Some("session")
-        );
         Ok(())
     }
     #[test]
@@ -1464,6 +1535,7 @@ mod tests {
             &mut db,
             Action::Send {
                 unit: "unit".into(),
+                launch: None,
                 text: "plan".into(),
                 attachments: vec![],
                 draft: false,
@@ -1525,6 +1597,7 @@ mod tests {
             key,
             action: Action::Send {
                 unit: "unit".into(),
+                launch: None,
                 text: "once".into(),
                 attachments: vec![],
                 draft: false,
@@ -1567,6 +1640,7 @@ mod tests {
                 &mut db,
                 Action::Send {
                     unit: "unit".into(),
+                    launch: None,
                     text: format!("message {index}"),
                     attachments: vec![descriptor.clone()],
                     draft: false,
@@ -1602,6 +1676,52 @@ mod tests {
             |row| row.get(0),
         )?;
         assert!(!retained);
+        Ok(())
+    }
+    #[test]
+    fn captured_launch_and_close_fence_queue_acceptance_atomically() -> Result<()> {
+        let mut db = database()?;
+        let action = |launch: &str| Action::Send {
+            unit: "unit".into(),
+            launch: Some(launch.into()),
+            text: "preserved draft".into(),
+            attachments: vec![],
+            draft: false,
+        };
+        assert!(matches!(
+            mutate(&mut db, action("stale-launch"), false),
+            Err(Error::DeliveryCode("busy"))
+        ));
+        assert!(queue(&db, "unit")?.messages.is_empty());
+        db.execute("UPDATE units SET phase='close_intent'", [])?;
+        assert!(matches!(
+            mutate(&mut db, action("launch"), false),
+            Err(Error::DeliveryCode("busy"))
+        ));
+        assert!(queue(&db, "unit")?.messages.is_empty());
+        db.execute("UPDATE units SET phase='live'", [])?;
+        assert!(matches!(
+            mutate(&mut db, action("launch"), false)?,
+            Reply::Accepted { .. }
+        ));
+        assert_eq!(queue(&db, "unit")?.messages.len(), 1);
+        Ok(())
+    }
+    #[test]
+    fn same_text_hook_cannot_supply_its_own_attempt_proof() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "repeated exact text")?;
+        let first = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        assert!(confirmed(&mut db, evidence(&first))?);
+        let id = enqueue(&mut db, "repeated exact text")?;
+        let next = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        let mut delayed_hook = evidence(&next);
+        delayed_hook.source = None;
+        delayed_hook.native_id.clear();
+        delayed_hook.token = Some(next.id.clone());
+        assert!(!confirmed(&mut db, delayed_hook)?);
+        assert_eq!(queue(&db, "unit")?.messages[1].status, "delivery_unknown");
+        assert!(confirmed(&mut db, evidence(&next))?);
         Ok(())
     }
     #[test]
@@ -1782,6 +1902,7 @@ mod tests {
             &mut db,
             Action::Send {
                 unit: "unit".into(),
+                launch: None,
                 text: "draft".into(),
                 attachments: vec![],
                 draft: true,

@@ -380,6 +380,7 @@ fn queue(unit: &Unit, value: &Value) -> Result<Queue> {
             let session_id = fields.optional("session_id")?;
             fields.finish()?;
             messages.push(Message {
+                native_event_id: None,
                 operation: identity("message", &format!("{}/{id}", unit.id)),
                 id,
                 text,
