@@ -1,3 +1,5 @@
+mod recovery;
+
 #[path = "../scenarios/tmux_boundary.rs"]
 mod ownership;
 use super::{Options, executable, percentile};
@@ -125,7 +127,11 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
     let wrapper = fixture.root().join("bin/tmux");
     fs::write(
         &wrapper,
-        format!("#!/bin/sh\nexec {} -N \"$@\"\n", shell(&tmux)),
+        format!(
+            "#!/bin/sh\ncase \"$*\" in *peer*new-session*|*peer*respawn-pane*) if test -f {}; then exit 42; fi;; esac\nexec {} -N \"$@\"\n",
+            shell(&fixture.root().join("fail-destination-start")),
+            shell(&tmux)
+        ),
     )?;
     fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;
     fixture.allow_fixture_executable(&wrapper)?;
@@ -778,7 +784,11 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
     };
     for (index, host) in ["box-a", "box-b"]
         .iter()
-        .take(if case == "remote" { 2 } else { 1 })
+        .take(if matches!(case.as_str(), "remote" | "move-recovery") {
+            2
+        } else {
+            1
+        })
         .enumerate()
     {
         let home = if index == 0 {
@@ -788,7 +798,7 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         };
         fs::create_dir_all(&home)?;
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
-        let hosts = if case == "remote" {
+        let hosts = if matches!(case.as_str(), "remote" | "move-recovery") {
             json!({"box-a":{"slots":128,"heavy_slots":128,"ssh":"box-a","airship_home":root.join("home/.airship")},"box-b":{"slots":128,"heavy_slots":128,"ssh":"box-b","airship_home":root.join("peer/.airship")}})
         } else {
             json!({"box-a":{"slots":128,"heavy_slots":128}})
@@ -805,7 +815,7 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
             server: None,
         });
     }
-    if case == "remote" {
+    if matches!(case.as_str(), "remote" | "move-recovery") {
         let (a, ea) = enrollment(&bench.hosts[0].home, "box-a")?;
         let (b, eb) = enrollment(&bench.hosts[1].home, "box-b")?;
         a.submit_blocking(DbRequest::Transport(Request::Enroll(eb)))
@@ -826,7 +836,7 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
     for index in 0..bench.hosts.len() {
         bench.start_host(index)?;
     }
-    if case == "remote" {
+    if matches!(case.as_str(), "remote" | "move-recovery") {
         airship_engine::moves::session::directory(
             &bench.hosts[1].home,
             Path::new("units/bench-000/runtime"),
@@ -840,7 +850,7 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         .child
         .id();
     let empty = resources(service_pid)?;
-    let units = bench.units(100)?;
+    let units = bench.units(if case == "move-recovery" { 1 } else { 100 })?;
     eprintln!("bench {case}: fixture ready");
     let mut report = json!({"profile":"gate0","case":case,"samples":samples,"warmup":warmup,"preheats":3,"empty_service":empty,"idle_service":resources(service_pid)?,"units":units.len()});
     report["service_rss_budgets"] = json!({"empty_bytes":67108864,"idle_100_bytes":134217728,
@@ -874,6 +884,9 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         }
         "remote" => {
             report["remote"] = remote(&mut bench, samples, warmup)?;
+        }
+        "move-recovery" => {
+            report["recovery"] = recovery::run(&mut bench)?;
         }
         _ => return Err(io::Error::other("unsupported service benchmark")),
     }

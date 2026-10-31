@@ -1189,3 +1189,13 @@ native transcripts are retained when ownership or change safety cannot be establ
 Before the fence, source self-healing and a late fence contend on the same writer revision;
 a winning self-heal invalidates unresolved source attempts and restores the source launch.
 After the fence, rollback requires a destination abort receipt following confirmed process death.
+
+Controller requests for host-qualified sources inspect the source through a separate authenticated
+request and probe destinations from the controller. The source revalidates the planned revision
+before leasing; source jobs use their own move authority and never forward the controller caller.
+All-destination reports exclude the source host even when the controller is another host.
+A same-model native context observation overrides roster windows when deriving landing limits;
+unobserved carried percentages retain a known token limit or warn that the limit is unresolved.
+Carried Codex rollout metadata stays byte-identical. An exact resumed rollout whose original cwd
+differs is accepted only with a verified owned opener and its current native cwd at the landing
+workspace. A destination trust/login/picker dialog reports its kind and rolls back before commit.

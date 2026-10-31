@@ -1300,6 +1300,10 @@ async fn dispatch_inner(
     if input.is_some()
         && invocation.command != CommandId::InternalHostApply
         && invocation.command != CommandId::Evacuate
+        && !matches!(
+            invocation.command,
+            CommandId::Move | CommandId::MoveCheck | CommandId::InternalMoveCheckSource
+        )
         && !airship_engine::transport::move_scope::is_host_operation(invocation.command)
     {
         return Err(error(
@@ -1757,6 +1761,7 @@ async fn dispatch_inner(
             | CommandId::Evacuate
             | CommandId::InternalMoveShow
             | CommandId::InternalMoveUnits
+            | CommandId::InternalMoveCheckSource
     ) {
         return Box::pin(moves::dispatch(service, caller, invocation, key, input)).await;
     }

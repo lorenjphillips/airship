@@ -156,6 +156,90 @@ pub(super) async fn dispatch(
         let result = movable_units(service).await?;
         return Ok((json!({"units":result}), None));
     }
+    if invocation.command == CommandId::InternalMoveCheckSource {
+        caller
+            .require_verified()
+            .map_err(|failure| error(failure.code(), failure.to_string()))?;
+        if !matches!(
+            caller.verification_evidence(),
+            identity::VerificationEvidence::Delegated(_)
+        ) {
+            return Err(error(
+                "delegation_invalid",
+                "source inspection requires authenticated delegation",
+            ));
+        }
+        let request: Invocation = serde_json::from_str(
+            input.ok_or_else(|| error("bad_args", "source inspection request missing"))?,
+        )
+        .map_err(|_| error("bad_args", "invalid source inspection request"))?;
+        let target = text(&request, "target");
+        if !matches!(request.command, CommandId::Move | CommandId::MoveCheck)
+            || target
+                .split_once(':')
+                .is_some_and(|(host, _)| host != service.host)
+        {
+            return Err(error(
+                "delegation_invalid",
+                "source inspection cannot forward onward",
+            ));
+        }
+        return Ok((
+            Box::pin(inspect_preflight(service, caller, &request))
+                .await?
+                .value(),
+            None,
+        ));
+    }
+    if invocation.command == CommandId::Move {
+        if let Some(input) = input {
+            if !matches!(
+                caller.verification_evidence(),
+                identity::VerificationEvidence::Delegated(_)
+            ) {
+                return Err(error(
+                    "delegation_invalid",
+                    "move plan requires authenticated delegation",
+                ));
+            }
+            let plan: Value =
+                serde_json::from_str(input).map_err(|_| error("bad_args", "invalid move plan"))?;
+            return Box::pin(mutate_planned(
+                service,
+                caller,
+                invocation,
+                key,
+                Some(&plan),
+            ))
+            .await;
+        }
+        if text(invocation, "target")
+            .split_once(':')
+            .is_some_and(|(host, _)| host != service.host)
+        {
+            let mut resolved = invocation.clone();
+            if text(&resolved, "to") == "local" {
+                resolved.arguments.insert("to".into(), json!(service.host));
+            }
+            if text(&resolved, "to") == "auto" {
+                let (destination, _) =
+                    super::placement::move_target(service, caller, &resolved).await?;
+                resolved.arguments.insert("to".into(), json!(destination));
+            }
+            let (saved, _, _, report) = Box::pin(preflight(service, caller, &resolved)).await?;
+            let plan = json!({"schema":"airship/move-plan/v1","unit":saved.id,"launch":saved.launch_id,"revision":saved.revision,"request":resolved,"report":report});
+            let data = Box::pin(forward_live(
+                service,
+                caller,
+                resolved.clone(),
+                &saved.host,
+                Some(plan.to_string()),
+                key,
+            ))
+            .await?;
+            return Ok((data, None));
+        }
+    }
     if invocation.command == CommandId::Move && text(invocation, "to") == "auto" {
         let (destination, considered) =
             super::placement::move_target(service, caller, invocation).await?;
@@ -223,7 +307,7 @@ pub(super) async fn dispatch(
             return Ok((report, None));
         }
         if text(invocation, "to") == "all" {
-            let source = inspect_preflight(service, invocation).await?;
+            let source = Box::pin(inspect_preflight(service, caller, invocation)).await?;
             let peer = caller
                 .evidence()
                 .map_err(|failure| error(failure.code(), failure.to_string()))?
@@ -231,7 +315,7 @@ pub(super) async fn dispatch(
             let principal = caller.principal().clone();
             let restrictions = caller.restrictions().clone();
             let mut destinations = Config::load(&service.home)?.hosts;
-            destinations.retain(|host| host != &service.host);
+            destinations.retain(|host| host != &source.saved.host);
             let permits = tokio::sync::Semaphore::new(8);
             let futures = destinations.into_iter().map(|destination| {
                 let permits = &permits;
@@ -283,7 +367,7 @@ pub(super) async fn dispatch(
                 .cloned()
                 .collect::<Vec<_>>();
             return Ok((
-                json!({"unit":text(invocation,"target"),"from":service.host,"source":{"checks":source_checks},"hosts":hosts}),
+                json!({"unit":text(invocation,"target"),"from":source.saved.host,"source":{"checks":source_checks},"hosts":hosts}),
                 None,
             ));
         }
@@ -355,6 +439,11 @@ mod tests {
         }
         let sizes = [
             ("preflight", size(preflight)),
+            ("inspection", size(inspect_preflight)),
+            (
+                "planned",
+                size(|s, c, i| mutate_planned(s, c, i, None, None)),
+            ),
             ("dispatch", size(|s, c, i| dispatch(s, c, i, None, None))),
             ("mutate", size(|s, c, i| mutate(s, c, i, None))),
             (
@@ -1648,8 +1737,8 @@ async fn resolve_effect(
                     | moves::Phase::Transfer
                     | moves::Phase::Prepare
             ) || attempt.step.key.phase == moves::Phase::Verify
-                && failure.code != "not_ready"
-                && SystemClock.now().saturating_sub(destination.updated) > 60
+                && (failure.message.starts_with("resumed session is blocked")
+                    || SystemClock.now().saturating_sub(destination.updated) > 60)
             {
                 moves::Outcome::Failed
             } else {
@@ -1855,7 +1944,8 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
         if source.state == State::RollingBack {
             return rollback(service, &source).await;
         }
-        if destination.failed_phase.is_some()
+        if destination.failed_phase == Some(Phase::Start)
+            || destination.report["effect_outcome"] == "failed"
             || view
                 .attempts
                 .iter()
@@ -1873,6 +1963,12 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
                 return rollback(service, &source).await;
             }
         }
+    }
+    if destination.binding.destination == service.host
+        && (destination.failed_phase == Some(Phase::Start)
+            || destination.report["effect_outcome"] == "failed")
+    {
+        return Ok(());
     }
     if let Some(attempt) = view.attempts.into_iter().find(|attempt| {
         matches!(
@@ -2577,13 +2673,15 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
     Ok(facts)
 }
 
-struct PreflightInspection {
+pub(super) struct PreflightInspection {
     on_move: String,
-    framework: airship_engine::framework::Framework,
-    saved: airship_engine::units::Unit,
+    framework: Value,
+    carry: moves::session::Carry,
+    pub(super) saved: airship_engine::units::Unit,
     reference: moves::session::SessionRef,
     identity: String,
     ready: bool,
+    moving: bool,
     native_failure: Option<ErrorRecord>,
     projection: Value,
     workspace: Vec<Value>,
@@ -2592,11 +2690,76 @@ struct PreflightInspection {
     move_id: String,
 }
 
-async fn inspect_preflight(
+impl PreflightInspection {
+    fn value(&self) -> Value {
+        json!({"on_move":self.on_move,"framework":self.framework,"carry":self.carry,
+            "saved":self.saved,"reference":self.reference,"identity":self.identity,
+            "ready":self.ready,"moving":self.moving,"native_failure":self.native_failure,"projection":self.projection,
+            "workspace":self.workspace,"auxiliary":self.auxiliary,
+            "framework_checks":self.framework_checks,"move_id":self.move_id})
+    }
+    fn decode(value: &Value) -> Result<Self, ErrorRecord> {
+        macro_rules! field {
+            ($name:literal) => {
+                serde_json::from_value(value[$name].clone()).map_err(|_| {
+                    error(
+                        "delegation_invalid",
+                        concat!("invalid source inspection: ", $name),
+                    )
+                })?
+            };
+        }
+        Ok(Self {
+            on_move: field!("on_move"),
+            framework: field!("framework"),
+            carry: field!("carry"),
+            saved: field!("saved"),
+            reference: field!("reference"),
+            identity: field!("identity"),
+            ready: field!("ready"),
+            moving: field!("moving"),
+            native_failure: field!("native_failure"),
+            projection: field!("projection"),
+            workspace: field!("workspace"),
+            auxiliary: field!("auxiliary"),
+            framework_checks: field!("framework_checks"),
+            move_id: field!("move_id"),
+        })
+    }
+}
+
+pub(super) async fn inspect_preflight(
     service: &Service,
+    caller: &mut VerifiedCaller,
     invocation: &Invocation,
 ) -> Result<PreflightInspection, ErrorRecord> {
     let target = text(invocation, "target");
+    if let Some((host, name)) = target.split_once(':')
+        && host != service.host
+    {
+        let probe = Invocation {
+            command: CommandId::InternalMoveCheckSource,
+            arguments: json!({"id":name}).as_object().cloned().unwrap_or_default(),
+            options: Default::default(),
+        };
+        let data = Box::pin(forward_live(
+            service,
+            caller,
+            probe,
+            host,
+            Some(json!(invocation).to_string()),
+            None,
+        ))
+        .await?;
+        let source = PreflightInspection::decode(&data)?;
+        if source.saved.host != host || (source.saved.name != name && source.saved.id != name) {
+            return Err(error(
+                "delegation_invalid",
+                "source inspection target differs",
+            ));
+        }
+        return Ok(source);
+    }
     let name = target
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(target);
@@ -2761,9 +2924,36 @@ async fn inspect_preflight(
             airship_engine::units::new_launch_id().map_err(storage_error)?
         )
     };
+    let carry = if reference.id.is_none() {
+        moves::session::strategy(&reference, true).map_err(adapter_error)?
+    } else {
+        let context = service
+            .units
+            .as_ref()
+            .ok_or_else(|| error("internal", "unit context unavailable"))?;
+        let runtime = context
+            .runtimes
+            .get(&saved.spec.runtime)
+            .or_else(|| {
+                saved
+                    .spec
+                    .runner
+                    .as_ref()
+                    .and_then(|_| context.runtimes.values().next())
+            })
+            .ok_or_else(|| error("runtime_not_installed", "session runtime unavailable"))?;
+        runtime
+            .carry_strategy(&reference, runtime.idle_resume())
+            .map_err(adapter_error)?
+    };
+    let moving = airship_engine::units::move_hooks::moving(&service.writer, &saved.id)
+        .await
+        .map_err(storage_error)?;
     Ok(PreflightInspection {
+        moving,
         on_move,
-        framework,
+        framework: framework.document,
+        carry,
         saved,
         reference,
         identity,
@@ -2790,7 +2980,7 @@ async fn preflight(
     ),
     ErrorRecord,
 > {
-    let source = inspect_preflight(service, invocation).await?;
+    let source = Box::pin(inspect_preflight(service, caller, invocation)).await?;
     preflight_destination(service, caller, invocation, &source).await
 }
 
@@ -2814,28 +3004,7 @@ async fn preflight_destination(
     let ready = source.ready;
     let native_failure = source.native_failure.clone();
     let on_move = source.on_move.as_str();
-    let context = service
-        .units
-        .as_ref()
-        .ok_or_else(|| error("internal", "unit context unavailable"))?;
-    let mut strategy = if reference.id.is_none() {
-        moves::session::strategy(&reference, true).map_err(adapter_error)?
-    } else {
-        let runtime = context
-            .runtimes
-            .get(&saved.spec.runtime)
-            .or_else(|| {
-                saved
-                    .spec
-                    .runner
-                    .as_ref()
-                    .and_then(|_| context.runtimes.values().next())
-            })
-            .ok_or_else(|| error("runtime_not_installed", "session runtime unavailable"))?;
-        runtime
-            .carry_strategy(&reference, runtime.idle_resume())
-            .map_err(adapter_error)?
-    };
+    let mut strategy = source.carry.clone();
     if text(invocation, "carry") == "handoff" {
         strategy.strategy = moves::session::CarryStrategy::Handoff;
         strategy.reason = "explicit handoff request".into();
@@ -2876,6 +3045,11 @@ async fn preflight_destination(
     {
         saved.spec.inputs.ctx_window = Some(window);
         saved.spec.inputs.window_source = Some("observed".into());
+        saved
+            .spec
+            .launch
+            .env
+            .insert("AIRSHIP_OBSERVED_CONTEXT_WINDOW".into(), window.to_string());
     }
     let mut target_spec = saved.spec.clone();
     let roster: Vec<_> = runtime_facts
@@ -2923,14 +3097,7 @@ async fn preflight_destination(
         ),
         check(
             "unit.not_moving",
-            if airship_engine::units::move_hooks::moving(&service.writer, &saved.id)
-                .await
-                .map_err(storage_error)?
-            {
-                "fail"
-            } else {
-                "pass"
-            },
+            if source.moving { "fail" } else { "pass" },
             "Source move lease",
             "Inspect the active move with airship move ls before starting another",
         ),
@@ -3172,7 +3339,7 @@ async fn preflight_destination(
                 "Destination role admission",
                 "Choose a host that accepts this role",
             ));
-            let own = u64::from(selected == service.host && saved.phase == "live");
+            let own = u64::from(selected == saved.host && saved.phase == "live");
             let heavy = saved.spec.weight.as_deref() == Some("heavy");
             let available = capacity["slots"].as_u64().map(|slots| {
                 slots.saturating_sub(
@@ -3251,7 +3418,7 @@ async fn preflight_destination(
     checks.push(check(
         "dest.same_host",
         "info",
-        if selected == service.host {
+        if selected == saved.host {
             "Both move roles use this service"
         } else {
             "Move uses separate enrolled host services"
@@ -3260,14 +3427,10 @@ async fn preflight_destination(
     ));
     let permissions = host["permissions"].as_str().unwrap_or("ask");
     let framework = &source.framework;
-    let role = framework.roles.get(&saved.spec.role);
-    let required = role
-        .and_then(|role| role.fields.get("permissions"))
-        .and_then(|permissions| permissions["requires_unattended"].as_str())
-        .or_else(|| {
-            role.and_then(|role| role.fields.get("requires_unattended"))
-                .and_then(Value::as_str)
-        });
+    let role = &framework["roles"][&saved.spec.role];
+    let required = role["permissions"]["requires_unattended"]
+        .as_str()
+        .or_else(|| role["requires_unattended"].as_str());
     let stricter = |mode| match mode {
         "unattended" => 2,
         "auto" => 1,
@@ -3412,7 +3575,7 @@ async fn preflight_destination(
             Value::Null
         }
     };
-    let required = moves::preflight::requirements(&framework.document, &saved.spec.role);
+    let required = moves::preflight::requirements(framework, &saved.spec.role);
     checks.extend(moves::preflight::checks(
         &source.auxiliary,
         &auxiliary_facts,
@@ -3422,7 +3585,10 @@ async fn preflight_destination(
     checks.push(check(
         "dest.path",
         if landing.is_string() { "info" } else { "warn" },
-        format!("Planned destination workspace: {landing}"),
+        landing
+            .as_str()
+            .map(|path| format!("Planned destination workspace: {path}"))
+            .unwrap_or_else(|| "Destination workspace could not be inspected".into()),
         "Restore destination path inspection before moving",
     ));
     moves::preflight::apply_case(&mut checks, &auxiliary_facts);
@@ -3490,7 +3656,7 @@ async fn preflight_destination(
     {
         if let Some(command) = check["command"].as_array_mut() {
             if command.len() > 4 {
-                command[2] = json!(format!("{}:{}", service.host, saved.name));
+                command[2] = json!(format!("{}:{}", saved.host, saved.name));
                 command[4] = json!(selected);
             }
         }
@@ -3506,7 +3672,7 @@ async fn preflight_destination(
             .map(String::from);
         return Err(failure);
     }
-    let report = json!({"schema":"airship/move-check/v1","unit":format!("{}:{}",service.host,saved.name),"from":service.host,"to":selected,"when":if text(invocation,"when").is_empty(){"idle"}else{text(invocation,"when")},"verdict":verdict,"checks":checks,"plan":{"session":{"runtime":saved.spec.runtime,"id":reference.id,"strategy":strategy.strategy,"bytes":reference.bytes},"workspace":{"lands_at":landing,"provisional":invocation.command==CommandId::MoveCheck},"model":{"value":target_spec.model,"provider":target_spec.launch.provider.as_ref().and_then(|provider| provider["id"].as_str()),"source":target_spec.inputs.model_source,"changed":target_spec.model!=saved.spec.model},"ctx_limit":target_spec.inputs.ctx_limit,"permissions":{"source":saved.spec.permissions,"dest":permissions}},"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
+    let report = json!({"schema":"airship/move-check/v1","unit":format!("{}:{}",saved.host,saved.name),"from":saved.host,"to":selected,"when":if text(invocation,"when").is_empty(){"idle"}else{text(invocation,"when")},"verdict":verdict,"checks":checks,"plan":{"session":{"runtime":saved.spec.runtime,"id":reference.id,"strategy":strategy.strategy,"bytes":reference.bytes},"workspace":{"lands_at":landing,"provisional":invocation.command==CommandId::MoveCheck},"model":{"value":target_spec.model,"provider":target_spec.launch.provider.as_ref().and_then(|provider| provider["id"].as_str()),"source":target_spec.inputs.model_source,"changed":target_spec.model!=saved.spec.model},"ctx_limit":target_spec.inputs.ctx_limit,"permissions":{"source":saved.spec.permissions,"dest":permissions}},"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
     Ok((saved, reference, identity, report))
 }
 
@@ -3515,6 +3681,16 @@ async fn mutate(
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    Box::pin(mutate_planned(service, caller, invocation, key, None)).await
+}
+
+async fn mutate_planned(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    plan: Option<&Value>,
 ) -> DispatchResult {
     caller
         .require_verified()
@@ -3568,8 +3744,34 @@ async fn mutate(
                 test_fault(service, &id, moves::Phase::Preflight, "before")?;
                 let mut planned = invocation.clone();
                 planned.options.insert("move_id".into(), json!(id));
-                let (saved, reference, identity, report) =
-                    Box::pin(preflight(service, caller, &planned)).await?;
+                let (saved, reference, identity, report) = if let Some(plan) = plan {
+                    let source = Box::pin(inspect_preflight(service, caller, &planned)).await?;
+                    if plan["schema"] != "airship/move-plan/v1"
+                        || plan["request"] != json!(invocation)
+                        || plan["unit"] != source.saved.id
+                        || plan["launch"] != source.saved.launch_id
+                        || plan["revision"] != source.saved.revision
+                        || plan["report"]["from"] != service.host
+                        || plan["report"]["to"] != text(invocation, "to")
+                        || plan["report"]["verdict"] == "fail"
+                    {
+                        return Err(error(
+                            "preflight_failed",
+                            "source changed since controller preflight; check the move again",
+                        ));
+                    }
+                    if let Some(failure) = source.native_failure {
+                        return Err(failure);
+                    }
+                    (
+                        source.saved,
+                        source.reference,
+                        source.identity,
+                        plan["report"].clone(),
+                    )
+                } else {
+                    Box::pin(preflight(service, caller, &planned)).await?
+                };
                 test_fault(service, &id, moves::Phase::Preflight, "after")?;
                 if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
                     return Ok((report, None));
@@ -4276,14 +4478,14 @@ async fn evacuate(
             ));
         }
         let plan = super::placement::evacuation(service, caller, invocation).await?;
-        let data = forward_live(
+        let data = Box::pin(forward_live(
             service,
             caller,
             invocation.clone(),
             source,
             Some(json!({"plan":plan}).to_string()),
             key,
-        )
+        ))
         .await?;
         return Ok((data, None));
     }
@@ -5119,7 +5321,7 @@ async fn selected_destination(
     let mut candidates: Vec<_> = hosts
         .iter()
         .filter(|(name, host)| {
-            *name != &service.host
+            *name != &saved.host
                 && host["enabled"] != false
                 && host["evacuate_target"] != false
                 && host["accepts"].as_array().is_none_or(|roles| {
@@ -5408,7 +5610,7 @@ async fn abort_local(service: &Service, destination: &Record) -> Result<(), Erro
                 key: attempt.step.key,
                 driver: destination.driver.clone(),
                 outcome: moves::Outcome::Failed,
-                failure: Some("destination aborted with confirmed process death".into()),
+                failure: attempt.failure.or_else(|| Some("destination aborted with confirmed process death".into())),
                 evidence: moves::Evidence::None,
             },
         )
@@ -5839,7 +6041,9 @@ pub(super) async fn forward_live(
         }
     };
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let forward = super::bridge::forward(service, caller, invocation, key, host, body, tx);
+    let forward = Box::pin(super::bridge::forward(
+        service, caller, invocation, key, host, body, tx,
+    ));
     tokio::pin!(forward);
     let reply = loop {
         tokio::select! {reply=&mut forward=>break reply?,message=rx.recv()=>if let Some((_,ack))=message {let _=ack.send(());}}

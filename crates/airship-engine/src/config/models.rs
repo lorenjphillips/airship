@@ -213,9 +213,23 @@ impl Request<'_> {
                 )),
             });
         }
-        let context_limit = context
-            .map(|limit| limit.resolve(window, self.policy.ceiling.or(window)))
-            .transpose()?;
+        let unresolved_percentage = self.moving
+            && window.is_none()
+            && matches!(context, Some(Limit::Percent(_)))
+            && self.overrides.context.is_none()
+            && self.overrides.environment_context.is_none();
+        let context_limit = if unresolved_percentage {
+            warnings.push(Warning {
+                code: "model_unverified".into(),
+                message: "the context ceiling could not be checked".into(),
+                hint: Some("Configure the destination model window or choose --ctx-limit N".into()),
+            });
+            None
+        } else {
+            context
+                .map(|limit| limit.resolve(window, self.policy.ceiling.or(window)))
+                .transpose()?
+        };
         if context_limit.is_some() && window.is_none() {
             warnings.push(Warning {
                 code: "model_unverified".into(),

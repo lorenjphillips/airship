@@ -617,11 +617,10 @@ impl Launcher {
             .map(|_| ())
             .map_err(|_| tmux::Error::Invalid("launch client persistence failed"))
         };
-        let spawned = if let Some(previous) = &launch.previous {
+        let spawned = if let (Some(previous), Some(pane)) = (&launch.previous, unit.pane.as_deref())
+        {
             self.server.respawn_stopped(
-                unit.pane
-                    .as_deref()
-                    .ok_or(storage::Error::InvalidRequest("pane"))?,
+                pane,
                 &unit.name,
                 previous,
                 &unit.launch_id,
@@ -751,7 +750,40 @@ impl Launcher {
         }
         super::step_exec::stop(self, unit)?;
         if self.unattempted(unit)? {
-            return self.mark(unit, "stopped", None);
+            return Ok(());
+        }
+        let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
+            return Err(storage::Error::Closed);
+        };
+        let launch = snapshot
+            .launches
+            .iter()
+            .find(|launch| launch.id == unit.launch_id)
+            .ok_or(storage::Error::NotFound)?;
+        if launch.phase == "intent" && launch.client.is_none() && launch.root.is_none() {
+            self.request(Request::NotAttempted {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                revision: unit.revision,
+                client: None,
+            })?;
+            return Ok(());
+        }
+        if self.prove_not_attempted(unit, launch)? {
+            return Ok(());
+        }
+        if unit.pane.is_none() && launch.client.is_some() {
+            self.receipt(unit, launch, false)?;
+            let Reply::Snapshot(current) = self.request(Request::Read)? else {
+                return Err(storage::Error::Closed);
+            };
+            return self.stop(
+                current
+                    .units
+                    .iter()
+                    .find(|saved| saved.id == unit.id)
+                    .ok_or(storage::Error::NotFound)?,
+            );
         }
         let outcome = (|| {
             let pane_id = unit
@@ -940,7 +972,7 @@ impl Launcher {
             unit: unit.id.clone(),
             launch: unit.launch_id.clone(),
             revision: unit.revision,
-            client: client.clone(),
+            client: Some(client.clone()),
         })?;
         Ok(true)
     }

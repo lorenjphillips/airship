@@ -153,7 +153,7 @@ pub enum Request {
         unit: String,
         launch: String,
         revision: u64,
-        client: LaunchRoot,
+        client: Option<LaunchRoot>,
     },
     ExpireAccepted,
     BindSession {

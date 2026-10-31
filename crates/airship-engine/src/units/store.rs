@@ -656,14 +656,18 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
     )?;
     match request {
         Request::NotAttempted {unit,launch,revision,client} => {
-            let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.pane.is_none() && row.closed.is_none() && matches!(row.phase.as_str(),"launch_intent"|"launch_unknown")).ok_or(Error::RevisionChanged)?;
-            let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid=?3 AND client_start=?4 AND client_boot=?5 AND client_uid=?6 AND root_launch IS NULL AND phase='client')",params![launch,unit,client.pid,client.native_start,client.boot_id,client.uid],|row|row.get(0))?;
-            if !valid || client.unit_id!=unit || client.launch_id!=launch {return Err(Error::RevisionChanged);}
+            let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.closed.is_none() && matches!(row.phase.as_str(),"launch_intent"|"launch_unknown")).ok_or(Error::RevisionChanged)?;
+            let valid = if let Some(client) = client {
+                saved.pane.is_none() && client.unit_id==unit && client.launch_id==launch && transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid=?3 AND client_start=?4 AND client_boot=?5 AND client_uid=?6 AND root_launch IS NULL AND phase='client')",params![launch,unit,client.pid,client.native_start,client.boot_id,client.uid],|row|row.get::<_,bool>(0))?
+            } else {
+                transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid IS NULL AND root_launch IS NULL AND phase='intent')",params![launch,unit],|row|row.get::<_,bool>(0))?
+            };
+            if !valid {return Err(Error::RevisionChanged);}
             transaction.execute("UPDATE unit_launches SET phase='not_attempted' WHERE id=?1",[&launch])?;
             transaction.execute("UPDATE units SET phase='stopped',session_id=?2,revision=revision+1,diagnostic='Launch was not attempted' WHERE id=?1",params![unit,saved.spec.launch.resume_id])?;
             transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;
             transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&saved.operation_id])?;
-            transaction.execute("UPDATE operations SET phase='failed',outcome='not_attempted',revision=revision+1,updated_at=?1 WHERE id=?2",params![db(now)?,saved.operation_id])?;
+            transaction.execute("UPDATE operations SET phase='failed',outcome='not_attempted',revision=revision+1,updated_at=?1 WHERE id=?2 AND phase<>'succeeded'",params![db(now)?,saved.operation_id])?;
             event(&transaction,&unit,"not_attempted",now)?;
         }
         Request::ExpireAccepted => {

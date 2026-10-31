@@ -662,6 +662,14 @@ fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -
         (State::Quiescing | State::Cancelled | State::Committed, Evidence::None) => {}
         _ => return Err(Error::InvalidRequest("move_proof")),
     }
+    if step.to == State::RollingBack
+        && let Ok(destination) = authoritative(transaction, &record.binding.id, Role::Destination)
+        && destination.failed_phase.is_some()
+    {
+        record.failed_phase = destination.failed_phase;
+        record.error = destination.error;
+        record.hint = destination.hint;
+    }
     record.state = step.to;
     record.wait_reason = None;
     Ok(())
@@ -1087,6 +1095,16 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             }
             let mut attempt = attempt(&transaction, &key)?.ok_or(Error::NotFound)?;
             let replay = matches!(attempt.outcome, Outcome::Completed | Outcome::Failed);
+            if attempt.outcome == Outcome::Unknown
+                && outcome == Outcome::Unknown
+                && attempt.failure == failure
+                && attempt.receipt.as_ref() == Some(&evidence)
+            {
+                return Ok(Reply::Attempt {
+                    attempt: Box::new(attempt),
+                    replay: true,
+                });
+            }
             if matches!(attempt.outcome, Outcome::Completed | Outcome::Failed) {
                 if attempt.outcome != outcome
                     || attempt.failure != failure
@@ -1098,7 +1116,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 if attempt.record.state != record.state {
                     return Err(Error::RevisionChanged);
                 }
-                record.updated = now;
+                if outcome != Outcome::Unknown {
+                    record.updated = now;
+                }
                 record.phase = key.phase;
                 if outcome == Outcome::Completed {
                     let mut completed = attempt.step.clone();
@@ -1113,6 +1133,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                     transition(&transaction, &mut record, &completed)?;
                     if let Some(report) = record.report.as_object_mut() {
                         let _ = report.remove("transport");
+                        let _ = report.remove("effect_outcome");
                     }
                     if !matches!(
                         record.state,
@@ -1124,6 +1145,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                     }
                 } else if outcome == Outcome::Failed || outcome == Outcome::Unknown {
                     record.failed_phase = Some(key.phase);
+                    record.report["effect_outcome"] = serde_json::to_value(&outcome)?;
                     record.error = failure.clone();
                     record.hint = Some(
                         if outcome == Outcome::Failed

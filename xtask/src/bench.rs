@@ -89,9 +89,10 @@ fn options(args: &[String]) -> io::Result<Options> {
         return Err(io::Error::other("bench requires --profile gate0"));
     }
     result.case = match case {
-        Some("offline" | "status-100" | "observation" | "remote" | "idle" | "slow-subscriber") => {
-            case.unwrap_or_default().into()
-        }
+        Some(
+            "offline" | "status-100" | "observation" | "remote" | "move-recovery" | "idle"
+            | "slow-subscriber",
+        ) => case.unwrap_or_default().into(),
         Some("soak") => return Err(io::Error::other("soak is deferred")),
         _ => return Err(io::Error::other("bench requires a recognized --case")),
     };

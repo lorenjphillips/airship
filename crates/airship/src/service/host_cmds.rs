@@ -1384,7 +1384,13 @@ pub(super) async fn deploy_one(
         enrollments.extend(latest.into_values().filter(|record|record.state!="revoked" && record.enrollment.endpoint.identity.host!=id && body["inventory"].get(&record.enrollment.endpoint.identity.host).is_some() && record.enrollment.validate().is_ok()).map(|record|record.enrollment));
         body["deployment_peers"]=json!(enrollments);
         let applied=remote_body(service,caller,id,invocation(CommandId::InternalHostApply),Some(body.to_string())).await?;
-        if !applied.ok {return Err(applied.error.unwrap_or_else(||error("delegation_invalid","worker omitted publication result")));}
+        if !applied.ok {
+            let failure=applied.error.unwrap_or_else(||error("delegation_invalid","worker omitted publication result"));
+            if failure.code=="move_in_progress" {
+                return Ok(json!({"ok":true,"version":version,"python":null,"framework_digest":null,"upgrade":upgraded,"config_pending":true,"config_error":failure}));
+            }
+            return Err(failure);
+        }
         let mut init=invocation(CommandId::Init);
         init.arguments.insert("host_mode".into(),json!(true));
         let initialized=remote(service,caller,id,init).await?;

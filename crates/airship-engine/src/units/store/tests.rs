@@ -815,7 +815,7 @@ fn not_attempted_requires_recorded_client_and_fences_stale_proofs() -> Result<()
         unit: unit.id.clone(),
         launch: unit.launch_id.clone(),
         revision: unit.revision,
-        client: client.clone(),
+        client: Some(client.clone()),
     };
     assert!(matches!(
         apply(&mut connection, proof.clone(), 1001),
@@ -1300,5 +1300,33 @@ fn lifecycle_retry_accepts_existing_unknown_without_releasing_capacity() -> Resu
             })?;
         assert_eq!(reservations, u32::from(command == "restart"));
     }
+    Ok(())
+}
+
+#[test]
+fn abort_before_launch_client_is_durable_and_cannot_hide_a_spawn_attempt() -> Result<()> {
+    let mut connection = database()?;
+    let Reply::Accepted { unit, .. } = apply(
+        &mut connection,
+        Request::Begin(Box::new(begin_request("abort-intent")?)),
+        1000,
+    )?
+    else {
+        return Err(Error::Closed);
+    };
+    let proof = Request::NotAttempted {
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        revision: unit.revision,
+        client: None,
+    };
+    apply(&mut connection, proof.clone(), 1001)?;
+    let saved = snapshot(&connection)?;
+    assert_eq!(saved.units[0].phase, "stopped");
+    assert_eq!(saved.launches[0].phase, "not_attempted");
+    assert!(matches!(
+        apply(&mut connection, proof, 1002),
+        Err(Error::RevisionChanged)
+    ));
     Ok(())
 }

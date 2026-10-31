@@ -129,11 +129,12 @@ impl ReadAdapter {
                     {
                         continue;
                     }
-                    if !meta["cwd"]
-                        .as_str()
-                        .and_then(|cwd| Path::new(cwd).canonicalize().ok())
-                        .is_some_and(|cwd| input.cwd.canonicalize().ok().as_ref() == Some(&cwd))
-                    {
+                    if !super::codex::session::rollout_cwd_matches(
+                        &meta,
+                        input.cwd,
+                        input.expected_session,
+                        &opened.process,
+                    ) {
                         return Err(error("rollout cwd cannot be verified"));
                     }
                     candidates.push(path.strip_prefix(&config).map_err(error)?.to_path_buf());
@@ -302,13 +303,14 @@ impl ReadAdapter {
             Self::Claude => super::claude::screen::detect(input.frame, input.now),
             Self::Codex => super::codex::screen::detect(input.frame, input.now),
         };
-        if blocked
+        if let Some(blocked) = blocked
             .as_ref()
-            .is_some_and(|blocked| blocked.kind != "permission")
+            .filter(|blocked| blocked.kind != "permission")
         {
-            return Err(error(
-                "resumed session is blocked by login, trust or picker",
-            ));
+            return Err(error(format!(
+                "resumed session is blocked by {}; open the destination terminal to resolve it before retrying the move",
+                blocked.kind
+            )));
         }
         let reference = self.session_ref(input)?;
         if reference.id.as_deref() != Some(expected) {

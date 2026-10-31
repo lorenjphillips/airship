@@ -149,8 +149,22 @@ pub fn apply_with_roster(
         policy: RuntimePolicy {
             efforts: &efforts,
             default_percent: None,
-            window: spec.inputs.ctx_window,
-            window_source: spec.inputs.window_source.as_deref().unwrap_or("unknown"),
+            window: spec
+                .launch
+                .env
+                .get("AIRSHIP_OBSERVED_CONTEXT_WINDOW")
+                .and_then(|value| value.parse::<u64>().ok())
+                .filter(|window| *window > 0)
+                .or(spec.inputs.ctx_window),
+            window_source: if spec
+                .launch
+                .env
+                .contains_key("AIRSHIP_OBSERVED_CONTEXT_WINDOW")
+            {
+                "observed"
+            } else {
+                spec.inputs.window_source.as_deref().unwrap_or("unknown")
+            },
             ceiling: None,
             roster: if provider_id.is_none() { roster } else { &[] },
         },
@@ -159,7 +173,15 @@ pub fn apply_with_roster(
         request.policy.window = None;
         request.policy.window_source = "unknown";
     }
-    let resolution = request.resolve()?;
+    let mut resolution = request.resolve()?;
+    if resolution.context_limit.is_none()
+        && resolution.window.is_none()
+        && request.model() == saved.model
+        && !provider_changed
+        && overrides.context.is_none()
+    {
+        resolution.context_limit = spec.inputs.ctx_limit;
+    }
     if overrides.context.is_none()
         && saved
             .context_source
@@ -301,6 +323,44 @@ mod tests {
                 "brief":null,"prompt":null,"session_id":null,"resume_id":null,"skills_dir":null,
                 "extra_dirs":[],"env":{"AIRSHIP_OBSERVED_CONTEXT_WINDOW":"200000"}}
         }))
+    }
+
+    #[test]
+    fn unobserved_carried_percentage_warns_and_observed_window_beats_destination_roster()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut source = spec()?;
+        source.inputs.ctx_window = None;
+        source.inputs.window_source = None;
+        source.launch.env.remove("AIRSHIP_OBSERVED_CONTEXT_WINDOW");
+        let warnings = apply(
+            &serde_json::json!({}),
+            "destination",
+            &mut source,
+            &serde_json::json!({}),
+        ).map_err(|failure| failure.message)?;
+        assert_eq!(source.inputs.ctx_limit, Some(140000));
+        assert!(
+            warnings
+                .iter()
+                .any(|warning| warning.message == "the context ceiling could not be checked")
+        );
+        let mut observed = spec()?;
+        observed.inputs.window_source = Some("roster".into());
+        observed.inputs.ctx_window = Some(1000000);
+        apply_with_roster(
+            &serde_json::json!({}),
+            "destination",
+            &mut observed,
+            &serde_json::json!({}),
+            &[models::RosterModel {
+                id: "synthetic-model".into(),
+                window: Some(1000000),
+                efforts: Vec::new(),
+            }],
+        ).map_err(|failure| failure.message)?;
+        assert_eq!(observed.inputs.ctx_limit, Some(140000));
+        assert_eq!(observed.inputs.ctx_window, Some(200000));
+        Ok(())
     }
 
     #[test]

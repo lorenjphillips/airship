@@ -435,6 +435,16 @@ fn unknown_effect_is_fenced_and_never_becomes_a_new_attempt() -> TestResult {
     assert_eq!(first, retry);
     let unknown = resolve(&mut connection, &step, Outcome::Unknown, Evidence::None)?;
     assert_eq!(unknown.record.state, State::Leased);
+    for _ in 0..100 {
+        assert_eq!(
+            resolve(&mut connection, &step, Outcome::Unknown, Evidence::None)?,
+            unknown
+        );
+    }
+    assert_eq!(
+        record(&connection, Role::Source)?.revision,
+        unknown.record.revision
+    );
     assert_eq!(intent(&mut connection, &step)?.outcome, Outcome::Unknown);
     let different = step_for_cancel(&connection)?;
     assert!(intent(&mut connection, &different).is_err());

@@ -1661,8 +1661,8 @@ source target release layout. A matching running native executable may supply lo
 when no staged release/checksum inventory exists; its retained bytes are SHA-256 hashed and the
 remote copy verifies that same digest before publication. Platform headers are checked before use.
 A matching installed binary is reused. An enrolled native installation can upgrade through the
-tracked host service manager after active moves and unfinished or uncertain operations are
-resolved. Deployment stages and verifies the replacement before stopping the service, preserves
+tracked host service manager while preserving active move records, after unfinished or uncertain
+non-move operations are resolved. Deployment stages and verifies the replacement before stopping the service, preserves
 units, swaps the binary atomically, and verifies the restarted service and enrolled channel.
 Verification failure restores the previous binary and restarts the previous service; an
 unconfirmed restoration retains an unknown operation outcome. Host deployment fans out
@@ -1673,3 +1673,8 @@ deployment never performs legacy cutover. Deployment records intent before copyi
 original bootstrap payload for explicit retries, pins the returned target identity and applies the
 current settings/framework publication through authenticated `_host apply`. Failed transfers retain
 unknown operation outcome and are never automatically replayed.
+
+Configuration push and host permission mutations retain the stale host list and include each
+host's error in details.hosts and in the error message. A completed binary deployment whose
+permission publication is blocked by a move reports config_pending:true and config_error; its
+publication stays pending for automatic retry after the move clears.

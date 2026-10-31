@@ -456,12 +456,12 @@ pub fn checks(source: &Source, facts: &Value, required: &BTreeSet<String>) -> Ve
         .collect::<Vec<_>>();
     checks.push(check(
         "session.mcp",
-        if facts["mcp"].is_null() || !missing.is_empty() {
-            "warn"
+        if !missing.is_empty() { "warn" } else { "pass" },
+        if missing.is_empty() {
+            "Destination MCP requirements satisfied".into()
         } else {
-            "pass"
+            format!("Missing destination MCP servers: {}", missing.join(", "))
         },
-        format!("Missing destination MCP servers: {}", missing.join(", ")),
         "Configure missing user-scope MCP servers on the destination",
     ));
     let absent = source
@@ -481,15 +481,23 @@ pub fn checks(source: &Source, facts: &Value, required: &BTreeSet<String>) -> Ve
         "dest.tools",
         if absent.iter().any(|tool| required.contains(tool)) {
             "fail"
-        } else if !absent.is_empty() || facts["tools"].is_null() || required_unknown {
+        } else if !absent.is_empty() || required_unknown {
             "warn"
         } else {
             "pass"
         },
-        format!(
-            "Missing or failing destination tools: {}",
-            absent.into_iter().collect::<Vec<_>>().join(", ")
-        ),
+        if absent.is_empty() {
+            if required_unknown {
+                "Destination required tool checks are unavailable".into()
+            } else {
+                "Destination tool requirements satisfied".into()
+            }
+        } else {
+            format!(
+                "Missing or failing destination tools: {}",
+                absent.into_iter().collect::<Vec<_>>().join(", ")
+            )
+        },
         "Install required commands and satisfy the destination framework command checks",
     ));
     let mismatches = source
@@ -509,12 +517,16 @@ pub fn checks(source: &Source, facts: &Value, required: &BTreeSet<String>) -> Ve
         .collect::<Vec<_>>();
     checks.push(check(
         "dest.toolchain",
-        if mismatches.is_empty() && !facts.is_null() {
+        if mismatches.is_empty() {
             "pass"
         } else {
             "warn"
         },
-        format!("Toolchain mismatches: {}", mismatches.join("; ")),
+        if mismatches.is_empty() {
+            "Destination toolchain requirements satisfied".into()
+        } else {
+            format!("Toolchain mismatches: {}", mismatches.join("; "))
+        },
         "Install the pinned workspace toolchain on the destination",
     ));
     let busy = source
@@ -532,12 +544,12 @@ pub fn checks(source: &Source, facts: &Value, required: &BTreeSet<String>) -> Ve
         .collect::<Vec<_>>();
     checks.push(check(
         "dest.ports",
-        if busy.is_empty() && !facts.is_null() {
-            "pass"
+        if busy.is_empty() { "pass" } else { "warn" },
+        if busy.is_empty() {
+            "Destination port requirements satisfied".into()
         } else {
-            "warn"
+            format!("Destination ports unavailable: {}", busy.join(", "))
         },
-        format!("Destination ports unavailable: {}", busy.join(", ")),
         "Free the listed destination listening ports",
     ));
     checks.push(check(
@@ -547,10 +559,11 @@ pub fn checks(source: &Source, facts: &Value, required: &BTreeSet<String>) -> Ve
         } else {
             "warn"
         },
-        format!(
-            "Destination filesystem case insensitive: {}",
-            facts["case_insensitive"]
-        ),
+        match facts["case_insensitive"].as_bool() {
+            Some(true) => "Destination filesystem is case insensitive",
+            Some(false) => "Destination filesystem is case sensitive",
+            None => "Destination filesystem case sensitivity could not be inspected",
+        },
         "Use a writable destination filesystem to probe case sensitivity",
     ));
     checks
@@ -1232,5 +1245,27 @@ mod requirement_tests {
                 .iter()
                 .any(|check| check["id"] == "dest.tools" && check["level"] == "pass")
         );
+    }
+}
+
+#[cfg(test)]
+mod empty_requirement_tests {
+    use super::*;
+
+    #[test]
+    fn empty_requirements_have_no_missing_subject_warnings() {
+        let checks = checks(&Source::default(), &Value::Null, &BTreeSet::new());
+        for id in ["session.mcp", "dest.tools", "dest.toolchain", "dest.ports"] {
+            assert!(
+                checks
+                    .iter()
+                    .any(|check| check["id"] == id && check["level"] == "pass")
+            );
+        }
+        assert!(checks.iter().all(|check| {
+            !check["title"]
+                .as_str()
+                .is_some_and(|title| title.ends_with(": ") || title.ends_with(": null"))
+        }));
     }
 }

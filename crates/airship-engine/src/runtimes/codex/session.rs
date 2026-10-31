@@ -124,6 +124,21 @@ mod discovery_tests {
     }
 
     #[test]
+    fn relocated_rollout_requires_exact_session_and_current_process_cwd() -> Result {
+        use crate::host::process::ProcessInspector;
+        let cwd = std::env::current_dir()?;
+        let process = crate::host::process::NativeProcessInspector.inspect(std::process::id())?.identity;
+        let metadata = serde_json::json!({"id":"87654321-4321-4321-8321-123456789abc","cwd":"/unavailable-source-workspace"});
+        assert!(super::rollout_cwd_matches(&metadata, &cwd, Some("87654321-4321-4321-8321-123456789abc"), &process));
+        assert!(!super::rollout_cwd_matches(&metadata, &cwd, None, &process));
+        assert!(!super::rollout_cwd_matches(&metadata, &cwd, Some("87654321-4321-4321-8321-000000000000"), &process));
+        let mut stale = process;
+        stale.boot_id = "stale-fixture".into();
+        assert!(!super::rollout_cwd_matches(&metadata, &cwd, Some("87654321-4321-4321-8321-123456789abc"), &stale));
+        Ok(())
+    }
+
+    #[test]
     fn runtime_codex_discovery_fresh_idle_without_sessions_directory() -> Result {
         let root = Fixture::new()?;
         let fixture: Value = serde_json::from_str(include_str!("fixtures/discovery.json"))?;
@@ -360,6 +375,7 @@ pub fn select_with_budget(
     select_candidates(
         root,
         &binding.cwd,
+        None,
         candidates
             .iter()
             .filter(|candidate| &candidate.binding == binding)
@@ -413,12 +429,44 @@ pub(crate) fn select_for_pane(
             });
         }
     }
-    select_candidates(input.config, input.cwd, candidates.into_iter(), budget)
+    select_candidates(
+        input.config,
+        input.cwd,
+        input.expected_session,
+        candidates.into_iter(),
+        budget,
+    )
+}
+
+pub(crate) fn rollout_cwd_matches(
+    metadata: &Value,
+    cwd: &Path,
+    expected: Option<&str>,
+    process: &crate::host::process::ProcessIdentity,
+) -> bool {
+    let Ok(cwd) = cwd.canonicalize() else {
+        return false;
+    };
+    if metadata["cwd"]
+        .as_str()
+        .and_then(|path| Path::new(path).canonicalize().ok())
+        .as_ref()
+        == Some(&cwd)
+    {
+        return true;
+    }
+    expected.is_some_and(|session| metadata["id"].as_str() == Some(session))
+        && crate::observations::process::launch_details(process)
+            .ok()
+            .and_then(|(_, current)| current.canonicalize().ok())
+            .as_ref()
+            == Some(&cwd)
 }
 
 fn select_candidates(
     root: &Path,
     cwd: &Path,
+    expected: Option<&str>,
     candidates: impl Iterator<Item = OpenRollout>,
     budget: &mut crate::runtimes::ReadBudget,
 ) -> Discovery {
@@ -458,12 +506,7 @@ fn select_candidates(
             continue;
         }
         let compressed = path.extension().is_some_and(|s| s == "zst");
-        if !compressed
-            && !meta["cwd"]
-                .as_str()
-                .and_then(|s| Path::new(s).canonicalize().ok())
-                .is_some_and(|p| p == cwd)
-        {
+        if !compressed && !rollout_cwd_matches(&meta, &cwd, expected, &candidate.binding.runtime) {
             continue;
         }
         if let Some(id) = meta["id"].as_str() {

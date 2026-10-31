@@ -84,14 +84,6 @@ fn digest(value: &str) -> bool {
 }
 
 fn blocked(connection: &Connection, except: &str) -> storage::Result<()> {
-    let moving: bool = connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM move_records WHERE terminal=0)",
-        [],
-        |r| r.get(0),
-    )?;
-    if moving {
-        return Err(storage::Error::InvalidRequest("upgrade_active_moves"));
-    }
     let uncertain: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE id<>?1 AND (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown'))", [except], |r| r.get(0))?;
     if uncertain {
         return Err(storage::Error::InvalidRequest(
@@ -1168,20 +1160,34 @@ mod tests {
     }
 
     #[test]
-    fn active_moves_and_unknown_operations_refuse_upgrade_intent() -> TestResult {
+    fn active_move_records_survive_recovery_upgrade_preparation() -> TestResult {
         let fixture = Fixture::new()?;
         let owner = fixture.paths.acquire_owner()?;
         let mut connection = rw(&fixture.paths)?;
-        connection.execute("INSERT INTO move_records(id,role,state,revision,payload,terminal,updated_at) VALUES('mv-fixture','source','waiting',1,'{}',0,1)",[])?;
-        assert!(matches!(
-            apply(
-                &mut connection,
-                &fixture.paths,
-                fixture.request()?,
-                SystemClock.now()
-            ),
-            Err(storage::Error::InvalidRequest("upgrade_active_moves"))
-        ));
+        connection.execute("INSERT INTO move_records(id,role,state,revision,payload,terminal,updated_at) VALUES('mv-fixture','source','waiting',1,'{}',0,1)", [])?;
+        let permit = apply(
+            &mut connection,
+            &fixture.paths,
+            fixture.request()?,
+            SystemClock.now(),
+        )?;
+        assert!(permit["operation"].is_string());
+        let saved: (String, i64) = connection.query_row(
+            "SELECT state,revision FROM move_records WHERE id='mv-fixture'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(saved, ("waiting".into(), 1));
+        drop(connection);
+        drop(owner);
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_operations_refuse_upgrade_intent() -> TestResult {
+        let fixture = Fixture::new()?;
+        let owner = fixture.paths.acquire_owner()?;
+        let mut connection = rw(&fixture.paths)?;
         connection.execute("DELETE FROM move_records", [])?;
         connection.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,created_at,updated_at,policy_revision) SELECT generation,'op-unknown','key-unknown',1,'fixture','digest','send','failed','unknown',1,1,1,0 FROM meta",[])?;
         assert!(matches!(

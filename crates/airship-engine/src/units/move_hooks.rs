@@ -189,8 +189,7 @@ pub fn reconciliation_held(writer: &crate::storage::Writer, unit: &str) -> Resul
     };
     Ok(records.iter().any(|record| {
         record.binding.unit == unit
-            && (record.role == crate::moves::Role::Source && !record.state.terminal()
-                || crate::moves::rollback::quarantined(record))
+            && (!record.state.terminal() || crate::moves::rollback::quarantined(record))
     }))
 }
 
@@ -250,8 +249,7 @@ pub async fn moving(writer: &crate::storage::Writer, unit: &str) -> Result<bool>
     };
     Ok(records.iter().any(|record| {
         record.binding.unit == unit
-            && (record.role == crate::moves::Role::Source && !record.state.terminal()
-                || crate::moves::rollback::quarantined(record))
+            && (!record.state.terminal() || crate::moves::rollback::quarantined(record))
     }))
 }
 

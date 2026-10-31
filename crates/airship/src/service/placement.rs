@@ -392,18 +392,11 @@ pub(super) async fn move_target(
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
 ) -> Result<(String, Value), ErrorRecord> {
-    let target = text(invocation, "target");
-    let target = target
-        .strip_prefix(&format!("{}:", service.host))
-        .unwrap_or(target);
-    let unit = units::snapshot(service)
+    let unit = Box::pin(super::moves::inspect_preflight(service, caller, invocation))
         .await?
-        .units
-        .into_iter()
-        .find(|unit| unit.closed.is_none() && (unit.name == target || unit.id == target))
-        .ok_or_else(|| error("unit_not_found", "move target is unavailable"))?;
+        .saved;
     let request = moving_requirements(&service.home, &unit)?;
-    let candidates = candidates(service, caller, Some(&service.host), false).await?;
+    let candidates = candidates(service, caller, Some(&unit.host), false).await?;
     let host = choose(&candidates, &request)?;
     let considered: Vec<_> = candidates.iter().map(|candidate| {
         let why = placement::assess(candidate, &request);

@@ -57,10 +57,31 @@ fn run_with(
     input: Option<&[u8]>,
 ) -> Result<String> {
     let start = Instant::now();
-    let mut child = client
-        .command()?
+    let recorded = record.is_some();
+    let target = client.command()?;
+    let mut command = if recorded {
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args([
+                "-c",
+                "IFS= read -r launch_gate && exec \"$@\"",
+                "airship-launch",
+            ])
+            .arg(target.get_program())
+            .args(target.get_args())
+            .env_clear();
+        for (key, value) in target.get_envs() {
+            if let Some(value) = value {
+                command.env(key, value);
+            }
+        }
+        command
+    } else {
+        target
+    };
+    let mut child = command
         .args(args)
-        .stdin(if input.is_some() {
+        .stdin(if input.is_some() || recorded {
             Stdio::piped()
         } else {
             Stdio::null()
@@ -80,6 +101,21 @@ fn run_with(
             }
             child.wait()?;
             return Err(error);
+        }
+        let release = child
+            .stdin
+            .as_mut()
+            .ok_or(Error::Invalid("missing launch gate"))?
+            .write_all(b"launch\n");
+        if let Err(error) = release {
+            if child.try_wait()?.is_none() {
+                child.kill()?;
+            }
+            child.wait()?;
+            return Err(Error::Io(error));
+        }
+        if input.is_none() {
+            drop(child.stdin.take());
         }
     }
     let (input_tx, input_rx) = mpsc::sync_channel(1);

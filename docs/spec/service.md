@@ -416,7 +416,7 @@ The local controller prepares the same writer operation and returns a private ha
 verified invoking CLI. An invocation originating on a worker executes the controller's already
 staged helper through its configured SSH route and completes through authenticated controller
 forwarding. Workers complete sequentially before that controller handoff.
-Preparation checks active move records and every unfinished or unknown operation, verifies the
+Preparation preserves active move records and checks every unfinished or unknown operation, verifies the
 unchanged owned host-service definition executes the stable home binary with unit-preserving
 manager semantics, and commits the artifact digest, previous digest, home, database generation,
 manager definition and a one-use helper token hash before staging or manager effects. The token
@@ -905,3 +905,21 @@ per peer. Reads are driven independently of dispatch and reply writes preserve w
 requests unknown, never replays them, and delays the next connection attempt exponentially
 from one second to 30 seconds with jitter. Thirty seconds of stable connection resets backoff.
 Trust changes invalidate cached channels and all admitted callers retain channel fencing.
+
+Move launch lineage is independent of terminal placement. A destination with no local pane
+creates a new terminal session while retaining the previous launch identity. Only an existing
+stopped local pane may respawn. Move recovery owns reconciliation while either local move role
+is active. Abort may retire a launch intent without a client or process root under the unit gate;
+a recorded client requires native absence and client death proof or owned process teardown.
+Destination effects with a reported failure wait for source recovery instead of polling the same
+unknown effect indefinitely.
+
+Controller move planning gathers authenticated source inspection and destination probes separately.
+The source accepts a plan only from a delegated verified caller and revalidates the unit revision,
+launch, native session and source policy before creating its durable job. This grants no onward
+caller forwarding. Unknown verification observations retain their phase deadline and identical
+observations do not increment move revisions. Destination dialogs fail verification with their
+kind and a terminal recovery instruction; startup verification is bounded to sixty seconds.
+Binary recovery deployment preserves move journals and may finish with config_pending and the
+worker's config_error. Permission publication remains queued and unacknowledged until the move
+clears, after which the normal pending-push retry applies it.
