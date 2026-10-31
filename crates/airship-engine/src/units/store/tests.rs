@@ -5,6 +5,7 @@ fn database() -> Result<Connection> {
     connection.execute_batch(storage::SCHEMA)?;
     connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(SCHEMA)?;
+    connection.execute_batch(crate::delivery::store::SCHEMA)?;
     connection.execute_batch(super::super::move_hooks::SCHEMA)?;
     connection.execute(
         "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",
