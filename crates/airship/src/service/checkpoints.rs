@@ -20,6 +20,11 @@ async fn blocking<T: Send + 'static>(
         .map_err(|_| error("internal", "checkpoint worker failed"))?
         .map_err(failure)
 }
+fn retained_path(service: &Service) -> Result<PathBuf, ErrorRecord> {
+    Paths::resolve(&service.home, service.uid)
+        .map(|paths| paths.checkpoints())
+        .map_err(|e| error("invalid_value", e.to_string()))
+}
 fn root(service: &Service) -> Result<PathBuf, ErrorRecord> {
     let paths = Paths::resolve(&service.home, service.uid)
         .map_err(|e| error("invalid_value", e.to_string()))?;
@@ -269,7 +274,7 @@ pub(super) async fn dispatch(
             json!({"checkpoints":[capture(service,text(request,"target")).await?]})
         }
         CommandId::CheckpointLs => {
-            let root = root(service)?;
+            let root = retained_path(service)?;
             json!({"checkpoints":blocking(move ||engine::list(&root,now)).await?})
         }
         CommandId::CheckpointSync => {
@@ -288,7 +293,7 @@ pub(super) async fn dispatch(
             json!({"checkpoints":[restored],"destination":text(request,"destination")})
         }
         CommandId::InternalCheckpointExport => {
-            let root = root(service)?;
+            let root = retained_path(service)?;
             let id = text(request, "id").to_owned();
             if request.arguments.contains_key("file") {
                 let index = text(request, "file").parse::<usize>().map_err(|_| {
@@ -523,6 +528,9 @@ mod tests {
                 let Reply::Accepted {unit,..}=reply else {return Err("fixture unit not accepted".into());};
                 std::fs::write(service.home.join("config.json"),json!({"version":1,"self":"local","hosts":{"local":{}},"checkpoints":{"enabled":false,"units":["work"]}}).to_string())?;
                 pass(&service).await.map_err(|e|e.message)?;
+                let mut reader=identity::verify_local(PeerCredentials {uid,gid:uid,pid:Some(42)},&Inspector(uid),&scope("local",uid,&[]))?;
+                let (listed,_)=dispatch(&service,&mut reader,&invocation(CommandId::CheckpointLs)).await.map_err(|e|e.message)?;
+                assert_eq!(listed["checkpoints"],json!([]));
                 assert!(!service.home.join("checkpoints").exists());
                 std::fs::write(service.home.join("config.json"),json!({"version":1,"self":"local","hosts":{"local":{}},"checkpoints":{"enabled":true,"units":["work"],"interval_seconds":300}}).to_string())?;
                 pass(&service).await.map_err(|e|e.message)?;

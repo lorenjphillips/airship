@@ -992,7 +992,7 @@ Bounds are 1024 working files, 32 MiB per checkpoint, 32 retained artifacts and 
 store. Peer pulls use the existing authenticated service bridge with 32 KiB artifact chunks;
 metadata is bounded to 512 KiB and total payload never appears in a public envelope. A pull
 selects at most four newest unseen checkpoints from distinct source units and at most 32 MiB
-per pass, with a 120 second peer deadline. Pulling requires existing enrollment and verified
+of artifact payload per pass, with a 120 second peer deadline. Pulling requires existing enrollment and verified
 operator authority; managed units, callbacks and onward delegated forwarding gain no rights.
 A failed transfer remains in `import-pending`; the same receipt can retry its idempotent chunks,
 while a different transfer is refused until that pending artifact is inspected.

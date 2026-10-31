@@ -231,6 +231,7 @@ fn receipt(root: &Path, id: &str) -> Result<Receipt> {
 pub fn validate_receipt(receipt: &Receipt) -> Result<()> {
     let metadata_bytes = serde_json::to_vec(receipt).map_err(fail)?.len() as u64;
     if receipt.version != 1
+        || serde_json::to_vec(&receipt.metadata).map_err(fail)?.len() > 4096
         || receipt.files.len() > MAX_FILES + 3
         || receipt.bytes > MAX_BYTES
         || metadata_bytes > 512 * 1024
@@ -312,6 +313,11 @@ fn verify_directory(target: &Path, receipt: &Receipt) -> Result<()> {
     Ok(())
 }
 pub fn list(root: &Path, now: u64) -> Result<Vec<Summary>> {
+    match fs::symlink_metadata(root) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(fail(error)),
+        Ok(_) => {}
+    }
     private(root)?;
     let mut result = Vec::new();
     for entry in fs::read_dir(root).map_err(fail)? {
