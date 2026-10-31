@@ -1811,7 +1811,7 @@ pub(super) async fn host_status_with_view(
     service: &Service,
     status: &Status,
     brief: bool,
-    view: Option<airship_engine::units::view::Snapshot>,
+    view: Option<Arc<airship_engine::units::view::Snapshot>>,
 ) -> Result<Value, ErrorRecord> {
     let mut data = super::host_status(status, brief);
     super::placement::publish(service, &mut data).await?;
@@ -1845,13 +1845,12 @@ pub(super) async fn host_status_with_view(
 pub(super) async fn status_units(
     service: &Service,
     data: &mut Value,
-    view: Option<airship_engine::units::view::Snapshot>,
+    view: Option<Arc<airship_engine::units::view::Snapshot>>,
 ) -> Result<(), ErrorRecord> {
-    let view = match view {
-        Some(view) => view,
-        None => units::view(service).await?,
+    let (units, history) = match view {
+        Some(view) => units::public_shared_view(service, view).await?,
+        None => units::public_view(service, units::view(service).await?).await?,
     };
-    let (units, history) = units::public_view(service, view).await?;
     data["units"] = json!(units);
     data["history"] = json!(history);
     Ok(())

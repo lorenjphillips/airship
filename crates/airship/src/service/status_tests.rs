@@ -93,10 +93,10 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let DbReply::Subscription(mut subscription) = service.writer.submit(DbRequest::SnapshotAndSubscribe {
                 authorization: authorization.clone(), cursor: None,
             }).await? else { return Err("missing subscription".into()); };
-            let mut snapshot = engine_units::view::Snapshot::default();
+            let mut snapshot = Arc::new(engine_units::view::Snapshot::default());
             loop {
                 match subscription.next().await.ok_or("snapshot ended")? {
-                    Frame::SnapshotUnits(units) => snapshot = units,
+                    Frame::SnapshotUnits(units) => snapshot = units.into_snapshot(),
                     Frame::SnapshotEnd(_) => break,
                     Frame::SnapshotBegin(_) | Frame::SnapshotChunk(_) => {},
                     _ => return Err("unexpected snapshot frame".into()),
@@ -112,6 +112,10 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(frame["units"].as_array().map(Vec::len), Some(100));
             bound_status(&frame).map_err(|e| io::Error::other(e.message))?;
             assert_eq!(units::snapshot(&service).await.map_err(|e| io::Error::other(e.message))?.units.len(), 100);
+            let shared_first = status_subscription_shared_units(&service.writer, authorization.clone()).await?;
+            let _shared_second = status_subscription_shared_units(&service.writer, authorization.clone()).await?;
+            let shared_third = status_subscription_shared_units(&service.writer, authorization.clone()).await?;
+            assert!(Arc::ptr_eq(&shared_first, &shared_third));
             engine_units::request(&service.writer, Request::Transition {
                 unit: first.id.clone(), operation: first.operation_id.clone(), phase: "stopped".into(), diagnostic: None,
             }).await?;
@@ -165,6 +169,15 @@ async fn status_subscription_units(
     writer: &Writer,
     authorization: Authorization,
 ) -> Result<engine_units::view::Snapshot, Box<dyn std::error::Error>> {
+    Ok(Arc::unwrap_or_clone(
+        status_subscription_shared_units(writer, authorization).await?,
+    ))
+}
+
+async fn status_subscription_shared_units(
+    writer: &Writer,
+    authorization: Authorization,
+) -> Result<Arc<engine_units::view::Snapshot>, Box<dyn std::error::Error>> {
     let DbReply::Subscription(mut subscription) = writer
         .submit(DbRequest::SnapshotAndSubscribe {
             authorization,
@@ -174,10 +187,10 @@ async fn status_subscription_units(
     else {
         return Err("subscription missing".into());
     };
-    let mut units = engine_units::view::Snapshot::default();
+    let mut units = Arc::new(engine_units::view::Snapshot::default());
     loop {
         match subscription.next().await.ok_or("subscription ended")? {
-            Frame::SnapshotUnits(snapshot) => units = snapshot,
+            Frame::SnapshotUnits(snapshot) => units = snapshot.into_snapshot(),
             Frame::SnapshotEnd(_) => return Ok(units),
             Frame::SnapshotBegin(_) | Frame::SnapshotChunk(_) => {}
             _ => return Err("unexpected initial subscription frame".into()),

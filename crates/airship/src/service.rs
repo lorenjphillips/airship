@@ -771,7 +771,7 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                 }
             });
             let mut snapshot_decisions = Vec::new();
-            let mut snapshot_units = airship_engine::units::view::Snapshot::default();
+            let mut snapshot_units = Arc::new(airship_engine::units::view::Snapshot::default());
             loop {
                 let frame = match race(
                     shutdown.changed(),
@@ -828,7 +828,7 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                         continue;
                     }
                     Frame::SnapshotUnits(units) => {
-                        snapshot_units = units;
+                        snapshot_units = units.into_snapshot();
                         continue;
                     }
                     Frame::SnapshotEnd(watermark) => {

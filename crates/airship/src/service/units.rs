@@ -268,6 +268,35 @@ pub(super) async fn public_view(
     service: &Service,
     view: units::view::Snapshot,
 ) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
+    public_rows(
+        service,
+        view.units
+            .into_iter()
+            .map(|row| (std::borrow::Cow::Owned(row.unit), row.value)),
+        view.history,
+    )
+    .await
+}
+
+pub(super) async fn public_shared_view(
+    service: &Service,
+    view: Arc<units::view::Snapshot>,
+) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
+    public_rows(
+        service,
+        view.units
+            .iter()
+            .map(|row| (std::borrow::Cow::Borrowed(&row.unit), row.value.clone())),
+        view.history.clone(),
+    )
+    .await
+}
+
+async fn public_rows<'a>(
+    service: &Service,
+    rows: impl Iterator<Item = (std::borrow::Cow<'a, units::Unit>, Value)> + Send,
+    history: Vec<Value>,
+) -> Result<(Vec<Value>, Vec<Value>), ErrorRecord> {
     let records = match airship_engine::moves::request(
         &service.writer,
         airship_engine::moves::Request::List { active_only: false },
@@ -280,9 +309,7 @@ pub(super) async fn public_view(
     };
     let mut frameworks = BTreeMap::new();
     let mut values = Vec::new();
-    for row in view.units {
-        let unit = row.unit;
-        let mut value = row.value;
+    for (unit, mut value) in rows {
         super::lane_run::decorate(service, &unit, &mut value)?;
         super::moves::decorate_records(&unit, &mut value, &records);
         if !frameworks.contains_key(&unit.spec.framework) {
@@ -303,7 +330,7 @@ pub(super) async fn public_view(
         }
         values.push(value);
     }
-    Ok((values, view.history))
+    Ok((values, history))
 }
 
 fn target<'a>(service: &Service, target: &'a str) -> Result<&'a str, ErrorRecord> {

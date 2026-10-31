@@ -2454,7 +2454,7 @@ fn subscribe(
     request: SnapshotRequest,
     pinned: &mpsc::SyncSender<Result<(u64, Weak<Subscriber>)>>,
     registered: mpsc::Receiver<()>,
-    unit_view: &mut Option<(i64, crate::units::view::Snapshot)>,
+    unit_view: &mut Option<(i64, crate::units::view::SharedSnapshot)>,
 ) -> Result<Subscription> {
     let SnapshotRequest {
         cursor: requested,
@@ -2563,11 +2563,13 @@ fn subscribe(
                 {
                     Ok(units.clone())
                 } else {
-                    crate::units::view::read(&transaction).inspect(|units| {
-                        if version == pinned_version {
-                            *unit_view = Some((pinned_version, units.clone()));
-                        }
-                    })
+                    crate::units::view::read(&transaction)
+                        .and_then(crate::units::view::SharedSnapshot::new)
+                        .inspect(|units| {
+                            if version == pinned_version {
+                                *unit_view = Some((pinned_version, units.clone()));
+                            }
+                        })
                 };
                 match units {
                     Ok(units) => {
@@ -2575,7 +2577,7 @@ fn subscribe(
                             subscription.resync();
                             return Ok(subscription);
                         }
-                        if (!units.units.is_empty() || !units.history.is_empty())
+                        if (!units.view().units.is_empty() || !units.view().history.is_empty())
                             && !subscription.push_initial(Frame::SnapshotUnits(units))?
                         {
                             return Ok(subscription);

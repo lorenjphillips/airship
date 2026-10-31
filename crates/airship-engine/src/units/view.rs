@@ -16,6 +16,34 @@ pub struct Snapshot {
     pub history: Vec<Value>,
 }
 
+#[derive(Clone, Debug)]
+pub struct SharedSnapshot {
+    snapshot: std::sync::Arc<Snapshot>,
+    bytes: usize,
+}
+
+impl SharedSnapshot {
+    pub(crate) fn new(snapshot: Snapshot) -> storage::Result<Self> {
+        let bytes = serde_json::to_vec(&snapshot)?.len();
+        Ok(Self {
+            snapshot: std::sync::Arc::new(snapshot),
+            bytes,
+        })
+    }
+
+    pub(crate) fn bytes(&self) -> usize {
+        self.bytes
+    }
+
+    pub(crate) fn view(&self) -> &Snapshot {
+        &self.snapshot
+    }
+
+    pub fn into_snapshot(self) -> std::sync::Arc<Snapshot> {
+        self.snapshot
+    }
+}
+
 pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
     let mut result = Snapshot {
         units: Vec::new(),
@@ -77,4 +105,25 @@ pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
         result.units.push(row);
     }
     Ok(result)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shared_views_retain_exact_byte_charges_and_one_immutable_snapshot() -> storage::Result<()> {
+        let snapshot = Snapshot {
+            units: vec![],
+            history: vec![json!({"message":"synthetic history","value":42})],
+        };
+        let bytes = serde_json::to_vec(&snapshot)?.len();
+        let shared = SharedSnapshot::new(snapshot)?;
+        assert_eq!(shared.bytes(), bytes);
+        let other = shared.clone().into_snapshot();
+        let original = shared.into_snapshot();
+        assert!(std::sync::Arc::ptr_eq(&original, &other));
+        assert_eq!(serde_json::to_vec(original.as_ref())?.len(), bytes);
+        Ok(())
+    }
 }

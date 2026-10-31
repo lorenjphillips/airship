@@ -520,12 +520,15 @@ same public unit projection and decorations as ls, includes at most twenty histo
 sends a complete host object before SnapshotEnd. The watch client publishes that object unchanged. Each database reader may retain one bounded
 unit view while its SQLite data version is unchanged across snapshot pinning. A version change
 invalidates that view; decision filtering and subscriber registration still use the pinned transaction.
+Unchanged subscriptions share immutable private unit rows and their exact serialized byte count.
+Each subscriber retains its full byte charge; public decorations are rebuilt without cloning
+private launch specifications or repeating unchanged byte-count serialization.
 Committed unit and observation events wake existing subscribers without replacing their snapshot.
 Host objects exceeding 256 KiB fail explicitly with store_busy and the status --brief remedy.
 Status receipt checks read only units with unconfirmed delivery attempts.
 The read-deadline watchdog sleeps while no read guard is active. Bounded, coalesced start and
-finish signals wake it to wait for the earliest active deadline; expired guards retain five-
-millisecond interrupt retries until the read ends. Idle readers do not run a polling timer.
+finish signals wake it to wait for the earliest active deadline; expired guards retry interrupts
+every five milliseconds until the read ends. Idle readers do not run a polling timer.
 
 Race-free snapshot algorithm: writer processes `SnapshotAndSubscribe` between commits; dedicated reader establishes its read snapshot and reads W while writer briefly waits; writer registers subscriber for all committed events `seq>W` before allowing the next commit. Reader materializes bounded snapshot from that pinned transaction, releases it within 5 s, streams SnapshotBegin/chunks/End, then drains queued events greater than W in order. Commits and subscriber registration share the writer's ordering; commit-before-registration/publication races cannot skip an event. On snapshot timeout/queue overflow emit resync or close; never pretend the snapshot is usable.
 
