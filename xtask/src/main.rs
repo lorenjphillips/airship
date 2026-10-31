@@ -9,6 +9,7 @@ mod bench;
 mod boundary;
 #[path = "safety/cargo_leg.rs"]
 mod cargo_leg;
+mod checkpoints;
 #[path = "scenarios/config.rs"]
 mod config;
 mod contract;
@@ -85,6 +86,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
         Some("phase-b") if args.len() == 1 => phase_b::run(),
         Some("release") => release::run(&args[1..]),
         Some("scrub") => scrub::run(&args[1..]),
+        Some("test-checkpoints") => checkpoints::run(&args[1..]),
         Some("docs") => docs::run(&args[1..]),
         Some("lint-boundary") if args.len() == 1 => boundary::run(),
         Some("test-delivery") if args.len() == 1 => {

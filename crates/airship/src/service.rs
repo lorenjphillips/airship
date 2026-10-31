@@ -1,5 +1,6 @@
 #[path = "bridge_service.rs"]
 mod bridge;
+mod checkpoints;
 mod config;
 mod delivery;
 pub(crate) mod doctor;
@@ -315,6 +316,11 @@ pub(super) async fn run_inner(
         uninstall: std::sync::Mutex::new(None),
         stop,
     });
+    service
+        .jobs
+        .lock()
+        .await
+        .spawn(checkpoints::run(service.clone()));
     let periodic_service = service.clone();
     let mut periodic_stop = service.stop.subscribe();
     let mut periodic = tokio::spawn(async move {
@@ -1453,7 +1459,10 @@ async fn dispatch_inner(
     }
     let mutation = matches!(
         invocation.command,
-        CommandId::Init
+        CommandId::CheckpointCapture
+            | CommandId::CheckpointSync
+            | CommandId::CheckpointRestore
+            | CommandId::Init
             | CommandId::InternalHostApply
             | CommandId::Uninstall
             | CommandId::HostAdd
@@ -1571,6 +1580,16 @@ async fn dispatch_inner(
                 )
                 .map_err(|e| error(e.code(), e.to_string()))?;
         }
+    }
+    if matches!(
+        invocation.command,
+        CommandId::CheckpointLs
+            | CommandId::CheckpointCapture
+            | CommandId::CheckpointSync
+            | CommandId::CheckpointRestore
+            | CommandId::InternalCheckpointExport
+    ) {
+        return checkpoints::dispatch(service, caller, invocation).await;
     }
     if invocation.command == CommandId::InternalHostApply {
         return config::apply_host(service, caller, invocation, key, input).await;

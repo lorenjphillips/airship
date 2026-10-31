@@ -1,6 +1,17 @@
 use serde::{Deserialize, Serialize};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum CommandId {
+    #[serde(rename = "checkpoint ls")]
+    CheckpointLs,
+    #[serde(rename = "checkpoint capture")]
+    CheckpointCapture,
+    #[serde(rename = "checkpoint sync")]
+    CheckpointSync,
+    #[serde(rename = "checkpoint restore")]
+    CheckpointRestore,
+    #[serde(rename = "_checkpoint export")]
+    InternalCheckpointExport,
+
     #[serde(rename = "guide")]
     Guide,
     #[serde(rename = "migrate check")]
@@ -298,6 +309,11 @@ pub enum CommandId {
 }
 impl CommandId {
     pub const ALL: &[Self] = &[
+        Self::CheckpointLs,
+        Self::CheckpointCapture,
+        Self::CheckpointSync,
+        Self::CheckpointRestore,
+        Self::InternalCheckpointExport,
         Self::Guide,
         Self::MigrateCheck,
         Self::MigrateApply,
@@ -449,6 +465,12 @@ impl CommandId {
     ];
     pub const fn wire(self) -> &'static str {
         match self {
+            Self::CheckpointLs => "checkpoint ls",
+            Self::CheckpointCapture => "checkpoint capture",
+            Self::CheckpointSync => "checkpoint sync",
+            Self::CheckpointRestore => "checkpoint restore",
+            Self::InternalCheckpointExport => "_checkpoint export",
+
             Self::Guide => "guide",
             Self::MigrateCheck => "migrate check",
             Self::MigrateApply => "migrate apply",

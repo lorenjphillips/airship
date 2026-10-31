@@ -15,6 +15,62 @@ Every command accepts `--json`. Commands never prompt; `attach` is interactive. 
 | `-v, --verbose` | false | text mode: include passing checks, sources and timings |
 | `-V, --version` | false | print the version and exit (alias of `airship version`) |
 
+## checkpoint ls
+
+List retained work-only recovery checkpoints
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: checkpoint.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--operator` | false | explicit operator authority |
+
+## checkpoint capture
+
+Capture a bounded work-only Git checkpoint
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: checkpoint.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--operator` | false | explicit operator authority |
+| `target` | true | Local unit whose Git workspace is captured |
+
+## checkpoint sync
+
+Pull retained checkpoints over the authenticated service bridge
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: checkpoint.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--operator` | false | explicit operator authority |
+| `source` | true | Enrolled source host to pull retained checkpoints from |
+
+## checkpoint restore
+
+Restore work into a fresh directory without launching a session
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: checkpoint.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--operator` | false | explicit operator authority |
+| `id` | true | Retained checkpoint identity |
+| `destination` | true | Fresh workspace destination; never overwritten |
+
+## _checkpoint export
+
+Export checkpoint inventory or a bounded artifact chunk
+
+Agent safe: false. Operator only: true. Internal: true. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | Checkpoint identity |
+| `--file` | false | Artifact index for bounded chunk export |
+| `--offset` | false | Artifact byte offset |
+
 ## migrate check
 
 Inspect offline migration prerequisites and blockers

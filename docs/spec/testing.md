@@ -735,3 +735,23 @@ synthetic executables through the production Claude and Codex adapters. It check
 success, remote-source all/auto planning, forced destination spawn failure, source session/pane
 restoration, stable terminal revisions, destination workspace identity and trust-dialog rollback.
 Its monotonic measurements are functional samples, with no percentile or physical-network claim.
+
+### Recovery checkpoint focused checks
+
+The engine checkpoint tests use disposable Git repositories and retained peer stores. Run tests
+that execute Git only inside inherited native containment, with disposable HOME/AIRSHIP_HOME,
+closed stdin and a group timeout. They assert retained-peer restore after removing the source,
+unpushed HEAD ancestry, staged/unstaged separation, nonignored untracked inclusion and ignored
+exclusion, corruption rejection, no destination overwrite, symlink/traversal refusal, protected
+history refusal and retention that preserves damaged or unrecognized material. Catalog and
+schema contract tests cover the additive commands. Live enrollment/periodic service scheduling
+requires contained service fixtures; focused engine evidence alone does not prove cross-host
+transport or exact native session resume.
+
+`cargo xtask test-checkpoints --engine-tests PATH [--service-tests PATH]` runs the explicit
+candidate library-test executables through the native safety fixture. Build them first with
+`cargo test -p airship-engine -p airship --lib --no-run`. Git subprocesses receive the inherited
+sandbox, disposable environment and deadlines. The runner rejects zero or incomplete test counts,
+executes the containment-marked tests explicitly, and retains evidence on failure. The optional
+service fixture proves opt-in periodic capture, cadence suppression and unchanged unit/launch
+identity without launching any runtime. Cross-host live service validation remains a separate gate.

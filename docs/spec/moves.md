@@ -1213,3 +1213,13 @@ unobserved carried percentages retain a known token limit or warn that the limit
 Carried Codex rollout metadata stays byte-identical. An exact resumed rollout whose original cwd
 differs is accepted only with a verified owned opener and its current native cwd at the landing
 workspace. A destination trust/login/picker dialog reports its kind and rolls back before commit.
+
+## Work recovery while a source is unavailable
+
+Periodic recovery checkpoints are independent of move session transfer and stop proofs.
+A controller or enrolled peer can retain work-only copies over the authenticated bridge and
+restore them into a fresh workspace while the captured source is offline. Checkpoints preserve
+HEAD ancestry, the index, working modifications and nonignored untracked files under the
+opt-in and bounded contract in service.md. They carry source/unit/launch/session metadata and
+snapshot age, but no mutable native session log, runtime launch or quiescence claim. Restoring
+work never grants permission to resume an exact runtime session or bypass move fencing.

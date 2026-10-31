@@ -84,6 +84,7 @@ impl Document {
                 "context",
                 "tiers",
                 "notify",
+                "checkpoints",
                 "moves",
                 "providers",
             ] {
@@ -158,7 +159,15 @@ impl Document {
             .get(selected)
             .ok_or_else(|| error("host_not_found", format!("unknown host: {selected}")))?
             .clone();
-        for key in ["models", "context", "tiers", "notify", "moves", "providers"] {
+        for key in [
+            "models",
+            "context",
+            "tiers",
+            "notify",
+            "checkpoints",
+            "moves",
+            "providers",
+        ] {
             if let Some(overlay) = entry.get(key) {
                 merge(&mut resolved[key], overlay);
             }
@@ -428,6 +437,7 @@ fn known_path(parts: &[&str]) -> bool {
             "history",
             "tmux",
             "terminal",
+            "checkpoints",
             "moves",
         ]
         .contains(key),
@@ -442,7 +452,8 @@ fn known_path(parts: &[&str]) -> bool {
 fn known_host_path(parts: &[&str]) -> bool {
     match parts {
         [
-            "models" | "context" | "tiers" | "notify" | "moves" | "providers" | "terminal",
+            "models" | "context" | "tiers" | "notify" | "checkpoints" | "moves" | "providers"
+            | "terminal",
             ..,
         ] => known_path(parts),
         ["repos", _] => true,
@@ -554,7 +565,14 @@ pub fn validate(raw: &Value) -> Result<(), ErrorRecord> {
                 "must be a path or null",
             ));
         }
-        for section in ["models", "context", "tiers", "notify", "moves"] {
+        for section in [
+            "models",
+            "context",
+            "tiers",
+            "notify",
+            "checkpoints",
+            "moves",
+        ] {
             if let Some(value) = host.get(section) {
                 validate_shape(&format!("hosts.{id}.{section}"), value, &builtins[section])?;
             }

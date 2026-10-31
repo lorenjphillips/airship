@@ -230,6 +230,7 @@ impl Config {
                         "context",
                         "tiers",
                         "notify",
+                        "checkpoints",
                         "moves",
                         "providers",
                     ] {
@@ -385,6 +386,7 @@ fn unknown_warnings(raw: &Value) -> Vec<Warning> {
         "history",
         "tmux",
         "terminal",
+        "checkpoints",
         "moves",
         "hosts",
         "operator",
@@ -405,6 +407,7 @@ fn unknown_warnings(raw: &Value) -> Vec<Warning> {
         "context",
         "tiers",
         "notify",
+        "checkpoints",
         "moves",
         "providers",
         "ssh",

@@ -826,3 +826,18 @@ units only on their same native session IDs. No unknown legacy delivery is impor
 Native config publication stores the originating request key, file preimage digest, replacement bytes and a receipt in the service writer. Startup and an explicit retry reconcile the same publication; a different request refuses while an intent remains unfinished. A changed preimage is preserved and reported rather than overwritten. Local push validates and publishes host.json through the same ownership boundary. Until authenticated remote publication is composed, explicit remote push refuses with not_implemented; config edits retain remote digests as stale and report partial after saving the controller document. Permission-mode changes through a hand-edited document refuse until audited policy application is available.
 
 Native inventory capacity edits use the same publication transaction. Remote additions retain their inventory entry and return partial while deployment is unavailable. Forced removal forgets an entry and its stale-push record; removal without force refuses until remote live-unit enumeration is composed. Adding a worker to a controller still named local refuses until the controller migration transition is available.
+
+### Recovery checkpoints
+
+`checkpoints` is an explicit opt-in object, supported globally or in a host overlay:
+`{"enabled":false,"units":[],"pull_hosts":[],"interval_seconds":300}`. List local unit names
+in `units` and enrolled source host IDs in `pull_hosts`; a controller retaining peer copies
+must opt in independently. A service considers at most four local unit names and eight peers
+per pass. Capture cadence is clamped to 60–86400 seconds; the worker checks every 60 seconds.
+An explicit `checkpoint capture UNIT --operator` is a one-time opt-in independent of the timer.
+For example, `config set checkpoints '{"enabled":true,"units":["work"],"pull_hosts":[]}'`
+enables local work capture. On the recovery controller, set `pull_hosts` to the source inventory
+IDs and keep `units` empty if no local work needs capture. Push host overlays using the normal
+config publication path. Nothing is replicated by default. Checkpoints include repository
+content and history; review ignore rules and secrets before opting in. The complete exclusions,
+bounds, consistency limits and recovery contract are in service.md.

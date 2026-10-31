@@ -19,7 +19,8 @@
     "migrate-check",
     "migrate-apply",
     "migrate-status",
-    "migrate-abort"
+    "migrate-abort",
+    "checkpoint"
   ],
   "schema_fields": {
     "whoami": {

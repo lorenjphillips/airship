@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Work-only recovery checkpoints",
+  "type": "object",
+  "required": [
+    "checkpoints"
+  ],
+  "properties": {
+    "checkpoints": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "source",
+          "unit",
+          "captured_at",
+          "age_seconds",
+          "work_only",
+          "limitation"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^cp-[0-9a-f]{64}$"
+          },
+          "source": {
+            "type": "string"
+          },
+          "unit": {
+            "type": "string"
+          },
+          "captured_at": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "age_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "work_only": {
+            "const": true
+          },
+          "limitation": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "destination": {
+      "type": "string"
+    }
+  }
+}

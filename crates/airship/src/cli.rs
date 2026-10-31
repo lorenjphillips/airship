@@ -625,7 +625,12 @@ fn dispatch(
                     serde_json::from_str(s).map_err(|e| usage("internal", e.to_string(), None))
                 }),
         },
-        CommandId::MigrateCheck
+        CommandId::CheckpointLs
+        | CommandId::CheckpointCapture
+        | CommandId::CheckpointSync
+        | CommandId::CheckpointRestore
+        | CommandId::InternalCheckpointExport
+        | CommandId::MigrateCheck
         | CommandId::MigrateApply
         | CommandId::MigrateStatus
         | CommandId::MigrateAbort

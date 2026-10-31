@@ -1682,3 +1682,25 @@ publication stays pending for automatic retry after the move clears.
 
 A rolled-back or cancelled move result targets the source host and original unit name, and reports
 the original native session ID. It does not direct recovery attachment to an aborted destination.
+
+## Work-only recovery checkpoints
+
+All checkpoint commands require a verified operator and `--operator`, except the private export
+command which requires the same verified authority through the authenticated bridge.
+
+| Command | Arguments | Result |
+|---|---|---|
+| `checkpoint ls` | optional `--host HOST` | Local retained receipt summaries in `checkpoints[]` |
+| `checkpoint capture TARGET` | local unit name or immutable unit ID | Captured work-only checkpoint summary |
+| `checkpoint sync SOURCE` | another enrolled source host | Newly verified peer copies in `checkpoints[]` |
+| `checkpoint restore ID DESTINATION` | retained ID and fresh destination | Summary and destination, without starting a runtime |
+
+Each summary contains `id`, `source`, `unit`, `unit_id`, `launch_id`, `session_id`, `runtime`,
+`captured_at` (Unix seconds), `age_seconds`, `bytes`, `work_only: true` and `limitation`.
+These are work snapshots, not exact runtime-resume checkpoints or evidence that the source stopped.
+The `checkpoint` schema owns public results. Private `_checkpoint export ID [--file INDEX
+--offset BYTES]` returns a bounded receipt or at most 32 KiB of one artifact; normal public
+commands never output workspace contents. Existing errors express failures: `unit_not_found`,
+`host_not_found`, `operator_only`, `caller_unverified`, `invalid_value`, `content_too_large`,
+`busy`, `unreachable` and bridge authorization/version errors. Existing work is never overwritten.
+Defaults, exclusions, limits, retention and consistency are owned by service.md's checkpoint section.

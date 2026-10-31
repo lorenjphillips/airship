@@ -72,15 +72,15 @@ fn minimal(spec: &CommandSpec, selected: Option<&ArgSpec>) -> Vec<String> {
 }
 #[test]
 fn catalog_and_all_arguments_parse() {
-    assert_eq!(catalog::COMMANDS.len(), 148);
-    assert_eq!(CommandId::ALL.len(), 148);
+    assert_eq!(catalog::COMMANDS.len(), 153);
+    assert_eq!(CommandId::ALL.len(), 153);
     assert_eq!(
         catalog::COMMANDS
             .iter()
             .map(|s| s.id.wire())
             .collect::<BTreeSet<_>>()
             .len(),
-        148
+        153
     );
     let mut tested = 0;
     for spec in catalog::COMMANDS {
@@ -127,7 +127,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 387);
+    assert_eq!(tested, 398);
 }
 #[test]
 fn move_workspace_is_a_literal_destination_path_for_check_and_move() {
@@ -239,7 +239,7 @@ fn envelope_shapes() -> Result<(), Box<dyn std::error::Error>> {
 }
 #[test]
 fn schema_bytes_match_reference() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(schema::SCHEMAS.len(), 46);
+    assert_eq!(schema::SCHEMAS.len(), 47);
     let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
     for (name, source) in schema::SCHEMAS {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -565,5 +565,41 @@ fn native_offline_catalog_contracts() -> Result<(), Box<dyn std::error::Error>> 
     assert_eq!(reply.exit_code(), 0);
     assert_eq!(reply.data["python"], Value::Null);
     assert_eq!(reply.data["zipapp"], false);
+    Ok(())
+}
+
+#[test]
+fn checkpoint_catalog_preserves_operator_and_chunk_argument_contracts()
+-> Result<(), Box<dyn std::error::Error>> {
+    for command in [
+        CommandId::CheckpointLs,
+        CommandId::CheckpointCapture,
+        CommandId::CheckpointSync,
+        CommandId::CheckpointRestore,
+    ] {
+        let spec = catalog::COMMANDS
+            .iter()
+            .find(|spec| spec.id == command)
+            .ok_or("checkpoint catalog row missing")?;
+        assert!(spec.operator_only && spec.operator_flag && !spec.agent_safe);
+        assert_eq!(spec.output_schema, Some("checkpoint"));
+        assert!(spec.args.iter().any(|arg| arg.name == "operator"));
+    }
+    let invocation = airship_protocol::ipc::Invocation {
+        command: CommandId::InternalCheckpointExport,
+        arguments: serde_json::from_value(
+            json!({"id":format!("cp-{}","a".repeat(64)),"file":"0","offset":"32768"}),
+        )?,
+        options: serde_json::from_value(json!({"host":"source"}))?,
+    };
+    let validated =
+        airship::cli::validate_invocation(&invocation).map_err(|error| error.message)?;
+    assert_eq!(validated.arguments["file"], "0");
+    assert_eq!(validated.arguments["offset"], "32768");
+    let mut forbidden = invocation;
+    forbidden
+        .options
+        .insert("caller".into(), json!({"kind":"external"}));
+    assert!(airship::cli::validate_invocation(&forbidden).is_err());
     Ok(())
 }

@@ -732,6 +732,17 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn unconfigured_name_is_rejected_with_the_configured_address() -> io::Result<()> {
+        let rules = rules()?;
+        let mut hits = BTreeSet::new();
+        rules.identity("fixture", "Airship", &rules.identity.email, &mut hits);
+        assert_eq!(hits.len(), 1);
+        hits.clear();
+        rules.identity("fixture", "Airship", "other@example.invalid", &mut hits);
+        assert_eq!(hits.len(), 1);
+        Ok(())
+    }
+    #[test]
     fn patterns_secrets_identity_and_junk() -> io::Result<()> {
         let rules = rules()?;
         let mut hits = BTreeSet::new();

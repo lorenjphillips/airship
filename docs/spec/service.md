@@ -963,3 +963,54 @@ its workspace, transcript, terminal evidence and history. A later move may reope
 identity under a new destination lease. Imported source launch lineage is retained independently
 of any verified stopped local pane; respawn requires that pane's native birth stamp and a recorded
 local root for the same immutable unit. Active identities or leases from other moves refuse reuse.
+
+## Durable work-only recovery checkpoints
+
+Recovery checkpointing is opt-in and service-owned. `checkpoints.enabled` defaults to false,
+`units` and `pull_hosts` default to empty lists, and `interval_seconds` defaults to 300
+(clamped to 60–86400). Each service runs a separate checkpoint worker, outside the main tick,
+checking at most four explicitly named local units and eight explicitly named enrolled peers
+per pass. Configure the controller's `checkpoints.pull_hosts` to retain copies when a source
+becomes unavailable; enabling only local capture does not provide source-offline recovery.
+The worker never changes native service registration or starts a runtime session.
+
+A checkpoint is an immutable, content-identified directory under the engine checkpoint path.
+The capture records the unit ID, launch ID, runtime, exact session ID as metadata, source host,
+and wall-clock capture time. Its Git bundle contains HEAD and all referenced history, including
+unpushed commits on other branches. A separate binary index patch and selected working files preserve staged,
+unstaged, deleted and nonignored untracked work. Branches, tags and remote-tracking references are restored without remote URLs;
+reflog-only unreachable commits are outside this contract. Git root repositories with a committed HEAD are supported; symlinks,
+submodules, special files, active Git operations, and tracked ignored files refuse capture.
+Ignored untracked files are never walked or copied. Known credential/environment/key paths
+and configured runtime homes are excluded from untracked content. If those paths appear in
+reachable history or staged changes, capture refuses, since a full history bundle cannot safely
+omit them. Repository content can contain arbitrary secrets under ordinary filenames; explicit
+opt-in requires reviewing the repository's content and ignore rules before allowing replication.
+No runtime credentials, environment values, native session logs or runtime homes are collected.
+
+Bounds are 1024 working files, 32 MiB per checkpoint, 32 retained artifacts and 256 MiB per
+store. Peer pulls use the existing authenticated service bridge with 32 KiB artifact chunks;
+metadata is bounded to 512 KiB and total payload never appears in a public envelope. A pull
+selects at most four newest unseen checkpoints from distinct source units and at most 32 MiB
+per pass, with a 120 second peer deadline. Pulling requires existing enrollment and verified
+operator authority; managed units, callbacks and onward delegated forwarding gain no rights.
+A failed transfer remains in `import-pending`; the same receipt can retry its idempotent chunks,
+while a different transfer is refused until that pending artifact is inspected.
+Crash remnants and unverifiable/unrecognized artifacts consume capacity and are preserved.
+No retention policy deletes such material to meet its bounds; admission instead fails closed.
+
+Files and directory entries are fsynced before the verified temporary directory is renamed
+into its content-addressed checkpoint identity, followed by parent fsync. A crash before rename
+leaves a pending artifact, never a discoverable completed checkpoint. Integrity is checked before
+publication, restore and retention deletion. Retention removes only recognized verified artifacts.
+Restore creates a fresh destination exclusively and refuses existing paths, symlink destinations,
+parent traversal and protected homes. A failed restore preserves its partial destination for
+inspection and never overwrites it on retry. It restores Git history/index/work files, verifies
+Git objects and syncs the destination; it creates no unit, stop proof, move lease or runtime.
+
+Capture reads a live workspace, without quiescing the runtime: individual files are checked for
+stable identity/size/time while reading, and changed HEAD/index abort publication. Cross-file
+application consistency is not guaranteed. Responses label this as work-only, include snapshot age
+and captured identity metadata, and make no native-runtime resume promise. Exact session startup
+continues to require the existing move fencing contract. Listing reports retained receipt metadata;
+restore/export/GC additionally verify payload integrity and refuse damaged content.

@@ -1,5 +1,9 @@
 pub const SCHEMAS: &[(&str, &str)] = &[
     (
+        "checkpoint",
+        include_str!("../data/schemas/checkpoint.json"),
+    ),
+    (
         "migrate-check",
         include_str!("../data/schemas/migrate-check.json"),
     ),

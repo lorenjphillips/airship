@@ -89,6 +89,10 @@ impl Paths {
         self.home.join("state/control.sqlite3")
     }
 
+    pub fn checkpoints(&self) -> PathBuf {
+        self.home.join("checkpoints")
+    }
+
     pub fn worktrees(&self) -> PathBuf {
         self.home.join("worktrees")
     }
