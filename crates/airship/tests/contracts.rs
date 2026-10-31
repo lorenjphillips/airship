@@ -609,3 +609,116 @@ fn checkpoint_catalog_preserves_operator_and_chunk_argument_contracts()
     assert!(airship::cli::validate_invocation(&forbidden).is_err());
     Ok(())
 }
+
+#[test]
+fn recovery_arguments_preserve_values_and_reject_missing_inputs()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (command, values) in [
+        (CommandId::CheckpointLs, vec![]),
+        (CommandId::CheckpointCapture, vec![("target", "worker")]),
+        (CommandId::CheckpointSync, vec![("source", "box-a")]),
+        (
+            CommandId::CheckpointRestore,
+            vec![("id", "cp-synthetic"), ("destination", "/tmp/fresh work")],
+        ),
+        (
+            CommandId::InternalCheckpointExport,
+            vec![("id", "cp-synthetic")],
+        ),
+    ] {
+        let spec = catalog::COMMANDS
+            .iter()
+            .find(|spec| spec.id == command)
+            .ok_or("checkpoint catalog missing")?;
+        let mut argv: Vec<_> = values.iter().map(|(_, value)| *value).collect();
+        if command != CommandId::InternalCheckpointExport {
+            argv.push("--operator");
+        } else {
+            argv.extend(["--file", "2", "--offset", "32768"]);
+        }
+        let parsed = command_parser(spec).try_get_matches_from(&argv)?;
+        for (name, value) in &values {
+            assert_eq!(
+                parsed.get_one::<String>(name).map(String::as_str),
+                Some(*value)
+            );
+        }
+        if command == CommandId::InternalCheckpointExport {
+            assert_eq!(
+                parsed.get_one::<String>("file").map(String::as_str),
+                Some("2")
+            );
+            assert_eq!(
+                parsed.get_one::<String>("offset").map(String::as_str),
+                Some("32768")
+            );
+            for flag in ["--file", "--offset"] {
+                assert!(
+                    command_parser(spec)
+                        .try_get_matches_from(["cp-synthetic", flag])
+                        .is_err()
+                );
+            }
+        } else {
+            assert!(parsed.get_flag("operator"));
+            let without_operator = command_parser(spec)
+                .try_get_matches_from(values.iter().map(|(_, value)| *value))?;
+            assert!(!without_operator.get_flag("operator"));
+        }
+        for index in 0..values.len() {
+            let mut missing = argv.clone();
+            missing.remove(index);
+            assert!(command_parser(spec).try_get_matches_from(missing).is_err());
+        }
+        assert!(
+            command_parser(spec)
+                .try_get_matches_from(argv.iter().copied().chain(["--undeclared"]))
+                .is_err()
+        );
+    }
+    let spec = catalog::COMMANDS
+        .iter()
+        .find(|spec| spec.id == CommandId::Adopt)
+        .ok_or("adopt catalog missing")?;
+    let path = "/tmp/private runtime;$(literal)";
+    let parsed =
+        command_parser(spec).try_get_matches_from(["foreign:%1", "--runtime-home", path])?;
+    assert_eq!(
+        parsed.get_one::<String>("runtime_home").map(String::as_str),
+        Some(path)
+    );
+    assert!(
+        command_parser(spec)
+            .try_get_matches_from(["foreign:%1", "--runtime-home"])
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn checkpoint_schema_discovery_is_offline_and_rejects_unknown_flags()
+-> Result<(), Box<dyn std::error::Error>> {
+    let home =
+        std::env::temp_dir().join(format!("airship-checkpoint-schema-{}", std::process::id()));
+    assert!(!home.exists());
+    let reply = execute_with_home(&args(&["schema", "checkpoint", "--json"]), false, &home);
+    assert_eq!(reply.exit_code(), 0);
+    assert_eq!(
+        reply.data,
+        serde_json::from_str::<Value>(
+            schema::find("checkpoint").ok_or("checkpoint schema missing")?
+        )?
+    );
+    let invalid = execute_with_home(
+        &args(&["schema", "checkpoint", "--undeclared", "--json"]),
+        false,
+        &home,
+    );
+    assert_eq!(invalid.exit_code(), 2);
+    assert_eq!(
+        invalid.error.map(|error| error.code),
+        Some("bad_args".into())
+    );
+    assert!(!home.exists());
+    Ok(())
+}
