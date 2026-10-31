@@ -256,7 +256,7 @@ impl ReadAdapter {
         {
             return Ok(vec![]);
         }
-        if matches!(self, Self::Codex) {
+        let session_header = if matches!(self, Self::Codex) {
             let mut header = Vec::new();
             (&mut BufReader::new(&file))
                 .take(512 * 1024 + 1)
@@ -268,7 +268,10 @@ impl ReadAdapter {
             }) {
                 return Ok(vec![]);
             }
-        }
+            record
+        } else {
+            None
+        };
         file.seek(SeekFrom::Start(source.offset))?;
         let mut reader = BufReader::new(file.take(4 * 1024 * 1024));
         let mut line = Vec::new();
@@ -276,6 +279,9 @@ impl ReadAdapter {
         let mut events = Vec::new();
         let mut claude = claude::transcript::Parser::new(session);
         let mut codex = codex::transcript::Parser::new(session);
+        if let Some(header) = session_header {
+            let _ = codex.feed(&header, 0);
+        }
         for _ in 0..1024 {
             line.clear();
             let count = (&mut reader)
@@ -310,5 +316,56 @@ impl ReadAdapter {
             return Ok(vec![]);
         }
         Ok(events)
+    }
+}
+
+#[cfg(test)]
+mod receipt_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn codex_tail_receipts_bind_the_validated_header_and_exclude_prior_input()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-receipt-{}",
+            crate::operations::random_hex(8)?
+        ));
+        std::fs::create_dir(&root)?;
+        let path = root.join("rollout.jsonl");
+        let session = "87654321-4321-4321-8321-123456789abc";
+        let header = serde_json::json!({"type":"session_meta","payload":{"id":session}});
+        let input = serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"exact move continuation"}]}});
+        let prefix = format!("{header}\n{input}\n");
+        std::fs::write(&path, &prefix)?;
+        let metadata = std::fs::metadata(&path)?;
+        let source = Source {
+            path: path.display().to_string(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            offset: prefix.len() as u64,
+        };
+        assert!(
+            ReadAdapter::Codex
+                .receipt_events(&source, session)?
+                .is_empty()
+        );
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path)?;
+        writeln!(file, "{input}")?;
+        drop(file);
+        let events = ReadAdapter::Codex.receipt_events(&source, session)?;
+        assert_eq!(events.iter().filter(|(_,event)|event.kind=="user" && event.text=="exact move continuation").count(), 1);
+        assert!(
+            events
+                .iter()
+                .all(|(receipt, _)| receipt.offset >= source.offset)
+        );
+        assert!(
+            ReadAdapter::Codex
+                .receipt_events(&source, "87654321-4321-4321-8321-000000000000")?
+                .is_empty()
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 }

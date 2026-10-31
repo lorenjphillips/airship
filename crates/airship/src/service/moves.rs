@@ -421,6 +421,56 @@ mod tests {
     use airship_engine::moves::{Binding, Driver, Phase};
 
     #[test]
+    fn destination_environment_replaces_source_account_and_runtime_paths() {
+        let mut source = BTreeMap::from([
+            ("HOME".into(), "/source-home".into()),
+            ("USER".into(), "source-user".into()),
+            ("PATH".into(), "/source-home/bin".into()),
+            (
+                "CLAUDE_CONFIG_DIR".into(),
+                "/source-home/private-runtime".into(),
+            ),
+            ("TMPDIR".into(), "/source-temporary".into()),
+            ("PROJECT_FILE".into(), "/source-work/file".into()),
+        ]);
+        let destination = BTreeMap::from([
+            ("HOME".into(), "/destination-home".into()),
+            ("USER".into(), "destination-user".into()),
+            ("PATH".into(), "/destination-home/bin:/usr/bin".into()),
+            ("CODEX_HOME".into(), "/destination-home/runtime".into()),
+        ]);
+        destination_environment(&mut source, &destination);
+        for (key, value) in &destination {
+            assert_eq!(source.get(key), Some(value));
+        }
+        assert!(!source.contains_key("CLAUDE_CONFIG_DIR"));
+        assert!(!source.contains_key("TMPDIR"));
+        assert_eq!(source["PROJECT_FILE"], "/source-work/file");
+    }
+
+    #[test]
+    fn rollback_outcome_points_to_the_restored_source_session() -> Result<(), ErrorRecord> {
+        let mut source = record(State::RolledBack);
+        source.spec = json!({"session_id":"original-native-session"});
+        let mut destination = record(State::Aborted);
+        destination.name = "renamed-destination".into();
+        destination.session_id = Some("unverified-destination-session".into());
+        let data = outcome(
+            &View {
+                source: Some(source),
+                destination: Some(destination),
+                attempts: Vec::new(),
+                events: Vec::new(),
+            },
+            false,
+        )?;
+        assert_eq!(data["target"], "host-source:sample");
+        assert_eq!(data["session_id"], "original-native-session");
+        assert_eq!(data["outcome"], "rolled_back");
+        Ok(())
+    }
+
+    #[test]
     fn move_futures_fit_the_stack_budget() {
         fn size<'a, F: std::future::Future>(
             _: impl FnOnce(&'a Service, &'a mut VerifiedCaller, &'a Invocation) -> F,
@@ -1427,6 +1477,78 @@ async fn effect(
     }
 }
 
+fn observed_context(saved: &mut airship_engine::units::Unit, projection: &Value) {
+    if projection["window_source"] == "observed"
+        && let Some(window) = projection["ctx_window"]
+            .as_u64()
+            .filter(|window| *window > 0)
+    {
+        saved.spec.inputs.ctx_window = Some(window);
+        saved.spec.inputs.window_source = Some("observed".into());
+        saved
+            .spec
+            .launch
+            .env
+            .insert("AIRSHIP_OBSERVED_CONTEXT_WINDOW".into(), window.to_string());
+    }
+}
+
+fn framework_preflight_checks(checks: &[Value]) -> Vec<Value> {
+    checks
+        .iter()
+        .cloned()
+        .map(|mut extra| {
+            let id = extra["id"].as_str().unwrap_or("preflight");
+            let id = if id.starts_with("framework.") {
+                id.to_owned()
+            } else {
+                format!("framework.{id}")
+            };
+            extra["id"] = json!(id);
+            extra["area"] = json!("framework");
+            extra["leavable"] = json!(true);
+            if !matches!(
+                extra["level"].as_str(),
+                Some("pass" | "info" | "warn" | "wait" | "fail")
+            ) {
+                extra["level"] = json!("fail");
+                extra["title"] = json!("Framework returned an invalid preflight level");
+            }
+            if !extra["remedy"].is_string() {
+                extra["remedy"] = json!(format!("Resolve the framework check or use --leave {id}"));
+            }
+            extra
+        })
+        .collect()
+}
+
+fn destination_environment(
+    environment: &mut BTreeMap<String, String>,
+    destination: &BTreeMap<String, String>,
+) {
+    for key in [
+        "HOME",
+        "USER",
+        "LOGNAME",
+        "PATH",
+        "TMPDIR",
+        "CLAUDE_CONFIG_DIR",
+        "CODEX_HOME",
+        "XDG_CONFIG_HOME",
+        "XDG_CACHE_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_CONFIG_DIRS",
+        "XDG_DATA_DIRS",
+    ] {
+        environment.remove(key);
+        if let Some(value) = destination.get(key) {
+            environment.insert(key.into(), value.clone());
+        }
+    }
+}
+
 async fn launch_unit(
     service: &Service,
     source: &Record,
@@ -1469,7 +1591,23 @@ async fn launch_unit(
         spec.permission_override = None;
         spec.launch.permission = mode.into();
         spec.socket = context_socket(service)?;
-        spec.launch.env.remove("HOME");
+        let mut destination: BTreeMap<String, String> = std::env::vars().collect();
+        let path = airship_engine::config::command_path(
+            &service.home,
+            std::ffi::OsStr::new(
+                destination
+                    .get("PATH")
+                    .map(String::as_str)
+                    .unwrap_or_default(),
+            ),
+        )?;
+        destination.insert(
+            "PATH".into(),
+            path.to_str()
+                .ok_or_else(|| error("config_invalid", "destination PATH is not UTF-8"))?
+                .into(),
+        );
+        destination_environment(&mut spec.launch.env, &destination);
         spec.launch.env.remove("AIRSHIP_HOME");
     }
     if rollback {
@@ -2449,6 +2587,23 @@ fn outcome(view: &View, detached: bool) -> Result<Value, ErrorRecord> {
         .as_ref()
         .ok_or_else(|| error("move_not_found", "move source missing"))?;
     let destination = view.destination.as_ref();
+    let restored = matches!(source.state, State::RolledBack | State::Cancelled);
+    let target = if restored {
+        format!("{}:{}", source.binding.source, source.name)
+    } else {
+        format!(
+            "{}:{}",
+            source.binding.destination,
+            destination
+                .map(|record| record.name.as_str())
+                .unwrap_or(&source.name)
+        )
+    };
+    let session = if restored {
+        source.spec["session_id"].as_str()
+    } else {
+        destination.and_then(|record| record.session_id.as_deref())
+    };
     let result = match (source.state, destination.map(|record| record.state)) {
         (State::Released, Some(State::Committed)) => "moved",
         (State::RolledBack, _) => "rolled_back",
@@ -2457,7 +2612,7 @@ fn outcome(view: &View, detached: bool) -> Result<Value, ErrorRecord> {
         _ => "in_progress",
     };
     Ok(
-        json!({"move_id":source.binding.id,"unit":source.name,"from":source.binding.source,"to":source.binding.destination,"target":format!("{}:{}",source.binding.destination,destination.map(|record|record.name.as_str()).unwrap_or(&source.name)),"outcome":result,"session_id":destination.and_then(|record|record.session_id.as_ref()),"seconds":source.updated.saturating_sub(source.created),"report":source.report,"notes":["Source workspace retained"],"left_behind":[],"phases":[]}),
+        json!({"move_id":source.binding.id,"unit":source.name,"from":source.binding.source,"to":source.binding.destination,"target":target,"outcome":result,"session_id":session,"seconds":source.updated.saturating_sub(source.created),"report":source.report,"notes":["Source workspace retained"],"left_behind":[],"phases":[]}),
     )
 }
 
@@ -2844,7 +2999,7 @@ pub(super) async fn inspect_preflight(
     let name = target
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(target);
-    let saved = units::snapshot(service)
+    let mut saved = units::snapshot(service)
         .await?
         .units
         .into_iter()
@@ -2909,6 +3064,7 @@ pub(super) async fn inspect_preflight(
         Err(failure) => return Err(failure),
     };
     let projection = super::observations::projection(service, &saved).await?.data;
+    observed_context(&mut saved, &projection);
     let workspace = PathBuf::from(&saved.spec.cwd);
     let home = service.home.clone();
     let workspace_checks =
@@ -3079,7 +3235,7 @@ async fn preflight_destination(
     ),
     ErrorRecord,
 > {
-    let mut saved = source.saved.clone();
+    let saved = source.saved.clone();
     let reference = source.reference.clone();
     let identity = source.identity.clone();
     let ready = source.ready;
@@ -3119,19 +3275,6 @@ async fn preflight_destination(
     let observed_tokens = projection["ctx_tokens"]
         .as_u64()
         .or_else(|| projection["observation"]["ctx_tokens"].as_u64());
-    if projection["window_source"] == "observed"
-        && let Some(window) = projection["ctx_window"]
-            .as_u64()
-            .filter(|window| *window > 0)
-    {
-        saved.spec.inputs.ctx_window = Some(window);
-        saved.spec.inputs.window_source = Some("observed".into());
-        saved
-            .spec
-            .launch
-            .env
-            .insert("AIRSHIP_OBSERVED_CONTEXT_WINDOW".into(), window.to_string());
-    }
     let mut target_spec = saved.spec.clone();
     let roster: Vec<_> = runtime_facts
         .as_ref()
@@ -3715,31 +3858,7 @@ async fn preflight_destination(
             check["remedy"] = json!("Wait for an exact native session or use --carry handoff");
         }
     }
-    {
-        let result = json!({"checks":source.framework_checks});
-        for mut extra in result["checks"].as_array().into_iter().flatten().cloned() {
-            let id = extra["id"].as_str().unwrap_or("preflight");
-            let id = if id.starts_with("framework.") {
-                id.to_owned()
-            } else {
-                format!("framework.{id}")
-            };
-            extra["id"] = json!(id);
-            extra["area"] = json!("framework");
-            extra["leavable"] = json!(true);
-            if !matches!(
-                extra["level"].as_str(),
-                Some("pass" | "info" | "warn" | "wait" | "fail")
-            ) {
-                extra["level"] = json!("fail");
-                extra["title"] = json!("Framework returned an invalid preflight level");
-            }
-            if !extra["remedy"].is_string() {
-                extra["remedy"] = json!(format!("Resolve the framework check or use --leave {id}"));
-            }
-            checks.push(extra);
-        }
-    }
+    checks.extend(framework_preflight_checks(&source.framework_checks));
 
     for check in checks
         .iter_mut()
@@ -3854,6 +3973,21 @@ async fn mutate_planned(
                     if let Some(failure) = source.native_failure {
                         return Err(failure);
                     }
+                    let mut local_checks = source.workspace.clone();
+                    local_checks.extend(source.auxiliary.checks.clone());
+                    local_checks.extend(framework_preflight_checks(&source.framework_checks));
+                    if moves::options::finish_checks(
+                        &mut local_checks,
+                        &json!(invocation.arguments),
+                    ) == "fail"
+                    {
+                        let mut failure = error(
+                            "preflight_failed",
+                            "source checks changed since controller preflight",
+                        );
+                        failure.details = json!({"checks":local_checks});
+                        return Err(failure);
+                    }
                     (
                         source.saved,
                         source.reference,
@@ -3951,6 +4085,7 @@ async fn mutate_planned(
                     .map_err(failure)?;
                 create.role = Role::Destination;
                 let source = record(service, &id, Role::Source).await?;
+                create.driver = source.driver.clone();
                 if source.binding.destination == service.host {
                     if let Err(failed) =
                         moves::request(&service.writer, Request::Create(Box::new(create))).await
@@ -4851,7 +4986,7 @@ pub(super) async fn host_operation(
             .map_err(|_| error("delegation_invalid", "reservation missing"))?;
         if create.role != Role::Destination
             || create.binding != source.binding
-            || create.driver != source.driver
+            || !same_move_driver(&create.driver, &source.driver)
             || create.spec != source.spec
         {
             return Err(error(
@@ -4859,6 +4994,7 @@ pub(super) async fn host_operation(
                 "reservation differs from controller",
             ));
         }
+        create.driver = source.driver.clone();
         let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
             Some(&service.host),
             &std::env::var("USER").unwrap_or_default(),

@@ -179,9 +179,201 @@ pub(super) fn run(bench: &mut Bench) -> io::Result<Value> {
     require(attempts == 1, "destination start was retried")?;
     fs::remove_file(bench.root.join("fail-destination-start"))?;
     bench.cli(0, &["close", "rollback-source"])?;
+    let claude = native_move(bench, "claude", false)?;
+    let codex = native_move(bench, "codex", false)?;
+    let trust = native_move(bench, "claude", true)?;
     Ok(
-        json!({"success":success,"remote_source":{"all_host_check":true,"auto_check":true,"same_native_session":true,"move_ms":remote_ms},"forced_spawn_failure":{"rolled_back":true,"rollback_ms":rollback_ms,
+        json!({"native_claude":claude,"native_codex":codex,"destination_trust":trust,"success":success,"remote_source":{"all_host_check":true,"auto_check":true,"same_native_session":true,"move_ms":remote_ms},"forced_spawn_failure":{"rolled_back":true,"rollback_ms":rollback_ms,
         "same_native_session":true,"same_source_pane":true,"destination_start_attempts":attempts,
         "destination_revision_changes_after_1s":revision()?.saturating_sub(settled)}}),
+    )
+}
+
+fn native_move(bench: &mut Bench, runtime: &str, trust: bool) -> io::Result<Value> {
+    let name = format!("{runtime}-{}", if trust { "trust" } else { "source" });
+    let session = format!(
+        "87654321-4321-4321-8321-{:012}",
+        if trust {
+            203
+        } else if runtime == "claude" {
+            201
+        } else {
+            202
+        }
+    );
+    let workspace = bench.root.join(format!("workspace-{name}"));
+    fs::create_dir_all(&workspace)?;
+    fs::write(workspace.join("work.txt"), b"synthetic native workspace")?;
+    let user_home = bench.hosts[0]
+        .home
+        .parent()
+        .ok_or_else(|| io::Error::other("native source HOME"))?;
+    let (transcript, records) = if runtime == "codex" {
+        (
+            user_home
+                .join(".codex/sessions")
+                .join(format!("rollout-{session}.jsonl")),
+            vec![
+                json!({"type":"session_meta","payload":{"id":session,"cwd":workspace,"source":"cli"}}),
+                json!({"type":"event_msg","timestamp":"2000-02-01T00:00:01Z","payload":{"type":"task_started"}}),
+                json!({"type":"event_msg","timestamp":"2000-02-01T00:00:02Z","payload":{"type":"task_complete"}}),
+            ],
+        )
+    } else {
+        let slug = airship_engine::runtimes::claude::session::project_key(&workspace)
+            .ok_or_else(|| io::Error::other("native project key"))?;
+        (
+            user_home
+                .join(".claude/projects")
+                .join(slug)
+                .join(format!("{session}.jsonl")),
+            vec![
+                json!({"type":"assistant","uuid":"synthetic-native-history","sessionId":session,"message":{"role":"assistant","content":[{"type":"text","text":"Synthetic history before moving"}],"stop_reason":"end_turn"}}),
+            ],
+        )
+    };
+    fs::create_dir_all(
+        transcript
+            .parent()
+            .ok_or_else(|| io::Error::other("native transcript parent"))?,
+    )?;
+    let content = records
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    fs::write(&transcript, content)?;
+    fs::set_permissions(&transcript, fs::Permissions::from_mode(0o600))?;
+    bench.cli(
+        0,
+        &[
+            "start",
+            &name,
+            "--runtime",
+            runtime,
+            "--model",
+            "synthetic-move",
+            "--ctx-limit",
+            "100000",
+            "--idle",
+            "--resume",
+            &session,
+            "--cwd",
+            workspace
+                .to_str()
+                .ok_or_else(|| io::Error::other("native workspace path"))?,
+        ],
+    )?;
+    wait(
+        || Ok(bench.cli(0, &["show", &name])?.0["unit"]["activity"] == "idle"),
+        Duration::from_secs(15),
+        "native source readiness",
+    )?;
+    bench.cli(
+        0,
+        &["send", &name, "--text", "Synthetic history before moving"],
+    )?;
+    wait(
+        || {
+            Ok(
+                bench.cli(0, &["show", &name])?.0["unit"]["activity"] == "idle"
+                    && fs::read_to_string(
+                        bench.hosts[0]
+                            .home
+                            .join("units")
+                            .join(&name)
+                            .join("stub-received.jsonl"),
+                    )
+                    .is_ok_and(|text| text.contains("Synthetic history before moving")),
+            )
+        },
+        Duration::from_secs(15),
+        "native source history",
+    )?;
+    let before = bench.cli(0, &["show", &name])?.0;
+    if trust {
+        fs::write(bench.root.join("destination-trust"), b"untrusted")?;
+    }
+    let began = Instant::now();
+    let moved = bench
+        .cli(0, &["move", &name, "--to", "box-b", "--detach"])?
+        .0;
+    let id = moved["move_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("native move ID"))?;
+    let source = bench.database(0)?;
+    let destination = bench.database(1)?;
+    wait(
+        || {
+            let database = if trust { &source } else { &destination };
+            let state = if trust {
+                "\"rolled_back\""
+            } else {
+                "\"committed\""
+            };
+            let role = if trust { "source" } else { "destination" };
+            Ok(database.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role=?2 AND state=?3)", rusqlite::params![id,role,state], |row|row.get::<_,bool>(0)).map_err(io::Error::other)?)
+        },
+        Duration::from_secs(40),
+        "native move terminal state",
+    )?;
+    let elapsed = began.elapsed().as_secs_f64() * 1000.0;
+    let target = if trust {
+        name.clone()
+    } else {
+        format!("box-b:{name}")
+    };
+    let after = bench.cli(0, &["show", &target])?.0;
+    require(
+        before["unit"]["session_id"] == session && after["unit"]["session_id"] == session,
+        "native move changed exact session",
+    )?;
+    if trust {
+        require(
+            after["unit"]["dir"].as_str() == workspace.to_str()
+                && fs::read(workspace.join("work.txt"))? == b"synthetic native workspace",
+            "trust rollback lost source workspace",
+        )?;
+        require(
+            after["unit"]["pane"] == before["unit"]["pane"],
+            "trust rollback changed source pane",
+        )?;
+        let shown = bench.cli(0, &["move", "show", id])?.0;
+        require(
+            shown["src_record"]["error"]
+                .as_str()
+                .is_some_and(|failure| failure.contains("trust")),
+            "trust failure reason was not surfaced",
+        )?;
+        fs::remove_file(bench.root.join("destination-trust"))?;
+    } else {
+        let landing = Path::new(
+            after["unit"]["dir"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("native landing path"))?,
+        );
+        require(
+            landing.starts_with(&bench.hosts[1].home)
+                && fs::read(landing.join("work.txt"))? == b"synthetic native workspace",
+            "native destination workspace is invalid",
+        )?;
+        let receipt = bench.root.join("peer/.stub-cli/argv.jsonl");
+        let receipts: Vec<Value> = fs::read_to_string(receipt)?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        require(
+            receipts.iter().any(|receipt| {
+                receipt["cwd"].as_str() == landing.to_str()
+                    && receipt["env_subset"]["HOME"].as_str()
+                        == bench.hosts[1].home.parent().and_then(Path::to_str)
+            }),
+            "runtime did not launch in destination account and workspace",
+        )?;
+    }
+    bench.cli(0, &["close", &target])?;
+    Ok(
+        json!({"same_native_session":true,"valid_workspace":true,"rolled_back":trust,"elapsed_ms":elapsed}),
     )
 }

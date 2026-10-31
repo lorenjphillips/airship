@@ -1226,11 +1226,18 @@ mod tests {
         let result = execute(&permit, false, &manager, &probe(&fixture))
             .map_err(|failure| io::Error::other(failure.message))?;
         assert_eq!(result["version"], "9.1.0");
-        assert_eq!(fs::read(fixture.paths.home().join("bin/airship"))?, fixture.artifact.bytes);
+        assert_eq!(
+            fs::read(fixture.paths.home().join("bin/airship"))?,
+            fixture.artifact.bytes
+        );
         assert_eq!(fs::read(previous(&permit))?, b"old-native-fixture");
         assert_eq!(before, fixture.unit()?);
         let connection = ro(&fixture.paths)?;
-        let retained: (String,i64,bool) = connection.query_row("SELECT state,revision,terminal FROM move_records WHERE id='mv-fixture'", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+        let retained: (String, i64, bool) = connection.query_row(
+            "SELECT state,revision,terminal FROM move_records WHERE id='mv-fixture'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?;
         assert_eq!(retained, ("waiting".into(), 1, false));
         drop(connection);
         assert_eq!(fixture.finish(&permit, true)?["version"], "9.1.0");

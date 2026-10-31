@@ -137,6 +137,31 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
     fixture.allow_fixture_executable(&wrapper)?;
     symlink(&xtask, fixture.root().join("bin/ssh"))?;
     symlink("/bin/sh", fixture.root().join("bin/sh"))?;
+    if options.case == "move-recovery" {
+        for runtime in ["claude", "codex"] {
+            let shim = fixture.root().join("bin").join(runtime);
+            let help = if runtime == "claude" {
+                "--permission-mode --permission-prompts --resume --session-id"
+            } else {
+                "--config --sandbox --ask-for-approval --cd resume"
+            };
+            fs::write(
+                &shim,
+                format!(
+                    "#!/bin/sh\ncase \"$*\" in '--version') printf '%s\\n' '{} 9.9.9'; exit 0;; '--help'|'login --help') printf '%s\\n' {}; exit 0;; 'auth status --json') printf '%s\\n' '{{\"loggedIn\":true}}'; exit 0;; 'login status') printf '%s\\n' 'Logged in using ChatGPT'; exit 0;; 'debug models') printf '%s\\n' '{{\"models\":[]}}'; exit 0;; esac\ncase \"$HOME\" in *peer) if test -f {}; then exec {} _stub-tui --emulate {} \"$@\" -- '@dialog trust'; fi;; esac\nexec {} _stub-tui --emulate {} \"$@\"\n",
+                    runtime,
+                    shell(Path::new(help)),
+                    shell(&fixture.root().join("destination-trust")),
+                    shell(binary),
+                    runtime,
+                    shell(binary),
+                    runtime
+                ),
+            )?;
+            fs::set_permissions(&shim, fs::Permissions::from_mode(0o700))?;
+            fixture.allow_fixture_executable(&shim)?;
+        }
+    }
     let probe = fixture.run_measured(
         xtask.as_os_str(),
         &["bench".into(), "--environment".into()],
@@ -257,6 +282,11 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
     report["platform"] = json!(std::env::consts::OS);
     report["arch"] = json!(std::env::consts::ARCH);
     report["method"] = json!({"containment":"inherited macOS sandbox; disposable HOME and explicit sockets; service-manager guard enabled", "terminal":"private foreground tmux server; synthetic native stub runtimes", "clock":"monotonic Instant", "percentiles":"linear interpolation at (n-1)*q", "cli":"spawn through reap and JSON decoding; 50 us polling; fresh process per request", "resources":"Darwin per-process rusage; CPU and wakeup deltas; live RSS and descriptor count", "cache":"warm filesystem; no cache purge", "supervisors":"tmux terminal path; native supervisor not enabled", "remote":"two disposable same-host services; contained SSH stdio fixture; production mutually authenticated bridge; no physical LAN claim"});
+    if options.case == "move-recovery" {
+        report["method"]["terminal"] = json!(
+            "synthetic runtime executables through production Claude and Codex adapters on distinct account homes"
+        );
+    }
     let retain = report["remote"]["moves"]["complete"] == false;
     if retain {
         report["fixture_evidence"] = json!(fixture.root());
@@ -306,6 +336,20 @@ fn wait(
 }
 
 impl Bench {
+    fn host_environment(&self, command: &mut Command, host: usize) -> io::Result<()> {
+        let user_home = self.hosts[host]
+            .home
+            .parent()
+            .ok_or_else(|| io::Error::other("fixture HOME missing"))?;
+        command
+            .env("HOME", user_home)
+            .env("USER", if host == 0 { "fixture-a" } else { "fixture-b" })
+            .env("LOGNAME", if host == 0 { "fixture-a" } else { "fixture-b" })
+            .env("CODEX_HOME", user_home.join(".codex"))
+            .env("CLAUDE_CONFIG_DIR", user_home.join(".claude"));
+        Ok(())
+    }
+
     fn cli(&mut self, host: usize, args: &[&str]) -> io::Result<(Value, f64)> {
         self.serial += 1;
         let out = self.root.join(format!("cli-{}.stdout", self.serial));
@@ -330,6 +374,7 @@ impl Bench {
             .stdin(Stdio::null())
             .stdout(fs::File::create(&out)?)
             .stderr(fs::File::create(&err)?);
+        self.host_environment(&mut command, host)?;
         use nix::sys::resource::{UsageWho, getrusage};
         let cpu_before = getrusage(UsageWho::RUSAGE_CHILDREN).map_err(io::Error::other)?;
         let began = Instant::now();
@@ -389,6 +434,7 @@ impl Bench {
             .stderr(fs::File::create(
                 self.root.join(format!("tmux-{host}.stderr")),
             )?);
+        self.host_environment(&mut server, host)?;
         self.hosts[host].server = Some(OwnedChild::spawn(&mut server)?);
         fs::write(
             self.root.join(format!("tmux-{host}.pid")),
@@ -423,6 +469,7 @@ impl Bench {
             .stderr(fs::File::create(
                 self.root.join(format!("service-{host}.stderr")),
             )?);
+        self.host_environment(&mut service, host)?;
         self.hosts[host].service = Some(OwnedChild::spawn(&mut service)?);
         fs::write(
             self.root.join(format!("service-{host}.pid")),
@@ -798,6 +845,16 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         };
         fs::create_dir_all(&home)?;
         fs::set_permissions(&home, fs::Permissions::from_mode(0o700))?;
+        if case == "move-recovery" {
+            for name in [".claude", ".codex"] {
+                let runtime = home
+                    .parent()
+                    .ok_or_else(|| io::Error::other("fixture user home"))?
+                    .join(name);
+                fs::create_dir_all(&runtime)?;
+                fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700))?;
+            }
+        }
         let hosts = if matches!(case.as_str(), "remote" | "move-recovery") {
             json!({"box-a":{"slots":128,"heavy_slots":128,"ssh":"box-a","airship_home":root.join("home/.airship")},"box-b":{"slots":128,"heavy_slots":128,"ssh":"box-b","airship_home":root.join("peer/.airship")}})
         } else {
@@ -853,6 +910,10 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
     let units = bench.units(if case == "move-recovery" { 1 } else { 100 })?;
     eprintln!("bench {case}: fixture ready");
     let mut report = json!({"profile":"gate0","case":case,"samples":samples,"warmup":warmup,"preheats":3,"empty_service":empty,"idle_service":resources(service_pid)?,"units":units.len()});
+    if case == "move-recovery" {
+        report["profile"] = json!("functional-move-recovery");
+        report["preheats"] = json!(0);
+    }
     report["service_rss_budgets"] = json!({"empty_bytes":67108864,"idle_100_bytes":134217728,
         "empty_within_budget":empty["rss_bytes"].as_u64().is_some_and(|rss|rss<=67108864),
         "idle_within_budget":resources(service_pid)?["rss_bytes"].as_u64().is_some_and(|rss|rss<=134217728)});

@@ -720,3 +720,10 @@ subscriber exercises frozen retained-byte/count/lag limits while healthy deliver
 
 Resource/retention bounds are service.md §9 and operation §7; plan budgets remain binding and
 only coordinator rationale/review can change them. These profiles are requirements, not results.
+
+The macOS functional move regression runs as `cargo xtask bench move-recovery --samples 1
+--warmup 0`. It uses two inherited-sandbox services with distinct disposable account homes and
+synthetic executables through the production Claude and Codex adapters. It checks cross-host
+success, remote-source all/auto planning, forced destination spawn failure, source session/pane
+restoration, stable terminal revisions, destination workspace identity and trust-dialog rollback.
+Its monotonic measurements are functional samples, with no percentile or physical-network claim.

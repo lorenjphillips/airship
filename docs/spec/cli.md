@@ -1679,3 +1679,6 @@ Configuration push and host permission mutations retain the stale host list and 
 host's error in details.hosts and in the error message. A completed binary deployment whose
 permission publication is blocked by a move reports config_pending:true and config_error; its
 publication stays pending for automatic retry after the move clears.
+
+A rolled-back or cancelled move result targets the source host and original unit name, and reports
+the original native session ID. It does not direct recovery attachment to an aborted destination.

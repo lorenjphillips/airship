@@ -1137,7 +1137,11 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                     }
                     if !matches!(
                         record.state,
-                        State::Cancelled | State::RollingBack | State::RolledBack
+                        State::Cancelled
+                            | State::RollingBack
+                            | State::RolledBack
+                            | State::Aborted
+                            | State::Expired
                     ) {
                         record.failed_phase = None;
                         record.error = None;

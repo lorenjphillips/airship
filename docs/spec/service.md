@@ -942,3 +942,13 @@ kind and a terminal recovery instruction; startup verification is bounded to six
 Binary recovery deployment preserves move journals and may finish with config_pending and the
 worker's config_error. Permission publication remains queued and unacknowledged until the move
 clears, after which the normal pending-push retry applies it.
+
+Cross-host launch environments rebuild HOME, USER, LOGNAME, PATH, temporary and runtime/XDG
+roots from the destination service and configured command path. Source project-relative values
+are mapped independently. Rollback retains the source launch environment and native session.
+
+Move reservations compare the driver's host, operation, generation and epoch; heartbeat time is
+renewable progress, not authority. Controller plans recheck current local source checks and carry
+the fenced source context observation into the durable job. Destination abort retains the original
+failure through source restoration. Codex tail receipts seed their parser from the validated native
+session header and read only records after the persisted receipt baseline.

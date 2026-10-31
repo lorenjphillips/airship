@@ -2229,3 +2229,77 @@ fn returning_unknown_start_requires_reconciliation_before_any_launch_recovery() 
     assert!(intent(&mut destination, &start).is_err());
     Ok(())
 }
+
+#[test]
+fn destination_failure_reason_survives_abort_and_source_restoration() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    for index in 0..7 {
+        let step = cutover_step(&connection, index)?;
+        intent(&mut connection, &step)?;
+        resolve(
+            &mut connection,
+            &step,
+            Outcome::Completed,
+            step.evidence.clone(),
+        )?;
+    }
+    let verify = cutover_step(&connection, 7)?;
+    intent(&mut connection, &verify)?;
+    let driver = record(&connection, Role::Destination)?.driver;
+    store::apply(
+        &mut connection,
+        Request::Resolve {
+            key: verify.key,
+            driver,
+            outcome: Outcome::Failed,
+            failure: Some("resumed session is blocked by trust".into()),
+            evidence: Evidence::None,
+        },
+        1003,
+    )?;
+    let destination = advance(
+        &mut connection,
+        Role::Destination,
+        Phase::Finalize,
+        State::Aborted,
+        Evidence::Stopped {
+            launch: "launch-destination".into(),
+            process_identity: "verified-stopped-process".into(),
+        },
+    )?;
+    assert_eq!(destination.failed_phase, Some(Phase::Verify));
+    assert_eq!(
+        destination.error.as_deref(),
+        Some("resumed session is blocked by trust")
+    );
+    advance(
+        &mut connection,
+        Role::Source,
+        Phase::Freeze,
+        State::RollingBack,
+        Evidence::Destination(DestinationProof {
+            binding: destination.binding,
+            manifest_sha256: destination.manifest_sha256.ok_or(Error::Refused)?,
+            destination_revision: destination.revision,
+            state: State::Aborted,
+            process_stopped: true,
+        }),
+    )?;
+    let source = advance(
+        &mut connection,
+        Role::Source,
+        Phase::Finalize,
+        State::RolledBack,
+        Evidence::Restored {
+            launch: "restored-source".into(),
+            receipt: "verified-native-receipt".into(),
+        },
+    )?;
+    assert_eq!(source.failed_phase, Some(Phase::Verify));
+    assert_eq!(
+        source.error.as_deref(),
+        Some("resumed session is blocked by trust")
+    );
+    Ok(())
+}
