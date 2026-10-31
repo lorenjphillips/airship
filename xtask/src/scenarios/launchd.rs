@@ -220,11 +220,24 @@ fn move_profile(binary: &Path, root: &Path, home: &Path) -> io::Result<()> {
     let began = Instant::now();
     let stdout = root.join("move-accept.stdout");
     let mut command = Command::new(binary);
-    command.args(["move", "launchd-fixture", "--to", destination, "--detach", "--json"])
-        .stdin(Stdio::null()).stdout(fs::File::create(&stdout)?).stderr(fs::File::create(root.join("move-accept.stderr"))?);
+    command
+        .args([
+            "move",
+            "launchd-fixture",
+            "--to",
+            destination,
+            "--detach",
+            "--json",
+        ])
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&stdout)?)
+        .stderr(fs::File::create(root.join("move-accept.stderr"))?);
     let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(90))?;
     let envelope: Value = serde_json::from_slice(&fs::read(stdout)?)?;
-    require(status.success() && envelope["ok"] == true, &format!("profile move admission failed: {envelope}"))?;
+    require(
+        status.success() && envelope["ok"] == true,
+        &format!("profile move admission failed: {envelope}"),
+    )?;
     let accepted = &envelope["data"];
     let accepted_ms = began.elapsed().as_secs_f64() * 1000.0;
     let id = accepted["move_id"]
@@ -246,7 +259,13 @@ fn move_profile(binary: &Path, root: &Path, home: &Path) -> io::Result<()> {
             observations.push(json!({"ms":began.elapsed().as_secs_f64()*1000.0,"steps":rows}));
             last = encoded;
         }
-        let done: bool = connection.query_row("SELECT count(*)=2 FROM move_records WHERE id=?1 AND terminal=1", [id], |row| row.get(0)).map_err(error)?;
+        let done: bool = connection
+            .query_row(
+                "SELECT count(*)=2 FROM move_records WHERE id=?1 AND terminal=1",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(error)?;
         if done || began.elapsed() > Duration::from_secs(45) {
             break done;
         }
@@ -260,7 +279,9 @@ fn move_profile(binary: &Path, root: &Path, home: &Path) -> io::Result<()> {
     )?;
     println!("same-host move profile: {report}");
     require(
-        completed && shown["src_record"]["state"] == "released" && shown["dst_record"]["state"] == "committed",
+        completed
+            && shown["src_record"]["state"] == "released"
+            && shown["dst_record"]["state"] == "committed",
         "same-host profile move did not release",
     )
 }

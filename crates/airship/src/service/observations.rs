@@ -214,7 +214,18 @@ pub(super) async fn run(service: Arc<Service>) {
         match race(
             stop.changed(),
             race(
-                tokio::time::sleep(Duration::from_millis(if service.units.as_ref().is_some_and(|context| context.observers.idle.load(std::sync::atomic::Ordering::Relaxed)) { 1000 } else { 250 })),
+                tokio::time::sleep(Duration::from_millis(
+                    if service.units.as_ref().is_some_and(|context| {
+                        context
+                            .observers
+                            .idle
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                    }) {
+                        1000
+                    } else {
+                        250
+                    },
+                )),
                 changed(&service),
             ),
         )
@@ -691,7 +702,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .lock()
         .map_err(|_| error("internal", "file watcher state unavailable"))?
         .select(&live, start, pending.as_ref());
-    context.observers.idle.store(selected.is_none(), std::sync::atomic::Ordering::Relaxed);
+    context
+        .observers
+        .idle
+        .store(selected.is_none(), std::sync::atomic::Ordering::Relaxed);
     let Some(index) = selected else {
         return Ok(());
     };
@@ -1398,7 +1412,11 @@ mod tests {
             units[0].launch_id.clone(),
             "/fixture/transcript.jsonl".into(),
         );
-        files.roots.insert("/fixture".into());
+        files.roots.insert(
+            watch_root(Path::new("/fixture/transcript.jsonl"))
+                .ok_or("watch root missing")?
+                .to_path_buf(),
+        );
         files.checked.insert(
             units[0].launch_id.clone(),
             tokio::time::Instant::now() - Duration::from_secs(2),
