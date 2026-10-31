@@ -651,6 +651,22 @@ fn hook_activity(data: &Value) -> &'static str {
     }
 }
 
+fn hook_observation(data: &Value, session: &str, at: u64) -> Value {
+    let activity = hook_activity(data);
+    if activity == "unknown"
+        && data["state"] == "idle"
+        && data["first_input_ready"] == true
+        && data["continuation"] != true
+        && !data["degraded"].is_string()
+        && data["observation"]["activity"] == "idle"
+        && data["observation"]["session_id"] == session
+        && data["observation"]["transcript"].is_null()
+    {
+        return data["observation"].clone();
+    }
+    json!({"activity":activity,"reason":"","session_id":session,"since":at,"turn_active":activity=="working","transcript":data["transcript"],"ctx_tokens":data["ctx_tokens"],"last_message":data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":""})
+}
+
 pub async fn hook(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -794,8 +810,19 @@ pub async fn hook(
         }
     }
     if event != "StatusLine" {
-        let activity = hook_activity(&projection.data);
-        projection.data["observation"] = json!({"activity":activity,"reason":"","session_id":session,"since":now(),"turn_active":activity=="working","transcript":projection.data["transcript"],"ctx_tokens":projection.data["ctx_tokens"],"last_message":projection.data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":""});
+        if projection.data["first_input_ready"] == true
+            && !airship_engine::units::conversation::state(
+                &service.writer,
+                &unit.id,
+                &unit.launch_id,
+            )
+            .await
+            .map_err(storage_error)?
+            .first_input()
+        {
+            projection.data["first_input_ready"] = json!(false);
+        }
+        projection.data["observation"] = hook_observation(&projection.data, session, now());
     }
     if event != "StatusLine" && projection.data["state"] != "ended" {
         let server = super::session_cmds::server(service, &unit).await?;
@@ -809,6 +836,16 @@ pub async fn hook(
             )
         {
             adapter.delivery_screen(&frame, &mut observed, now() as i64);
+            if projection.data["first_input_ready"] == true
+                && !adapter.first_input_ready(&frame, &observed)
+            {
+                projection.data["first_input_ready"] = json!(false);
+                if observed.activity == "idle" {
+                    observed.activity = "unknown".into();
+                    observed.reason = "Waiting for verified input readiness".into();
+                    observed.turn_active = None;
+                }
+            }
             if let Some(blocked) = &observed.blocked {
                 observed.activity = "needs_you".into();
                 observed.reason = blocked.text.clone();
@@ -816,6 +853,10 @@ pub async fn hook(
             }
             projection.data["observation"] =
                 serde_json::to_value(observed).map_err(|e| error("internal", e.to_string()))?;
+        } else if projection.data["first_input_ready"] == true {
+            projection.data["first_input_ready"] = json!(false);
+            projection.data["observation"]["activity"] = json!("unknown");
+            projection.data["observation"]["reason"] = json!("Input screen unavailable");
         }
     }
     if event == "StopFailure" {
@@ -1687,6 +1728,19 @@ mod tests {
         assert_eq!(hook_activity(&data), "needs_you");
         data["state"] = json!("ended");
         assert_eq!(hook_activity(&data), "stopped");
+    }
+
+    #[test]
+    fn startup_hook_preserves_verified_first_input_without_inventing_transcript() {
+        let mut data = json!({"state":"idle","complete":false,"reconciliation":true,"first_input_ready":true,"transcript":"/fixture/expected.jsonl","observation":{"activity":"idle","reason":"Ready for first message","session_id":"fixture","transcript":null,"turn_active":false,"blocked":null,"draft":"","last_message":""}});
+        assert_eq!(hook_observation(&data, "fixture", 1), data["observation"]);
+        data["first_input_ready"] = json!(false);
+        assert_eq!(hook_observation(&data, "fixture", 1)["activity"], "unknown");
+        data["first_input_ready"] = json!(true);
+        for state in ["working", "waiting", "ended"] {
+            data["state"] = json!(state);
+            assert_ne!(hook_observation(&data, "fixture", 1)["activity"], "idle");
+        }
     }
 
     #[test]

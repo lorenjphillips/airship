@@ -251,6 +251,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 crate::units::conversation::record_input(&transaction, &fence.launch)?;
                 projection.data["first_input_ready"] = json!(false);
             }
+            if projection.data["first_input_ready"] == true
+                && !crate::units::conversation::read(&transaction, &fence.unit, &fence.launch)?
+                    .first_input()
+            {
+                projection.data["first_input_ready"] = json!(false);
+            }
             let mut changed = current.is_none_or(|saved| {
                 saved.data != projection.data || saved.runtime != projection.runtime
             });
@@ -310,6 +316,7 @@ mod tests {
         db.execute_batch(storage::SCHEMA)?;
         db.execute_batch(crate::units::store::SCHEMA)?;
         db.execute_batch(crate::units::move_hooks::SCHEMA)?;
+        db.execute_batch(crate::delivery::store::SCHEMA)?;
         db.execute_batch(SCHEMA)?;
         db.execute_batch(crate::notifications::SCHEMA)?;
         db.execute(
@@ -321,6 +328,27 @@ mod tests {
         db.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch','operation','unit','released',1000)",[])?;
         Ok(db)
     }
+    #[test]
+    fn first_input_projection_cannot_reopen_consumed_launch() -> Result<()> {
+        let mut connection = database()?;
+        crate::units::conversation::record_input(&connection, "launch")?;
+        let mut observed = commit(0, "unused");
+        if let Request::Commit {
+            projection, events, ..
+        } = &mut observed
+        {
+            projection.data["complete"] = json!(false);
+            projection.data["first_input_ready"] = json!(true);
+            events.clear();
+        }
+        apply(&mut connection, observed, 1000)?;
+        assert_eq!(
+            read(&connection, "unit")?.ok_or(Error::NotFound)?.data["first_input_ready"],
+            false
+        );
+        Ok(())
+    }
+
     #[test]
     fn observed_conversation_survives_transcript_reset_and_event_retention() -> Result<()> {
         let mut connection = database()?;

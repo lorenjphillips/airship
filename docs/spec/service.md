@@ -693,6 +693,10 @@ changed, cleared or unrecognized composer leaves the attempt unknown without Ent
 Screen equivalence cannot exclude edits that render identically and never confirms delivery;
 only the exact native user-event receipt does. This is screen evidence, not a structured runtime
 input acknowledgement. Transcripts remain an output/read model.
+Late startup hooks preserve already-verified fresh native composer observations without copying
+an expected file path into an authentic transcript field. The current screen and durable unused
+boundary are rechecked; consumed input clears fresh readiness in the writer transaction. A hook
+without native readiness evidence cannot publish idle merely from its startup state.
 Already-closed legacy queues remain readable by immutable source ID. History resume refuses
 their unresolved input and never transfers or replays it into a new unit.
 Cancelling an unattempted pending row also marks its original send operation cancelled with the
