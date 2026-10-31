@@ -49,7 +49,7 @@ pub(super) fn runtime(root: &Path, fake: &Path, arguments: &[String]) -> io::Res
         "move launch identity",
     )?;
     let scenario = root.join(format!("move-{launch}.json"));
-    fs::write(&scenario,json!({"fixture_root":root,"runtime":"claude","session_id":SESSION,"receipt":format!("move-{launch}.receipt.json"),"transcript":relative,"clock":["2030-01-01T00:00:00Z","2030-01-01T00:00:01Z"],"deadline_ms":60000,"steps":[{"action":"hook","event":"SessionStart"},{"action":"screen","screen":{"kind":"ready"}},{"action":"input"},{"action":"assistant","text":"Synthetic move continuation received"},{"action":"hook","event":"Stop"},{"action":"screen","screen":{"kind":"ready"}},{"action":"hang"}]}).to_string())?;
+    fs::write(&scenario,json!({"fixture_root":root,"runtime":"claude","session_id":SESSION,"receipt":format!("move-{launch}.receipt.json"),"transcript":relative,"clock":["2030-01-01T00:00:00Z","2030-01-01T00:00:01Z","2030-01-01T00:00:02Z"],"deadline_ms":60000,"steps":[{"action":"hook","event":"SessionStart"},{"action":"screen","screen":{"kind":"ready"}},{"action":"input"},{"action":"assistant","text":"Synthetic move continuation received"},{"action":"hook","event":"Stop"},{"action":"screen","screen":{"kind":"ready"}},{"action":"hang"}]}).to_string())?;
     Err(Command::new(fake)
         .arg("--scenario")
         .arg(scenario)

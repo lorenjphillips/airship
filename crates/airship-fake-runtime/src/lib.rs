@@ -522,19 +522,7 @@ impl<'a> Session<'a> {
                     output.flush()?;
                 }
                 Step::Input => {
-                    let mut text = String::new();
-                    if input.read_line(&mut text)? == 0 {
-                        return Err(io::Error::new(
-                            io::ErrorKind::UnexpectedEof,
-                            "expected user input",
-                        ));
-                    }
-                    if text.ends_with('\n') {
-                        text.pop();
-                        if text.ends_with('\r') {
-                            text.pop();
-                        }
-                    }
+                    let text = read_input(input)?;
                     self.stop_blocked = false;
                     self.last_user = text.clone();
                     self.record("user", &text)?;
@@ -584,6 +572,44 @@ impl<'a> Session<'a> {
     }
 }
 
+fn read_input(input: &mut impl BufRead) -> Result<String> {
+    let mut bytes = Vec::new();
+    let mut escape = Vec::new();
+    let mut pasted = false;
+    loop {
+        let mut byte = [0];
+        input.read_exact(&mut byte)?;
+        let byte = byte[0];
+        if byte == 27 || !escape.is_empty() {
+            escape.push(byte);
+            match escape.as_slice() {
+                b"\x1b[200~" => {
+                    pasted = true;
+                    escape.clear();
+                }
+                b"\x1b[201~" => {
+                    pasted = false;
+                    escape.clear();
+                }
+                _ if [b"\x1b[200~", b"\x1b[201~"]
+                    .iter()
+                    .any(|sequence| sequence.starts_with(&escape)) => {}
+                _ => bytes.append(&mut escape),
+            }
+        } else if byte == b'\n' && !pasted {
+            if bytes.last() == Some(&b'\r') {
+                bytes.pop();
+            }
+            return String::from_utf8(bytes).map_err(io::Error::other);
+        } else {
+            bytes.push(byte);
+        }
+        if bytes.len() > 16 * 1024 * 1024 {
+            return Err(io::Error::other("fixture input exceeds content bound"));
+        }
+    }
+}
+
 pub fn render(screen: &Screen, runtime: Runtime) -> String {
     let body = match screen {
         Screen::Ready => match runtime {
@@ -613,7 +639,7 @@ pub fn render(screen: &Screen, runtime: Runtime) -> String {
             body
         }
     };
-    format!("\u{1b}[2J\u{1b}[H{body}")
+    format!("\u{1b}[?2004h\u{1b}[2J\u{1b}[H{body}")
 }
 
 pub struct Prepared {

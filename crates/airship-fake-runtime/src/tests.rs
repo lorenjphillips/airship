@@ -1,5 +1,15 @@
 use super::*;
 
+#[test]
+fn input_preserves_multiline_paste_as_one_submission() -> Result<()> {
+    let mut input = io::Cursor::new(b"\x1b[200~first line\n\nlast line\x1b[201~\r\nnext\n");
+    assert_eq!(read_input(&mut input)?, "first line\n\nlast line");
+    assert_eq!(read_input(&mut input)?, "next");
+    assert!(read_input(&mut io::Cursor::new(b"\x1b[200~unfinished\n")).is_err());
+    assert!(render(&Screen::Ready, Runtime::Claude).contains("\x1b[?2004h"));
+    Ok(())
+}
+
 fn base() -> Value {
     json!({"fixture_root":"/fixture","runtime":"claude","session_id":"fixture-session",
         "receipt":"receipt.json","transcript":"sessions/session.jsonl",
