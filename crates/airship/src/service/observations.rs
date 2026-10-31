@@ -618,6 +618,21 @@ pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, Er
     }
 }
 
+fn hook_activity(data: &Value) -> &'static str {
+    match data["state"].as_str().unwrap_or_default() {
+        "working" | "compacting" => "working",
+        "waiting" if data["notify_type"] != "idle_prompt" => "needs_you",
+        "ended" => "stopped",
+        _ if data["complete"] == true
+            && data["continuation"] != true
+            && data["reconciliation"] != true =>
+        {
+            "idle"
+        }
+        _ => "unknown",
+    }
+}
+
 pub async fn hook(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -761,14 +776,7 @@ pub async fn hook(
         }
     }
     if event != "StatusLine" {
-        let state = projection.data["state"].as_str().unwrap_or_default();
-        let activity = match state {
-            "working" => "working",
-            "waiting" if projection.data["notify_type"] != "idle_prompt" => "needs_you",
-            "compacting" => "working",
-            "ended" => "stopped",
-            _ => "idle",
-        };
+        let activity = hook_activity(&projection.data);
         projection.data["observation"] = json!({"activity":activity,"reason":"","session_id":session,"since":now(),"turn_active":activity=="working","transcript":projection.data["transcript"],"ctx_tokens":projection.data["ctx_tokens"],"last_message":projection.data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":""});
     }
     if event != "StatusLine" && projection.data["state"] != "ended" {
@@ -1608,6 +1616,24 @@ mod tests {
             assert_eq!(pending.processes[..2], [process(1), process(2)]);
             assert_eq!(pending.opened, vec![file(process(1)), file(process(2))]);
         }
+    }
+
+    #[test]
+    fn startup_hook_cannot_publish_idle_before_complete_native_observation() {
+        let mut data = json!({"state":"idle"});
+        assert_eq!(hook_activity(&data), "unknown");
+        data["complete"] = json!(false);
+        assert_eq!(hook_activity(&data), "unknown");
+        data["complete"] = json!(true);
+        assert_eq!(hook_activity(&data), "idle");
+        data["continuation"] = json!(true);
+        assert_eq!(hook_activity(&data), "unknown");
+        data["state"] = json!("working");
+        assert_eq!(hook_activity(&data), "working");
+        data["state"] = json!("waiting");
+        assert_eq!(hook_activity(&data), "needs_you");
+        data["state"] = json!("ended");
+        assert_eq!(hook_activity(&data), "stopped");
     }
 
     #[test]

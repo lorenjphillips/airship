@@ -1084,3 +1084,10 @@ application consistency is not guaranteed. Responses label this as work-only, in
 and captured identity metadata, and make no native-runtime resume promise. Exact session startup
 continues to require the existing move fencing contract. Listing reports retained receipt metadata;
 restore/export/GC additionally verify payload integrity and refuse damaged content.
+
+A startup hook does not publish idle readiness before the current native observation is complete.
+Working and attention hooks remain visible while transcript verification is pending. A fresh unit
+may retire a terminal left by a closed unit with the same name only after matching the immutable
+unit, pane and launch identities, confirming the recorded process tree is stopped, and checking
+that no move still holds the former unit. An existing unit returning to that host retains its own
+stopped pane and launch history.
