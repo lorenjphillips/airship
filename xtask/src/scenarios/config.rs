@@ -217,6 +217,11 @@ fn capture_status(
 }
 
 fn mutation_cases(binary: &str, home: &Path, before: &[u8]) -> io::Result<()> {
+    let socket = PathBuf::from(
+        std::env::var_os("AIRSHIP_TMUX_SOCKET")
+            .ok_or_else(|| io::Error::other("fixture tmux socket missing"))?,
+    );
+    require(!socket.exists(), "mutation fixture has a terminal server")?;
     let dry: Value = serde_json::from_slice(&capture(
         binary,
         &[],
@@ -239,6 +244,19 @@ fn mutation_cases(binary: &str, home: &Path, before: &[u8]) -> io::Result<()> {
     require(
         published["settings"]["history"]["keep"] == 13,
         "set did not apply local settings",
+    )?;
+    let listener = std::os::unix::net::UnixListener::bind(&socket)?;
+    let broken: Value = serde_json::from_slice(&capture_status(
+        binary,
+        &[],
+        &["config", "set", "history.keep", "13"],
+        7,
+    )?)?;
+    drop(listener);
+    fs::remove_file(socket)?;
+    require(
+        broken["error"]["code"] == "unreachable",
+        "existing terminal refresh failure was hidden",
     )?;
     capture(binary, &[], &["config", "unset", "history.keep"])?;
     let raw: Value = serde_json::from_slice(&fs::read(home.join("config.json"))?)?;

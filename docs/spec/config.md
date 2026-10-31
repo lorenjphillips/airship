@@ -196,6 +196,8 @@ Native managed launches and runtime diagnostic probes read the current host `ext
 order before the service PATH. The managed tmux global PATH is refreshed on configuration
 publication and before launch or probe. Changes apply without service reinstallation or restart;
 already running unit processes retain their launch environment.
+Configuration publication does not probe tmux when its selected socket is absent. An existing
+socket still requires a successful server check and PATH refresh; failures remain visible.
 
 Native placement reads authoritative live and pending reservations, including unexpired move
 reservations, and the destination's current metrics. Unknown memory or disk readings refuse

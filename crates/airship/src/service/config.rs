@@ -869,6 +869,19 @@ pub(super) async fn rotate_controller(
 
 async fn refresh_path(service: &Service) -> Result<(), ErrorRecord> {
     if let Some(context) = &service.units {
+        let temporary = std::env::var_os("TMUX_TMPDIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("/tmp"));
+        let socket = context
+            .launcher
+            .server
+            .socket()
+            .path(service.uid, &temporary);
+        match std::fs::symlink_metadata(socket) {
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(failure) => return Err(error("unreachable", failure.to_string())),
+            Ok(_) => {}
+        }
         context
             .launcher
             .server
