@@ -405,11 +405,35 @@ Defaults resolve in this order:
 
 - Host: last host successfully used for this kind if still in inventory, otherwise the local inventory host, otherwise implicit `local`. Sidebar selection does not choose the host. Explicit Explorer host/folder arguments take precedence.
 - Runtime: last explicit app choice on this host, configured `defaults.<role>_runtime`, installed signed-in runtime, then the CLI role default.
-- Folder: Explorer's explicit folder, selected unit's directory on the chosen host if safe, first configured checkout sorted by key, safe recent folder, then `~`. Automatic defaults and recents exclude live lane directories, directories owned by live units, and paths containing `/.airship/worktrees/`. Returned unsafe paths are not remembered. Explicit folder choices remain visible; a host change preserves a user-chosen folder.
+- Folder: Explorer's explicit folder, selected unit's directory on the chosen host if safe, first configured checkout sorted by key, safe recent folder, then `~`. Automatic defaults and recents exclude live lane directories, directories owned by live units, and paths containing `/.airship/worktrees/`. Returned unsafe paths are not remembered. Explicit choices are retained per host in the draft. Changing hosts restores that host's choice or resolves its defaults; another account's path is never carried across implicitly. Empty and `~` mean the selected host's home, including when passed in argv without a shell.
 - Name: resolved by the CLI, with no positional name supplied by the app.
 - Model, effort and context: remembered explicit overrides per host/runtime, otherwise the CLI resolution chain. Inherited values remain inherited.
 
 The draft composer has kind, runtime, host, folder and model chips and a placement caption. Chip changes edit local state and never stop/start anything. ⇧⌘]/[ cycles chips without a terminal; native menu keys select values. The palette offers searchable entries for each known chip value. Host/kind changes re-resolve defaults; runtime changes reset model selection. Draft text and choices persist locally under `newDraft.v1`, including on close or selection changes, and restore on New. Mock preferences remain in memory.
+
+The folder chip opens a chooser naming its machine, with current folder, registered projects,
+host-specific recents, Home, Up, Refresh and optional path entry. Only the inventory local host
+offers the native folder panel. Canceling that panel leaves the draft unchanged; a selected folder
+is browsed before the user chooses Use this folder. Remote browsing uses the authenticated `folders`
+read on the destination host. Directory names and Git checkout markers are read there; no local
+filesystem interpretation or home expansion is used. Each response is fenced by a request generation;
+host changes, newer navigation and dismissal invalidate old results. Loading and failures disable
+Use this folder. Missing folders offer Home and registered/recent alternatives with a copyable failed
+command. Empty folders remain valid. Load more follows the service cursor; refresh restarts paging.
+Links are marked, followed only on explicit navigation, and display their resolved destination.
+
+Existing configured repository keys provide an explicit association between distinct host checkout
+paths. Choosing a folder uses only that host's path and does not infer a repository association or
+change registration. Arbitrary folders and external repositories remain supported. This chooser
+does not clone, move checkouts, copy credentials or ignored files, synchronize skills or push code.
+There is no clone job to cancel or retry; existing explicit CLI worktree creation retains its own
+contract. Runtime project/user skills are those already configured on the chosen host. Selecting a
+folder preserves draft text and never starts a runtime or submits a message.
+
+Failed configuration or model/default reads keep the draft and prevent first Send until resolution
+succeeds. A start with unknown outcome or a successful response missing its unit address retains
+the original draft and inspection command, fences retries, and persists that fence across restore.
+Only a valid returned target removes the saved new draft.
 
 First Send freezes the chosen settings and runs unnamed `start --role K --idle --host H [--runtime R] --cwd D` plus explicit model flags. It uses the returned address, explicitly selects Chat, then calls `wait NAME --until ready --timeout 45` followed by `send NAME --text T --queue`, even if the wait times out. An optimistic user bubble remains while awaiting the native transcript. A queued result refreshes the queue. Start failure preserves text and re-enables chips; send failure preserves the text in the new unit's composer. A leading slash starts the unit but keeps the command for a second Send, when its runtime command catalog is available.
 

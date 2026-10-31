@@ -484,15 +484,24 @@ fn resolve(
             "unit permissions exceed host policy",
         ));
     }
-    let cwd = option(invocation, "cwd").map(PathBuf::from).unwrap_or(
-        std::env::current_dir().map_err(|failure| error("invalid_value", failure.to_string()))?,
-    );
-    let cwd = cwd
-        .canonicalize()
-        .map_err(|failure| error("invalid_value", failure.to_string()))?;
-    if !cwd.is_dir() {
-        return Err(error("invalid_value", "cwd is not a directory"));
-    }
+    let cwd = airship_engine::paths::account_home()
+        .and_then(|home| {
+            airship_engine::paths::working_directory(
+                &home,
+                option(invocation, "cwd").as_deref(),
+                &std::env::current_dir()?,
+            )
+        })
+        .map_err(|failure| {
+            let mut failure = error(
+                "invalid_value",
+                format!("Working folder unavailable: {failure}"),
+            );
+            failure.hint = Some(
+                "Choose an existing folder on the selected host, or use ~ for its home.".into(),
+            );
+            failure
+        })?;
     let prompt = if let Some(path) = option(invocation, "prompt_file") {
         let mut body = String::new();
         std::fs::File::open(path)

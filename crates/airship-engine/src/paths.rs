@@ -29,6 +29,53 @@ impl From<std::io::Error> for Error {
 }
 type Result<T> = std::result::Result<T, Error>;
 
+pub fn account_home() -> std::io::Result<PathBuf> {
+    let home = std::env::var_os("HOME").map(PathBuf::from).ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "destination home is unavailable",
+        )
+    })?;
+    if !home.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "destination home must be absolute",
+        ));
+    }
+    Ok(home)
+}
+
+pub fn working_directory(
+    home: &Path,
+    requested: Option<&str>,
+    base: &Path,
+) -> std::io::Result<PathBuf> {
+    let path = if requested.is_none() {
+        base.to_path_buf()
+    } else if requested.is_some_and(|value| value.is_empty() || value == "~") {
+        home.to_path_buf()
+    } else if let Some(relative) = requested.and_then(|value| value.strip_prefix("~/")) {
+        home.join(relative.trim_start_matches('/'))
+    } else if requested.is_some_and(|value| value.starts_with('~')) {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "use ~ for the destination account home or an absolute folder path",
+        ));
+    } else if Path::new(requested.unwrap_or_default()).is_absolute() {
+        PathBuf::from(requested.unwrap_or_default())
+    } else {
+        base.join(requested.unwrap_or_default())
+    };
+    let path = path.canonicalize()?;
+    if !path.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "working folder is not a directory",
+        ));
+    }
+    Ok(path)
+}
+
 #[derive(Clone, Debug)]
 pub struct Paths {
     home: PathBuf,

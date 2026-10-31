@@ -6,13 +6,17 @@ import Foundation
     var calls: [[String]] = []
     var failStart = false
     var failSend = false
+    var failConfig = false
+    var uncertainStart = false
     var starts = 0
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(CLIArgs.full(args, host: host))
         switch args.first {
         case "config":
+            if failConfig { return .local("unreachable", "Configuration unavailable", hint: "Reconnect and retry") }
             return .success(.object(["config": .object(["defaults": .object(["orchestrator_runtime": .string("claude"), "agent_runtime": .string("codex")]), "hosts": .object(["build-box": .object(["repos": .object(["project": .string("/workspace/project")])])])])]))
         case "start":
+            if uncertainStart { return .local("operation_outcome_unknown", "Inspect the original start", hint: "Refresh and inspect the operation before creating another session") }
             if failStart { return .local("no_capacity", "No capacity", hint: "Choose another host") }
             starts += 1
             func value(_ flag: String) -> String { args.firstIndex(of: flag).map { args[$0 + 1] } ?? "" }
@@ -60,6 +64,44 @@ import Foundation
         await restored.resolution?.value
         check(restored.text == draft.text && restored.state.cwd == "/workspace/other", "Close and New restore text/folder")
         check(restored.state.model.model == "example-model", "Explicit model survives resolution")
+        let savedDraft = prefs.data(forKey: "newDraft.v1")!
+        let otherStore = AirshipStore(env: [:], runner: runner, preferences: prefs)
+        otherStore.beginNew("agent")
+        await otherStore.pendingSession?.resolution?.value
+        check(otherStore.pendingSession?.state.host == "local" && otherStore.pendingSession?.state.cwd == "~", "Restoring another kind never carries the prior machine folder")
+        check(otherStore.pendingSession?.text == restored.text && otherStore.pendingSession?.folderChoices["build-box"] == "/workspace/other", "Restoring another kind preserves text and prior host choice")
+        otherStore.shutdown()
+        prefs.set(savedDraft, forKey: "newDraft.v1")
+        var remoteChoice = restored.state; remoteChoice.host = "box-a"
+        store.editDraft(restored, remoteChoice); await restored.resolution?.value
+        check(restored.state.cwd == "~" && restored.text == "Review the project", "Host change selects destination home without carrying source path or changing text")
+        remoteChoice = restored.state; remoteChoice.cwd = "/fixture/accounts/destination-user/work"
+        store.editDraft(restored, remoteChoice); await restored.resolution?.value
+        remoteChoice = restored.state; remoteChoice.host = "build-box"
+        store.editDraft(restored, remoteChoice); await restored.resolution?.value
+        check(restored.state.cwd == "/workspace/other", "Returning to a host restores its chosen folder")
+        remoteChoice = restored.state; remoteChoice.host = "box-a"
+        store.editDraft(restored, remoteChoice); await restored.resolution?.value
+        check(restored.state.cwd == "/fixture/accounts/destination-user/work", "Remote host preserves its own checkout location")
+        remoteChoice = restored.state; remoteChoice.host = "build-box"; remoteChoice.runtime = "codex"
+        store.editDraft(restored, remoteChoice); await restored.resolution?.value
+        remoteChoice = restored.state; remoteChoice.runtime = "codex"
+        store.editDraft(restored, remoteChoice); await restored.resolution?.value
+        remoteChoice = restored.state; remoteChoice.model = ModelSelection(model: "example-model", effort: "high")
+        store.editDraft(restored, remoteChoice); await restored.resolution?.value
+        let emptyArgs = CreateState(host: "box-a", cwd: "").argv()
+        check(emptyArgs.firstIndex(of: "--cwd").map { emptyArgs[$0 + 1] } == "~", "Empty folder is an explicit destination home request")
+        runner.failConfig = true
+        store.editDraft(restored, restored.state); await restored.resolution?.value
+        let readsOnly = runner.calls.count
+        await store.resolveDraft(restored, generation: restored.resolveGeneration - 1)
+        check(restored.resolutionFailed && restored.failure != nil && runner.calls.count == readsOnly, "Obsolete resolver cannot clear the current failure or issue reads")
+        await store.launchDraft(restored)
+        check(runner.calls.count == readsOnly && restored.text == "Review the project" && restored.failure != nil, "Failed resolution cannot start or discard text")
+        await store.startSession(restored)
+        check(runner.calls.count == readsOnly && restored.resolutionFailed, "Direct start cannot bypass a failed resolver")
+        runner.failConfig = false
+        store.editDraft(restored, restored.state); await restored.resolution?.value
         runner.failStart = true
         await store.launchDraft(restored)
         check(restored.target == nil && restored.editable && restored.text == "Review the project" && restored.failure != nil, "Start failure retains editable text")
@@ -134,6 +176,18 @@ import Foundation
         for _ in 0..<1000 { if retryLane.submitted && !store.launchQueued { break }; await Task.yield() }
         check(retryLane.submitted && retryLane.target != nil && !retryLane.frameworkDispatch, "Lane Retry preserves the plain-session send path")
         let mockRunner = DraftRunner()
+        store.closeTerminal(); store.beginNew("agent", host: "box-a", folder: "~")
+        let uncertain = store.pendingSession!; uncertain.text = "Preserve uncertain launch"
+        await uncertain.resolution?.value
+        runner.uncertainStart = true
+        await store.launchDraft(uncertain)
+        let uncertainCalls = runner.calls.count
+        store.retrySession(uncertain)
+        await store.launchDraft(uncertain)
+        check(uncertain.startUncertain && runner.calls.count == uncertainCalls && uncertain.text == "Preserve uncertain launch", "Unknown start outcome fences duplicate starts")
+        store.closeTerminal(); store.beginNew("orchestrator")
+        check(store.pendingSession?.startUncertain == true && store.pendingSession?.text == "Preserve uncertain launch", "Unknown outcome fence and text survive restored draft")
+        check(store.pendingSession?.state.host == "box-a" && store.pendingSession?.state.kind == "agent", "Unknown start keeps its original destination and kind during restore")
         let mock = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: mockRunner, preferences: prefs)
         mock.beginNew(); let mockDraft = mock.pendingSession!; mockDraft.text = "Preview"
         await mockDraft.resolution?.value

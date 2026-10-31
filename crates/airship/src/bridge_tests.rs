@@ -403,8 +403,8 @@ fn foreground_bridge_lifecycle_and_cli() -> TestResult {
     let (root, binary, _) = fixture()?;
     let runtime = crate::client::runtime().map_err(|e| e.message)?;
     let (a, b) = runtime.block_on(async {
-        let a = make(&root.join("lifecycle-a"), "box-a").await?;
-        let b = make(&root.join("lifecycle-b"), "box-b").await?;
+        let a = make(&root.join("source-account/.airship"), "box-a").await?;
+        let b = make(&root.join("destination-account/.airship"), "box-b").await?;
         let ca = context(&a).await.map_err(|e| e.message)?;
         let cb = context(&b).await.map_err(|e| e.message)?;
         inventory::request(
@@ -436,6 +436,15 @@ fn foreground_bridge_lifecycle_and_cli() -> TestResult {
     for home in [&a, &b] {
         let mut child = Owned::spawn(
             Command::new(&binary)
+                .env("HOME", home.parent().ok_or("account home missing")?)
+                .env(
+                    "USER",
+                    if home == &a {
+                        "source-account"
+                    } else {
+                        "destination-account"
+                    },
+                )
                 .env("AIRSHIP_HOME", home)
                 .args(["service", "run", "--json"]),
         )?;
@@ -458,6 +467,50 @@ fn foreground_bridge_lifecycle_and_cli() -> TestResult {
     let read = cli(&binary, &a, &["status", "--brief", "--host", "box-b"])?;
     assert!(read.ok, "{read:?}");
     assert_eq!(read.host, "box-b");
+    let destination = b.parent().ok_or("destination home missing")?;
+    fs::create_dir_all(destination.join("project/.git"))?;
+    fs::write(destination.join("project/draft.txt"), "exact unsent answer")?;
+    for requested in ["", "~", "~/"] {
+        let folders = cli(
+            &binary,
+            &a,
+            &["folders", "--path", requested, "--host", "box-b"],
+        )?;
+        assert!(folders.ok, "{folders:?}");
+        assert_eq!(folders.host, "box-b");
+        assert_eq!(folders.data["home"], json!(destination));
+        assert_eq!(folders.data["path"], json!(destination));
+        assert!(
+            folders.data["entries"]
+                .as_array()
+                .ok_or("folder entries")?
+                .iter()
+                .any(|entry| entry["name"] == "project" && entry["repository"] == true)
+        );
+    }
+    let project = cli(
+        &binary,
+        &a,
+        &["folders", "--path", "~/project", "--host", "box-b"],
+    )?;
+    assert!(project.ok, "{project:?}");
+    assert_eq!(project.data["path"], json!(destination.join("project")));
+    let missing = cli(
+        &binary,
+        &a,
+        &["folders", "--path", "~/missing", "--host", "box-b"],
+    )?;
+    assert_eq!(
+        missing.error.ok_or("missing folder failure")?.code,
+        "invalid_value"
+    );
+    assert_eq!(
+        fs::read_to_string(destination.join("project/draft.txt"))?,
+        "exact unsent answer"
+    );
+    let unchanged = cli(&binary, &a, &["status", "--host", "box-b"])?;
+    assert!(unchanged.ok, "{unchanged:?}");
+    assert_eq!(unchanged.data["hosts"][0]["units"], json!([]));
     let mutation = cli(
         &binary,
         &a,

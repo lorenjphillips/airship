@@ -477,6 +477,18 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: config.
 | Argument | Required | Meaning |
 |---|---|---|
 
+## folders
+
+Browse folders on a selected host without creating a session
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: folders.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--path` | false | folder on the selected host; empty or ~ selects its home |
+| `--cursor` | false | continuation returned by the previous page |
+| `--limit` | false | maximum folders per page, from 1 to 200 |
+
 ## repo ls
 
 Repos and whether their .airship executables may run here

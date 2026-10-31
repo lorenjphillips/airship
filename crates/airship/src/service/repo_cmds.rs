@@ -1,6 +1,34 @@
 use super::*;
 use airship_engine::repos::{self, Request};
 
+pub(super) async fn folders(service: &Service, invocation: &Invocation) -> DispatchResult {
+    let host = service.host.clone();
+    let home = airship_engine::paths::account_home()
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    let requested = text(invocation, "path").to_owned();
+    let cursor = invocation
+        .arguments
+        .get("cursor")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    let limit = invocation
+        .arguments
+        .get("limit")
+        .and_then(Value::as_i64)
+        .unwrap_or(100);
+    let limit = usize::try_from(limit)
+        .map_err(|_| error("invalid_value", "Folder page limit is too large"))?;
+    let page = tokio::task::spawn_blocking(move || {
+        airship_engine::folders::browse(&host, &home, &requested, cursor.as_deref(), limit)
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))??;
+    Ok((
+        serde_json::to_value(page).map_err(|failure| error("internal", failure.to_string()))?,
+        None,
+    ))
+}
+
 pub(super) async fn dispatch(
     service: &Service,
     caller: &VerifiedCaller,
@@ -97,6 +125,52 @@ fn revoke_path(directory: &Path) -> Result<PathBuf, ErrorRecord> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn folder_discovery_requires_verified_external_authority()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let spec = catalog::find("folders").ok_or("folder catalog entry missing")?;
+        assert_eq!(spec.effects, catalog::Effect::Read);
+        assert_eq!(spec.scope, catalog::Scope::Remote);
+        assert!(spec.operator_only);
+        assert!(!spec.operator_flag);
+        assert!(!spec.agent_safe);
+        let inspector = NativeProcessInspector;
+        let process = inspector.inspect(std::process::id())?;
+        let unverified = identity::verify_local(
+            PeerCredentials {
+                uid: process.identity.uid,
+                gid: process.gid,
+                pid: None,
+            },
+            &inspector,
+            &scope("box-b", process.identity.uid, &[]),
+        )?;
+        assert_eq!(
+            external(&unverified).err().map(|failure| failure.code),
+            Some("caller_unverified".into())
+        );
+        let roots = [ManagedRoot {
+            process: process.identity.clone(),
+            unit_id: "fixture-unit".into(),
+            launch_id: "fixture-launch".into(),
+            restrictions: Default::default(),
+            known_descendants: Vec::new(),
+        }];
+        let managed = identity::verify_local(
+            PeerCredentials {
+                uid: process.identity.uid,
+                gid: process.gid,
+                pid: Some(process.identity.pid),
+            },
+            &inspector,
+            &scope("box-b", process.identity.uid, &roots),
+        )?;
+        assert_eq!(
+            external(&managed).err().map(|failure| failure.code),
+            Some("operator_only".into())
+        );
+        Ok(())
+    }
     #[test]
     fn revoke_accepts_a_deleted_checkout_under_an_existing_parent()
     -> Result<(), Box<dyn std::error::Error>> {

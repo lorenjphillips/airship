@@ -86,6 +86,8 @@ pub enum CommandId {
     ConfigValidate,
     #[serde(rename = "repo ls")]
     RepoLs,
+    #[serde(rename = "folders")]
+    Folders,
     #[serde(rename = "repo trust")]
     RepoTrust,
     #[serde(rename = "repo untrust")]
@@ -351,6 +353,7 @@ impl CommandId {
         Self::ConfigPush,
         Self::ConfigValidate,
         Self::RepoLs,
+        Self::Folders,
         Self::RepoTrust,
         Self::RepoUntrust,
         Self::SkillInstall,
@@ -508,6 +511,7 @@ impl CommandId {
             Self::ConfigPush => "config push",
             Self::ConfigValidate => "config validate",
             Self::RepoLs => "repo ls",
+            Self::Folders => "folders",
             Self::RepoTrust => "repo trust",
             Self::RepoUntrust => "repo untrust",
             Self::SkillInstall => "skill install",

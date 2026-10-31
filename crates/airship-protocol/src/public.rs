@@ -6,6 +6,24 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FolderEntry {
+    pub name: String,
+    pub path: String,
+    pub repository: bool,
+    pub symlink: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FolderPage {
+    pub host: String,
+    pub home: String,
+    pub path: String,
+    pub parent: Option<String>,
+    pub entries: Vec<FolderEntry>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ErrorRecord {
     pub kind: ExitKind,
     pub code: String,

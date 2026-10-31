@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Take over", "Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Model", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider", "Move machine", "Move checkout", "Move folder"]
+    private let rows = ["Take over", "Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Model", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider", "Move machine", "Move checkout", "Move folder", "Project folder"]
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -25,6 +25,7 @@ struct ControlStatesPreview: View {
     }
     @ViewBuilder private func sample(_ row: String) -> some View {
         switch row {
+        case "Project folder": ProjectFolderRow(folder: ProjectFolder(name: "Example app", path: "/workspace/example", repository: true)) {}
         case "Zoom": AStepper(value: .constant(Double(ZoomState.shared.level)), range: -2...4, format: { _ in ZoomState.shared.percentage })
         case "Take over": AButton("Take over", kind: .secondary, size: .sm) {}
         case "Interrupt": AButton("Interrupt", kind: .secondary, size: .sm, help: Shortcuts.help("Interrupt turn", .interruptTurn)) {}

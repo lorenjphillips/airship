@@ -72,15 +72,15 @@ fn minimal(spec: &CommandSpec, selected: Option<&ArgSpec>) -> Vec<String> {
 }
 #[test]
 fn catalog_and_all_arguments_parse() {
-    assert_eq!(catalog::COMMANDS.len(), 153);
-    assert_eq!(CommandId::ALL.len(), 153);
+    assert_eq!(catalog::COMMANDS.len(), 154);
+    assert_eq!(CommandId::ALL.len(), 154);
     assert_eq!(
         catalog::COMMANDS
             .iter()
             .map(|s| s.id.wire())
             .collect::<BTreeSet<_>>()
             .len(),
-        153
+        154
     );
     let mut tested = 0;
     for spec in catalog::COMMANDS {
@@ -127,7 +127,31 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 398);
+    assert_eq!(tested, 401);
+}
+
+#[test]
+fn folder_and_launch_home_shortcuts_remain_destination_literals()
+-> Result<(), Box<dyn std::error::Error>> {
+    for command in [CommandId::Folders, CommandId::Start] {
+        for path in ["", "~", "~/project", "/fixture/destination-account/project"] {
+            let key = if command == CommandId::Folders {
+                "path"
+            } else {
+                "cwd"
+            };
+            let invocation = airship_protocol::ipc::Invocation {
+                command,
+                arguments: [(key.into(), json!(path))].into_iter().collect(),
+                options: [("host".into(), json!("box-b"))].into_iter().collect(),
+            };
+            let checked = airship::cli::validate_invocation(&invocation)
+                .map_err(|failure| failure.message)?;
+            assert_eq!(checked.arguments[key], path);
+            assert_eq!(checked.options["host"], "box-b");
+        }
+    }
+    Ok(())
 }
 #[test]
 fn move_workspace_is_a_literal_destination_path_for_check_and_move()
@@ -245,7 +269,7 @@ fn envelope_shapes() -> Result<(), Box<dyn std::error::Error>> {
 }
 #[test]
 fn schema_bytes_match_reference() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(schema::SCHEMAS.len(), 47);
+    assert_eq!(schema::SCHEMAS.len(), 48);
     let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
     for (name, source) in schema::SCHEMAS {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

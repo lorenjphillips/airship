@@ -20,7 +20,6 @@ struct SessionBar: View {
     var composer = false
     @State private var chooser: String?
     @State private var lastChooser: String?
-    @State private var folder = ""
     @State private var model = ModelSelection()
     @State private var apply = "idle"
 
@@ -42,7 +41,7 @@ struct SessionBar: View {
                         chip(session.state.kind.capitalized, "kind", editable: session.editable)
                         chip(session.state.runtime.isEmpty ? "Runtime" : RuntimeName.label(session.state.runtime), "runtime", editable: session.editable)
                         chip(store.label(session.state.host), "host", editable: session.editable)
-                        chip(FileEntry.abbreviated(session.state.cwd.isEmpty ? "~" : session.state.cwd), "folder", editable: session.editable)
+                        chip(ProjectFolderPath.label(session.state.cwd), "folder", editable: session.editable)
                         chip(modelDisplay.name, "model", editable: !session.busy && !session.state.runtime.isEmpty)
                         if session.submitted && !composer {
                             AIconButton(.chevronDown, size: .sm, help: "Collapse session details") { session.expanded = false }
@@ -67,14 +66,17 @@ struct SessionBar: View {
             } else if let failure = session.failure {
                 VStack(alignment: .leading, spacing: Space.x8) {
                     ErrorBlock(message: failure.error?.message ?? "Could not start", hint: failureHint(failure),
-                               command: "airship " + Shell.join(CLIArgs.full(session.command, host: nil)))
+                               command: failureCommand(failure))
                     HStack(spacing: Space.x8) {
                         if failure.code == "no_capacity" {
                             AButton("Raise Limit…", kind: .secondary, size: .sm, help: "Open Settings › Hosts to change how many sessions this host runs at once") {
                                 store.settingsTab = "Hosts"; store.settingsOpen = true
                             }
                         }
-                        if !session.submitted {
+                        if !session.submitted && !session.startUncertain {
+                            if failure.code == "invalid_value" {
+                                AButton("Choose folder…", kind: .secondary, size: .sm, help: "Choose an existing folder on this machine") { openChooser("folder") }
+                            }
                             AButton("Retry", kind: .secondary, size: .sm, help: "Retry this session") { store.retrySession(session) }
                             if let host = store.hosts.first(where: { canTake($0) }) {
                                 AButton("Try " + store.label(host), kind: .quiet, size: .sm, help: "Retry on another host") { store.retrySession(session, host: host) }
@@ -126,7 +128,6 @@ struct SessionBar: View {
         return ["kind", "runtime", "host", "folder"] + (session.state.runtime.isEmpty ? [] : ["model"])
     }
     private func openChooser(_ key: String) {
-        folder = session.state.cwd
         model = session.state.model
         if session.submitted, let target = session.target,
            let unit = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
@@ -152,13 +153,12 @@ struct SessionBar: View {
                 change { $0.host = host; $0.runtime = ""; $0.model = ModelSelection() }
             } }, selected: session.state.host) { chooser = nil; refocus() }
         case "folder":
-            APopoverBody(maxWidth: 300) {
-                AField("Folder", text: $folder, placeholder: "~", mono: true, onSubmit: { change { $0.cwd = folder } })
-                ForEach(RecentFolders.list(host: session.state.host, defaults: store.sessionPreferences).filter { store.folderAllowed($0, host: session.state.host) }, id: \.self) { path in
-                    AButton(FileEntry.abbreviated(path), kind: .quiet, size: .sm, help: path) { change { $0.cwd = path } }
-                }
-                AButton("Use folder", kind: .primary, size: .sm, help: "Replace the fresh session in this folder") { change { $0.cwd = folder } }
-            }.frame(width: 300)
+            ProjectPicker(host: session.state.host, current: session.state.cwd, projects: session.projects) { path, host in
+                guard host == session.state.host, session.editable else { return }
+                session.folderExplicit = true; session.folderChoices[host] = path
+                if session.state.cwd == path { store.saveNewDraft(session) }
+                change { $0.cwd = path }
+            }
         default:
             APopoverBody(maxWidth: 320) {
                 ModelControls(selection: $model, models: models, runtime: session.state.runtime, defaultLabel: session.submitted ? "Keep current" : "Default")
@@ -219,6 +219,11 @@ struct SessionBar: View {
     }
     private func change(_ mutate: (inout CreateState) -> Void) {
         var next = session.state; mutate(&next); chooser = nil; session.previewPopover = false
+        if next.host != session.state.host, session.target != nil {
+            if session.folderExplicit { session.folderChoices[session.state.host] = session.state.cwd }
+            next.cwd = session.folderChoices[next.host] ?? "~"
+            session.folderExplicit = session.folderChoices[next.host] != nil
+        }
         if next.host != session.state.host || next.kind != session.state.kind { session.rememberRuntime = false }
         else if next.runtime != session.state.runtime { session.rememberRuntime = true }
         guard next.kind != session.state.kind || next.host != session.state.host || next.runtime != session.state.runtime || next.cwd != session.state.cwd || next.model != session.state.model else { refocus(); return }
@@ -261,6 +266,12 @@ struct SessionBar: View {
         case "unreachable", "timeout": return "Check the host connection, then retry or choose another host."
         default: return failure.error?.details?.display
         }
+    }
+    private func failureCommand(_ failure: Envelope) -> String {
+        if session.startUncertain {
+            return failure.error?.details?["inspect"]?.string ?? "airship ls --host " + Shell.q(session.state.host)
+        }
+        return "airship " + Shell.join(CLIArgs.full(session.command, host: nil))
     }
     private func refocus() { NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil) }
 }

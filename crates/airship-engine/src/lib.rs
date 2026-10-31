@@ -4,6 +4,7 @@ pub mod decisions;
 pub mod delivery;
 pub mod doctor;
 pub mod events;
+pub mod folders;
 pub mod framework;
 pub mod host;
 pub mod identity;

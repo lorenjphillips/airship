@@ -75,6 +75,7 @@ pub const SCHEMAS: &[(&str, &str)] = &[
     ("move-show", include_str!("../data/schemas/move-show.json")),
     ("manifest", include_str!("../data/schemas/manifest.json")),
     ("config", include_str!("../data/schemas/config.json")),
+    ("folders", include_str!("../data/schemas/folders.json")),
     ("framework", include_str!("../data/schemas/framework.json")),
     (
         "hook-events",

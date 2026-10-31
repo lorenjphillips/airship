@@ -310,6 +310,7 @@ Setup
   config push [--host ID|all]                                                          [W]*
   config validate                                                                      [R]
   repo ls                                                                              [R]
+  folders [--path PATH] [--cursor CURSOR] [--limit N]                                     [R] remote
   repo trust <dir> --operator                                                          [W]!
   repo untrust <dir>                                                                   [W]*
   skill install --claude|--codex|--print                                               [W]*
@@ -577,6 +578,33 @@ Config-changing commands run only on the controller; on a worker they exit 6 `no
 - `data`: `{key, value, previous, pushed:[host], stale:[host]}`. Exit 8 `stale_hosts` when any target host was unreachable.
 
 **`repo ls|trust|untrust`** — repo executables (`.airship/gate`, `.airship/rehydrate`, `command` blockers in `.airship/move.json`) only run in trusted repos (`frameworks.md` §3.4). `trust` records the realpath on this host and is operator-only. `data`: `{repos:[{path, identity, trusted, trusted_at}]}`.
+
+**`folders [--path PATH] [--cursor CURSOR] [--limit N]`** — read-only directory discovery on
+the selected host, before any unit exists. Requires a verified external caller, including
+authenticated external delegation; no `--operator` flag. Managed units, helpers and unverified
+callers cannot browse arbitrary account folders. It never starts a runtime, creates a folder,
+reads file contents, clones repositories or changes repository trust.
+
+`--path` omitted, empty or `~` selects the destination service account's home. `~/project` and
+relative paths resolve there; absolute paths address that host unchanged. The origin never
+expands the destination home. Existing folders outside the home remain supported. Requested
+paths are canonicalized, including symlinks; the result exposes the actual selected directory.
+Entries contain immediate directories only, including marked directory symlinks. Listing checks
+symlink target metadata only to classify directories; it never inspects their contents or repository
+markers. Selecting one explicitly browses its canonical destination.
+Broken symlinks, regular files and non-UTF-8 names are omitted. OS account access controls apply;
+home is a starting location, not a filesystem confinement boundary. No shell or Git process runs.
+
+Data is `{host,home,path,parent,entries:[{name,path,repository,symlink}],next_cursor}`. `parent` is
+null at the filesystem root. A `.git` entry indicates a repository without reading its content
+or associating it with a repository on another host. Names sort by UTF-8 byte order. `--limit`
+defaults to 100 and accepts 1–200; encoded entries consume at most 256 KiB. Each request scans
+at most 20,000 immediate entries with a two-second budget checked between entries, retaining at most one page plus one
+entry. Paths are at most 4096 bytes. Opaque continuation cursors bind the host, canonical directory,
+filesystem identity, modification timestamp and last returned name. Directory changes or a
+different requested path invalidate continuation: refresh starts a new first page. This is a
+bounded live listing, not a durable filesystem snapshot. Missing, unreadable, oversized or
+changed folders return `invalid_value` with Refresh, Home or explicit-path recovery guidance.
 
 **`skill install`** — write the generated airship skill for Claude (`--claude`) or Codex (`--codex`; location settled by spike 7, `testing.md` §9), or print it (`--print`). Records written paths in `install.json` for `uninstall`. `data`: `{target, files:[path]}`.
 
@@ -899,7 +927,7 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 | `--role orchestrator\|lane\|agent\|<framework orchestrator role>` | Default `agent`. Sets capabilities (`orchestrator`: refresh, inbox, restart; `lane`: oneshot; `agent`: none). With a framework, `--role orchestrator` also applies the framework's role named `orchestrator` (brief, kickoff) when one exists (`frameworks.md` §4.2). |
 | `--runtime claude\|codex` | Default from config per role (`defaults.<role>_runtime`). `stub` only with `AIRSHIP_TEST=1` (else 2 `stub_disabled`). |
 | `--host ID\|auto` | `auto` = placement over hosts that `accept` the role. Exit 3 with per-host reasons when none fits. |
-| `--cwd DIR` | Working directory on the target host. Default: the caller's cwd when local, else the host's checkout of the caller's repo (`frameworks.md` cwd strategies). |
+| `--cwd DIR` | Working directory on the target host. Explicit empty, `~` or `~/` selects that account's home; `~/project` resolves under that destination home. Other absolute paths are unchanged and the directory must exist. The origin never expands a remote home shortcut. Default: the caller's cwd when local, else the host's checkout of the caller's repo (`frameworks.md` cwd strategies). |
 | `--worktree [--base REF] [--branch B]` | New git worktree under `$AIRSHIP_HOME/worktrees/<repo>/<name>`. `--base` default: the remote's default branch. Recorded as owned (moves release it). |
 | `--allow-shared-worktree` | Allow the selected directory to equal or lie inside a live unit-owned worktree on the destination host. |
 | `--idle` | Start at the runtime input without a framework kickoff or first prompt. Mutually exclusive with `--prompt` and `--prompt-file`; carried through remote forwarding. Uses the selected/caller directory, without requiring a repository; a worktree is created only with explicit `--worktree`. Framework briefs, permissions and model defaults still apply. |

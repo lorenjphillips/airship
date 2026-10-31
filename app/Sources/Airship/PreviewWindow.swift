@@ -89,6 +89,23 @@ import AppKit
             s.pendingSession = draft
             ShellState.shared.selection = nil; ShellState.shared.terminalAutofocus = true
         }
+        let folderScreens: [Screen] = ["local", "remote", "changed-host", "empty", "missing", "loading", "unreachable", "picker-cancelled"].map { state in
+            Screen(name: "project-folder-" + state, kind: .window, note: "Synthetic project folder chooser: " + state, prepare: { s in
+                await newDraft(s)
+                let host = ["local", "picker-cancelled"].contains(state) ? "studio" : "box-a"
+                s.pendingSession?.state.host = host
+                s.pendingSession?.state.cwd = state == "missing" ? "~/Old project" : "~"
+                s.pendingSession?.text = "Review the project without changing my draft."
+                s.pendingSession?.projects = [ProjectFolder(name: "Example app", path: "/work/projects/example", repository: true)]
+            }) { s in
+                AnyView(RootView().environment(s).overlay(alignment: .topTrailing) {
+                    if let draft = s.pendingSession {
+                        ProjectPicker(host: draft.state.host, current: draft.state.cwd, projects: draft.projects, preview: state) { _, _ in }
+                            .environment(s).stroked(P.borderStrong, radius: Radius.r3).padding(Space.x12)
+                    }
+                })
+            }
+        }
         let signInScreens: [Screen] = ["signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"].map { phase in
             Screen(name: "sign-in-" + phase, kind: .page, note: "Per-host native account sign-in", prepare: { store in
                 for runtime in ["claude", "codex"] {
@@ -552,7 +569,7 @@ import AppKit
         }
         // Grouped sums keep this closure within the type checker's budget.
         let featureScreens: [Screen] = commandScreens + chatWorkScreens + attachmentScreens + findScreens + searchScreens
-        return programmaticScreens + signInScreens + blockedScreens + featureScreens + staticScreens + themeScreens
+        return folderScreens + programmaticScreens + signInScreens + blockedScreens + featureScreens + staticScreens + themeScreens
     }()
 
     static func screen(named name: String) -> Screen? { screens.first { $0.name == name } }

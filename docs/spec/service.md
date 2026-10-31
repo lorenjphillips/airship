@@ -7,12 +7,15 @@ This specification owns private IPC, authorization evidence, persistent service 
 Four production crates and one development crate, exactly as the migration plan names them:
 
 - `airship-protocol`: `catalog`, `public`, `ipc`, `errors`, `schema`. Serde records and command/flag safety metadata; no paths, processes, sockets, databases, runtimes or framework implementation. Stable `CommandId` is a typed enum with explicit wire strings; an exhaustive executable dispatcher maps it to behavior. No separately maintained flags in CLI derive structs.
-- `airship-engine`: `paths`, `config`, `identity`, `host`, `secrets`, `storage`, `operations`, `events`, `units`, `delivery`, `decisions`, `observations`, `runtimes`, `repo`, `moves`, `checkpoints`, `framework`, `transport`, `install`. Publicly exposed seams are only ones used by executable composition/tests; internal visibility stays `pub(crate)` or private. Runtime-name branching only in `runtimes`. Framework working-method policy stays out of units/delivery/moves/repo/runtime modules.
+- `airship-engine`: `paths`, `folders`, `config`, `identity`, `host`, `secrets`, `storage`, `operations`, `events`, `units`, `delivery`, `decisions`, `observations`, `runtimes`, `repo`, `moves`, `checkpoints`, `framework`, `transport`, `install`. Publicly exposed seams are only ones used by executable composition/tests; internal visibility stays `pub(crate)` or private. Runtime-name branching only in `runtimes`. Framework working-method policy stays out of units/delivery/moves/repo/runtime modules.
 - `airship`: sole executable; `cli`, `service`, `bridge`, later `supervisor`, `mobile`. Owns clap construction from catalog, public rendering, process modes, redacted tracing subscriber, task composition and shutdown. Engine libraries return errors; no printing/exiting.
 - `airship-framework-default`: built-in framework executables/data. It may depend on protocol for wire formats; executable composition dispatches its modes. Engine never imports it and it never imports engine internals. User frameworks retain the executable JSON contract and arbitrary implementation languages.
 - `xtask`: generator, synthetic runtime/SSH/process/service-manager fixtures, contract harness, boundary/scrub/license checks, packaging and benchmark tools. Not a dependency of production crates.
 
 Engine module dependency order: paths and protocol types → config/host/identity/runtime adapters/repo/framework loader → storage transaction primitives and transport → domain operations → service composition in executable. Storage owns schema/SQL and typed concrete DB requests, not domain policy. Domain transition functions return proposed state/events/effect intents without I/O; service jobs apply them under transaction revision checks. Moves invokes existing unit operations; unit code does not import moves. Unit operations use shared move-lease fields to refuse activity rather than callbacks into a move framework. Transport carries typed commands without implementing their policy.
+
+`folders` depends only on paths and protocol types for bounded read-only directory discovery;
+service composition performs caller authorization and chooses the destination account home.
 
 Mechanically check crate graph with Cargo metadata and module imports with `cargo xtask lint-boundary`; prohibit runtime strings and framework vocabulary in the same policy-free areas as today. Enforce unsafe prohibition and production panic/comment rules across first-party crates. No generic repositories, actor framework, event-sourcing engine or abstract service bus.
 
@@ -144,6 +147,16 @@ envelope, emits at most once per second and has no write replay or reconnect que
 closes admission, stops status streams and drains bounded requests before foreground exit.
 
 ## 4. SSH delegation and bridge admission
+
+Folder discovery uses the existing catalog-routed `folders` read and authenticated delegation.
+The destination requires verified external authority before reading its filesystem; managed,
+helper and unverified provenance cannot use it. Directory/home resolution occurs in the
+destination service using its own account `HOME`, separately from `AIRSHIP_HOME`. Explicit
+empty and home-shortcut launch directories use the same engine path resolver. No origin
+account directory enters destination expansion. Canonical folder browsing permits existing
+external checkouts; symlink navigation is explicit and returns the resolved destination.
+The bounds, cursor invalidation and recovery behavior are owned by cli.md §6. Folder discovery
+has no storage/event writes, process creation, credential transfer or skill synchronization.
 
 Use existing SSH aliases/options/ControlMaster and binary path routing. SSH authenticates host/account transport; it does not authenticate that forwarded JSON originated at a service. Add an end-to-end mutually authenticated TLS 1.3 stream inside SSH stdio between origin and destination services. No TCP listener. Destination `_service-bridge` simply relays bounded opaque bytes to `run/bridge.sock`. That socket accepts TLS only and has no ordinary-command fallback. A raw bridge invocation has no service authority until mutual authentication succeeds. CLI never owns the service TLS key or signs caller statements. The service's SSH command independently shell-quotes the pinned peer home as AIRSHIP_HOME and the peer binary path so a custom home cannot fall back to a different account-default socket.
 

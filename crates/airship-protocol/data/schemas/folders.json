@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "airship/v1/folders",
+  "type": "object",
+  "required": ["host", "home", "path", "parent", "entries", "next_cursor"],
+  "properties": {
+    "host": {"type": "string"},
+    "home": {"type": "string"},
+    "path": {"type": "string"},
+    "parent": {"type": ["string", "null"]},
+    "next_cursor": {"type": ["string", "null"]},
+    "entries": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": ["name", "path", "repository", "symlink"],
+        "properties": {
+          "name": {"type": "string"},
+          "path": {"type": "string"},
+          "repository": {"type": "boolean"},
+          "symlink": {"type": "boolean"}
+        }
+      }
+    }
+  }
+}

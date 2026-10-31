@@ -1,5 +1,6 @@
 {
   "commands": [
+    "folders",
     "service run",
     "service status",
     "service stop",
@@ -11,6 +12,7 @@
     "migrate abort"
   ],
   "schemas": [
+    "folders",
     "service-run",
     "service-status",
     "service-stop",
