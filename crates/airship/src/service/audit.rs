@@ -17,14 +17,7 @@ async fn pending(
     cached: &mut Option<(u64, bool)>,
     request: DbRequest,
 ) -> Result<bool, ErrorRecord> {
-    let DbReply::UnitsRevision(revision) = service
-        .writer
-        .submit(DbRequest::UnitsRevision)
-        .await
-        .map_err(storage_error)?
-    else {
-        return Err(error("internal", "background revision unavailable"));
-    };
+    let revision = super::units::background_revision(service).await?;
     if let Some((_, pending)) = cached.as_ref().filter(|(saved, _)| *saved == revision) {
         return Ok(*pending);
     }

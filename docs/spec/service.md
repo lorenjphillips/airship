@@ -950,6 +950,10 @@ not advance the database clock floor through an empty expiry transaction.
 Empty move, delivery and controller-tag work sets are reused only while the writer revision
 is unchanged. Nonempty work retains its existing polling cadence, including timed retries and
 retention. New committed work invalidates the empty result on the next 250-millisecond pass.
+Background caches may sample the last completed writer revision in memory while the actor is
+idle; it is unavailable throughout request handling, maintenance and checkpoint work, which
+forces the existing actor revision request. This hint never authorizes callers or effects;
+those retain fresh owner, path, authority and native identity validation.
 
 Authenticated bridge Hello exchanges supported private protocol minors and capability names.
 Peers select the highest common minor and intersect capabilities; delegation-v1 is required.

@@ -674,6 +674,7 @@ pub struct Writer {
     sender: Option<mpsc::SyncSender<Envelope>>,
     thread: Option<JoinHandle<()>>,
     pending_bytes: Arc<AtomicUsize>,
+    completed_revision: Arc<Mutex<Option<u64>>>,
 }
 
 impl Writer {
@@ -695,12 +696,14 @@ impl Writer {
         paths.prepare_database()?;
         let (sender, receiver) = mpsc::sync_channel(128);
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let completed_revision = Arc::new(Mutex::new(None));
+        let published_revision = completed_revision.clone();
         let thread =
             thread::Builder::new().name("storage-writer".into()).spawn(
                 move || match Database::open(paths, host_identity, clock, owner, limits) {
                     Ok(mut database) => {
                         if ready_tx.send(Ok(())).is_ok() {
-                            database.run(receiver);
+                            database.run(receiver, published_revision);
                         }
                     }
                     Err(error) => {
@@ -713,12 +716,20 @@ impl Writer {
                 sender: Some(sender),
                 thread: Some(thread),
                 pending_bytes: Arc::new(AtomicUsize::new(0)),
+                completed_revision,
             }),
             Err(error) => {
                 let _ = thread.join();
                 Err(error)
             }
         }
+    }
+
+    pub fn completed_revision(&self) -> Option<u64> {
+        self.completed_revision
+            .lock()
+            .ok()
+            .and_then(|revision| *revision)
     }
 
     pub fn submit_blocking(&self, request: DbRequest) -> Result<DbReply> {
@@ -1161,12 +1172,25 @@ impl Database {
         })
     }
 
-    fn run(&mut self, receiver: mpsc::Receiver<Envelope>) {
+    fn run(
+        &mut self,
+        receiver: mpsc::Receiver<Envelope>,
+        completed_revision: Arc<Mutex<Option<u64>>>,
+    ) {
         loop {
-            match receiver.recv_timeout(Duration::from_secs(1)) {
-                Ok(envelope) => self.handle(envelope),
+            if let Ok(mut revision) = completed_revision.lock() {
+                *revision = Some(self.connection.total_changes());
+            }
+            let envelope = match receiver.recv_timeout(Duration::from_secs(1)) {
+                Ok(envelope) => Some(envelope),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                Err(mpsc::RecvTimeoutError::Timeout) => (),
+                Err(mpsc::RecvTimeoutError::Timeout) => None,
+            };
+            if let Ok(mut revision) = completed_revision.lock() {
+                *revision = None;
+            }
+            if let Some(envelope) = envelope {
+                self.handle(envelope);
             }
             if self.release_owner {
                 break;
@@ -1176,6 +1200,9 @@ impl Database {
                 self.last_maintenance = Instant::now();
             }
             let _ = self.checkpoint_if_due(0);
+        }
+        if let Ok(mut revision) = completed_revision.lock() {
+            *revision = None;
         }
         for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
             subscriber.close();

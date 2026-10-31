@@ -234,19 +234,27 @@ pub(super) async fn snapshot(service: &Service) -> Result<Snapshot, ErrorRecord>
     }
 }
 
+pub(super) async fn background_revision(service: &Service) -> Result<u64, ErrorRecord> {
+    if let Some(revision) = service.writer.completed_revision() {
+        return Ok(revision);
+    }
+    match service
+        .writer
+        .submit(DbRequest::UnitsRevision)
+        .await
+        .map_err(unit_error)?
+    {
+        DbReply::UnitsRevision(revision) => Ok(revision),
+        _ => Err(error("internal", "unexpected unit revision reply")),
+    }
+}
+
 pub(super) async fn shared_snapshot(service: &Service) -> Result<Arc<Snapshot>, ErrorRecord> {
     let Some(context) = service.units.as_ref() else {
         return snapshot(service).await.map(Arc::new);
     };
     let mut cached = context.snapshot.lock().await;
-    let DbReply::UnitsRevision(revision) = service
-        .writer
-        .submit(DbRequest::UnitsRevision)
-        .await
-        .map_err(unit_error)?
-    else {
-        return Err(error("internal", "unexpected unit revision reply"));
-    };
+    let revision = background_revision(service).await?;
     if let Some((_, snapshot)) = cached.as_ref().filter(|(saved, _)| *saved == revision) {
         return Ok(snapshot.clone());
     }

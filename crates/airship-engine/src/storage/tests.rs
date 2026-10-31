@@ -2092,3 +2092,62 @@ fn approval_failure_remains_open_audited_and_bound_to_operator_generation() -> T
     assert_eq!(status(&writer)?.cursor, first.cursor);
     Ok(())
 }
+
+#[test]
+fn completed_writer_revision_is_hidden_during_work_and_updated_after_commit() -> TestResult {
+    struct PausedClock {
+        gate: Mutex<Option<(mpsc::SyncSender<()>, mpsc::Receiver<()>)>>,
+    }
+    impl Clock for PausedClock {
+        fn now(&self) -> u64 {
+            if let Ok(mut gate) = self.gate.lock()
+                && let Some((entered, release)) = gate.take()
+            {
+                let _ = entered.send(());
+                let _ = release.recv_timeout(Duration::from_secs(10));
+            }
+            1800000000
+        }
+    }
+    fn revision(writer: &Writer) -> Result<u64> {
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Some(revision) = writer.completed_revision() {
+                return Ok(revision);
+            }
+            if Instant::now() >= deadline {
+                return Err(Error::Closed);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+    let fixture = Fixture::new()?;
+    let clock = Arc::new(PausedClock {
+        gate: Mutex::new(None),
+    });
+    let writer = Arc::new(Writer::open(
+        fixture.paths.clone(),
+        "host-test".into(),
+        clock.clone(),
+        DecisionLimits::default(),
+    )?);
+    let before = revision(&writer)?;
+    let (entered, waiting) = mpsc::sync_channel(1);
+    let (release, gate) = mpsc::sync_channel(1);
+    *clock.gate.lock().map_err(|_| Error::Closed)? = Some((entered, gate));
+    let request = writer.clone();
+    let task = thread::spawn(move || request.submit_blocking(DbRequest::Maintain));
+    waiting.recv_timeout(Duration::from_secs(2))?;
+    assert_eq!(writer.completed_revision(), None);
+    release.send(())?;
+    task.join().map_err(|_| Error::Closed)??;
+    let after = revision(&writer)?;
+    assert!(after > before);
+    let DbReply::UnitsRevision(authoritative) = writer.submit_blocking(DbRequest::UnitsRevision)?
+    else {
+        return Err(Error::Closed.into());
+    };
+    assert_eq!(after, authoritative);
+    assert_eq!(revision(&writer)?, authoritative);
+    Ok(())
+}
