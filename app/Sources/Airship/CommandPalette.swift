@@ -76,6 +76,7 @@ enum PaletteLayout {
 
     static func commands(_ s: AirshipStore) -> [PaletteCommand] {
         var c: [PaletteCommand] = []
+        c.append(PaletteCommand(id: "saved-drafts", group: "Conversation", title: "Saved Drafts…", keywords: "recover unsent text attachments moved closed") { ShellActions.perform(.savedDrafts, s) })
         let q = s.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         for role in s.framework.laneRoles where role.accepts(ref: q) {
             guard let name = role.name else { continue }

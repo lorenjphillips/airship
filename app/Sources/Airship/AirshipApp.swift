@@ -85,6 +85,7 @@ struct ShellMenus: Commands {
             item(.findNext)
             item(.findPrevious)
             item(.historySearch)
+            item(.savedDrafts)
         }
     }
 
@@ -485,6 +486,7 @@ struct ShellToolbar: ToolbarContent {
     case .checks(let checks): ChecksSheet(checks: checks)
     case .shortcuts: ShortcutsSheet()
     case .historySearch: HistorySearchSheet(search: store.historySearch)
+    case .savedDrafts: SavedDraftsSheet()
     case .send(let h, let u): UnitTextSheet(host: h, unit: u, rename: false)
     case .rename(let h, let u): UnitTextSheet(host: h, unit: u, rename: true)
     case .adopt(let h, let p): AdoptSheet(host: h, pane: p)

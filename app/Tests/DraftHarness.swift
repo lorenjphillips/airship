@@ -91,6 +91,14 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         precondition(legacyUnit.conversationBinding.sendArguments.isEmpty && legacyUnit.conversation_revision == nil)
         let currentUnit = try JSONDecoder().decode(Unit.self, from: Data(#"{"unit_id":"unit","launch_id":"launch","conversation_revision":0}"#.utf8))
         precondition(currentUnit.conversationBinding.sendArguments == ["--launch-id", "launch", "--conversation-revision", "0"])
+        generationStore.put(.init(text: "Original saved text", attachments: [file]), key: "source|unit:original")
+        generationStore.put(.init(), key: "destination|unit:current")
+        let recovery = generationStore.recoverable(excluding: nil).first { $0.id == "source|unit:original" }!
+        generationStore.put(.init(text: "Newer saved text", attachments: [file], attachmentFailure: failure, attachmentCommand: ["send", "source-unit"]), key: recovery.id)
+        precondition(!generationStore.recover(recovery, into: "destination|unit:current") && generationStore.get(recovery.id).text == "Newer saved text", "A stale recovery sheet never consumes changed source text")
+        let currentRecovery = generationStore.recoverable(excluding: nil).first { $0.id == recovery.id }!
+        precondition(generationStore.recover(currentRecovery, into: "destination|unit:current"))
+        precondition(generationStore.get("destination|unit:current").attachmentFailure == nil && generationStore.get("destination|unit:current").attachmentCommand == [], "Recovery never transfers a source-targeted failure command")
         print("Draft, attachment, delivery acknowledgement, paging and tolerance checks passed")
     }
 }

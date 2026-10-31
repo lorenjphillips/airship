@@ -21,7 +21,12 @@ import Foundation
             return try JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any]
         }
         if !CommandLine.arguments.contains("--follow") {
-            let data = try page() ?? ["session_id": expected as Any? ?? NSNull(), "events": [], "reason": expected == nil ? "session_unknown" : "transcript_missing"]
+            var missing = ["session_id": expected as Any? ?? NSNull(), "events": [], "reason": expected == nil ? "session_unknown" : "transcript_missing"] as [String: Any]
+            if let bytes = try? Data(contentsOf: directory.appendingPathComponent("identity.json")), let identity = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] {
+                for key in ["unit_id", "launch_id", "conversation_revision", "session_id"] { missing[key] = identity[key] }
+                missing["reason"] = identity["session_id"] is String ? "transcript_missing" : "session_unknown"
+            }
+            let data = try page() ?? missing
             try emit(["schema": "airship/v1", "ok": true, "data": data]); return
         }
         let ended = DispatchSemaphore(value: 0)

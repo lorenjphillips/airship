@@ -43,6 +43,7 @@ import AppKit
         let terminalDetail = s.terminal.map { s.terminalModes[$0.id] == true } == true && !st.sidebarFocused
         switch id {
         case .reconnect: return true
+        case .savedDrafts: return true
         case .close, .closeWindow, .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost, .toggleTerminal, .fontBigger, .fontSmaller, .fontReset, .focusList, .historySearch, .appearance: return true
         case .filter: return !st.terminalFocused && (!terminalDetail || st.filterFocused)
         case .findNext, .findPrevious: return chatLive(s) && s.chat.find.open && !st.sidebarFocused && (!st.fieldFocused || s.chat.find.fieldFocused) && !s.chat.find.matches.isEmpty
@@ -166,6 +167,7 @@ import AppKit
         case .closeWindow: (st.mainWindow ?? NSApp.keyWindow)?.performClose(nil)
         case .copyCommand: if let c = s.toast?.command { copyText(c) }
         case .historySearch: s.sheet = .historySearch
+        case .savedDrafts: s.sheet = .savedDrafts
         case .findNext: s.chat.find.step(1)
         case .findPrevious: s.chat.find.step(-1)
         case .findClose: s.chat.find.close(); NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)

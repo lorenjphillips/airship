@@ -119,7 +119,7 @@ enum ShortcutMenu: String, CaseIterable {
 enum ShortcutID: String, CaseIterable {
     // Global
     case chatMode, palette, shortcuts, settings, new, newOrchestrator, newLane, newAgent, addHost, reconnect, close, closeWindow, toggleTerminal, toggleExplorer
-    case findNext, findPrevious, findClose, historySearch
+    case findNext, findPrevious, findClose, historySearch, savedDrafts
     case filter, focusList, focusTerminal, unitN, hostN, nextUnit, previousUnit, nextDecision, previousDecision, acceptAll, copyCommand
     case fontBigger, fontSmaller, fontReset, escape, undoAction, tour, appearance, snoozeEvacuate
     // Conversation; plain keys remain local to the focused control.
@@ -209,6 +209,7 @@ enum Shortcuts {
         Shortcut(id: .findPrevious, title: "Find Previous", chord: Chord("G", [.shift, .command]), scope: .chat, menu: .edit),
         Shortcut(id: .findClose, title: "Close Find", chord: Chord("⎋", []), scope: .find, bindsInMenu: false),
         Shortcut(id: .historySearch, title: "Search Conversations…", chord: Chord("F", [.shift, .command]), scope: .global, menu: .edit),
+        Shortcut(id: .savedDrafts, title: "Saved Drafts…", chord: nil, scope: .global, menu: .edit, noKeyReason: "Recover unsent text and attachments from the Edit menu or palette."),
         // Global (§8.2)
         Shortcut(id: .palette, title: "Search", chord: Chord("K"), scope: .global, menu: .go),
         Shortcut(id: .shortcuts, title: "Keyboard Shortcuts", chord: Chord("/"), scope: .global, menu: .help),

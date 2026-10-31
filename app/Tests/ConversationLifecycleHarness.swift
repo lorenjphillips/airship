@@ -374,6 +374,8 @@ import Foundation
             generationStore.chat = ChatSession(draftPreferences: prefs)
             var generationUnit = Unit(name: generationRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: generationRunner.unitID, launch_id: generationRunner.launchID, conversation_revision: 0)
             if runtime == "claude" { generationUnit.session_id = generationRunner.session }
+            let generationIdentity = generationRunner.directory.appendingPathComponent("identity.json")
+            try JSONSerialization.data(withJSONObject: ["unit_id": generationRunner.unitID, "launch_id": generationRunner.launchID, "conversation_revision": 0, "session_id": generationUnit.session_id as Any? ?? NSNull()]).write(to: generationIdentity)
             generationStore.frames[target.host] = HostStatus(id: target.host, reachable: true, units: [generationUnit])
             generationStore.openTerminal(target.host, target.target)
             await generationStore.chat.open(target, store: generationStore)
@@ -420,6 +422,18 @@ import Foundation
             var staleGeneration = generationUnit; staleGeneration.conversation_revision = 0; staleGeneration.session_id = generationRunner.session
             generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [staleGeneration]), ts: nil))
             check(generationStore.unitForDisplay(target)?.conversation_revision == 1 && generationStore.chat.projectionIdentity(target, store: generationStore) == currentProjection, "Late old feed frames cannot roll the selected conversation revision backward")
+            generationUnit.queue?.revision = 2
+            generationUnit.queue?.messages?[0].status = "delivered"
+            generationUnit.queue?.messages?[0].session_id = generationRunner.session
+            generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [generationUnit]), ts: nil))
+            let oldSource = generationRunner.directory.appendingPathComponent("old-transcript.json")
+            try FileManager.default.moveItem(at: generationRunner.transcript, to: oldSource)
+            try JSONSerialization.data(withJSONObject: ["unit_id": generationRunner.unitID, "launch_id": generationRunner.launchID, "conversation_revision": 1, "session_id": generationUnit.session_id as Any? ?? NSNull()]).write(to: generationIdentity)
+            await generationStore.chat.open(target, store: generationStore)
+            try await until("Cleared conversation reports its absent initial history", { generationStore.chat.unavailable != nil && !generationStore.chat.loading })
+            check(generationStore.chat.inputs.first?.phase == .delivered && generationStore.chat.awaitingFirstTranscript, "Previous-generation delivered input and queue rows do not imply established current history")
+            generationStore.chat.close()
+            try FileManager.default.moveItem(at: oldSource, to: generationRunner.transcript)
             await generationStore.chat.open(target, store: generationStore)
             try await until("Wrong-generation source is refused before native binding", { generationStore.chat.failure?.code == "conversation_changed" })
             check(generationStore.chat.history.items.isEmpty && generationStore.chat.sessionIdentity(target, store: generationStore) == generationUnit.session_id, "Wrong-generation page cannot replace the cleared native identity")
@@ -427,6 +441,7 @@ import Foundation
             generationStore.chat.selectDraft(target, store: generationStore)
             check(generationStore.chat.inputs.count == 2 && generationStore.chat.inputs.allSatisfy { $0.conversationRevision == 0 } && generationStore.chat.draft == "Keep the next draft\n\t  " && generationStore.chat.sendUncertain, "Relaunch preserves previous-revision uncertainty separately from current draft and native binding")
             let originalUnknown = generationStore.chat.inputs.last!
+            check(generationStore.chat.inspectionArguments() == ["operation", "show", "generation-unknown"], "Copyable recovery targets the original operation after clear")
             generationRunner.operation = .object(["id": .string("generation-unknown"), "phase": .string("failed"), "outcome": .string("unknown")])
             generationRunner.queue = generationUnit.queue!
             let generationSends = generationRunner.calls.filter { $0.first == "send" }.count
@@ -463,7 +478,8 @@ import Foundation
             refusalStore.frames[target.host] = HostStatus(id: target.host, reachable: true, units: [refusalUnit])
             refusalStore.openTerminal(target.host, target.target)
             refusalStore.chat.keepFirstDraft("Original first draft\t  ", target: target, store: refusalStore, unit: refusalUnit)
-            let refusedFirst = Task { await refusalStore.chat.sendFirst(target, text: "Original first draft\t  ", store: refusalStore, unit: refusalUnit) }
+            let originalRefusal = refusalUnit
+            let refusedFirst = Task { await refusalStore.chat.sendFirst(target, text: "Original first draft\t  ", store: refusalStore, unit: originalRefusal) }
             try await until("First Send captures its generation before awaiting acceptance", { refusalRunner.pending != nil })
             let refusedID = refusalStore.chat.inputs.last!.id
             refusalUnit.conversation_revision = 1
@@ -482,6 +498,44 @@ import Foundation
             try await until("Explicit current input acceptance settles", { !refusalStore.chat.sending })
             check(refusalRunner.calls.filter { $0.first == "send" }.count == 2 && refusalStore.chat.inputs.first?.id == refusedID && refusalStore.chat.inputs.last?.phase == .queued, "Clear and failed acceptance never issue an automatic retry")
             refusalStore.shutdown()
+            var recoveryStore = AirshipStore(env: [:], runner: runner, preferences: prefs)
+            recoveryStore.chat = ChatSession(draftPreferences: prefs)
+            let recoverySource = TermTarget(host: "box-a", target: "draft-source-" + runtime, title: "Draft source")
+            let recoveryDestination = TermTarget(host: "box-b", target: "draft-destination-" + runtime, title: "Draft destination")
+            let sourceUnit = Unit(name: recoverySource.target, role: "orchestrator", runtime: runtime, activity: "idle", session_id: "source-native", unit_id: "draft-source-" + runtime, launch_id: "source-launch", conversation_revision: 4)
+            let destinationUnit = Unit(name: recoveryDestination.target, role: "orchestrator", runtime: runtime, activity: "idle", session_id: "destination-native", unit_id: "draft-destination-" + runtime, launch_id: "destination-launch", conversation_revision: 0)
+            recoveryStore.frames[recoverySource.host] = HostStatus(id: recoverySource.host, reachable: true, units: [sourceUnit])
+            recoveryStore.frames[recoveryDestination.host] = HostStatus(id: recoveryDestination.host, reachable: true, units: [destinationUnit])
+            recoveryStore.openTerminal(recoverySource.host, recoverySource.target, title: recoverySource.title)
+            let recoveryText = "Unsent after moving\n\tKeep trailing spaces  "
+            let recoveryFile = DraftAttachment(path: "/synthetic/origin/notes.md", name: "notes.md", size: 17, kind: "file", thumbnail: Data([1, 2]), lineStart: 2, lineEnd: 5)
+            let recoveryInput = ConversationInput(text: "Earlier accepted work", command: ["send", sourceUnit.unit_id!], session: sourceUnit.session_id, messageID: "source-message", operationID: "source-operation", queuedAttachments: [ChatAttachment(name: "remote.txt", host_path: "/remote/native/remote.txt", host: "box-a")], unitID: sourceUnit.unit_id, launchID: sourceUnit.launch_id, conversationRevision: 4, phase: .unknown)
+            recoveryStore.chat.inputs = [recoveryInput]; recoveryStore.chat.draft = recoveryText; recoveryStore.chat.draftAttachments = [recoveryFile]
+            recoveryStore.openTerminal(recoveryDestination.host, recoveryDestination.target)
+            recoveryStore.chat.draft = "Destination edit"
+            recoveryStore.apply(.host(id: recoverySource.host, status: HostStatus(id: recoverySource.host, reachable: true, units: []), ts: nil))
+            recoveryStore.shutdown()
+            recoveryStore = AirshipStore(env: [:], runner: runner, preferences: prefs)
+            recoveryStore.chat = ChatSession(draftPreferences: prefs)
+            recoveryStore.frames[recoveryDestination.host] = HostStatus(id: recoveryDestination.host, reachable: true, units: [destinationUnit])
+            recoveryStore.openTerminal(recoveryDestination.host, recoveryDestination.target)
+            let recovered = recoveryStore.chat.savedDrafts(store: recoveryStore).first { $0.draft.text == recoveryText }!
+            check(Palette.commands(recoveryStore).contains { $0.id == "saved-drafts" } && ShellActions.enabled(.savedDrafts, recoveryStore), "Saved draft recovery remains discoverable after a source disappears")
+            let recoverySends = runner.calls.filter { $0.first == "send" }.count
+            check(recovered.title == recoverySource.title && recovered.host == recoverySource.host && !recoveryStore.chat.recoverDraft(recovered, store: recoveryStore) && recoveryStore.chat.draft == "Destination edit", "Relaunch exposes background source draft after a remote move without overwriting destination text")
+            recoveryStore.chat.draft = ""; recoveryStore.chat.draftAttachments = [nextFile]
+            check(!recoveryStore.chat.recoverDraft(recovered, store: recoveryStore) && recoveryStore.chat.draftAttachments == [nextFile], "Attachment-only destination drafts refuse replacement")
+            recoveryStore.chat.draftAttachments = []
+            check(recoveryStore.chat.recoverDraft(recovered, store: recoveryStore) && recoveryStore.chat.draft == recoveryText && recoveryStore.chat.draftAttachments == [recoveryFile], "Explicit recovery moves exact unsent text and local file descriptors into an empty composer")
+            check(recoveryStore.chat.inputs.isEmpty && recoveryStore.chat.sessionIdentity(recoveryDestination, store: recoveryStore) == destinationUnit.session_id && runner.calls.filter { $0.first == "send" }.count == recoverySends, "Draft recovery neither sends input nor transfers native history or operation ownership")
+            let recoverySaved = ConversationDrafts(defaults: prefs); recoverySaved.configure(durable: true)
+            let sourceSaved = recoverySaved.get(recoverySource.host + "|unit:" + sourceUnit.unit_id!)
+            let destinationSaved = recoverySaved.get(recoveryDestination.host + "|unit:" + destinationUnit.unit_id!)
+            check(sourceSaved.text.isEmpty && (sourceSaved.attachments ?? []).isEmpty && sourceSaved.inputs?.first?.id == recoveryInput.id && sourceSaved.inputs?.first?.queuedAttachments == recoveryInput.queuedAttachments && sourceSaved.binding?.revision == 4, "Source accepted input and remote attachment receipts stay in their original binding")
+            check(destinationSaved.attachments == [recoveryFile] && destinationSaved.inputs?.isEmpty != false && destinationSaved.binding?.unitID == destinationUnit.unit_id && destinationSaved.binding?.revision == 0, "Destination retains local attachment origin and its own conversation binding")
+            recoveryStore.closeTerminal()
+            check(recoveryStore.chat.savedDrafts(store: recoveryStore).contains { $0.draft.text == recoveryText }, "Closing the current conversation leaves its draft accessible without a mounted unit")
+            recoveryStore.shutdown()
         }
         print("Conversation lifecycle harness: \(checks) checks passed")
     }

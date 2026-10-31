@@ -34,6 +34,7 @@ import Foundation
         precondition(answer == ["answer", "d-example", "--text=--", "--operator", "--host", "box-a", "--json"])
         let message = CLIArgs.full(["send", "worker", "--text", "--host"], host: "box-a")
         precondition(message == ["send", "worker", "--text=--host", "--host", "box-a", "--json"])
+        precondition(CLIArgs.full(["send", "immutable-unit", "--launch-id", "launch", "--conversation-revision", "0", "--queue"], host: "box-a") == ["send", "immutable-unit", "--launch-id", "launch", "--conversation-revision", "0", "--queue", "--host", "box-a", "--json"])
         precondition(CLIArgs.full(["status", "--host=all"], host: "box-a") == ["status", "--host=all", "--json"])
         let environment = CLIArgs.environment(["TMUX": "foreign", "AIRSHIP_UNIT": "unit", "AIRSHIP_CALLER": "forwarded", "AIRSHIP_FORWARDED": "1"])
         precondition(environment["AIRSHIP_CALLER"] == nil && environment["AIRSHIP_FORWARDED"] == nil)

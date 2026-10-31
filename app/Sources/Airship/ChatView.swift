@@ -255,7 +255,7 @@ struct ChatPane: View {
             ErrorBlock(message: failure.error?.message ?? "Could not change queue", hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: term.host)))
         }
         if let failure = chat.sendFailure {
-            ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: chat.sendUncertain ? failure.error?.details?["inspect"]?.string ?? "airship " + Shell.join(CLIArgs.full(["queue", "ls", term.target], host: term.host)) : "airship " + Shell.join(CLIArgs.full(chat.failedSendCommand, host: term.host)))
+            ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))
             if chat.sendUncertain {
                 if let input = chat.inputs.last(where: { $0.fenced && $0.phase != .submitting }) {
                     AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) { Task { await chat.inspectInput(input, target: term, store: store) } }

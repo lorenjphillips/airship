@@ -432,7 +432,8 @@ import AppKit
                     current.unit_id = "synthetic-unit"; current.launch_id = "synthetic-launch"; current.conversation_revision = 1
                     current.session_id = "synthetic-cleared"
                     current.queue = MessageQueue(revision: 3, messages: [QueuedMessage(id: "synthetic-pending", text: "Review the original conversation notes.", status: "pending", conversation_revision: 0)])
-                    s.frames[target.host]?.units = s.frames[target.host]?.units?.map { $0.displayName == target.target ? current : $0 }
+                    let projectedUnits = s.frames[target.host]?.units?.map { $0.displayName == target.target ? current : $0 }
+                    s.frames[target.host]?.units = projectedUnits
                     s.openTerminal(target.host, target.target)
                     var failure = Envelope.local("operation_outcome_unknown", "Earlier input acceptance is still unconfirmed", hint: "Inspect the original operation. Clearing the conversation does not retry it.")
                     failure.error?.details = .object(["operation_id": .string("synthetic-operation")])
@@ -441,6 +442,16 @@ import AppKit
                     s.sessions[target.id]?.markSubmitted()
                 }
             }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "conversation-saved-drafts", kind: .sheet(.wide), note: "Explicit recovery of local unsent text and attachments", prepare: { s in
+                await freshSession(s)
+                let original = s.terminal?.id
+                s.chat.draft = "Keep the exact unsent notes after moving the conversation.\n\tReview the attached section.  "
+                s.chat.draftAttachments = [DraftAttachment(path: "/synthetic/notes.md", name: "notes.md", size: 2048, kind: "file", lineStart: 2, lineEnd: 5)]
+                if let (host, destination) = s.units.first(where: { $0.0 + "|" + $0.1.displayName != original && $0.1.runtime != nil }) {
+                    s.openTerminal(host, destination.displayName)
+                    if let target = s.terminal { s.takenOver.insert(s.takeoverKey(target)) }
+                } else { s.closeTerminal() }
+            }) { s in AnyView(SavedDraftsSheet().environment(s)) },
             Screen(name: "session-draft-palette", kind: .window, note: "Searchable draft chip values", prepare: { s in
                 await newDraft(s); s.paletteQuery = "host:"; s.paletteOpen = true
             }) { s in AnyView(RootView().environment(s)) },

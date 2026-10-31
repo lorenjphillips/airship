@@ -34,7 +34,7 @@ struct QueuedAnswer: Codable, Equatable {
 }
 
 enum AppSheet: Identifiable {
-    case removeHost(String), permissions(String), permissionUndo(String, String), models(String, Unit), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, historySearch, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
+    case removeHost(String), permissions(String), permissionUndo(String, String), models(String, Unit), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, historySearch, savedDrafts, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
     var id: String { String(describing: self) }
 }
 

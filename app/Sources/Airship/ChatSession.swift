@@ -16,8 +16,8 @@ import Observation
     private var boundSession: String?
     var awaitingFirstTranscript: Bool {
         ["session_unknown", "transcript_missing"].contains(unavailableReason ?? "") && boundSession == nil
-            && history.items.isEmpty && !inputs.contains { $0.phase == .delivered }
-            && !(queue(nil).messages ?? []).contains { $0.status == "delivered" }
+            && history.items.isEmpty && !inputs.contains { $0.phase == .delivered && $0.binding.sameConversation(as: draftBinding) }
+            && !(queue(nil).messages ?? []).contains { $0.status == "delivered" && isCurrentConversation($0) }
     }
     var ended = false
     var draft = "" { didSet { if !restoringDraft { composerCommands.selected = 0; composerCommands.dismissed = nil }; persistDraft() } }
@@ -31,6 +31,7 @@ import Observation
     }
     private var draftTarget: String?
     private var draftKey: String?
+    private var draftTitle: String?
     private var draftBinding = ConversationBinding()
     private var storageKeys: [String: String] = [:]
     private func key(_ target: TermTarget) -> String { storageKeys[target.id] ?? target.id }
@@ -71,7 +72,7 @@ import Observation
     func persistDraft() {
         guard !restoringDraft, let key = draftKey else { return }
         drafts.put(.init(text: draft, session: draftSession, slashSelection: composerCommands.selected,
-                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: Array(deliveredQueueIDs), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs, boundSession: boundSession, binding: draftBinding), key: key)
+                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: Array(deliveredQueueIDs), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs, boundSession: boundSession, binding: draftBinding, title: draftTitle), key: key)
     }
     func selectDraft(_ target: TermTarget, store: AirshipStore) {
         drafts.configure(durable: !store.mock && durableDrafts)
@@ -88,6 +89,7 @@ import Observation
         storageKeys[target.id] = nextKey; draftKey = nextKey
         draftBinding = binding
         draftTarget = target.id
+        draftTitle = target.title
         let saved = drafts.get(nextKey)
         let sameConversation = saved.binding.map { $0.sameConversation(as: binding) } ?? (binding.revision == nil || binding.revision == 0)
         boundSession = sameConversation ? saved.boundSession : nil
@@ -109,6 +111,28 @@ import Observation
         interruptFailure = nil; interruptNotice = nil; queueFailure = nil; queueOverride = nil; editingMessage = nil
         restoringDraft = false
         persistDraft()
+    }
+    func savedDrafts(store: AirshipStore) -> [ConversationDrafts.Recovery] {
+        drafts.configure(durable: !store.mock && durableDrafts)
+        persistDraft()
+        return drafts.recoverable(excluding: store.terminal?.id == draftTarget ? draftKey : nil)
+    }
+    func canRecoverDraft(store: AirshipStore) -> Bool {
+        guard let target = store.terminal, !target.isPane, store.terminalModes[target.id] != true else { return false }
+        return store.canCompose(target) && store.historyHit == nil && contextSession == nil && draftTarget == target.id
+            && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
+            && draft.isEmpty && draftAttachments.isEmpty
+    }
+    func recoverDraft(_ entry: ConversationDrafts.Recovery, store: AirshipStore) -> Bool {
+        guard canRecoverDraft(store: store), let scope = draftKey else { return false }
+        persistDraft()
+        guard drafts.recover(entry, into: scope) else { return false }
+        let saved = drafts.get(scope)
+        restoringDraft = true
+        draft = saved.text; draftAttachments = saved.attachments ?? []
+        attachmentFailure = saved.attachmentFailure; attachmentCommand = saved.attachmentCommand ?? []
+        restoringDraft = false; persistDraft()
+        return true
     }
     let composerCommands = ComposerCommands()
     private var previewSending = false
@@ -357,7 +381,7 @@ import Observation
     func keepFirstDraft(_ text: String, target: TermTarget, store: AirshipStore, unit: Unit? = nil) {
         drafts.configure(durable: !store.mock && durableDrafts)
         let scope = unit?.unit_id.map { target.host + "|unit:" + $0 } ?? key(target)
-        var saved = drafts.get(scope); saved.text = text
+        var saved = drafts.get(scope); saved.text = text; saved.title = target.title
         drafts.put(saved, key: scope)
         if store.terminal?.id == target.id, unit == nil || unit?.unit_id == store.unitForDisplay(target)?.unit_id { selectDraft(target, store: store); draft = text }
     }
@@ -398,6 +422,7 @@ import Observation
         let binding = unit?.conversationBinding ?? draftBinding
         let scope = unit?.unit_id.map { target.host + "|unit:" + $0 } ?? key(target)
         var saved = drafts.get(scope)
+        saved.title = target.title
         var input = ConversationInput(text: text, attachments: attachments, command: command, session: owner?.session_id, unitID: binding.unitID, launchID: binding.launchID, conversationRevision: binding.revision, draftKey: scope)
         if saved.binding == nil { saved.binding = binding }
         if let prior = saved.inputs?.last, prior.phase == .notAttempted, prior.operationID == nil, prior.messageID == nil,
@@ -553,6 +578,11 @@ import Observation
     }
     func inputLabel(_ input: ConversationInput) -> String {
         input.binding.sameConversation(as: draftBinding) ? input.label : input.label + " · Previous conversation"
+    }
+    func inspectionArguments() -> [String] {
+        if let operation = inputs.last(where: \.fenced)?.operationID ?? sendFailure?.error?.details?["operation_id"]?.string { return ["operation", "show", operation] }
+        if let unit = inputs.last(where: \.fenced)?.unitID { return ["queue", "ls", unit] }
+        return ["operation", "ls", "--state", "unknown"]
     }
     func isCurrentConversation(_ message: QueuedMessage) -> Bool {
         message.conversation_revision == draftBinding.revision

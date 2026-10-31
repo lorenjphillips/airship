@@ -1013,6 +1013,15 @@ Unsent text and attachments survive a clear. Accepted and uncertain records reta
 revision and operation identity and remain labeled as previous-conversation work with operation
 inspection available. Never-attempted rows can be canceled through the host queue. Their completion cannot restore old text into the new composer;
 old native receipts cannot acknowledge new-context events. No clear replays an earlier input.
+Edit and the palette expose Saved Drafts without a dedicated shortcut. Local unsent text and
+attachments remain accessible after a background conversation moves, closes or disappears from
+the feed, including after app relaunch. The user can explicitly recover one into an empty selected
+Chat composer; existing destination text or attachments refuse replacement. Recovery atomically
+moves only the saved local draft fields and never calls Send. Original input records, remote queue
+attachment descriptors, operations and native binding remain with their source. Local file paths,
+attachment IDs and line ranges remain unchanged and use normal CLI upload validation on a later
+explicit Send. Public move names do not establish an immutable conversation transfer relationship;
+neither app-initiated nor external moves automatically reassign local drafts or uncertain work.
 Ambiguous legacy attempts stay in their original preference scope; original operation inspection
 remains available without assigning the attempt to a replacement unit or querying its queue.
 Queue completion updates its captured scope after selection changes. Rendering, mutation revisions

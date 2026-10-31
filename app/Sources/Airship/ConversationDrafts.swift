@@ -107,6 +107,13 @@ struct ConversationInput: Codable, Identifiable {
         var inputs: [ConversationInput]? = nil
         var boundSession: String? = nil
         var binding: ConversationBinding? = nil
+        var title: String? = nil
+    }
+    struct Recovery: Identifiable {
+        let id: String
+        let draft: Draft
+        var host: String { String(id.prefix { $0 != "|" }) }
+        var title: String { draft.title ?? "Previous conversation" }
     }
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -119,6 +126,24 @@ struct ConversationInput: Codable, Identifiable {
            let saved = try? JSONDecoder().decode([String: Draft].self, from: data) { values = saved }
     }
     func get(_ key: String) -> Draft { values[key] ?? Draft() }
+    func recoverable(excluding key: String?) -> [Recovery] {
+        values.compactMap { id, draft in
+            id != key && (!draft.text.isEmpty || !(draft.attachments ?? []).isEmpty) ? Recovery(id: id, draft: draft) : nil
+        }.sorted { ($0.host, $0.title, $0.id) < ($1.host, $1.title, $1.id) }
+    }
+    func recover(_ entry: Recovery, into key: String) -> Bool {
+        guard entry.id != key, var source = values[entry.id], var destination = values[key],
+              source.text == entry.draft.text, source.attachments == entry.draft.attachments,
+              destination.text.isEmpty, (destination.attachments ?? []).isEmpty else { return false }
+        destination.text = source.text; destination.attachments = source.attachments
+        destination.attachmentFailure = nil; destination.attachmentCommand = []
+        source.text = ""; source.attachments = []; source.attachmentFailure = nil; source.attachmentCommand = []
+        var updated = values; updated[entry.id] = source; updated[key] = destination
+        guard let encoded = try? JSONEncoder().encode(updated) else { return false }
+        if durable { defaults.set(encoded, forKey: "conversationDrafts.v1") }
+        values = updated
+        return true
+    }
     func migrate(_ legacy: String, to key: String, unitID: String?) -> String {
         guard legacy != key, values[key] == nil, let saved = values[legacy] else { return key }
         if (saved.inputs ?? []).contains(where: { $0.unitID == nil || $0.unitID != unitID }) { return legacy }
