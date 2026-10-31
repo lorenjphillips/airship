@@ -523,6 +523,16 @@ impl ReadAdapter {
 }
 
 impl Reader {
+    pub fn needs_followup(&self) -> bool {
+        matches!(
+            self,
+            Self::Claude {
+                context_due: true,
+                ..
+            }
+        )
+    }
+
     pub fn poll(&mut self, input: &ReadInput<'_>) -> ReadTurn {
         self.poll_with_budget(input, &mut ReadBudget::default())
     }
@@ -935,7 +945,66 @@ fn context_tail(
 #[cfg(test)]
 mod budget_tests {
     use super::*;
+    use serde_json::json;
     use std::{fs, io, time::Duration};
+
+    #[test]
+    fn deferred_context_requests_followup_after_transcript_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-context-read-{}",
+            crate::operations::random_hex(8)?
+        ));
+        fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let path = root.join("fixture-session.jsonl");
+            let state = json!({"transcript":path});
+            let input = ReadInput {
+                config: &root,
+                cwd: &root,
+                launch: "fixture-launch",
+                pane: "%1",
+                pane_pid: 900001,
+                processes: &[],
+                opened: &[],
+                expected_session: Some("fixture-session"),
+                frame: "❯ ",
+                running: true,
+                recent: false,
+                now: 200,
+                state: &state,
+            };
+            let mut reader = ReadAdapter::Claude.reader(input.expected_session);
+            assert!(!reader.needs_followup());
+            for tokens in [50000, 700001] {
+                fs::write(
+                    &path,
+                    format!(
+                        "{}\n",
+                        json!({
+                            "type":"assistant","uuid":"reply","sessionId":"fixture-session",
+                            "message":{"content":"synthetic","usage":{"input_tokens":tokens,"cache_read_input_tokens":2000}}
+                        })
+                    ),
+                )?;
+                let mut settled = None;
+                for _ in 0..4 {
+                    let turn = reader.poll(&input);
+                    if !reader.needs_followup() && !turn.continuation && !turn.reconciliation {
+                        settled = Some(turn);
+                        break;
+                    }
+                }
+                let turn = settled.ok_or("context never settled")?;
+                assert!(turn.complete);
+                assert_eq!(turn.observation.ctx_tokens, Some(tokens + 2000));
+                assert!(!reader.needs_followup());
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
 
     #[test]
     fn screens_block_without_transcripts_or_session_binding()

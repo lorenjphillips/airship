@@ -405,7 +405,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         "invalid disposable socket",
     )?;
     fs::set_permissions(&airship_home, fs::Permissions::from_mode(0o700))?;
-    fs::write(airship_home.join("config.json"),json!({"self":"local","framework":"none","hosts":{"local":{"slots":4,"heavy_slots":2}},"tmux":{"watch":[]}}).to_string())?;
+    fs::write(airship_home.join("config.json"),json!({"self":"local","framework":"none","hosts":{"local":{"slots":4,"heavy_slots":2}},"models":{"claude":{"windows":{"synthetic-model":200000}}},"tmux":{"watch":[]}}).to_string())?;
     let payload = json!({"session_id":"12345678-1234-4234-8234-123456789abc","transcript_path":home.join("missing.jsonl")});
     require(
         hook(&airship, root, "Stop", &serde_json::to_vec(&payload)?, None)? == (0, vec![], vec![]),

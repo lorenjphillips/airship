@@ -927,6 +927,9 @@ the watcher through reconciliation.
 The dirty-path set is bounded to 1024 paths; watcher errors and rescan hints invalidate
 observation timing and request reconciliation. Watched transcripts reconcile every 30 seconds;
 unavailable watchers and unresolved transcript paths fall back to one-second observation.
+Deferred adapter work, including context-tail reads, schedules a follow-up even when the
+transcript has not changed. A rejected observation commit retries at the one-second attention
+cadence until publication succeeds; a second file notification is not required.
 Notifications never establish session ownership or replace native process/file evidence.
 Fallback observation sweeps share pane listings for at most five seconds on the same native
 socket, anchoring the next fallback deadline to the native snapshot time rather than its reuse.

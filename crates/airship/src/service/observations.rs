@@ -1353,8 +1353,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         },
     )
     .await;
+    let followup = reader.needs_followup();
     readers.insert(unit.launch_id.clone(), reader);
     if let Err(failure) = committed {
+        if let Ok(mut files) = context.observers.files.lock() {
+            files.attention.insert(unit.launch_id.clone());
+        }
         let mut projection = fallback;
         projection.data["complete"] = json!(false);
         projection.data["reconciliation"] = json!(true);
@@ -1373,7 +1377,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         return Err(storage_error(failure));
     }
     drop(readers);
-    if (turn.continuation || turn.reconciliation)
+    if (followup || turn.continuation || turn.reconciliation)
         && let Ok(mut files) = context.observers.files.lock()
     {
         files.checked.remove(&unit.launch_id);
