@@ -413,7 +413,19 @@ import AppKit
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-awaiting", kind: .window, note: "First send awaiting native transcript", prepare: { s in
                 await freshSession(s)
-                if let t = s.terminal { s.sessions[t.id]?.markSubmitted(); s.sessions[t.id]?.awaitingSince = Date(); s.sessions[t.id]?.pendingText = "Review the project." }
+                if let t = s.terminal { s.sessions[t.id]?.markSubmitted(); s.chat.inputs = [ConversationInput(text: "Review the project.", command: ["send", t.target, "--text", "Review the project.", "--queue"], phase: .queued)] }
+                (s.cli as? MockCLI)?.useTranscriptFixture("transcript-awaiting")
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-draft-unknown", kind: .window, note: "Unknown input with a separately editable next draft", prepare: { s in
+                await freshSession(s)
+                if let target = s.terminal {
+                    var failure = Envelope.local("not_submitted", "Input was attempted; its native receipt is unconfirmed", hint: "Check the original operation before retrying.")
+                    failure.error?.details = .object(["operation_id": .string("synthetic-operation"), "inspect": .string("airship operation show synthetic-operation")])
+                    s.chat.inputs = [ConversationInput(text: "Review the project and suggest the next change.", command: ["send", target.target, "--queue"], operationID: "synthetic-operation", phase: .unknown, failure: failure)]
+                    s.chat.sendFailure = failure
+                    s.chat.draft = "Next draft remains editable while delivery is checked."
+                    s.sessions[target.id]?.markSubmitted()
+                }
                 (s.cli as? MockCLI)?.useTranscriptFixture("transcript-awaiting")
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-palette", kind: .window, note: "Searchable draft chip values", prepare: { s in

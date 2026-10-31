@@ -11,6 +11,13 @@ struct ShellResult: Sendable {
     var ok: Bool { status == 0 && !timedOut }
 }
 
+final class ShellCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+    var cancelled: Bool { lock.withLock { value } }
+    func cancel() { lock.withLock { value = true } }
+}
+
 enum Shell {
     /// Single-quote for a POSIX shell.
     static func q(_ s: String) -> String {
@@ -30,14 +37,18 @@ enum Shell {
     }
 
     static func run(_ exe: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval, input: String? = nil) async -> ShellResult {
-        await withCheckedContinuation { cont in
-            DispatchQueue.global(qos: .utility).async {
-                cont.resume(returning: runSync(exe, args, env: env, timeout: timeout, input: input))
+        let cancellation = ShellCancellation()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { cont in
+                DispatchQueue.global(qos: .utility).async {
+                    cont.resume(returning: runSync(exe, args, env: env, timeout: timeout, input: input, cancellation: cancellation))
+                }
             }
-        }
+        } onCancel: { cancellation.cancel() }
     }
 
-    static func runSync(_ exe: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval, input: String? = nil) -> ShellResult {
+    static func runSync(_ exe: String, _ args: [String], env: [String: String]? = nil, timeout: TimeInterval, input: String? = nil, cancellation: ShellCancellation? = nil) -> ShellResult {
+        if cancellation?.cancelled == true { return ShellResult(status: -1, out: Data(), err: "Command cancelled before launch") }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: exe)
         p.arguments = args
@@ -94,17 +105,17 @@ enum Shell {
             if exited && eof.allSatisfy({ $0 }) {
                 return ShellResult(status: p.terminationStatus, out: output[0], err: String(decoding: output[1], as: UTF8.self))
             }
-            if ProcessInfo.processInfo.systemUptime >= deadline {
+            if cancellation?.cancelled == true || ProcessInfo.processInfo.systemUptime >= deadline {
                 if !exited {
                     p.terminate()
                     if done.wait(timeout: .now() + 0.5) == .timedOut { kill(p.processIdentifier, SIGKILL); _ = done.wait(timeout: .now() + 1) }
                 }
-                return ShellResult(status: -2, out: output[0], err: "timed out after \(timeout) s", timedOut: true)
+                return ShellResult(status: -2, out: output[0], err: String(decoding: output[1], as: UTF8.self) + "\n" + (cancellation?.cancelled == true ? "Command cancelled" : "timed out after \(timeout) s"), timedOut: cancellation?.cancelled != true)
             }
             // Sleep until there is output, EOF or exit; never spin while a command runs.
             let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
             if eof.allSatisfy({ $0 }) && !inputOpen {
-                exited = done.wait(timeout: .now() + remaining) == .success
+                exited = done.wait(timeout: .now() + min(remaining, 0.05)) == .success
             } else {
                 var fds = readers.indices.filter { !eof[$0] }.map { pollfd(fd: readers[$0].fileDescriptor, events: Int16(POLLIN), revents: 0) }
                 if inputOpen, let writer = inputPipe?.fileHandleForWriting {
@@ -236,7 +247,11 @@ enum CLIArgs {
         let operation = result.err.split(separator: "\n").last(where: { $0.hasPrefix("operation: ") }).map { String($0.dropFirst("operation: ".count)) }
         let inspect = operation.map { "airship operation show " + Shell.q($0) } ?? "airship operation ls"
         if uncertain {
-            return .local("operation_outcome_unknown", "Command outcome is unconfirmed", hint: inspect, command: command(args))
+            var failure = Envelope.local("operation_outcome_unknown", "Command outcome is unconfirmed", hint: inspect, command: command(args))
+            var details: [String: JSONValue] = ["inspect": .string(inspect)]
+            if let operation { details["operation_id"] = .string(operation) }
+            failure.error?.details = .object(details)
+            return failure
         }
         return .local(result.timedOut ? "timeout" : "internal", result.timedOut ? "The CLI timed out" : result.err.split(separator: "\n").last.map(String.init) ?? "The CLI returned no result", hint: "airship " + Shell.join(args), command: command(args))
     }
@@ -264,17 +279,29 @@ extension CLIRunner {
 /// At most 4 actions at once (§2.3).
 actor ActionGate {
     private var running = 0
-    private var waiting: [CheckedContinuation<Void, Never>] = []
+    private var waiting: [(UUID, CheckedContinuation<Bool, Never>)] = []
     let limit: Int
     init(limit: Int = 4) { self.limit = limit }
 
-    func enter() async {
-        if running < limit { running += 1; return }
-        await withCheckedContinuation { waiting.append($0) }
+    func enter() async -> Bool {
+        guard !Task.isCancelled else { return false }
+        if running < limit { running += 1; return true }
+        let id = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                if Task.isCancelled { continuation.resume(returning: false) }
+                else { waiting.append((id, continuation)) }
+            }
+        } onCancel: { Task { await self.cancel(id) } }
+    }
+
+    private func cancel(_ id: UUID) {
+        guard let index = waiting.firstIndex(where: { $0.0 == id }) else { return }
+        waiting.remove(at: index).1.resume(returning: false)
     }
 
     func leave() {
-        if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().resume() }
+        if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().1.resume(returning: true) }
     }
 }
 
@@ -289,7 +316,8 @@ final class CLI: CLIRunner, @unchecked Sendable {
         guard let path else {
             return .local("cli_missing", "airship CLI not found", hint: "install it, then Check again", command: CLIArgs.command(args))
         }
-        await gate.enter()
+        guard await gate.enter() else { return .local("cancelled", "Read cancelled") }
+        guard !Task.isCancelled else { await gate.leave(); return .local("cancelled", "Read cancelled") }
         let r = await Shell.run(path, argv, env: CLIArgs.environment(), timeout: timeout ?? CLIArgs.timeout(for: args))
         await gate.leave()
         if let env = CLIArgs.envelope(from: r.out) { return env }
@@ -298,7 +326,7 @@ final class CLI: CLIRunner, @unchecked Sendable {
 
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope {
         guard let path else { return .local("cli_missing", "airship CLI not found") }
-        await gate.enter()
+        guard await gate.enter() else { return .local("cancelled", "Command cancelled before launch") }
         let result = await Shell.run(path, CLIArgs.full(args, host: host), env: CLIArgs.environment(), timeout: CLIArgs.timeout(for: args), input: input)
         await gate.leave()
         return CLIArgs.envelope(from: result.out) ?? CLIArgs.missingResult(result, args: CLIArgs.full(args, host: host))

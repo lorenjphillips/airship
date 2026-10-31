@@ -71,7 +71,7 @@ extension NativeChecks {
                     let label = outcome + " " + size + " " + contrast
                     try equal(result.actions(["start"]).count, outcome == "retry" ? 2 : 1, label + " start attempts")
                     try equal(result.actions(["send"]).count, outcome == "failure" ? 0 : 1, label + " single send")
-                    try equal(result.actions(["wait"]).count, outcome == "failure" ? 0 : 1, label + " ready gate")
+                    try equal(result.actions(["wait"]).count, 0, label + " readiness belongs to queued input")
                     try equal(stages.first?["shownKey"] as? String, "draft", label + " New selects draft")
                     try equal(stages.first?["pendingText"] as? String, "Keep this exact first message.", label + " initial text")
                     try equal(stages.first?["startCount"] as? Int, 0, label + " New never starts")

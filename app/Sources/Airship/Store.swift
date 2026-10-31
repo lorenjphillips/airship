@@ -69,6 +69,7 @@ enum ConnectionPhase: String {
     var inventory: [InventoryHost] = []
     var frames: [String: HostStatus] = [:]
     var lastSeen: [String: Date] = [:]
+    private var frameTimes: [String: Double] = [:]
     var feedUp = false
     private(set) var active = true
     var healthTime = Date()
@@ -257,6 +258,7 @@ enum ConnectionPhase: String {
         feedUp = up
         if up { feedFailures = 0; connection = .connected }
         else {
+            frameTimes.removeAll()
             feedFailures += 1
             if let connectionFailure, !CLIArgs.connectionFailure(connectionFailure) || connectionFailure.error?.details?["retryable"]?.bool == false { connection = .failed }
             else { connection = feedFailures >= 4 ? .offline : frames.isEmpty ? .connecting : .reconnecting }
@@ -348,18 +350,14 @@ enum ConnectionPhase: String {
     }
     func apply(_ line: FeedLine) {
         switch line {
-        case .host(let id, let status, _):
+        case .host(let id, let status, let timestamp):
+            if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
+            if let timestamp { frameTimes[id] = timestamp }
+            let reconnected = frames[id]?.reachable == false || frames[id]?.error != nil
             var visible = status
             if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
             for unit in visible.units ?? [] {
                 if unit.activity == "idle" { sessions[id + "|" + unit.displayName]?.record("idle.observed") }
-                // Screen tails and startup activity are not evidence of user submission.
-                if let session = sessions[id + "|" + unit.displayName], let since = session.awaitingSince,
-                   Date().timeIntervalSince(since) >= 120 {
-                    session.awaitingSince = nil; session.pendingText = ""
-                    // The ordinary feed expires the grace and reopens history; no transcript timer.
-                    if terminal?.id == session.target?.id { termGeneration += 1 }
-                }
             }
             // A completed choose is newer than any frame already in flight.
             for key in Array(clearedDialogs.keys) where key.hasPrefix(id + "|") {
@@ -380,13 +378,18 @@ enum ConnectionPhase: String {
                 }
             }
             frames[id] = visible; lastSeen[id] = Date()
+            if let target = terminal, target.host == id, let queue = visible.units?.first(where: { $0.displayName == target.target })?.queue {
+                chat.observeQueue(queue, target: target)
+            }
             feedState(true)
             if visible.reachable != false { connectionRecovered(id) }
+            if reconnected, visible.reachable != false, visible.error == nil, let target = terminal, target.host == id {
+                chat.reconnect(target, store: self)
+            }
             if let target = terminal, target.host == id,
                visible.units?.first(where: { $0.displayName == target.target })?.blocked == nil {
                 chat.clearDialog()
             }
-            if let target = terminal, target.host == id, visible.reachable != false { chat.resumeFirstReply(target, store: self) }
             notifier.consume(host: id, frame: status, focus: { [weak self] unit in self?.focus(host: id, unit: unit) }, decisionFocus: { [weak self] in self?.revealDecision($0) })
             if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
                 frameworkIdentity[id] = identity
@@ -396,11 +399,16 @@ enum ConnectionPhase: String {
         case .beat(let id, _):
             lastSeen[id] = Date()
             Task { await retryAnswers() }
-        case .hostError(let id, let error, _):
+        case .hostError(let id, let error, let timestamp):
+            if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
+            if let timestamp { frameTimes[id] = timestamp }
             if frames[id] == nil { frames[id] = HostStatus(id: id) }
             frames[id]?.reachable = error.reachable ?? false; frames[id]?.error = error
             if lastSeen[id] == nil { lastSeen[id] = Date() }
+            if terminal?.host == id { chat.close(); chat.ended = true }
+            if pendingSession?.state.host == id { cancelDraftReads(pendingSession) }
         case .resync:
+            frameTimes.removeAll()
             lastSeen.removeAll()
         case .final(let e):
             if let snapshot = e.data(as: StatusData.self) {
@@ -479,17 +487,17 @@ enum ConnectionPhase: String {
     func openTerminal(_ host: String, _ target: String, title: String? = nil) {
         let id = host + "|" + target
         if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }
-        if terminal?.id != id { chat.close() }
+        if terminal?.id != id { if let prior = terminal { cancelDraftReads(sessions[prior.id]) }; chat.close() }
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         if terminal?.id != id { selectedUnit = nil }
         if let unit = units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 { selectedUnit = (id, unit) }
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
         saveNewDraft(pendingSession)
-        pendingSession = nil
+        cancelDraftReads(pendingSession); pendingSession = nil
         terminal = destination; termEnded = false
     }
-    func closeTerminal() { saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil; termEnded = false }
+    func closeTerminal() { saveNewDraft(pendingSession); cancelDraftReads(pendingSession); if let target = terminal { cancelDraftReads(sessions[target.id]) }; historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil; termEnded = false }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     /// The open unit's folder when it runs on this Mac; the Explorer marks it.
     var terminalFolder: String? {
@@ -612,5 +620,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { active = false; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { active = false; saveNewDraft(pendingSession); cancelDraftReads(pendingSession); for session in sessions.values { cancelDraftReads(session) }; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); PowerWatch.releaseAssertion() }
 }

@@ -68,6 +68,9 @@ struct SessionBar: View {
                     ErrorBlock(message: failure.error?.message ?? "Could not start", hint: failureHint(failure),
                                command: failureCommand(failure))
                     HStack(spacing: Space.x8) {
+                        if session.startUncertain {
+                            AButton("Check original start", kind: .secondary, size: .sm) { Task { await store.inspectStart(session) } }
+                        }
                         if failure.code == "no_capacity" {
                             AButton("Raise Limit…", kind: .secondary, size: .sm, help: "Open Settings › Hosts to change how many sessions this host runs at once") {
                                 store.settingsTab = "Hosts"; store.settingsOpen = true

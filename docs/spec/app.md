@@ -459,16 +459,41 @@ There is no clone job to cancel or retry; existing explicit CLI worktree creatio
 contract. Runtime project/user skills are those already configured on the chosen host. Selecting a
 folder preserves draft text and never starts a runtime or submits a message.
 
-Failed configuration or model/default reads keep the draft and prevent first Send until resolution
-succeeds. A start with unknown outcome or a successful response missing its unit address retains
-the original draft and inspection command, fences retries, and persists that fence across restore.
-Only a valid returned target removes the saved new draft.
+Configuration reads have an eight-second deadline; failure preserves the draft and prevents launch.
+Model/default menus load independently and never gate first Send. A start with unknown outcome or
+a successful response missing its address retains the original draft and inspection command,
+fences retries, and persists that fence before starting the CLI. Start has a thirty-second client
+deadline; expiry is an unknown outcome, never permission to create another session. Check original
+start reads its exact operation; a confirmed result opens that returned unit with the original text
+still unsent. It never resumes input automatically. If the operation ID is missing, operation ls
+and the sidebar remain the recovery path without guessing which unit belongs to the request.
 
-First Send freezes the chosen settings and runs unnamed `start --role K --idle --host H [--runtime R] --cwd D` plus explicit model flags. It uses the returned address, explicitly selects Chat, then calls `wait NAME --until ready --timeout 45` followed by `send NAME --text T --queue`, even if the wait times out. An optimistic user bubble remains while awaiting the native transcript. A queued result refreshes the queue. Start failure preserves text and re-enables chips; send failure preserves the text in the new unit's composer. A leading slash starts the unit but keeps the command for a second Send, when its runtime command catalog is available.
+First Send freezes placement and runs unnamed `start --role K --idle --host H [--runtime R] --cwd D`
+with explicit model flags. It selects the returned address and immediately requests
+`send NAME --text T --queue`. The service owns input readiness. Neither a transcript, roster nor an
+app-side ready wait is required. New is released after start, before send completion. A leading
+slash starts the unit and retains the command for a second Send once command discovery completes.
+
+The local submission record is distinct from the editable next draft and from native transcript
+events. It preserves exact text, attachments, local message identity and returned operation/queue
+IDs before requesting input. Its visible phases are requesting acceptance, accepted/queued, input
+attempted, delivered, unknown and not sent. A local request is never rendered as a native user
+message. Startup activity, expected session IDs and arbitrary transcript events cannot confirm it.
+A failed request restores the original draft only if no newer edits exist; otherwise its separate
+record retains the original text and attachments. Confirmed pre-acceptance retries preserve the
+local message identity. The public CLI has no caller-supplied idempotency key: accepted or unknown
+operations are inspected, never retried with a new key.
 
 ⇧⌘J or the toolbar's Terminal segment on a draft means Start in Terminal: start using the current choices, attach explicitly, and keep any typed text in that unit's Chat draft without pasting it. Only a launched, unsubmitted session uses the existing stop-then-replace rules. Native sends and observed terminal submit/paste lock placement; startup activity and screen-tail text never mark submission. Existing/relaunched sessions remain immutable except model/effort/context through `set`. Programmatic read-only Chat and explicit Take over remain unchanged.
 
-An empty first transcript page retains the fresh composer. After first Send, an awaiting session with no events suppresses unavailable/disconnected notices for up to 120 seconds; a fresh host frame can reopen an ended follower. A changed conversation identity reopens its follower, while activity changes and the first reply preserve an existing follower. The first native event removes the optimistic bubble. After that grace, normal Chat unavailable with Retry / Open Terminal applies; Chat never switches to Terminal silently.
+Missing first transcripts remain visible as unavailable while preserving the composer. One follower
+owns the initial tail and live stream; the native follower waits through missing first history.
+Binding/reset, explicit reconnect, visibility changes and an actual host reconnection can reopen it;
+ordinary status frames never respawn it. A missing feed row retains the selected unit and draft,
+but cannot authorize another send. Session/runtime/launch projection changes clear stale history.
+Expected session identity is not native binding; a transcript with a conflicting identity is refused.
+Read cancellation stops owned processes on selection, host/draft changes, hiding and shutdown.
+No transcript timer or optimistic history entry is used.
 
 New's menu and kind chip offer Orchestrator, Agent and Lane. Every kind, including Lane, opens the same composer and chips; first Send creates a plain idle session of that kind. Lane also retains inline framework role/reference validation and the separate explicit Start lane action, which dispatches `lane ROLE [REF] --host H` using framework workspace policy. Nothing launches on New or chip edits. Frameworks with no lane roles explain this inline. Explorer's New Agent Here opens a prefilled local agent draft.
 
@@ -946,7 +971,7 @@ single outer approval scroller (keeping Chat visible) in [design/system.md §13]
 Successful choices clear Chat and Needs You immediately; full feed frames reconcile blocked state and
 invalidate pending dialog reads. Reads keep a matching visible card.
 
-New resolves configuration and model menus read-only before launch; roster/default reads run concurrently. Existing-chat transcript loading is independent of roster loading. Guard queued New synchronously
+New resolves configuration read-only before launch; optional roster/default reads run concurrently in a separate cancellable task. Existing-chat transcript loading is independent of roster loading. Guard queued New synchronously
 and seed the sidebar immediately from its result. SessionLaunch records New/config/roster/start/Chat/
 first-idle timestamps for synthetic audits.
 
@@ -958,8 +983,7 @@ launch. Fresh-session previews use empty history.
 
 `ConversationDrafts.swift` persists local preferences per host/unit, recording session identity
 while carrying unsent text across refresh/new sessions. Switching units restores that unit’s
-text, slash selection/dismissal and failed-send recovery. An async send clears only the original
-unit’s unchanged draft; a failed send remains recoverable there after switching or relaunch.
+text, slash selection/dismissal and failed-send recovery. A send moves its snapshot into a persistent submission record and immediately enables the next draft; a failed send remains recoverable on its original unit after switching or relaunch.
 Mock stores use memory only. Draft loading happens synchronously with selection before Send.
 
 Native Chat sends ordinary text through `send --queue`. The shared status feed’s `unit.queue`

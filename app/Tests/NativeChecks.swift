@@ -194,17 +194,20 @@ final class NativeChecks {
         let launcher = sources.appendingPathComponent("AirshipApp.swift")
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
-        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness"] {
+        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness"] {
             try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
         }
-        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
+        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         let package = try text("Package.swift")
         guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
         try (String(package[..<end.lowerBound]) + "    ]\n)\n").write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Package.resolved"), to: root.appendingPathComponent("Package.resolved"))
         try run(["swift", "build", "--jobs", "2", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path], timeout: 600)
         let binary = try run(["swift", "build", "--show-bin-path", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path]).out.trimmingCharacters(in: .whitespacesAndNewlines)
-        try run([URL(fileURLWithPath: binary).appendingPathComponent("Airship").path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1"], timeout: 60)
+        let fixture = work.appendingPathComponent("conversation-fixture-" + work.pathExtension)
+        try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/ConversationTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
+        let result = try run([URL(fileURLWithPath: binary).appendingPathComponent("Airship").path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
+        print(result.out)
     }
 }
 

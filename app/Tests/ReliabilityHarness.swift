@@ -96,6 +96,7 @@ import Foundation
         let send = Task { await store.chat.sendFirst(target, text: "First exact text", store: store) }
         for _ in 0..<1000 { if runner.suspendedSend != nil { break }; await Task.yield() }
         check(runner.suspendedSend != nil, "First send reached controlled reply gate")
+        check(!runner.calls.contains { $0.first == "wait" }, "Durable first input acceptance cannot wait on native transcript readiness")
         store.chat.draft = "New text typed during send"
         store.openTerminal("box-a", "another")
         runner.suspendedSend?.resume(returning: unknown); runner.suspendedSend = nil

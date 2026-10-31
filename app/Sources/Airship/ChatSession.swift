@@ -25,6 +25,9 @@ import Observation
     private var draftTarget: String?
     private var draftSession: String?
     private var restoringDraft = false
+    var inputs: [ConversationInput] = [] { didSet { persistDraft() } }
+    private var inFlight: Set<String> = []
+    var inspecting = false
     var interrupting = false
     var interruptFailure: Envelope?
     var interruptNotice: String?
@@ -56,18 +59,25 @@ import Observation
     func persistDraft() {
         guard !restoringDraft, let key = draftTarget else { return }
         drafts.put(.init(text: draft, session: draftSession, slashSelection: composerCommands.selected,
-                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: Array(deliveredQueueIDs), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand), key: key)
+                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: Array(deliveredQueueIDs), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs), key: key)
     }
     func selectDraft(_ target: TermTarget, store: AirshipStore) {
         drafts.configure(durable: !store.mock && durableDrafts)
         guard draftTarget != target.id else {
-            draftSession = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1.session_id ?? draftSession
+            draftSession = store.unitForDisplay(target)?.session_id ?? draftSession
             persistDraft(); return
         }
         persistDraft(); restoringDraft = true
         draftTarget = target.id
         let saved = drafts.get(target.id)
-        draftSession = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1.session_id
+        draftSession = store.unitForDisplay(target)?.session_id ?? saved.session
+        inputs = saved.inputs ?? []
+        if !inFlight.contains(target.id) {
+            for index in inputs.indices where inputs[index].phase == .submitting {
+                inputs[index].phase = .unknown
+                inputs[index].failure = .local("operation_outcome_unknown", "Message acceptance was interrupted", hint: "Inspect the host operation and queue before retrying.")
+            }
+        }
         deliveredQueueIDs = Set(saved.deliveredIDs ?? [])
         draftAttachments = saved.attachments ?? []; attachmentCommand = saved.attachmentCommand ?? []
         attachmentFailure = saved.attachmentFailure
@@ -77,11 +87,17 @@ import Observation
         composerCommands.selected = saved.slashSelection; composerCommands.dismissed = saved.slashDismissed
         interruptFailure = nil; interruptNotice = nil; queueFailure = nil; queueOverride = nil; editingMessage = nil
         restoringDraft = false
+        persistDraft()
     }
     let composerCommands = ComposerCommands()
-    var sending = false
+    private var previewSending = false
+    var sending: Bool {
+        get { previewSending || draftTarget.map { inFlight.contains($0) } == true }
+        set { previewSending = newValue }
+    }
+    func isSending(_ target: TermTarget) -> Bool { inFlight.contains(target.id) }
     var sendFailure: Envelope? { didSet { persistDraft() } }
-    var sendUncertain: Bool { ["operation_outcome_unknown", "terminal_delivery_unknown", "decision_delivery_unknown"].contains(sendFailure?.code ?? "") }
+    var sendUncertain: Bool { inputs.contains(where: \.fenced) || ["operation_outcome_unknown", "terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(sendFailure?.code ?? "") }
     var failedSendCommand: [String] = []
     var dialogOutput: String?
     var failedSendTargetID: String?
@@ -92,28 +108,49 @@ import Observation
     private var loadingTail = false
     private var dialogToken = UUID()
     private var currentTarget: String?
+    private var currentProjection: String?
+    private var transcriptSession: String?
     private var followingIdentity: String?
     private var deferred: [TranscriptLine] = []
+    private var reads: [UUID: Task<Envelope, Never>] = [:]
+    private var queueRevisions: [String: Int] = [:]
 
-    func resumeFirstReply(_ target: TermTarget, store: AirshipStore) {
-        guard store.active, stream == nil, !loading, store.terminal?.id == target.id, store.chatVisible,
-              store.terminalModes[target.id] != true, awaitingFirst(target, store: store) else { return }
+    private func read(_ args: [String], host: String, store: AirshipStore) async -> Envelope {
+        let id = UUID()
+        let task = Task { await store.cli.run(args, host: host) }
+        reads[id] = task
+        defer { reads.removeValue(forKey: id) }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    func projectionIdentity(_ target: TermTarget, store: AirshipStore) -> String {
+        let unit = store.unitForDisplay(target)
+        return target.id + "|" + (unit?.runtime ?? "") + "|" + (unit?.started.map { String($0) } ?? "")
+    }
+
+    func reconnect(_ target: TermTarget, store: AirshipStore) {
+        guard stream == nil, !loading, contextSession == nil, store.active, store.chatVisible,
+              store.terminal?.id == target.id, store.terminalModes[target.id] != true else { return }
         Task { await open(target, store: store, restarting: false) }
     }
 
     func sessionIdentity(_ target: TermTarget, store: AirshipStore) -> String {
-        store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1.session_id
+        store.unitForDisplay(target)?.session_id
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close() { persistDraft(); token = UUID(); dialogToken = UUID(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; loadingTail = false; paging = false; deferred = [] }
+    func close() { persistDraft(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; loadingTail = false; paging = false; deferred = [] }
     func open(_ target: TermTarget, store: AirshipStore, restarting: Bool = true) async {
         guard store.active, store.terminal?.id == target.id, !target.isPane, store.terminalModes[target.id] != true else { return }
         selectDraft(target, store: store)
-        let identity = target.id + "|" + sessionIdentity(target, store: store) + "|" + String(store.termGeneration)
-        if !restarting, followingIdentity == identity, stream != nil, store.chatVisible { return }
+        let projection = projectionIdentity(target, store: store)
+        let identity = projection + "|" + String(store.termGeneration)
+        let expected = sessionIdentity(target, store: store)
+        let changedSession = transcriptSession.map { !expected.isEmpty && $0 != expected } == true
+        if !restarting, followingIdentity == identity, stream != nil, !changedSession, store.chatVisible { return }
         close()
-        if currentTarget != target.id { history.reset(); find.close(); contextSession = nil; contextAnchor = nil; currentTarget = target.id; dialog = nil; dialogOutput = nil; dialogFailure = nil }
+        if currentProjection != projection || changedSession { history.reset(); transcriptSession = nil; find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
+        currentTarget = target.id; currentProjection = projection
         guard store.chatVisible else { return }
         contextSession = nil; contextAnchor = nil
         let active = token
@@ -121,7 +158,7 @@ import Observation
         loading = true; ended = false; failure = nil; unavailable = nil
         command = ["transcript", target.target, "--tail", "200"]
         if store.mock {
-            let result = await store.cli.run(command, host: target.host)
+            let result = await read(command, host: target.host, store: store)
             guard active == token, store.terminal?.id == target.id, store.chatVisible else { return }
             loading = false
             if result.succeeded, let page = result.data(as: TranscriptPage.self) { apply(page, target: target, store: store) }
@@ -138,17 +175,20 @@ import Observation
         }
         stream = follower; follower.start()
     }
-    func awaitingFirst(_ target: TermTarget, store: AirshipStore) -> Bool {
-        history.items.isEmpty && store.sessions[target.id]?.awaitingSince.map { Date().timeIntervalSince($0) < 120 } == true
-    }
     private func apply(_ page: TranscriptPage, target: TermTarget, store: AirshipStore) {
         loading = false
-        let fresh = store.sessions[target.id]?.submitted == false || awaitingFirst(target, store: store)
-        // ASSUMED(A fresh idle launch keeps its composer while the first transcript is created.)
-        unavailable = fresh && page.reason != "runtime_unsupported" ? nil : page.unavailableMessage
-        if unavailable != nil { close() }
+        unavailable = page.unavailableMessage
+        if page.reason == "runtime_unsupported" { close() }
+        guard page.reason == nil else { return }
+        let expected = sessionIdentity(target, store: store)
+        guard expected.isEmpty || page.session_id == expected else {
+            failure = .local("conversation_changed", "Conversation identity changed", hint: "Refresh the host and reconnect to its current conversation.")
+            close(); return
+        }
+        transcriptSession = page.session_id
+        if draftTarget == target.id { draftSession = page.session_id ?? draftSession; persistDraft() }
         history.replace(page)
-        if !history.items.isEmpty { store.sessions[target.id]?.awaitingSince = nil; store.sessions[target.id]?.pendingText = "" }
+        observeInputs(target: target)
         if store.mock, let state = store.findPreview {
             find.show(); find.query = state == "zero" ? "unmatched phrase" : state == "one" ? "Conversation started" : "retry"
             find.update(history.items, scroll: true)
@@ -169,8 +209,10 @@ import Observation
             switch line {
             case .page(let page): apply(page, target: target, store: store)
             case .event(let event): events.append(event)
-            case .reset:
+            case .reset(let session):
+                close()
                 history.reset()
+                transcriptSession = session
                 Task { await open(target, store: store) }
                 return
             case .failure(let error):
@@ -178,23 +220,21 @@ import Observation
                 loading = false; failure = error
             case .ended:
                 loading = false
-                let freshEmpty = (store.sessions[target.id]?.submitted == false || awaitingFirst(target, store: store)) && history.items.isEmpty && failure == nil
-                ended = !freshEmpty; stream = nil
+                ended = true; stream = nil
             }
         }
-        if !events.isEmpty { store.sessions[target.id]?.awaitingSince = nil; store.sessions[target.id]?.pendingText = "" }
         let existing = Set(history.items.map(\.id))
         let incoming = Set(events.map(\.id)).subtracting(existing).count
         let wouldOverflow = !history.browsing && history.items.count + incoming > ChatHistory.limit
         if wouldOverflow { Task { await latest(target, store: store) } }
-        else { history.apply(events) }
+        else { history.apply(events); observeInputs(target: target) }
     }
     func showHit(_ hit: HistoryHit, target: TermTarget, store: AirshipStore) async {
         close(); history.reset(); currentTarget = target.id; loading = true; failure = nil; ended = false
         contextSession = hit.session_id; contextAnchor = hit.event_id
         let active = token
         command = ["transcript", hit.unit, "--session", hit.session_id, "--around", hit.event_id, "--tail", "40"]
-        let result = await store.cli.run(command, host: hit.host)
+        let result = await read(command, host: hit.host, store: store)
         guard active == token, store.terminal?.id == target.id else { return }
         loading = false
         if result.succeeded, let page = result.data(as: TranscriptPage.self) {
@@ -207,7 +247,7 @@ import Observation
         guard !loadingTail, store.chatVisible else { return }
         loadingTail = true; let active = token
         let args = ["transcript", target.target, "--tail", "200"]
-        let result = await store.cli.run(args, host: target.host)
+        let result = await read(args, host: target.host, store: store)
         guard active == token else { return }
         loadingTail = false
         if result.succeeded, let page = result.data(as: TranscriptPage.self) { history.replace(page); failure = nil }
@@ -218,7 +258,7 @@ import Observation
         guard !paging, let before = history.before, store.chatVisible else { return }
         paging = true; history.browsing = true; let active = token
         let args = ["transcript", target.target, "--tail", "100", "--before", before] + (contextSession.map { ["--session", $0] } ?? [])
-        let result = await store.cli.run(args, host: target.host)
+        let result = await read(args, host: target.host, store: store)
         guard active == token else { return }
         paging = false
         if result.succeeded, let page = result.data(as: TranscriptPage.self) {
@@ -227,7 +267,7 @@ import Observation
     }
     func full(_ event: TranscriptEvent, target: TermTarget, store: AirshipStore) async {
         let active = token, args = ["transcript", target.target, "--full", event.id] + (contextSession.map { ["--session", $0] } ?? [])
-        let result = await store.cli.run(args, host: target.host)
+        let result = await read(args, host: target.host, store: store)
         guard active == token else { return }
         if result.succeeded {
             failure = nil
@@ -247,7 +287,7 @@ import Observation
         // Keep the current card during a read; a refresh must not flash it away.
         if dialog?.fingerprint != blocked.fingerprint { dialog = blocked; dialogOutput = nil }
         dialogFailure = nil
-        let result = await store.cli.run(["dialog", target.target], host: target.host)
+        let result = await read(["dialog", target.target], host: target.host, store: store)
         guard reading == dialogToken, store.terminal?.id == target.id, store.chatVisible else { return }
         if result.succeeded {
             dialog = result.data?["blocked"]?.decode(Blocked.self)
@@ -262,71 +302,123 @@ import Observation
     }
 
     func sendFirst(_ target: TermTarget, text: String, store: AirshipStore) async {
-        guard !store.mock, !sending else { return }
-        store.sessions[target.id]?.markSubmitted()
-        sending = true
-        _ = await store.cli.run(["wait", target.target, "--until", "ready", "--timeout", "45"], host: target.host, timeout: 50)
+        guard !store.mock, store.active, !inFlight.contains(target.id), !(drafts.get(target.id).inputs ?? []).contains(where: \.fenced) else { return }
         let args = ["send", target.target, "--text", text, "--queue"]
-        let result = await store.cli.run(args, host: target.host, timeout: 30)
-        sending = false; store.refresh()
-        var saved = drafts.get(target.id)
-        if result.succeeded {
-            if saved.text == text { saved.text = "" }
-            saved.failure = nil; saved.command = []
-        } else {
-            saved.failure = result; saved.command = args
-            store.sessions[target.id]?.pendingText = ""; store.sessions[target.id]?.awaitingSince = nil
-        }
-        drafts.put(saved, key: target.id)
-        guard draftTarget == target.id else { return }
-        if result.succeeded {
-            if draft == text { draft = "" }
-            sendFailure = nil
-            if result.data?["result"]?.string == "queued" {
-                let listed = await store.cli.run(["queue", "ls", target.target], host: target.host)
-                if draftTarget == target.id, listed.succeeded { queueOverride = listed.data(as: MessageQueue.self) }
-            }
-            if stream == nil, store.terminal?.id == target.id, store.chatVisible { await open(target, store: store, restarting: false) }
-        } else { failedSendCommand = args; failedSendTargetID = target.id; sendFailure = result }
+        let input = beginInput(target, text: text, attachments: [], command: args, store: store)
+        await submit(input, target: target, store: store)
+    }
+
+    func canSubmit(_ target: TermTarget, store: AirshipStore) -> Bool {
+        store.canCompose(target) && store.canSend(target) && !sendUncertain && store.historyHit == nil
+            && !(queue(store.unitForDisplay(target)).messages ?? []).contains { $0.status == "delivery_unknown" }
+            && contextSession == nil && draftTarget == target.id && !sending
+            && store.sessions[target.id]?.busy != true && store.chatVisible && store.terminal?.id == target.id
+            && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
+            && (!draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)))
     }
 
     func send(_ target: TermTarget, store: AirshipStore) {
-        guard store.canCompose(target), store.canSend(target), !sendUncertain, store.historyHit == nil, contextSession == nil, draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty) else { return }
-        guard !draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)) else { return }
-        let original = draft, originalAttachments = draftAttachments, activeTarget = target.id
+        guard canSubmit(target, store: store) else { return }
         let command = ComposerMatch.command(draft, in: composerCommands.rows)
         guard command?.behavior != "unsupported" else { return }
-        let text = ComposerMatch.nativeText(draft, command: command)
-        // Freeze replacement synchronously, before the ready gate can receive input.
-        store.sessions[target.id]?.markSubmitted(); sending = true
+        let args = ["send", target.target, "--text", ComposerMatch.nativeText(draft, command: command)]
+            + draftAttachments.flatMap(\.arguments) + (command?.behavior == "terminal" ? ["--draft"] : ["--queue"])
+        let input = beginInput(target, text: draft, attachments: draftAttachments, command: args, store: store)
         if command?.behavior == "terminal" { store.terminalModes[target.id] = true }
-        Task {
-            let scoped = originalAttachments.map { URL(fileURLWithPath: $0.path) }.filter { $0.startAccessingSecurityScopedResource() }
-            defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-            let args = ["send", target.target, "--text", text] + originalAttachments.flatMap(\.arguments) + (command?.behavior == "terminal" ? ["--draft"] : ["--queue"])
-            let result = await store.cli.run(args, host: target.host, timeout: originalAttachments.isEmpty ? 30 : 660)
-            sending = false; store.refresh()
-            var saved = drafts.get(activeTarget)
-            if result.succeeded {
-                if saved.text == original && (saved.attachments ?? []) == originalAttachments { saved.text = ""; saved.attachments = []; saved.slashDismissed = nil; saved.slashSelection = 0 }
-                saved.failure = nil; saved.command = []; saved.attachmentFailure = nil; saved.attachmentCommand = []
-            } else { saved.failure = result; saved.command = args }
-            drafts.put(saved, key: activeTarget)
-            guard draftTarget == activeTarget else { return }
-            if result.succeeded {
-                failedSendCommand = []; failedSendTargetID = nil; sendFailure = nil; attachmentFailure = nil; if draft == original && draftAttachments == originalAttachments { draftAttachments = []; draft = "" }
-                guard store.terminal?.id == target.id else { return }
-                if result.data?["result"]?.string == "queued" {
-                    let listed = await store.cli.run(["queue", "ls", target.target], host: target.host)
-                    guard draftTarget == target.id, store.terminal?.id == target.id else { return }
-                    if listed.succeeded, let queue = listed.data(as: MessageQueue.self), (queue.revision ?? 0) >= (queueOverride?.revision ?? 0) { queueOverride = queue }
-                    else if !listed.succeeded { queueFailure = listed; queueCommand = ["queue", "ls", target.target] }
-                }
-                if stream == nil && store.chatVisible && store.terminalModes[target.id] != true { await open(target, store: store) }
-            }
-            else { failedSendCommand = args; failedSendTargetID = target.id; sendFailure = result }
-        }
+        Task { await submit(input, target: target, store: store) }
     }
+
+    private func beginInput(_ target: TermTarget, text: String, attachments: [DraftAttachment], command: [String], store: AirshipStore) -> ConversationInput {
+        var saved = drafts.get(target.id)
+        var input = ConversationInput(text: text, attachments: attachments, command: command, session: store.unitForDisplay(target)?.session_id)
+        if let prior = saved.inputs?.last, prior.phase == .notAttempted, prior.operationID == nil, prior.messageID == nil,
+           prior.text == text, prior.attachments == attachments, prior.command == command {
+            input.id = prior.id
+            saved.inputs?.removeLast()
+        }
+        store.sessions[target.id]?.markSubmitted()
+        inFlight.insert(target.id)
+        saved.inputs = (saved.inputs ?? []) + [input]
+        if saved.text == text && (saved.attachments ?? []) == attachments { saved.text = ""; saved.attachments = [] }
+        saved.failure = nil; saved.command = []
+        drafts.put(saved, key: target.id)
+        if draftTarget == target.id {
+            restoringDraft = true
+            inputs = saved.inputs ?? []
+            if draft == text && draftAttachments == attachments { draft = ""; draftAttachments = [] }
+            sendFailure = nil; failedSendCommand = []; failedSendTargetID = nil
+            restoringDraft = false; persistDraft()
+        }
+        return input
+    }
+
+    private func submit(_ input: ConversationInput, target: TermTarget, store: AirshipStore) async {
+        let scoped = input.attachments.map { URL(fileURLWithPath: $0.path) }.filter { $0.startAccessingSecurityScopedResource() }
+        defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
+        let result = await store.cli.run(input.command, host: target.host, timeout: input.attachments.isEmpty ? 30 : 660)
+        inFlight.remove(target.id)
+        var completed = input
+        completed.complete(result)
+        finishInput(completed, target: target)
+        store.sessions[target.id]?.pendingText = ""
+        store.refresh()
+    }
+
+    private func finishInput(_ input: ConversationInput, target: TermTarget) {
+        var saved = drafts.get(target.id)
+        var values = saved.inputs ?? []
+        if let index = values.firstIndex(where: { $0.id == input.id }) { values[index] = input }
+        else { values.append(input) }
+        saved.inputs = values
+        let latest = values.last
+        saved.failure = latest?.failure; saved.command = latest?.failure == nil ? [] : latest?.command ?? []
+        if input.failure != nil && saved.text.isEmpty && (saved.attachments ?? []).isEmpty && latest?.id == input.id {
+            saved.text = input.text; saved.attachments = input.attachments
+        }
+        drafts.put(saved, key: target.id)
+        guard draftTarget == target.id else { return }
+        restoringDraft = true
+        inputs = values; draft = saved.text; draftAttachments = saved.attachments ?? []
+        failedSendCommand = saved.command; failedSendTargetID = input.failure == nil ? nil : target.id
+        sendFailure = saved.failure
+        if input.failure == nil { attachmentFailure = nil; attachmentCommand = [] }
+        restoringDraft = false; persistDraft()
+    }
+
+    func inspectInput(_ input: ConversationInput, target: TermTarget, store: AirshipStore) async {
+        guard !inspecting else { return }
+        let reading = token
+        inspecting = true
+        defer { inspecting = false }
+        var updated = input
+        if let operation = input.operationID {
+            let result = await read(["operation", "show", operation], host: target.host, store: store)
+            guard store.active, reading == token, !Task.isCancelled else { return }
+            if result.succeeded, let record = result.data?["operation"] {
+                if record["phase"]?.string == "succeeded", let data = record["result"] { updated.complete(.success(data)) }
+                else if ["accepted", "running", "waiting"].contains(record["phase"]?.string ?? "") { updated.phase = .accepted }
+            } else if draftTarget == target.id { queueFailure = result; queueCommand = ["operation", "show", operation] }
+        }
+        let args = ["queue", "ls", target.target]
+        let result = await read(args, host: target.host, store: store)
+        guard store.active, reading == token, !Task.isCancelled else { return }
+        if result.succeeded, let queue = result.data(as: MessageQueue.self) {
+            if let message = queue.messages?.first(where: { updated.matches($0) }) { updated.observe(message) }
+            if draftTarget == target.id { queueOverride = queue }
+        } else if draftTarget == target.id { queueFailure = result; queueCommand = args }
+        if !updated.fenced { updated.failure = nil }
+        finishInput(updated, target: target)
+    }
+
+    func inspectQueue(_ target: TermTarget, store: AirshipStore) async {
+        let active = token
+        let result = await read(["queue", "ls", target.target], host: target.host, store: store)
+        guard active == token, draftTarget == target.id else { return }
+        if result.succeeded, let queue = result.data(as: MessageQueue.self) {
+            queueOverride = queue; observeQueue(queue, target: target)
+        } else { queueFailure = result; queueCommand = ["queue", "ls", target.target] }
+    }
+
     func interrupt(_ target: TermTarget, store: AirshipStore) {
         guard store.canCompose(target), contextSession == nil, !interrupting, store.terminal?.id == target.id else { return }
         interrupting = true; interruptFailure = nil
@@ -341,10 +433,26 @@ import Observation
     }
     func observeQueue(_ snapshot: MessageQueue, target: TermTarget) {
         guard contextSession == nil, currentTarget == target.id, draftTarget == target.id else { return }
+        guard (snapshot.revision ?? 0) >= (queueRevisions[target.id] ?? 0) else { return }
+        queueRevisions[target.id] = snapshot.revision ?? 0
         let oldest = history.items.compactMap { $0.event.ts }.min()
         let users = history.items.filter { $0.event.kind == "user" }.map { (text: $0.event.text ?? "", ts: $0.event.ts) }
         let acknowledged = snapshot.acknowledgedIDs(known: deliveredQueueIDs, userMessages: users, oldest: oldest)
         if acknowledged != deliveredQueueIDs { deliveredQueueIDs = acknowledged; persistDraft() }
+        for index in inputs.indices {
+            if let message = snapshot.messages?.first(where: { inputs[index].matches($0) }) { inputs[index].observe(message) }
+        }
+        if inputs.last?.failure == nil && !inputs.contains(where: \.fenced) { sendFailure = nil }
+        observeInputs(target: target)
+    }
+    private func observeInputs(target: TermTarget) {
+        guard currentTarget == target.id, draftTarget == target.id, contextSession == nil else { return }
+        for index in inputs.indices where inputs[index].phase == .delivered && inputs[index].transcriptEvent == nil {
+            guard let session = transcriptSession, let created = inputs[index].hostCreated, inputs[index].session == session else { continue }
+            if let event = history.items.first(where: { $0.event.kind == "user" && $0.event.text == inputs[index].text && ($0.event.ts ?? 0) >= created && ($0.event.attachments ?? []).map(\.name) == inputs[index].attachments.map { Optional($0.name) } }) {
+                inputs[index].transcriptEvent = event.id; inputs[index].session = session
+            }
+        }
     }
     func queue(_ unit: Unit?) -> MessageQueue { queueOverride ?? unit?.queue ?? MessageQueue() }
     func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {

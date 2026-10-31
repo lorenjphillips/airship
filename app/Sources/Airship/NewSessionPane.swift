@@ -11,7 +11,8 @@ struct NewSessionPane: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.x12) {
                     if !session.pendingText.isEmpty {
-                        ChatEventRow(item: ChatItem(TranscriptEvent(id: "draft-first", kind: "user", text: session.pendingText)))
+                        Text(session.pendingText).textStyle(.body).foregroundStyle(P.text2).textSelection(.enabled)
+                        Text("Starting session · message not yet accepted").textStyle(.caption).foregroundStyle(P.text3)
                     } else {
                         Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
                         Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)

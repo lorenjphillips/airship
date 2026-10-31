@@ -59,12 +59,13 @@ enum RecentFolders {
     var target: TermTarget?
     var text = ""
     var pendingText = ""
-    var awaitingSince: Date?
     var startInTerminal = false
     var resolving = false
     var resolutionFailed = false
     var resolveGeneration = 0
     var resolution: Task<Void, Never>?
+    var metadata: Task<Void, Never>?
+    var inspection: Task<Envelope, Never>?
     var folderExplicit = false
     var folderChoices: [String: String] = [:]
     var projects: [ProjectFolder] = []
@@ -96,6 +97,7 @@ enum RecentFolders {
 @MainActor extension AirshipStore {
     func beginNew(_ kind: String = "orchestrator", host: String? = nil, folder: String? = nil) {
         guard !launchBusy else { return }
+        if let target = terminal { cancelDraftReads(sessions[target.id]) }
         sheet = nil; paletteOpen = false
         if settingsOpen {
             settingsOpen = false
@@ -173,6 +175,7 @@ enum RecentFolders {
     func scheduleDraftResolution(_ draft: SessionLaunch) {
         draft.resolveGeneration += 1
         draft.resolution?.cancel()
+        draft.metadata?.cancel()
         let generation = draft.resolveGeneration
         draft.resolution = Task { await resolveDraft(draft, generation: generation) }
     }
@@ -215,9 +218,9 @@ enum RecentFolders {
         draft.resolving = true; draft.resolutionFailed = false; draft.failure = nil
         defer { if draft.resolveGeneration == generation { draft.resolving = false } }
         draft.record("config.begin")
-        let config = await cli.run(["config", "get"])
+        let config = await cli.run(["config", "get"], host: nil, timeout: 8)
         draft.record("config.end")
-        guard draft.resolveGeneration == generation, draft.target == nil else { return }
+        guard active, !Task.isCancelled, draft.resolveGeneration == generation, draft.target == nil else { return }
         if !config.succeeded { draft.command = ["config", "get"]; draft.failure = config; draft.resolutionFailed = true; return }
         let cfg = config.data?["config"]
         let repos = cfg?["hosts"]?[host]?["repos"]?.object ?? [:]
@@ -230,18 +233,6 @@ enum RecentFolders {
             state.runtime = sessionPreferences.string(forKey: "newRuntime." + host)
                 ?? cfg?["defaults"]?[kind + "_runtime"]?.string ?? ""
         }
-        draft.record("roster.begin")
-        let pair = await draftRoster(draft, host: host)
-        guard draft.resolveGeneration == generation, draft.target == nil else { return }
-        draft.record("roster.end")
-        if let failure = pair.2 { draft.failure = failure; draft.command = pair.3; draft.resolutionFailed = true; return }
-        draft.roster = pair.0; draft.defaults = pair.1
-        draft.rosterHost = host; draft.rosterLoadedAt = Date()
-        if state.runtime.isEmpty {
-            let installed = pair.0.hosts?.first(where: { $0.id == host })?.runtimes ?? [:]
-            state.runtime = installed.keys.sorted().first(where: { installed[$0]?.installed == true && installed[$0]?.logged_in != false })
-                ?? pair.1.role_runtimes?[kind] ?? ""
-        }
         if needsRuntime, state.model == ModelSelection(), let saved = sessionPreferences.data(forKey: "newModel." + host + "." + state.runtime),
            let model = try? JSONDecoder().decode(ModelSelection.self, from: saved) { state.model = model }
         if state.cwd.isEmpty {
@@ -250,6 +241,16 @@ enum RecentFolders {
         }
         draft.state.runtime = state.runtime; draft.state.cwd = state.cwd; draft.state.model = state.model
         saveNewDraft(draft)
+        draft.metadata = Task {
+            draft.record("roster.begin")
+            let pair = await draftRoster(draft, host: host)
+            guard active, !Task.isCancelled, draft.resolveGeneration == generation, draft.state.host == host else { return }
+            draft.record("roster.end")
+            if pair.2 == nil {
+                draft.roster = pair.0; draft.defaults = pair.1
+                draft.rosterHost = host; draft.rosterLoadedAt = Date()
+            }
+        }
     }
 
     func launchDraft(_ draft: SessionLaunch, terminal: Bool = false) async {
@@ -257,12 +258,12 @@ enum RecentFolders {
               terminal || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
         guard !mock, canMutate(draft.state.host) else { return }
         launchQueued = true
-        defer { launchQueued = false }
+        defer { if draft.target == nil { launchQueued = false } }
         // Freeze the chosen values while awaiting the read-only resolver.
         draft.busy = true
         await draft.resolution?.value
         draft.busy = false
-        guard !draft.resolutionFailed, draft.editable, canMutate(draft.state.host) else { saveNewDraft(draft); return }
+        guard active, !Task.isCancelled, pendingSession === draft, !draft.resolutionFailed, draft.editable, canMutate(draft.state.host) else { saveNewDraft(draft); return }
         let text = draft.text
         draft.startInTerminal = terminal
         draft.pendingText = terminal ? "" : text
@@ -272,17 +273,26 @@ enum RecentFolders {
         guard let target = draft.target else {
             draft.pendingText = ""; draft.laneOpen = draft.state.kind == "lane"; saveNewDraft(draft); return
         }
+        launchQueued = false
         chat.keepFirstDraft(draft.text, target: target, store: self)
         draft.text = ""
-        if terminal || text.hasPrefix("/") {
+        if !active || terminal || text.hasPrefix("/") {
             draft.pendingText = ""
             return
         }
-        draft.awaitingSince = Date()
         await chat.sendFirst(target, text: text, store: self)
     }
 
     var launchBusy: Bool { launchQueued || pendingSession?.busy == true || sessions.values.contains { $0.busy } }
+
+    func cancelDraftReads(_ draft: SessionLaunch?) {
+        guard let draft else { return }
+        draft.resolveGeneration += 1
+        draft.resolution?.cancel(); draft.resolution = nil
+        draft.metadata?.cancel(); draft.metadata = nil
+        draft.inspection?.cancel(); draft.inspection = nil
+        draft.resolving = false
+    }
 
     func startSession(_ draft: SessionLaunch, resolve: Bool = false, plainSession: Bool = false) async {
         guard !draft.busy, !draft.submitted, !draft.startUncertain, canMutate(draft.state.host), resolve || !draft.resolutionFailed else { return }
@@ -299,7 +309,10 @@ enum RecentFolders {
         draft.frameworkDispatch = draft.state.kind == "lane" && !plainSession
         draft.command = draft.state.argv(plainSession: plainSession)
         draft.record("start.begin")
-        let result = await cli.run(draft.command)
+        draft.startUncertain = true
+        draft.failure = .local("operation_outcome_unknown", "Session start is awaiting confirmation", hint: "Inspect host operations before starting another session.")
+        saveNewDraft(draft)
+        let result = await cli.run(draft.command, host: nil, timeout: 30)
         draft.record("start.end")
         refresh()
         guard result.succeeded else {
@@ -308,6 +321,11 @@ enum RecentFolders {
             saveNewDraft(draft)
             return
         }
+        acceptStart(result, draft: draft, plainSession: plainSession)
+    }
+
+    private func acceptStart(_ result: Envelope, draft: SessionLaunch, plainSession: Bool) {
+        draft.failure = nil; draft.startUncertain = false
         guard let unit = result.data?["unit"], let decoded = result.data(as: StartSessionResult.self)?.unit,
               let host = decoded.host ?? (unit["id"]?.string?.split(separator: ":").count == 2 ? unit["id"]?.string?.split(separator: ":").first.map(String.init) : nil),
               let name = decoded.name ?? decoded.id?.split(separator: ":").last.map(String.init) else {
@@ -318,14 +336,15 @@ enum RecentFolders {
             draft.message = ""; return
         }
         draft.retryState = nil
-        sessionPreferences.removeObject(forKey: "newDraft.v1")
         draft.resolvedModel = ModelSelection(model: decoded.model ?? "", effort: decoded.effort ?? "", context: decoded.ctx_limit.map(String.init) ?? "", provider: decoded.provider ?? "")
         draft.state.name = name; draft.state.host = host
         draft.state.runtime = decoded.runtime ?? (draft.state.kind == "lane" ? "" : draft.state.runtime)
         draft.state.cwd = decoded.dir ?? draft.state.cwd
         let target = TermTarget(host: host, target: name, title: name)
+        chat.keepFirstDraft(draft.text, target: target, store: self)
+        sessionPreferences.removeObject(forKey: "newDraft.v1")
         draft.target = target
-        let shouldOpen = pendingSession === draft || terminal == draft.target
+        let shouldOpen = active && (pendingSession === draft || terminal == draft.target)
         sessions[target.id] = draft
         if frames[host] == nil { frames[host] = HostStatus(id: host) }
         if let index = frames[host]?.units?.firstIndex(where: { $0.displayName == name }) {
@@ -350,20 +369,39 @@ enum RecentFolders {
         terminalModes[target.id] = draft.startInTerminal
         openTerminal(host, name)
         draft.record("chat.open")
-        // Model menus are optional after a configured launch. They never gate Chat.
-        if resolve && !draft.timings.contains(where: { $0.step == "roster.end" }) {
-            Task {
-                draft.record("roster.begin")
-                let pair = await sessionRoster(host)
-                draft.roster = pair.0; draft.defaults = pair.1
-                draft.record("roster.end")
-            }
-        }
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
     }
 
     func sessionRoster(_ host: String) async -> (ModelsList, ModelsDefaults) {
         await roster(host)
+    }
+
+    func inspectStart(_ draft: SessionLaunch) async {
+        guard draft.startUncertain, !draft.busy else { return }
+        draft.busy = true; draft.message = "Checking original start…"
+        defer { draft.busy = false; draft.message = ""; draft.inspection = nil }
+        guard let operation = draft.failure?.error?.details?["operation_id"]?.string else {
+            let task = Task { await cli.run(["operation", "ls", "--state", "all"], host: draft.state.host) }
+            draft.inspection = task
+            let result = await task.value
+            guard active, !task.isCancelled else { return }
+            draft.failure?.error?.hint = result.succeeded ? "Inspect the host operations and open the original session from the sidebar. No new start was requested." : result.error?.message
+            saveNewDraft(draft); return
+        }
+        let task = Task { await cli.run(["operation", "show", operation], host: draft.state.host) }
+        draft.inspection = task
+        let result = await task.value
+        guard active, !task.isCancelled, !Task.isCancelled else { return }
+        guard result.succeeded, let record = result.data?["operation"], record["id"]?.string == operation,
+              record["command"]?.string == "start", record["phase"]?.string == "succeeded", let data = record["result"] else {
+            draft.failure?.error?.hint = result.succeeded ? "The original start is still unconfirmed. Inspect its operation before creating another session." : result.error?.message
+            saveNewDraft(draft); return
+        }
+        acceptStart(.success(data), draft: draft, plainSession: !draft.frameworkDispatch)
+        if let target = draft.target {
+            chat.keepFirstDraft(draft.text, target: target, store: self)
+            draft.text = ""; draft.pendingText = ""
+        }
     }
 
     private func draftRoster(_ draft: SessionLaunch, host: String) async -> (ModelsList, ModelsDefaults, Envelope?, [String]) {

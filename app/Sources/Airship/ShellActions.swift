@@ -52,7 +52,7 @@ import AppKit
         case .undoAction: return s.toast?.undo != nil && (s.toast?.undoTakesFocus == true || (!st.fieldFocused && !st.terminalFocused && !st.explorerFocused))
         case .chatMode, .focusComposer: return draftOpen(s) || s.terminal.map { !$0.isPane } == true
         case .interruptTurn: return s.terminal.map { s.canCompose($0) } == true && chatLive(s) && s.historyHit == nil && s.chat.contextSession == nil && !s.chat.interrupting && currentUnit(s)?.1.activity == "working" && currentUnit(s)?.1.interrupt_supported != false
-        case .chatSend: return (draftOpen(s) && s.pendingSession?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) || s.terminal.map { s.canCompose($0) } == true && chatLive(s) && s.historyHit == nil && s.chat.contextSession == nil && !s.chat.loading && !s.chat.sending && s.sessions[s.terminal!.id]?.busy != true && !s.chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        case .chatSend: return (draftOpen(s) && s.pendingSession?.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false) || s.terminal.map { s.chat.canSubmit($0, store: s) } == true && chatLive(s)
         case .chatLatest: return chatLive(s) && !s.chat.loading
         case .chatEarlier: return chatLive(s) && s.chat.history.before != nil && !s.chat.paging
         case .copyLastReply: return chatLive(s) && lastReply(s) != nil

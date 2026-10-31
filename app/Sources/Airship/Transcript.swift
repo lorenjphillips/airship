@@ -156,7 +156,9 @@ final class Transcript: @unchecked Sendable {
         }
         do {
             try p.run(); process = p
-            input = stdin.fileHandleForWriting; output = stdout.fileHandleForReading
+            if readingTail { try? stdin.fileHandleForWriting.close() }
+            else { input = stdin.fileHandleForWriting }
+            output = stdout.fileHandleForReading
             if readingTail {
                 let deadline = DispatchWorkItem { [weak self] in
                     guard let self, gen == self.generation, !self.stopped else { return }

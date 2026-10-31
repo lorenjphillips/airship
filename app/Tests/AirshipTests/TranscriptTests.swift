@@ -109,12 +109,11 @@ final class TranscriptTests: XCTestCase {
         await store.chat.open(target, store: store)
         XCTAssertEqual(store.terminalModes[target.id], false, "a fresh idle session keeps its composer")
         XCTAssertTrue(store.chat.history.items.isEmpty)
-        XCTAssertNil(store.chat.unavailable)
-        fresh.markSubmitted(); fresh.awaitingSince = Date(); fresh.pendingText = "First message"
+        XCTAssertNotNil(store.chat.unavailable)
+        fresh.markSubmitted(); fresh.pendingText = "First message"
         await store.chat.open(target, store: store)
-        XCTAssertNil(store.chat.unavailable, "First send keeps the empty first-page composer")
+        XCTAssertNotNil(store.chat.unavailable, "Missing first transcript is explicit and does not hide the composer")
         XCTAssertFalse(store.chat.ended)
-        fresh.awaitingSince = Date(timeIntervalSinceNow: -121)
         await store.chat.open(target, store: store)
         XCTAssertNotNil(store.chat.unavailable, "Expired first-message grace uses explicit recovery")
         let count = cli.calls.count

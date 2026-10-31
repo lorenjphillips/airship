@@ -1,0 +1,48 @@
+import Foundation
+
+@main struct ConversationTranscriptFixture {
+    static func main() throws {
+        let env = ProcessInfo.processInfo.environment
+        guard env["AIRSHIP_TEST_CONTAINED"] == "1", env["AIRSHIP_TEST_NO_SERVICES"] == "1",
+              CommandLine.arguments.count > 2, CommandLine.arguments[1] == "transcript",
+              let root = env["AIRSHIP_CONVERSATION_ROOT"] else { exit(2) }
+        let directory = URL(fileURLWithPath: root).appendingPathComponent(CommandLine.arguments[2])
+        let trace = directory.appendingPathComponent("calls")
+        try FileManager.default.createDirectory(at: trace, withIntermediateDirectories: true)
+        try JSONSerialization.data(withJSONObject: ["pid": ProcessInfo.processInfo.processIdentifier, "args": Array(CommandLine.arguments.dropFirst())]).write(to: trace.appendingPathComponent(UUID().uuidString))
+        let transcript = directory.appendingPathComponent("transcript.json")
+        let expected = try? String(contentsOf: directory.appendingPathComponent("expected"), encoding: .utf8)
+        func emit(_ object: [String: Any]) throws {
+            var bytes = try JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
+            bytes.append(10); FileHandle.standardOutput.write(bytes)
+        }
+        func page() throws -> [String: Any]? {
+            guard FileManager.default.fileExists(atPath: transcript.path) else { return nil }
+            return try JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any]
+        }
+        if !CommandLine.arguments.contains("--follow") {
+            let data = try page() ?? ["session_id": expected as Any? ?? NSNull(), "events": [], "reason": expected == nil ? "session_unknown" : "transcript_missing"]
+            try emit(["schema": "airship/v1", "ok": true, "data": data]); return
+        }
+        let ended = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async { _ = FileHandle.standardInput.readDataToEndOfFile(); ended.signal() }
+        var seen: [String: Data] = [:]
+        var bound = FileManager.default.fileExists(atPath: transcript.path)
+        let deadline = Date().addingTimeInterval(25)
+        while Date() < deadline, ended.wait(timeout: .now() + 0.02) == .timedOut {
+            guard let data = try page() else { continue }
+            if !bound {
+                bound = true
+                try emit(["schema": "airship/v1", "event": ["type": "transcript_reset", "data": ["session_id": data["session_id"] as Any? ?? NSNull()]]]); return
+            }
+            for event in data["events"] as? [[String: Any]] ?? [] {
+                guard let id = event["id"] as? String else { continue }
+                let encoded = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
+                if seen[id] != encoded {
+                    try emit(["schema": "airship/v1", "event": ["type": "transcript", "data": event]])
+                    seen[id] = encoded
+                }
+            }
+        }
+    }
+}

@@ -836,6 +836,7 @@ struct QueuedMessage: Codable, Equatable, Identifiable {
     var created: Double?
     var delivered_at: Double?
     var session_id: String?
+    var operation: String?
 }
 struct MessageQueue: Codable, Equatable {
     var revision: Int? = 0
@@ -851,6 +852,7 @@ extension QueuedMessage {
         created = try? c.decodeIfPresent(Double.self, forKey: .created)
         delivered_at = try? c.decodeIfPresent(Double.self, forKey: .delivered_at)
         session_id = try? c.decodeIfPresent(String.self, forKey: .session_id)
+        operation = try? c.decodeIfPresent(String.self, forKey: .operation)
         attachments = try? c.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
         error = try? c.decodeIfPresent(CLIError.self, forKey: .error)
     }

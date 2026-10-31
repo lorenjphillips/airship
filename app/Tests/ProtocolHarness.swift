@@ -61,6 +61,23 @@ import Foundation
         precondition(closedInput.ok, "Closed stdin must not terminate the app with SIGPIPE")
         let blockedInput = await Shell.run("/bin/sleep", ["2"], timeout: 0.1, input: String(repeating: "x", count: 262144))
         precondition(blockedInput.timedOut, "The deadline must include a child that never reads stdin")
+        let cancelled = Task { await Shell.run("/bin/sh", ["-c", "printf 'operation: synthetic-operation\\n' >&2; exec /bin/sleep 30"], timeout: 30) }
+        try await Task.sleep(for: .milliseconds(100))
+        let cancellationStart = Date()
+        cancelled.cancel()
+        let cancellation = await cancelled.value
+        precondition(Date().timeIntervalSince(cancellationStart) < 2 && !cancellation.ok, "Cancelled reads must release their owned process promptly")
+        let unknown = CLIArgs.missingResult(cancellation, args: ["send", "worker", "--queue"])
+        precondition(unknown.code == "operation_outcome_unknown" && unknown.error?.details?["operation_id"]?.string == "synthetic-operation", "Cancellation preserves accepted operation identity")
+        let gate = ActionGate(limit: 1)
+        let entered = await gate.enter()
+        precondition(entered)
+        let waiting = Task { await gate.enter() }
+        try await Task.sleep(for: .milliseconds(10))
+        waiting.cancel()
+        let admitted = await waiting.value
+        precondition(!admitted, "Cancelled reads leave the action gate without waiting for another command")
+        await gate.leave()
         try await checkFeed()
         try await checkFeedExit()
         try await checkStoppedFeedDelivery()

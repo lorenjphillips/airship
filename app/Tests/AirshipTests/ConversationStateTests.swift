@@ -29,13 +29,14 @@ import XCTest
                 store.frames["studio"] = HostStatus(id: "studio", units: [Unit(name: "worker", role: "agent", runtime: "stub", activity: "idle")])
                 store.openTerminal("studio", "worker")
                 store.chat.draft = "Original"
-                store.chat.send(store.terminal!, store: store)
+                let original = store.terminal!
+                store.chat.send(original, store: store)
                 await runner.waitForSend()
                 if close { store.closeTerminal() }
                 else { store.openTerminal("box-a", "worker"); store.chat.draft = "Other host" }
                 await runner.complete(success ? .success(.object(["result": .string("sent")])) : .local("busy", "Try later", hint: "Retry send"))
-                for _ in 0..<1000 { if !store.chat.sending { break }; await Task.yield() }
-                XCTAssertFalse(store.chat.sending)
+                for _ in 0..<1000 { if !store.chat.isSending(original) { break }; await Task.yield() }
+                XCTAssertFalse(store.chat.isSending(original))
                 if !close { XCTAssertEqual(store.chat.draft, "Other host"); XCTAssertNil(store.chat.sendFailure) }
                 store.openTerminal("studio", "worker")
                 XCTAssertEqual(store.chat.draft, success ? "" : "Original")

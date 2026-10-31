@@ -110,13 +110,12 @@ import Foundation
         await store.launchDraft(restored)
         let target = restored.target!
         let mutations = runner.calls.filter { ["start", "wait", "send"].contains($0.first ?? "") }
-        check(mutations.map { $0.first! } == ["start", "start", "wait", "send"], "First send orders start, wait, send, including wait timeout")
+        check(mutations.map { $0.first! } == ["start", "start", "send"], "First send requests durable acceptance immediately after start")
         check(mutations[1].contains("example-model") && mutations[1].contains("/workspace/other") && mutations[1].contains("codex"), "Start receives exact chip settings")
         check(restored.submitted && store.terminalModes[target.id] == false && store.pendingSession == nil, "First send opens submitted Chat")
         check(store.chat.draft.isEmpty && prefs.data(forKey: "newDraft.v1") == nil, "Successful send clears draft")
-        check(store.chat.awaitingFirst(target, store: store), "Await first transcript despite submitted state")
-        restored.awaitingSince = Date(timeIntervalSinceNow: -121)
-        check(!store.chat.awaitingFirst(target, store: store), "First transcript grace is bounded")
+        check(store.chat.inputs.last?.phase == .delivered, "Native send result establishes delivery without inventing transcript events")
+        check(store.chat.inputs.last?.phase == .delivered, "Time passage cannot discard delivery evidence")
         store.closeTerminal(); store.beginNew("agent", host: "build-box", folder: "/workspace/project")
         let terminalDraft = store.pendingSession!
         terminalDraft.text = "Keep this in Chat"
@@ -152,7 +151,7 @@ import Foundation
         let laneBefore = runner.calls.count
         await store.launchDraft(laneDraft)
         let laneCalls = runner.calls.dropFirst(laneBefore)
-        check(laneCalls.filter { ["start", "wait", "send"].contains($0.first ?? "") }.map { $0.first! } == ["start", "wait", "send"], "Lane first Send uses the same draft pipeline")
+        check(laneCalls.filter { ["start", "wait", "send"].contains($0.first ?? "") }.map { $0.first! } == ["start", "send"], "Lane first Send uses the same draft pipeline")
         check(laneCalls.first?.contains("lane") == true && laneCalls.first?.contains("--idle") == true, "Plain lane starts with the chosen kind")
         store.closeTerminal(); store.beginNew("agent", host: "build-box", folder: "/workspace/project")
         let failedSend = store.pendingSession!
@@ -162,9 +161,8 @@ import Foundation
         await store.launchDraft(failedSend)
         check(failedSend.target != nil && failedSend.submitted && store.chat.draft == "Keep the failed message", "Failed first send keeps text on the new unit")
         check(store.chat.sendFailure != nil && failedSend.pendingText.isEmpty, "Send failure has recovery without an optimistic duplicate")
-        failedSend.awaitingSince = Date(timeIntervalSinceNow: -121)
         store.apply(.host(id: "build-box", status: HostStatus(id: "build-box", units: [Unit(name: failedSend.target!.target, role: "agent", activity: "idle")]), ts: nil))
-        check(failedSend.awaitingSince == nil, "Status feed expires first-transcript grace")
+        check(store.chat.inputs.last?.phase == .notAttempted && store.chat.draft == "Keep the failed message", "Status feed cannot erase failed message recovery")
         runner.failSend = false
         store.closeTerminal(); store.beginNew("lane", host: "build-box", folder: "/workspace/project")
         let retryLane = store.pendingSession!

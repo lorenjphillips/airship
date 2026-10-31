@@ -54,6 +54,7 @@ struct ChatQueue: View {
                                         chat.changeQueue("cancel", message: message, target: target, store: store)
                                     }
                                 } else if message.status == "delivery_unknown" {
+                                    AButton("Check delivery", kind: .quiet, size: .sm) { Task { await chat.inspectQueue(target, store: store) } }
                                     AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[target.id] = true }
                                 }
                             }.padding(.horizontal, 6).frame(height: 28)

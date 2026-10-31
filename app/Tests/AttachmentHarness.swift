@@ -4,7 +4,7 @@ import Foundation
 @MainActor private final class AttachmentRunner: CLIRunner {
     nonisolated let path: String? = "/synthetic/airship"
     var calls: [[String]] = []
-    var response = Envelope.success()
+    var response = Envelope.success(.object(["result": .string("sent")]))
     var pending: CheckedContinuation<Envelope, Never>?
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(args)
@@ -23,12 +23,12 @@ import Foundation
         let store = AirshipStore(env: [:], runner: runner, preferences: prefs)
         store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "first", role: "agent", runtime: "stub", activity: "idle")])
         let chat = store.chat
-        func finishSend() async {
+        func finishSend(_ target: TermTarget) async {
             for _ in 0..<1000 where runner.pending == nil { await Task.yield() }
             precondition(runner.pending != nil, "Send never reached the injected CLI")
             runner.pending?.resume(returning: runner.response); runner.pending = nil
-            for _ in 0..<1000 where chat.sending { await Task.yield() }
-            precondition(!chat.sending, "Send completion did not settle")
+            for _ in 0..<1000 where chat.isSending(target) { await Task.yield() }
+            precondition(!chat.isSending(target), "Send completion did not settle")
         }
         let a = TermTarget(host: "box-a", target: "first", title: "first")
         let b = TermTarget(host: "box-b", target: "second", title: "second")
@@ -37,22 +37,22 @@ import Foundation
         chat.send(a, store: store)
         store.terminal = b; chat.selectDraft(b, store: store); chat.draft = "Other conversation"
         chat.keepAttachment(file, target: a) // Simulate a provider finishing after selection changed.
-        await finishSend()
+        await finishSend(a)
         precondition(chat.draft == "Other conversation" && chat.draftAttachments.isEmpty)
         store.terminal = a; chat.selectDraft(a, store: store)
-        precondition(chat.draft == "Read carefully" && chat.draftAttachments.count == 2) // Changed draft cannot be cleared by old send.
+        precondition(chat.draft.isEmpty && chat.draftAttachments == [file] && chat.inputs.last?.attachments == [file] && chat.inputs.last?.text == "Read carefully") // Changed draft cannot be cleared by old send.
         let sends = runner.calls.filter { $0.first == "send" }
         precondition(sends.count == 1 && sends[0].contains("/synthetic/notes with spaces.md:2:4") && sends[0].contains("--queue"))
         runner.response = .local("attachment_upload_failed", "Upload failed", hint: "Check the host and retry")
         chat.send(a, store: store)
-        await finishSend()
-        precondition(chat.draftAttachments.count == 2 && chat.sendFailure?.error?.code == "attachment_upload_failed")
+        await finishSend(a)
+        precondition(chat.draftAttachments.count == 1 && chat.sendFailure?.error?.code == "attachment_upload_failed")
         store.terminal = b; chat.selectDraft(b, store: store)
         store.terminal = a; chat.selectDraft(a, store: store)
-        precondition(chat.draftAttachments.count == 2 && chat.sendFailure != nil)
-        chat.draft = ""; runner.response = .success()
+        precondition(chat.draftAttachments.count == 1 && chat.sendFailure != nil)
+        chat.draft = ""; runner.response = .success(.object(["result": .string("sent")]))
         chat.send(a, store: store)
-        await finishSend()
+        await finishSend(a)
         precondition(chat.draftAttachments.isEmpty && chat.draft.isEmpty)
         let mock = AirshipStore(env: ["AIRSHIP_MOCK": "1"], preferences: prefs)
         mock.terminal = a; mock.chat.selectDraft(a, store: mock)

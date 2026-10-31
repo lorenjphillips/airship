@@ -13,7 +13,7 @@ struct UnitWorkspace: View {
                 LaneDetail(term: term, unit: unit)
             } else { ChatPane(term: term, chat: store.chat) }
         }
-        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)|\(store.chat.sessionIdentity(term, store: store))") {
+        .task(id: "\(store.chat.projectionIdentity(term, store: store))|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)|\(store.chat.sessionIdentity(term, store: store))") {
             guard !Task.isCancelled, store.terminal?.id == term.id else { return }
             guard store.chatVisible, !terminalMode else { store.chat.close(); return }
             if let hit = store.historyHit, hit.host == term.host, hit.unit == term.target, !terminalMode {
@@ -36,8 +36,9 @@ struct UnitWorkspace: View {
         guard store.sessions[term.id] == nil, let unit else { return }
         let session = SessionLaunch(CreateState(kind: unit.roleName, name: unit.displayName, host: term.host, runtime: unit.runtime ?? "", cwd: unit.dir ?? "", model: ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "", provider: unit.provider ?? "")))
         session.target = term; session.markSubmitted(); store.sessions[term.id] = session
-        Task {
+        session.metadata = Task {
             let pair = await store.sessionRoster(term.host)
+            guard !Task.isCancelled, store.active, store.terminal?.id == term.id else { return }
             session.roster = pair.0; session.defaults = pair.1
         }
     }
@@ -98,12 +99,21 @@ struct ChatPane: View {
                                     .frame(maxWidth: .infinity)
 
                             }
-                            if chat.awaitingFirst(term, store: store), let pending = store.sessions[term.id]?.pendingText, !pending.isEmpty {
-                                ChatEventRow(item: ChatItem(TranscriptEvent(id: "first-message", kind: "user", text: pending)))
-                                Text("Starting…").textStyle(.caption).foregroundStyle(P.text3)
-                            } else if chat.loading {
+                            ForEach(chat.inputs.filter { $0.transcriptEvent == nil }) { input in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(input.text).textStyle(.body).foregroundStyle(P.text2).textSelection(.enabled)
+                                    if !input.attachments.isEmpty { Text(input.attachments.map(\.name).joined(separator: ", ")).textStyle(.caption).foregroundStyle(P.text3) }
+                                    Text(input.label).textStyle(.caption).foregroundStyle(P.text3)
+                                    if input.phase != .submitting && input.phase != .notAttempted {
+                                        AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {
+                                            Task { await chat.inspectInput(input, target: term, store: store) }
+                                        }.disabled(chat.inspecting)
+                                    }
+                                }.padding(.bottom, Space.x16)
+                            }
+                            if chat.loading {
                                 Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
-                            } else if store.canCompose(term) && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
+                            } else if store.canCompose(term) && chat.inputs.isEmpty && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
                                 VStack(alignment: .leading, spacing: 8) {
                                     Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
                                     Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
@@ -313,7 +323,7 @@ struct ChatPane: View {
                 .frame(height: min(noticeHeight, noticeLimit))
                 .defaultScrollAnchor(.top)
             }
-            if chat.sending { Text("Sending…").textStyle(.caption).foregroundStyle(P.text3) }
+            if chat.sending { Text("Requesting acceptance…").textStyle(.caption).foregroundStyle(P.text3) }
             if working {
                 HStack(spacing: 6) {
                     Circle().fill(P.accent).frame(width: 5, height: 5)
@@ -325,7 +335,7 @@ struct ChatPane: View {
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
                 ComposerAttachments(chat: chat, support: unit?.attachment_support)
-                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: !chat.sending && store.sessions[term.id]?.busy != true, onSend: { chat.send(term, store: store) }, onFiles: { urls in
+                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: true, onSend: { chat.send(term, store: store) }, onFiles: { urls in
                     Task { await store.insertFiles(urls, target: term, destination: .chat) }
                 }, onImage: { data in
                     chat.attachImage(data, target: term, store: store)
@@ -335,7 +345,7 @@ struct ChatPane: View {
                 HStack(alignment: .bottom, spacing: 4) {
                     AIconButton("paperclip", size: .md, help: Shortcuts.find(.attachFiles).noKeyReason ?? "Attach files or images") {
                         chat.chooseAttachments(target: term, store: store)
-                    }.disabled(chat.sending).padding(.leading, 10).padding(.bottom, 10)
+                    }.padding(.leading, 10).padding(.bottom, 10)
                     if let session = store.sessions[term.id] { SessionBar(session: session, composer: true).frame(maxWidth: .infinity, alignment: .leading) }
                     if activity == "working" || chat.interrupting {
                         AButton("Interrupt", kind: .secondary, size: .sm, key: Shortcuts.key(.interruptTurn), loading: chat.interrupting, help: unit?.interrupt_supported == false ? "Turn interruption is unavailable for this unit; open Terminal" : "Interrupt this turn; keep the conversation") { chat.interrupt(term, store: store) }
@@ -343,7 +353,7 @@ struct ChatPane: View {
                             .padding(.bottom, 10)
                     }
                     AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty || !chat.draftAttachments.isEmpty, help: Shortcuts.help(working ? "Queue message; Return (Shift Return for a newline)" : "Send; Return (Shift Return for a newline)", .chatSend)) { chat.send(term, store: store) }
-                        .disabled(chat.loading || chat.sending || !store.canSend(term) || chat.sendUncertain || (chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.draftAttachments.isEmpty) || store.sessions[term.id]?.busy == true || (slashRequested && !commands.ready))
+                        .disabled(!chat.canSubmit(term, store: store))
                         .padding(.trailing, 10).padding(.bottom, 10)
                 }
             }
