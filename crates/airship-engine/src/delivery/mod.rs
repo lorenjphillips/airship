@@ -269,6 +269,7 @@ pub enum Request {
     },
     Attempts(String),
     PendingUnits,
+    WorkUnits,
     Receipts {
         unit: String,
         session: String,
@@ -305,6 +306,7 @@ impl Request {
             | Self::Job(_)
             | Self::Attempts(_)
             | Self::PendingUnits
+            | Self::WorkUnits
             | Self::Receipts { .. } => false,
             Self::Mutate(mutation) => !mutation.dry_run,
             _ => true,

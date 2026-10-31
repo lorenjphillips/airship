@@ -345,6 +345,9 @@ Released-launch reconciliation may batch session-environment receipt reads, but 
 match requires that authoritative receipt as well as pane tags and exact process identity.
 Periodic launch reconciliation queues fairly behind observation work on the lifecycle gate, so
 a continuously dirty observer cannot starve receipt validation or launch-authority revocation.
+Periodic delivery selects only units with pending queue messages, unanswered delivery receipts
+or answered decisions awaiting delivery before reading terminal evidence. No-op delivery requests
+leave subscriptions intact; committed delivery events publish through the retained event queue.
 Admission collects launch roots, retained descendants and current live runner-step roots in one
 writer request, preserving launch and lifecycle fences without per-unit writer round trips.
 Status reuses host display metrics for at most thirty seconds, keyed by the canonical service

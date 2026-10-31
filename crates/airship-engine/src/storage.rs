@@ -1351,6 +1351,8 @@ impl Database {
             }
             DbRequest::Delivery(request) => {
                 let changes_state = request.changes_state();
+                let before = self.connection.total_changes();
+                let sequence = cursor(&self.connection).map(|value| value.0.seq);
                 let result = (|| {
                     self.reconcile_commit()?;
                     self.checkpoint_if_due(4 * 1024 * 1024)?;
@@ -1361,10 +1363,8 @@ impl Database {
                     crate::delivery::store::apply(&mut self.connection, request, self.clock.now())
                         .map(DbReply::Delivery)
                 })();
-                if changes_state && result.is_ok() {
-                    for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
-                        subscriber.invalidate();
-                    }
+                if changes_state && result.is_ok() && self.connection.total_changes() != before {
+                    self.publish_since(sequence);
                 }
                 reply.send(result);
             }

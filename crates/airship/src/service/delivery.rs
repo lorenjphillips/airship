@@ -1203,11 +1203,17 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     if service.units.is_none() {
         return Ok(());
     }
+    let Reply::PendingUnits(pending) = request(service, Request::WorkUnits).await? else {
+        return Err(error("internal", "delivery work units unavailable"));
+    };
+    if pending.is_empty() {
+        return Ok(());
+    }
     for unit in units::snapshot(service)
         .await?
         .units
         .iter()
-        .filter(|unit| unit.closed.is_none() && unit.phase == "live")
+        .filter(|unit| unit.closed.is_none() && unit.phase == "live" && pending.contains(&unit.id))
     {
         flush_channel(service, unit, "tick").await?;
     }
