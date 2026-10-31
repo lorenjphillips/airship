@@ -796,7 +796,7 @@ impl Launcher {
             } else {
                 let owned = self
                     .server
-                    .own(pane_id, &unit.name, &unit.launch_id, root.process)
+                    .own_stopping(pane_id, &unit.name, &unit.launch_id, root.process)
                     .map_err(failure)?;
                 self.server
                     .stop_recorded(&owned, &known, |members| self.record_stop(unit, members))
@@ -811,7 +811,11 @@ impl Launcher {
                 unit,
                 "launch_unknown",
                 Some(format!(
-                    "Stop evidence is incomplete; the reservation remains held. {error}"
+                    "Stop evidence is incomplete; the reservation remains held. {}",
+                    match error {
+                        storage::Error::Io(cause) => cause.to_string(),
+                        _ => error.to_string(),
+                    }
                 )),
             )?;
         }

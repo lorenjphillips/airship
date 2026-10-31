@@ -1,3 +1,5 @@
+#[path = "tmux_close.rs"]
+mod close;
 #[cfg(target_os = "macos")]
 use crate::safety::{Fixture, OwnedChild};
 #[cfg(target_os = "linux")]
@@ -179,6 +181,20 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         );
         return Ok(());
     }
+    if args.first().map(String::as_str) == Some("--exiting-tree") {
+        let root = PathBuf::from(
+            args.get(1)
+                .ok_or_else(|| error("missing exiting tree root"))?,
+        );
+        let mut child = std::process::Command::new("/bin/sleep")
+            .arg("0.05")
+            .stdin(std::process::Stdio::null())
+            .spawn()?;
+        fs::write(root.join("zombie-child"), child.id().to_string())?;
+        wait(|| Ok(root.join("exit-zombie-root").exists().then_some(())))?;
+        child.wait()?;
+        return Ok(());
+    }
     if args.first().map(String::as_str) == Some("--tree") {
         let root = PathBuf::from(args.get(2).ok_or_else(|| error("missing tree root"))?);
         let mut child = std::process::Command::new("/bin/sh")
@@ -285,6 +301,8 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     let managed = Client::new(PathBuf::from(&args[0]), Socket::Path(socket), environment)
         .map_err(error)?
         .managed(Hosting::Unregistered);
+    exited_tree_checks(&managed, root)?;
+    close::run(&managed, root)?;
     let scenario = json!({"fixture_root":root,"runtime":"claude","session_id":"session-fixture","receipt":"receipt.json","transcript":"sessions/session.jsonl","clock":["2026-01-01T00:00:00.000Z","2026-01-01T00:00:01.000Z"],"deadline_ms":10000,"steps":[{"action":"screen","screen":{"kind":"ready"}},{"action":"input"},{"action":"assistant","text":"received"},{"action":"exit","code":0,"delay_ms":100}]});
     let path = root.join("scenario.json");
     fs::write(&path, serde_json::to_vec(&scenario)?)?;
@@ -616,6 +634,102 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     Ok(())
 }
 
+fn exited_tree_checks(server: &ManagedServer, root: &std::path::Path) -> io::Result<()> {
+    server
+        .new_session(
+            "zombie-tree",
+            "launch-zombie-tree",
+            &[
+                std::env::current_exe()?.display().to_string(),
+                "tmux-scenario".into(),
+                "--exiting-tree".into(),
+                root.display().to_string(),
+            ],
+        )
+        .map_err(error)?;
+    wait(|| Ok(root.join("zombie-child").exists().then_some(())))?;
+    let zombie = owned_launch(server, "zombie-tree", "launch-zombie-tree")?;
+    let child: u32 = fs::read_to_string(root.join("zombie-child"))?
+        .parse()
+        .map_err(error)?;
+    wait(|| Ok(NativeProcessInspector.inspect(child).is_err().then_some(())))?;
+    server
+        .stop(&zombie)
+        .map_err(|cause| error(format!("zombie tree stop: {cause}")))?;
+    let pane = server
+        .read()
+        .panes()
+        .map_err(error)?
+        .into_iter()
+        .find(|pane| pane.session == "zombie-tree")
+        .ok_or_else(|| error("zombie pane missing"))?;
+    server
+        .close_stopped(&pane.id, "zombie-tree", "launch-zombie-tree")
+        .map_err(error)?;
+    for index in 0..3 {
+        let name = format!("exited-{index}");
+        let launch = format!("launch-exited-{index}");
+        let ready = root.join(format!("{name}-ready"));
+        let exit = root.join(format!("{name}-exit"));
+        let script = format!(
+            "/bin/sleep 0.05 & child=$!; printf ready > {}; wait \"$child\"; while [ ! -f {} ]; do /bin/sleep 0.01; done",
+            quote(&ready),
+            quote(&exit)
+        );
+        server
+            .new_session(&name, &launch, &["/bin/bash".into(), "-c".into(), script])
+            .map_err(error)?;
+        wait(|| Ok(ready.exists().then_some(())))?;
+        let owned = owned_launch(server, &name, &launch)?;
+        if index == 0 {
+            fs::write(&exit, "exit")?;
+            wait(|| {
+                Ok(server
+                    .read()
+                    .panes()
+                    .map_err(error)?
+                    .iter()
+                    .any(|pane| pane.session == name && pane.dead)
+                    .then_some(()))
+            })?;
+        }
+        let mut saved = Vec::new();
+        server
+            .stop_recorded(&owned, &[], |members| {
+                saved = members.to_vec();
+                if index == 1 {
+                    fs::write(&exit, "exit")?;
+                    wait(|| {
+                        Ok(server
+                            .read()
+                            .panes()
+                            .map_err(error)?
+                            .iter()
+                            .any(|pane| pane.session == name && pane.dead)
+                            .then_some(()))
+                    })?;
+                }
+                Ok(())
+            })
+            .map_err(error)?;
+        server
+            .stop_recorded(&owned, &saved, |_| Ok(()))
+            .map_err(error)?;
+        let pane = server
+            .read()
+            .panes()
+            .map_err(error)?
+            .into_iter()
+            .find(|pane| pane.session == name)
+            .ok_or_else(|| error("exited pane missing"))?;
+        server
+            .close_stopped(&pane.id, &name, &launch)
+            .map_err(error)?;
+    }
+    println!("exited tree regression: 4 passed; 0 failed");
+    Ok(())
+}
+
 fn stop_birth_checks(server: &ManagedServer, root: &std::path::Path) -> io::Result<()> {
     let script = root.join("fork-on-term.sh");
     let born = root.join("late-child");
@@ -716,9 +830,11 @@ fn stop_birth_checks(server: &ManagedServer, root: &std::path::Path) -> io::Resu
             .any(|pane| pane.session == "orphan" && pane.dead)
             .then_some(()))
     })?;
+    let stopped = server.stop(&owned);
     require(
-        server.stop(&owned).is_err(),
-        "dead pane skipped tree verification",
+        !NativeProcessInspector.inspect(child).is_ok_and(|record| record.identity == child_identity)
+            || matches!(stopped, Err(Error::StopUnconfirmed(_))),
+        "dead pane skipped live descendant verification",
     )?;
     let stopped = server.confirm_stopped_tree(&identity);
     if stopped.is_ok() {
@@ -816,6 +932,13 @@ fn composer(root: PathBuf) -> io::Result<()> {
     }
 }
 fn owned(server: &ManagedServer, name: &str) -> io::Result<airship_engine::host::tmux::OwnedPane> {
+    owned_launch(server, name, "launch-regression")
+}
+fn owned_launch(
+    server: &ManagedServer,
+    name: &str,
+    launch: &str,
+) -> io::Result<airship_engine::host::tmux::OwnedPane> {
     let pane = server
         .read()
         .panes()
@@ -827,7 +950,7 @@ fn owned(server: &ManagedServer, name: &str) -> io::Result<airship_engine::host:
         .own(
             &pane.id,
             name,
-            "launch-regression",
+            launch,
             NativeProcessInspector.inspect(pane.pid)?.identity,
         )
         .map_err(error)

@@ -388,6 +388,15 @@ before each signal. macOS has no stable signal handle: leader exit and group-ID 
 the last inspection and killpg remain a residual kernel-interface race. A dead or changed leader
 never authorizes a numeric-PID fallback; survivors without a verified live leader remain fenced.
 
+An exited process, including a kernel-confirmed zombie on macOS, is already stopped. ESRCH
+alone does not prove that an unreadable process is dead: native absence or zombie status must
+be verified, and surviving descendants still require the complete tree proof. Stop ownership
+keeps launch, pane and process identity fencing while allowing the recorded root to have exited
+before or during teardown. Explicit stop, close and restart retries admit existing launch_unknown
+rows under the same unit/move gate, retain their reservations and recorded stop evidence, and
+release capacity only after the required death proof. Stop diagnostics retain the underlying
+termination error rather than describing a wrapped process error as a storage I/O failure.
+
 Changing a launch to unknown, stopped or closed revokes its active root in the same serialized
 storage/live-root transition. Historical process identities remain restrictive provenance. Every
 caller admission rebuilds active root bindings from the unit's current launch generation and

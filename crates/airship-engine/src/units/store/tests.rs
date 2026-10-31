@@ -1233,3 +1233,72 @@ fn verification_snapshot_includes_only_current_live_step_roots() -> Result<()> {
     assert!(replaced.iter().all(|saved| saved.launch_id.is_empty()));
     Ok(())
 }
+
+#[test]
+fn lifecycle_retry_accepts_existing_unknown_without_releasing_capacity() -> Result<()> {
+    for command in ["stop", "close", "restart"] {
+        let mut connection = database()?;
+        let unit = live(&mut connection, "unknown-retry")?;
+        apply(
+            &mut connection,
+            Request::Transition {
+                unit: unit.id.clone(),
+                operation: unit.operation_id.clone(),
+                phase: "launch_unknown".into(),
+                diagnostic: Some(
+                    "Stop evidence is incomplete; the reservation remains held. storage IO failure"
+                        .into(),
+                ),
+            },
+            1002,
+        )?;
+        let mut retry = begin_request("unknown-retry")?;
+        retry.command = command.into();
+        retry.spec = None;
+        let Reply::Accepted { unit: retried, .. } =
+            apply(&mut connection, Request::Begin(Box::new(retry)), 1003)?
+        else {
+            return Err(Error::Closed);
+        };
+        assert_eq!(retried.launch_id, unit.launch_id);
+        assert_ne!(retried.operation_id, unit.operation_id);
+        let reservations: u32 =
+            connection.query_row("SELECT count(*) FROM unit_reservations", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(reservations, 1);
+        assert!(snapshot(&connection)?.history.is_empty());
+        apply(
+            &mut connection,
+            Request::Transition {
+                unit: unit.id.clone(),
+                operation: unit.operation_id.clone(),
+                phase: "closed".into(),
+                diagnostic: None,
+            },
+            1004,
+        )
+        .expect_err("stale lifecycle operation must remain fenced");
+        apply(
+            &mut connection,
+            Request::Transition {
+                unit: unit.id,
+                operation: retried.operation_id.clone(),
+                phase: if command == "close" {
+                    "closed"
+                } else {
+                    "stopped"
+                }
+                .into(),
+                diagnostic: None,
+            },
+            1005,
+        )?;
+        let reservations: u32 =
+            connection.query_row("SELECT count(*) FROM unit_reservations", [], |row| {
+                row.get(0)
+            })?;
+        assert_eq!(reservations, u32::from(command == "restart"));
+    }
+    Ok(())
+}

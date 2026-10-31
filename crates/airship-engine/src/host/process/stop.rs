@@ -35,6 +35,12 @@ fn candidates(_uid: u32) -> io::Result<Vec<u32>> {
         .collect()
 }
 
+#[cfg(target_os = "macos")]
+fn zombie(candidate: u32) -> bool {
+    psutil::process::os::macos::kinfo_process(candidate)
+        .is_ok_and(|info| info.kp_proc.p_pid == candidate as i32 && info.kp_proc.p_stat == 5)
+}
+
 fn inspect(value: u32) -> io::Result<Option<super::super::process::ProcessSnapshot>> {
     let until = Instant::now() + Duration::from_millis(100);
     loop {
@@ -49,6 +55,7 @@ fn inspect(value: u32) -> io::Result<Option<super::super::process::ProcessSnapsh
                         0,
                     )
                     .is_ok_and(|record| record.pbi_pid == value && record.pbi_status == 5)
+                        || zombie(value)
                         || !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
                             .contains(&value)
                     {
@@ -65,6 +72,13 @@ fn inspect(value: u32) -> io::Result<Option<super::super::process::ProcessSnapsh
 }
 fn live(identity: &ProcessIdentity) -> io::Result<bool> {
     Ok(inspect(identity.pid)?.is_some_and(|record| record.identity == *identity))
+}
+
+pub(super) fn matching_or_absent(identity: &ProcessIdentity) -> io::Result<()> {
+    match inspect(identity.pid)? {
+        Some(current) if current.identity != *identity => Err(changed()),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Clone)]
@@ -116,8 +130,9 @@ fn macos_record(
                 )));
             }
             result => {
-                if !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
-                    .contains(&candidate)
+                if zombie(candidate)
+                    || !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
+                        .contains(&candidate)
                 {
                     return Ok(None);
                 }
@@ -140,12 +155,16 @@ fn scan(
     groups: &mut Vec<Pid>,
 ) -> io::Result<Vec<Member>> {
     let root_pid = pid(root.pid)?;
-    if let Some(current) = inspect(root.pid)?
-        && (current.identity != *root
-            || getpgid(Some(root_pid)).map_err(io::Error::from)? != root_pid
-            || getsid(Some(root_pid)).map_err(io::Error::from)? != root_pid)
-    {
-        return Err(changed());
+    if let Some(current) = inspect(root.pid)? {
+        if current.identity != *root {
+            return Err(changed());
+        }
+        match (getpgid(Some(root_pid)), getsid(Some(root_pid))) {
+            (Ok(group), Ok(session)) if group == root_pid && session == root_pid => {}
+            (Err(nix::errno::Errno::ESRCH), _) | (_, Err(nix::errno::Errno::ESRCH))
+                if inspect(root.pid)?.is_none() => {}
+            _ => return Err(changed()),
+        }
     }
     let mut records = Vec::new();
     for candidate in candidates(root.uid)? {

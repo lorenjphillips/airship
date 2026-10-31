@@ -1316,6 +1316,47 @@ impl ManagedServer {
             ])
             .map(|_| ())
     }
+    pub fn own_stopping(
+        &self,
+        pane: &str,
+        unit: &str,
+        launch: &str,
+        identity: ProcessIdentity,
+    ) -> Result<OwnedPane> {
+        pane_id(pane)?;
+        token(unit)?;
+        token(launch)?;
+        let owned = OwnedPane {
+            pane: pane.into(),
+            unit: unit.into(),
+            launch: launch.into(),
+            identity,
+            socket: self.0.socket.clone(),
+        };
+        self.verify_stopping(&owned)?;
+        Ok(owned)
+    }
+    fn verify_stopping(&self, owned: &OwnedPane) -> Result<()> {
+        if self.4.is_some() {
+            return self.verify(owned);
+        }
+        let row = self
+            .read()
+            .panes()?
+            .into_iter()
+            .find(|row| row.id == owned.pane)
+            .ok_or(Error::IdentityChanged)?;
+        if owned.socket != self.0.socket
+            || row.unit != owned.unit
+            || row.launch != owned.launch
+            || row.session != owned.unit
+            || (!row.dead && row.pid != owned.identity.pid)
+            || self.launch_receipt(&owned.unit)? != owned.launch
+        {
+            return Err(Error::IdentityChanged);
+        }
+        process_stop::matching_or_absent(&owned.identity).map_err(Error::StopUnconfirmed)
+    }
     pub fn stop(&self, owned: &OwnedPane) -> Result<()> {
         self.stop_recorded(owned, &[], |_| Ok(()))
     }
@@ -1325,7 +1366,7 @@ impl ManagedServer {
         known: &[StopMember],
         record: impl FnMut(&[StopMember]) -> io::Result<()>,
     ) -> Result<()> {
-        self.verify(owned)?;
+        self.verify_stopping(owned)?;
         if self.4.is_some() || super::supervisor::pane_unit(&owned.pane).is_some() {
             return self.confirm_stopped_tree_recorded(&owned.identity, known, record);
         }
@@ -1337,7 +1378,7 @@ impl ManagedServer {
             "remain-on-exit".into(),
             "on".into(),
         ])?;
-        self.verify(owned)?;
+        self.verify_stopping(owned)?;
         self.confirm_stopped_tree_recorded(&owned.identity, known, record)?;
         let until = Instant::now() + Duration::from_secs(2);
         loop {
@@ -1347,7 +1388,7 @@ impl ManagedServer {
                 .find(|pane| pane.id == owned.pane)
                 .ok_or(Error::IdentityChanged)?;
             if row.session != owned.unit
-                || row.pid != owned.identity.pid
+                || (!row.dead && row.pid != owned.identity.pid)
                 || self.launch_receipt(&owned.unit)? != owned.launch
             {
                 return Err(Error::IdentityChanged);

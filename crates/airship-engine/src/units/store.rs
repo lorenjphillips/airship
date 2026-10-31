@@ -440,7 +440,13 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             }
         }
         if !matches!(unit.phase.as_str(), "live" | "stopped") {
-            return Err(Error::RevisionChanged);
+            let rooted: bool = transaction.query_row(
+                "SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND root_launch IS NOT NULL)",
+                params![unit.launch_id, unit.id], |row| row.get(0),
+            )?;
+            if unit.phase != "launch_unknown" || (request.command == "restart" && !rooted) {
+                return Err(Error::RevisionChanged);
+            }
         }
         if request.command == "restart" && unit.phase == "stopped" {
             let (used, heavy) = super::move_hooks::capacity(&transaction, now)?;
