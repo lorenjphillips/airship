@@ -587,6 +587,20 @@ impl Launcher {
         }
         Ok(())
     }
+    fn stopped_pane_launch(&self, unit: &Unit) -> storage::Result<String> {
+        let stamp = self.server.launch_receipt(&unit.name).map_err(failure)?;
+        let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
+            return Err(storage::Error::Closed);
+        };
+        if !snapshot
+            .launches
+            .iter()
+            .any(|launch| launch.id == stamp && launch.unit_id == unit.id && launch.root.is_some())
+        {
+            return Err(storage::Error::RevisionChanged);
+        }
+        Ok(stamp)
+    }
     pub fn spawn(&self, unit: &Unit, launch: &Launch, prepared: Prepared) -> storage::Result<()> {
         if let Some(binding) = prepared.provider.clone() {
             match self.writer.submit_blocking(storage::DbRequest::Providers(
@@ -617,12 +631,12 @@ impl Launcher {
             .map(|_| ())
             .map_err(|_| tmux::Error::Invalid("launch client persistence failed"))
         };
-        let spawned = if let (Some(previous), Some(pane)) = (&launch.previous, unit.pane.as_deref())
-        {
+        let spawned = if let (Some(_), Some(pane)) = (&launch.previous, unit.pane.as_deref()) {
+            let previous = self.stopped_pane_launch(unit)?;
             self.server.respawn_stopped(
                 pane,
                 &unit.name,
-                previous,
+                &previous,
                 &unit.launch_id,
                 &prepared.argv,
                 record,
@@ -722,11 +736,10 @@ impl Launcher {
         Ok(matches!(
             unit.phase.as_str(),
             "stopped" | "stop_intent" | "restart_intent"
-        ) && unit.pane.is_none()
-            && snapshot
-                .launches
-                .iter()
-                .any(|launch| launch.id == unit.launch_id && launch.phase == "not_attempted"))
+        ) && snapshot
+            .launches
+            .iter()
+            .any(|launch| launch.id == unit.launch_id && launch.phase == "not_attempted"))
     }
     fn finish_unattempted_stop(&self, unit: &Unit) -> storage::Result<()> {
         if unit.phase == "stop_intent" {
@@ -942,7 +955,7 @@ impl Launcher {
         self.mark(unit, "closed", None)
     }
     fn prove_not_attempted(&self, unit: &Unit, launch: &Launch) -> storage::Result<bool> {
-        if unit.pane.is_some() || launch.root.is_some() || launch.phase != "client" {
+        if launch.root.is_some() || launch.phase != "client" {
             return Ok(false);
         }
         let Some(client) = &launch.client else {
@@ -952,10 +965,29 @@ impl Launcher {
         let absent = || -> storage::Result<bool> {
             let panes = self.server.read().panes().map_err(failure)?;
             let sessions = self.server.read().sessions().map_err(failure)?;
-            if panes
+            let inherited = if let Some(id) = &unit.pane {
+                let previous = self.stopped_pane_launch(unit)?;
+                if previous == unit.launch_id
+                    || !panes.iter().any(|pane| {
+                        &pane.id == id
+                            && pane.session == unit.name
+                            && pane.unit == unit.name
+                            && pane.launch == previous
+                            && pane.dead
+                    })
+                {
+                    return Ok(false);
+                }
+                Some(id)
+            } else {
+                None
+            };
+            if panes.iter().any(|pane| {
+                pane.launch == unit.launch_id
+                    || pane.session == unit.name && inherited != Some(&pane.id)
+            }) || sessions
                 .iter()
-                .any(|pane| pane.session == unit.name || pane.launch == unit.launch_id)
-                || sessions.iter().any(|session| session.name == unit.name)
+                .any(|session| session.name == unit.name && inherited.is_none())
             {
                 return Ok(false);
             }

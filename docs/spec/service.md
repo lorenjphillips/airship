@@ -955,3 +955,9 @@ renewable progress, not authority. Controller plans recheck current local source
 the fenced source context observation into the durable job. Destination abort retains the original
 failure through source restoration. Codex tail receipts seed their parser from the validated native
 session header and read only records after the persisted receipt baseline.
+
+After confirmed cross-host destination death, abort closes the imported unit record while retaining
+its workspace, transcript, terminal evidence and history. A later move may reopen that closed
+identity under a new destination lease. Imported source launch lineage is retained independently
+of any verified stopped local pane; respawn requires that pane's native birth stamp and a recorded
+local root for the same immutable unit. Active identities or leases from other moves refuse reuse.

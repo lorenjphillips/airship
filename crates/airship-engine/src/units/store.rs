@@ -658,7 +658,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         Request::NotAttempted {unit,launch,revision,client} => {
             let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.closed.is_none() && matches!(row.phase.as_str(),"launch_intent"|"launch_unknown"|"stop_intent")).ok_or(Error::RevisionChanged)?;
             let valid = if let Some(client) = client {
-                saved.pane.is_none() && client.unit_id==unit && client.launch_id==launch && transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid=?3 AND client_start=?4 AND client_boot=?5 AND client_uid=?6 AND root_launch IS NULL AND phase='client')",params![launch,unit,client.pid,client.native_start,client.boot_id,client.uid],|row|row.get::<_,bool>(0))?
+                client.unit_id==unit && client.launch_id==launch && transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid=?3 AND client_start=?4 AND client_boot=?5 AND client_uid=?6 AND root_launch IS NULL AND phase='client')",params![launch,unit,client.pid,client.native_start,client.boot_id,client.uid],|row|row.get::<_,bool>(0))?
             } else {
                 transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid IS NULL AND root_launch IS NULL AND phase='intent')",params![launch,unit],|row|row.get::<_,bool>(0))?
             };

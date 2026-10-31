@@ -415,10 +415,24 @@ pub(super) async fn dispatch(
     Ok((data, None))
 }
 
+fn permission_mode(value: &Value) -> &str {
+    value["mode"]
+        .as_str()
+        .or_else(|| value.as_str())
+        .unwrap_or("ask")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use airship_engine::moves::{Binding, Driver, Phase};
+
+    #[test]
+    fn permission_modes_accept_normalized_and_legacy_host_documents() {
+        assert_eq!(permission_mode(&json!({"mode":"unattended"})), "unattended");
+        assert_eq!(permission_mode(&json!("auto")), "auto");
+        assert_eq!(permission_mode(&Value::Null), "ask");
+    }
 
     #[test]
     fn destination_environment_replaces_source_account_and_runtime_paths() {
@@ -1584,9 +1598,7 @@ async fn launch_unit(
             &std::env::var("USER").unwrap_or_default(),
             &service.home,
         )?;
-        let mode = raw["hosts"][&service.host]["permissions"]
-            .as_str()
-            .unwrap_or("ask");
+        let mode = permission_mode(&raw["hosts"][&service.host]["permissions"]);
         spec.permissions = mode.into();
         spec.permission_override = None;
         spec.launch.permission = mode.into();
@@ -1617,10 +1629,7 @@ async fn launch_unit(
             &service.home,
         )?;
         let host = &raw["hosts"][&service.host]["permissions"];
-        let host_mode = host["mode"]
-            .as_str()
-            .or_else(|| host.as_str())
-            .unwrap_or("ask");
+        let host_mode = permission_mode(host);
         let requested = spec.permission_override.as_deref().unwrap_or(host_mode);
         let mode = if units::rank(requested)
             .zip(units::rank(host_mode))
@@ -3649,7 +3658,7 @@ async fn preflight_destination(
         },
         "",
     ));
-    let permissions = host["permissions"].as_str().unwrap_or("ask");
+    let permissions = permission_mode(&host["permissions"]);
     let framework = &source.framework;
     let role = &framework["roles"][&saved.spec.role];
     let required = role["permissions"]["requires_unattended"]
@@ -5030,7 +5039,8 @@ pub(super) async fn host_operation(
             .and_then(|role| role.fields.get("permissions"))
             .and_then(|permissions| permissions["requires_unattended"].as_str())
             == Some("required");
-        if required && raw["hosts"][&service.host]["permissions"] != "unattended" {
+        if required && permission_mode(&raw["hosts"][&service.host]["permissions"]) != "unattended"
+        {
             return Err(error(
                 "preflight_failed",
                 "destination permission mode does not satisfy the role",
@@ -5796,13 +5806,16 @@ async fn abort_local(service: &Service, destination: &Record) -> Result<(), Erro
     if let Some(launch) = &destination.destination_launch {
         let snapshot = units::snapshot(service).await?;
         let intended = snapshot.launches.iter().any(|record| record.id == *launch);
-        let saved = snapshot.units.into_iter().find(|unit| {
-            unit.id == destination.binding.unit
-                && unit.closed.is_none()
-                && unit.launch_id == *launch
-        });
+        let saved = snapshot
+            .units
+            .into_iter()
+            .find(|unit| unit.id == destination.binding.unit && unit.launch_id == *launch);
         match saved {
-            Some(saved) => {
+            Some(saved)
+                if saved.closed.is_some()
+                    && saved.diagnostic.as_deref()
+                        == Some("Move destination aborted; source recovery owns the unit") => {}
+            Some(saved) if saved.closed.is_none() => {
                 let launcher = service
                     .units
                     .as_ref()
@@ -5813,9 +5826,25 @@ async fn abort_local(service: &Service, destination: &Record) -> Result<(), Erro
                     .await
                     .map_err(|e| error("internal", e.to_string()))?
                     .map_err(storage_error)?;
+                if destination.binding.source != destination.binding.destination {
+                    let current = unit(service, &destination.binding.unit).await?;
+                    airship_engine::units::request(
+                        &service.writer,
+                        airship_engine::units::Request::Transition {
+                            unit: current.id,
+                            operation: current.operation_id,
+                            phase: "closed".into(),
+                            diagnostic: Some(
+                                "Move destination aborted; source recovery owns the unit".into(),
+                            ),
+                        },
+                    )
+                    .await
+                    .map_err(storage_error)?;
+                }
             }
             None if !intended => {}
-            None => {
+            _ => {
                 return Err(error(
                     "move_frozen",
                     "destination launch intent exists without a verifiable current unit; process death is unconfirmed",

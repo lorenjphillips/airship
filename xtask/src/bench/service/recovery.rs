@@ -178,12 +178,61 @@ pub(super) fn run(bench: &mut Bench) -> io::Result<Value> {
         .map_err(io::Error::other)?;
     require(attempts == 1, "destination start was retried")?;
     fs::remove_file(bench.root.join("fail-destination-start"))?;
+    let retry = bench
+        .cli(0, &["move", "rollback-source", "--to", "box-b", "--detach"])?
+        .0;
+    let retry_id = retry["move_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("retry move ID"))?;
+    wait(
+        || {
+            Ok(destination.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND state='\"committed\"')", [retry_id], |row|row.get::<_,bool>(0)).map_err(io::Error::other)?)
+        },
+        Duration::from_secs(40),
+        "retry after rollback",
+    )?;
+    let remote_before = bench.cli(0, &["show", "box-b:rollback-source"])?.0;
+    let returned = bench
+        .cli(
+            0,
+            &["move", "box-b:rollback-source", "--to", "box-a", "--detach"],
+        )?
+        .0;
+    let return_id = returned["move_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("return move ID"))?;
+    wait(
+        || {
+            Ok(source.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND state='\"committed\"')", [return_id], |row|row.get::<_,bool>(0)).map_err(io::Error::other)?)
+        },
+        Duration::from_secs(40),
+        "return to a previous host",
+    )?;
+    let round_trip = bench.cli(0, &["show", "rollback-source"])?.0;
+    require(
+        round_trip["unit"]["session_id"] == session
+            && round_trip["unit"]["pane"] == before["unit"]["pane"],
+        "return move lost native session or local pane",
+    )?;
+    let previous: String = source
+        .query_row(
+            "SELECT previous FROM unit_launches WHERE id=?1",
+            [round_trip["unit"]["launch_id"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("returned launch"))?],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    require(
+        remote_before["unit"]["launch_id"] == previous,
+        "return move lost source launch lineage",
+    )?;
     bench.cli(0, &["close", "rollback-source"])?;
     let claude = native_move(bench, "claude", false)?;
     let codex = native_move(bench, "codex", false)?;
     let trust = native_move(bench, "claude", true)?;
     Ok(
-        json!({"native_claude":claude,"native_codex":codex,"destination_trust":trust,"success":success,"remote_source":{"all_host_check":true,"auto_check":true,"same_native_session":true,"move_ms":remote_ms},"forced_spawn_failure":{"rolled_back":true,"rollback_ms":rollback_ms,
+        json!({"retry_after_rollback":true,"round_trip_same_session_and_pane":true,"round_trip_source_lineage":true,"native_claude":claude,"native_codex":codex,"destination_trust":trust,"success":success,"remote_source":{"all_host_check":true,"auto_check":true,"same_native_session":true,"move_ms":remote_ms},"forced_spawn_failure":{"rolled_back":true,"rollback_ms":rollback_ms,
         "same_native_session":true,"same_source_pane":true,"destination_start_attempts":attempts,
         "destination_revision_changes_after_1s":revision()?.saturating_sub(settled)}}),
     )

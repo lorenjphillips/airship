@@ -259,13 +259,19 @@ pub(crate) fn import_move(
     destination: &crate::moves::Record,
     now: u64,
 ) -> Result<()> {
-    let exists: bool = transaction.query_row(
-        "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1)",
-        [&source.binding.unit],
-        |row| row.get(0),
-    )?;
-    if exists {
-        return Ok(());
+    let existing = super::store::snapshot(transaction)?
+        .units
+        .into_iter()
+        .find(|unit| unit.id == source.binding.unit);
+    if let Some(saved) = &existing {
+        match lease(transaction, &saved.id)? {
+            Some(id) if id == source.binding.id => return Ok(()),
+            Some(_) => return Err(Error::Refused),
+            None => {}
+        }
+        if saved.closed.is_none() {
+            return Err(Error::RevisionChanged);
+        }
     }
     let mut unit: super::Unit = serde_json::from_value(source.spec["unit"].clone())?;
     if unit.id != source.binding.unit || unit.launch_id != source.binding.source_launch {
@@ -273,7 +279,10 @@ pub(crate) fn import_move(
     }
     unit.name = destination.name.clone();
     unit.host = destination.binding.destination.clone();
-    unit.pane = None;
+    unit.pane = existing
+        .as_ref()
+        .filter(|saved| saved.name == destination.name)
+        .and_then(|saved| saved.pane.clone());
     unit.phase = "stopped".into();
     unit.closed = None;
     unit.operation_id = format!(
@@ -282,22 +291,35 @@ pub(crate) fn import_move(
     );
     let payload = serde_json::to_vec(&unit)?;
     transaction.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) SELECT generation,?1,?1,?2,'move_job',?3,?4,'move_import','succeeded','confirmed',1,'{}',?2,?2,policy_revision FROM meta WHERE singleton=1",params![unit.operation_id,db(now)?,crate::operations::hash(&payload),payload])?;
-    transaction.execute(
-        "INSERT INTO units VALUES(?1,?2,?3,?4,?5,?6,NULL,'stopped',NULL,1,?7,NULL,?8)",
-        params![
-            unit.id,
-            unit.name,
-            unit.host,
-            serde_json::to_string(&unit.spec)?,
-            unit.launch_id,
-            unit.session_id,
-            db(now)?,
-            unit.operation_id
-        ],
+    if existing.is_some() {
+        transaction.execute("UPDATE units SET name=?1,host=?2,spec=?3,launch_id=?4,session_id=?5,pane=?6,phase='stopped',diagnostic=NULL,revision=revision+1,started=?7,closed=NULL,operation_id=?8 WHERE id=?9",
+            params![unit.name,unit.host,serde_json::to_string(&unit.spec)?,unit.launch_id,unit.session_id,unit.pane,db(now)?,unit.operation_id,unit.id])?;
+    } else {
+        transaction.execute(
+            "INSERT INTO units VALUES(?1,?2,?3,?4,?5,?6,NULL,'stopped',NULL,1,?7,NULL,?8)",
+            params![
+                unit.id,
+                unit.name,
+                unit.host,
+                serde_json::to_string(&unit.spec)?,
+                unit.launch_id,
+                unit.session_id,
+                db(now)?,
+                unit.operation_id
+            ],
+        )?;
+    }
+    transaction.execute("INSERT OR IGNORE INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES(?1,?2,?3,'released',?4)",params![unit.launch_id,unit.operation_id,unit.id,db(now)?])?;
+    let bound: bool = transaction.query_row(
+        "SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2)",
+        params![unit.launch_id, unit.id],
+        |row| row.get(0),
     )?;
-    transaction.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES(?1,?2,?3,'released',?4)",params![unit.launch_id,unit.operation_id,unit.id,db(now)?])?;
+    if !bound {
+        return Err(Error::Refused);
+    }
     transaction.execute(
-        "INSERT INTO unit_launch_specs VALUES(?1,?2)",
+        "INSERT OR IGNORE INTO unit_launch_specs VALUES(?1,?2)",
         params![unit.launch_id, serde_json::to_string(&unit.spec)?],
     )?;
     transaction.execute(
