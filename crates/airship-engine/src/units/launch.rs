@@ -742,7 +742,7 @@ impl Launcher {
             .any(|launch| launch.id == unit.launch_id && launch.phase == "not_attempted"))
     }
     fn finish_unattempted_stop(&self, unit: &Unit) -> storage::Result<()> {
-        if unit.phase == "stop_intent" {
+        if matches!(unit.phase.as_str(), "stop_intent" | "restart_intent") {
             self.mark(unit, "stopped", None)
         } else {
             Ok(())

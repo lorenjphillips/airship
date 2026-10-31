@@ -156,6 +156,11 @@ pub(super) fn run(
         cli(airship, &["show", "dead-client"])?["unit"]["launch_id"] != launch,
         "proven absent launch could not get a new ID",
     )?;
+    require(
+        cli(airship, &["operation", "show", &operation])?["operation"]["outcome"]
+            == "not_attempted",
+        "restart changed the proven absent launch outcome",
+    )?;
     cli(airship, &["close", "dead-client"])?;
     Ok(daemon)
 }
