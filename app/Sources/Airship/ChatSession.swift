@@ -152,6 +152,11 @@ import Observation
     func isSending(_ target: TermTarget) -> Bool { inFlight.contains(target.id) }
     var sendFailure: Envelope? { didSet { persistDraft() } }
     var sendUncertain: Bool { inputs.contains(where: \.fenced) || ["operation_outcome_unknown", "terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(sendFailure?.code ?? "") }
+    private var currentSendUncertain: Bool {
+        guard sendUncertain else { return false }
+        let unresolved = inputs.filter(\.fenced)
+        return unresolved.isEmpty || unresolved.contains { !$0.binding.isEarlierConversation(than: draftBinding) }
+    }
     var failedSendCommand: [String] = []
     var dialogOutput: String?
     var failedSendTargetID: String?
@@ -400,7 +405,8 @@ import Observation
     func sendFirst(_ target: TermTarget, text: String, store: AirshipStore, unit: Unit? = nil) async {
         let owner = unit ?? store.unitForDisplay(target)
         let scope = owner?.unit_id.map { target.host + "|unit:" + $0 } ?? key(target)
-        guard !store.mock, store.active, !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: \.fenced) else { return }
+        let binding = owner?.conversationBinding ?? ConversationBinding()
+        guard !store.mock, store.active, !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: { $0.fenced && !$0.binding.isEarlierConversation(than: binding) }) else { return }
         let fence = owner?.conversationBinding.sendArguments ?? []
         let args = ["send", owner?.unit_id ?? target.target, "--text", text, "--queue"] + fence
         let input = beginInput(target, text: text, attachments: [], command: args, store: store, unit: owner)
@@ -453,8 +459,8 @@ import Observation
     }
 
     func canSubmit(_ target: TermTarget, store: AirshipStore) -> Bool {
-        store.canCompose(target) && store.canSend(target) && !sendUncertain && store.historyHit == nil
-            && !(queue(store.unitForDisplay(target)).messages ?? []).contains { $0.status == "delivery_unknown" }
+        store.canCompose(target) && store.canSend(target) && !currentSendUncertain && store.historyHit == nil
+            && !(queue(store.unitForDisplay(target)).messages ?? []).contains { $0.status == "delivery_unknown" && !ConversationBinding(unitID: draftBinding.unitID, revision: $0.conversation_revision).isEarlierConversation(than: draftBinding) }
             && contextSession == nil && draftTarget == target.id && !sending
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
             && store.sessions[target.id]?.busy != true && store.chatVisible && store.terminal?.id == target.id

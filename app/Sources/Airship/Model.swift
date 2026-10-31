@@ -353,6 +353,10 @@ struct ConversationBinding: Codable, Equatable {
         return (launchID.map { ["--launch-id", $0] } ?? []) + (revision.map { ["--conversation-revision", String($0)] } ?? [])
     }
     func sameConversation(as other: Self) -> Bool { unitID == other.unitID && revision == other.revision }
+    func isEarlierConversation(than other: Self) -> Bool {
+        guard let unitID, unitID == other.unitID, let revision, let current = other.revision else { return false }
+        return revision < current
+    }
 }
 
 struct Unit: Codable, Equatable, Identifiable {

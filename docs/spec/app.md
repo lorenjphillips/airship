@@ -1025,6 +1025,10 @@ Unsent text and attachments survive a clear. Accepted and uncertain records reta
 revision and operation identity and remain labeled as previous-conversation work with operation
 inspection available. Never-attempted rows can be canceled through the host queue. Their completion cannot restore old text into the new composer;
 old native receipts cannot acknowledge new-context events. No clear replays an earlier input.
+Known earlier-revision uncertainty remains visible and inspectable without blocking an explicit,
+independent Send in the current authenticated revision. Current, future or missing revision ownership
+continues to fence Send. A new input always captures the current immutable binding; the app never
+settles or reuses an earlier operation merely because another conversation can now accept input.
 Edit and the palette expose Saved Drafts without a dedicated shortcut. Local unsent text and
 attachments remain accessible after a background conversation moves, closes or disappears from
 the feed, including after app relaunch. The user can explicitly recover one into an empty selected

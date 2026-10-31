@@ -437,12 +437,20 @@ import Foundation
             try await until("Clear terminates old follower before replacement open", { generationRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
             generationStore.chat.selectDraft(target, store: generationStore)
             check(generationStore.chat.inputs.allSatisfy { $0.conversationRevision == 0 && $0.unitID == generationRunner.unitID && $0.launchID == generationRunner.launchID } && generationStore.chat.inputLabel(generationStore.chat.inputs.last!).contains("Previous conversation"), "Accepted and unknown records retain one original immutable binding after clear")
+            check(generationStore.chat.canSubmit(target, store: generationStore), "Known earlier-revision uncertainty does not block an explicit current-conversation draft")
+            for (index, revision) in [UInt64(0), nil, UInt64(2), UInt64(1), UInt64(0)].enumerated() {
+                generationUnit.queue?.revision = index + 2
+                generationUnit.queue?.messages?[0].status = "delivery_unknown"
+                generationUnit.queue?.messages?[0].conversation_revision = revision
+                generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [generationUnit]), ts: nil))
+                check(generationStore.chat.canSubmit(target, store: generationStore) == (revision == 0), "Only a known older-revision host unknown row can release current Send admission")
+            }
             check(generationRunner.calls.filter { $0.first == "send" }.allSatisfy { args in args[1] == generationRunner.unitID && args.firstIndex(of: "--conversation-revision").map { args[$0 + 1] } == "0" && args.firstIndex(of: "--launch-id").map { args[$0 + 1] } == generationRunner.launchID }, "Every original Send carries the captured unit, launch and revision")
             let currentProjection = generationStore.chat.projectionIdentity(target, store: generationStore)
             var staleGeneration = generationUnit; staleGeneration.conversation_revision = 0; staleGeneration.session_id = generationRunner.session
             generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [staleGeneration]), ts: nil))
             check(generationStore.unitForDisplay(target)?.conversation_revision == 1 && generationStore.chat.projectionIdentity(target, store: generationStore) == currentProjection, "Late old feed frames cannot roll the selected conversation revision backward")
-            generationUnit.queue?.revision = 2
+            generationUnit.queue?.revision = 7
             generationUnit.queue?.messages?[0].status = "delivered"
             generationUnit.queue?.messages?[0].session_id = generationRunner.session
             generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [generationUnit]), ts: nil))
@@ -475,6 +483,15 @@ import Foundation
             check(rename(generationStaged.path, generationRunner.transcript.path) == 0, "Current generation source remains contained")
             await generationStore.chat.open(target, store: generationStore)
             try await until("Cleared generation binds only its own reply", { generationStore.chat.history.items.contains { $0.id == "current-reply" } })
+            let earlierOperations = generationStore.chat.inputs.map(\.operationID)
+            generationStore.chat.send(target, store: generationStore)
+            try await until("Explicit current-revision input can proceed beside earlier uncertainty", { generationRunner.pending != nil })
+            let clearRequest = generationRunner.calls.last!
+            check(clearRequest.firstIndex(of: "--conversation-revision").map { clearRequest[$0 + 1] } == "1" && generationStore.chat.inputs.last?.conversationRevision == 1, "Current input captures the new revision without rewriting older input ownership")
+            generationRunner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("new-generation-message"), "operation_id": .string("new-generation-operation")]))); generationRunner.pending = nil
+            try await until("Current-revision acceptance settles independently", { !generationStore.chat.sending })
+            check(Array(generationStore.chat.inputs.prefix(2).map(\.operationID)) == earlierOperations && generationStore.chat.inputs[1].phase == .unknown && generationStore.chat.inputs.last?.phase == .queued, "Explicit new input never resolves or replays original uncertainty")
+            generationStore.chat.draft = "Keep the next draft\n\t  "; generationStore.chat.draftAttachments = [nextFile]
             let heldFull = Task { await generationStore.chat.full(TranscriptEvent(id: "current-reply"), target: target, store: generationStore) }
             try await until("Expanded event read captures current ownership", { generationRunner.transcriptPending != nil })
             generationRunner.transcriptPending?.resume(returning: .success(.object(["id": .string("future-detail"), "kind": .string("assistant"), "text": .string("Wrong generation"), "unit_id": .string(generationRunner.unitID), "launch_id": .string(generationRunner.launchID), "conversation_revision": .number(2), "session_id": .string("later-clear-" + runtime)]))); generationRunner.transcriptPending = nil
@@ -487,7 +504,7 @@ import Foundation
             try JSONSerialization.data(withJSONObject: currentPage).write(to: generationStaged)
             check(rename(generationStaged.path, generationRunner.transcript.path) == 0, "Later native clear remains contained")
             try await until("Stream reset ahead of the feed cannot acquire a new generation", { generationStore.chat.failure?.code == "conversation_changed" })
-            check(generationStore.chat.history.items.isEmpty && generationStore.unitForDisplay(target)?.conversation_revision == 1 && generationStore.chat.inputs.last?.conversationRevision == 0 && generationStore.chat.draft == "Keep the next draft\n\t  ", "Reset ownership preserves selected revision, original uncertainty and next text until authoritative feed")
+            check(generationStore.chat.history.items.isEmpty && generationStore.unitForDisplay(target)?.conversation_revision == 1 && generationStore.chat.inputs[1].conversationRevision == 0 && generationStore.chat.inputs[1].phase == .unknown && generationStore.chat.draft == "Keep the next draft\n\t  ", "Reset ownership preserves selected revision, original uncertainty and next text until authoritative feed")
             generationStore.shutdown()
             try await until("Generation tests release all owned children", { generationRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
             let refusalRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
