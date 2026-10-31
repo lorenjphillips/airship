@@ -201,6 +201,8 @@ fn authority_probe(root: &Path) -> io::Result<()> {
 }
 
 pub fn run_suite() -> io::Result<()> {
+    #[cfg(target_os = "macos")]
+    suite("launchd")?;
     suite("full")
 }
 
@@ -664,13 +666,13 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     callbacks::prepare(root, &airship_home, &std::env::current_exe()?)?;
     runners::prepare(root, &airship_home)?;
     #[cfg(target_os = "macos")]
-    launchd::check(
-        &airship,
-        root,
-        &server,
-        args.get(2).is_some_and(|mode| mode == "launchd-move"),
-    )?;
     if args.get(2).is_some_and(|mode| mode.starts_with("launchd")) {
+        launchd::check(
+            &airship,
+            root,
+            &server,
+            args.get(2).is_some_and(|mode| mode == "launchd-move"),
+        )?;
         return Ok(());
     }
     let mut daemon = service(&airship, root)?;

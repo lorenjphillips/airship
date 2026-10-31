@@ -68,6 +68,8 @@ cargo xtask dependencies --check
 cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|idle|idle-one|slow-subscriber|soak>
 ```
 
+The full unit suite runs the launchd check in a separate fixture so initialization cannot rename
+the host used by the placement and resolver refusal checks.
 On macOS, `test-launchd` renders the installer plist inside a disposable fixture and starts its
 arguments with a cleared launchd-style environment, closed stdin and cwd `/`, under inherited
 containment. It verifies stub lifecycle and repeated managed runtime probe cleanup without loading

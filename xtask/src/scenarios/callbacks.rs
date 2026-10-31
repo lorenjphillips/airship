@@ -393,6 +393,7 @@ pub(super) fn preflight(root: &Path, home: &Path) -> io::Result<()> {
     let config = home.join("config.json");
     let saved = fs::read(&config)?;
     let mut raw: Value = serde_json::from_slice(&saved)?;
+    require(raw["self"] == "local", "preflight fixture identity changed")?;
     raw["hosts"]["local"]["accepts"] = json!(["agent"]);
     fs::write(&config, raw.to_string())?;
     let refused = call(
