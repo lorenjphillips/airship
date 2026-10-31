@@ -58,6 +58,7 @@ cargo xtask contract --check
 cargo xtask lint-boundary
 cargo xtask test-safety
 cargo xtask test-service
+cargo xtask test-launchd
 cargo xtask test-identity --native
 cargo xtask test-transport
 cargo xtask test-migration
@@ -66,6 +67,12 @@ cargo xtask scrub
 cargo xtask dependencies --check
 cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|idle|slow-subscriber|soak>
 ```
+
+On macOS, `test-launchd` renders the installer plist inside a disposable fixture and starts its
+arguments with a cleared launchd-style environment, closed stdin and cwd `/`, under inherited
+containment. It verifies stub lifecycle and repeated managed runtime probe cleanup without loading
+a launchd domain. `test-launchd --move-profile` additionally records same-host stub move phase
+timings from read-only SQLite observations.
 
 Reserve one build/test group at a time on a provisioned native build runner; use
 CARGO_BUILD_JOBS=2 and RUST_TEST_THREADS=2, with a separate target directory per worktree.

@@ -181,6 +181,10 @@ fn run(args: &[String]) -> std::io::Result<()> {
         }
         #[cfg(target_os = "linux")]
         Some("test-hooks-linux") if args.len() == 1 => hooks::run_suite(),
+        #[cfg(target_os = "macos")]
+        Some("test-launchd") if args.len() == 1 => xtask::scenarios::units::run_launchd_suite(),
+        #[cfg(target_os = "macos")]
+        Some("test-launchd") if args.get(1).is_some_and(|arg| arg == "--move-profile") && args.len() == 2 => xtask::scenarios::units::run_launchd_move_suite(),
         Some("test-units") if args.len() == 1 => {
             xtask::scenarios::units::run_suite()?;
             #[cfg(target_os = "macos")]

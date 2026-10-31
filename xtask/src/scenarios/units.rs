@@ -1,5 +1,8 @@
 #[path = "callbacks.rs"]
 mod callbacks;
+#[cfg(target_os = "macos")]
+#[path = "launchd.rs"]
+mod launchd;
 #[path = "moves.rs"]
 mod moves;
 #[path = "unit_recovery.rs"]
@@ -198,6 +201,21 @@ fn authority_probe(root: &Path) -> io::Result<()> {
 }
 
 pub fn run_suite() -> io::Result<()> {
+    suite("full")
+}
+
+#[cfg(target_os = "macos")]
+pub fn run_launchd_suite() -> io::Result<()> {
+    suite("launchd")
+}
+
+#[cfg(target_os = "macos")]
+pub fn run_launchd_move_suite() -> io::Result<()> {
+    suite("launchd-move")
+}
+
+fn suite(mode: &str) -> io::Result<()> {
+    let launchd_only = mode != "full";
     let exe = std::env::current_exe()?;
     let bin = exe
         .parent()
@@ -387,6 +405,7 @@ exec {} -N "$@"
             .arg("units-scenario")
             .arg(airship)
             .arg(tmux)
+            .arg(mode)
             .env_clear()
             .envs(environment)
             .current_dir(fixture.root())
@@ -398,11 +417,14 @@ exec {} -N "$@"
             status.success(),
             &format!(
                 "unit scenario failed: {}; {}; evidence {}",
-                fs::read_to_string(stdout)?,
-                fs::read_to_string(stderr)?,
+                fs::read_to_string(&stdout)?,
+                fs::read_to_string(&stderr)?,
                 fixture.root().display()
             ),
         )?;
+        if launchd_only {
+            print!("{}", fs::read_to_string(&stdout)?);
+        }
     }
     #[cfg(target_os = "linux")]
     fixture.run(
@@ -416,6 +438,10 @@ exec {} -N "$@"
         "units-passed",
     )?;
     fixture.cleanup()?;
+    if launchd_only {
+        println!("contained launchd environment and runtime probe cleanup check passed");
+        return Ok(());
+    }
     println!(
         "contained unit lifecycle, launch cutpoints, injected manager lifetime and session binding checks passed"
     );
@@ -569,7 +595,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     if args.first().map(String::as_str) == Some("--authority-probe") {
         return authority_probe(Path::new(args.get(1).ok_or_else(|| error("probe root"))?));
     }
-    require(args.len() == 2, "invalid unit scenario arguments")?;
+    require(
+        args.len() == 2 || args.len() == 3,
+        "invalid unit scenario arguments",
+    )?;
     require(
         std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1"),
         "missing service guard",
@@ -634,6 +663,11 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .managed(Hosting::Unregistered);
     callbacks::prepare(root, &airship_home, &std::env::current_exe()?)?;
     runners::prepare(root, &airship_home)?;
+    #[cfg(target_os = "macos")]
+    launchd::check(&airship, root, &server, args.get(2).is_some_and(|mode| mode == "launchd-move"))?;
+    if args.get(2).is_some_and(|mode| mode.starts_with("launchd")) {
+        return Ok(());
+    }
     let mut daemon = service(&airship, root)?;
     cli(&airship, &["service", "stop", "--operator"])?;
     require(
