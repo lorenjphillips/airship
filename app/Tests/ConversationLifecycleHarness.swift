@@ -7,6 +7,7 @@ import Foundation
     var calls: [[String]] = []
     var pending: CheckedContinuation<Envelope, Never>?
     var queuePending: CheckedContinuation<Envelope, Never>?
+    var transcriptPending: CheckedContinuation<Envelope, Never>?
     var holdQueue = false
     var queue = MessageQueue()
     var operation = JSONValue.object([:])
@@ -31,6 +32,7 @@ import Foundation
             if runtime == "claude" { unit["session_id"] = .string(session) }
             return .success(.object(["unit": .object(unit)]))
         case "send": return await withCheckedContinuation { pending = $0 }
+        case "transcript": return await withCheckedContinuation { transcriptPending = $0 }
         case "queue":
             if holdQueue, args.count > 1, args[1] != "ls" { return await withCheckedContinuation { queuePending = $0 } }
             if args.count > 3, let index = queue.messages?.firstIndex(where: { $0.id == args[3] }) {
@@ -335,6 +337,35 @@ import Foundation
             check(store.chat.inputs.first?.operationID == "old-operation" && store.chat.draft == "Old next draft", "Offscreen first acceptance cannot replace retained uncertainty or next draft")
             store.shutdown()
             try await until("Owned transcript children stop on shutdown", { (runner.callsOnDisk() + runner.callsOnDisk(legacyDirectory)).allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            replacement.session_id = nil; replacement.queue = MessageQueue(revision: 0, messages: [])
+            let replacementKey = target.host + "|unit:" + replacement.unit_id!
+            let readingDrafts = ConversationDrafts(defaults: prefs)
+            readingDrafts.configure(durable: true)
+            readingDrafts.put(.init(text: "Replacement saved draft", attachments: [nextFile]), key: replacementKey)
+            let readingStore = AirshipStore(env: [:], runner: runner, preferences: prefs)
+            readingStore.chat = ChatSession(draftPreferences: prefs)
+            readingStore.frames[target.host] = HostStatus(id: target.host, reachable: true, units: [latestUnit])
+            readingStore.openTerminal(target.host, target.target)
+            readingStore.chat.draft = "Original next draft"
+            readingStore.chat.inputs = [retained]
+            await readingStore.chat.open(target, store: readingStore)
+            try await until("Original reader owns its native history", { readingStore.chat.history.items.contains { $0.id == "first-reply" } })
+            let heldPage = Task { await readingStore.chat.latest(target, store: readingStore) }
+            try await until("Old page is suspended before explicit replacement selection", { runner.transcriptPending != nil })
+            readingStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [replacement]), ts: nil))
+            readingStore.openTerminal(target.host, target.target)
+            runner.transcriptPending?.resume(returning: .success(.object(["session_id": .string(runner.session), "events": .array([.object(["id": .string("late-old-page"), "kind": .string("user"), "text": .string("Old page")])])]))); runner.transcriptPending = nil
+            await heldPage.value
+            check(!readingStore.chat.history.items.contains { $0.id == "late-old-page" } && readingStore.chat.sessionIdentity(target, store: readingStore).isEmpty, "A held old page cannot bind the explicitly selected same-name replacement before its open task")
+            var lateEvents = events
+            lateEvents.append(["id": "late-old-event", "kind": "assistant", "text": "Old stream event"])
+            try JSONSerialization.data(withJSONObject: ["session_id": runner.session, "events": lateEvents]).write(to: staged)
+            check(rename(staged.path, runner.transcript.path) == 0, "Late old stream event remains contained")
+            try await until("Explicit replacement selection terminates old owned processes before another open task", { runner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            check(!readingStore.chat.history.items.contains { $0.id == "late-old-event" } && readingStore.chat.inputs.isEmpty && readingStore.chat.draft == "Replacement saved draft" && readingStore.chat.draftAttachments == [nextFile], "Late old stream cannot replace the selected draft or acquire original inputs")
+            readingDrafts.configure(durable: false); readingDrafts.configure(durable: true)
+            check(readingDrafts.get(replacementKey).boundSession == nil && readingDrafts.get(target.host + "|unit:" + runner.unitID).inputs?.first?.operationID == retained.operationID, "Persisted replacement binding and original pending scope remain separate")
+            readingStore.shutdown()
         }
         print("Conversation lifecycle harness: \(checks) checks passed")
     }

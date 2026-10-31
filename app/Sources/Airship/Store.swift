@@ -504,11 +504,16 @@ enum ConnectionPhase: String {
     }
     func openTerminal(_ host: String, _ target: String, title: String? = nil) {
         let id = host + "|" + target
-        if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }
-        if terminal?.id != id { if let prior = terminal { cancelDraftReads(sessions[prior.id]) }; chat.close() }
         let destination = TermTarget(host: host, target: target, title: title ?? target)
+        let previous = terminal.flatMap { unitForDisplay($0) }
+        let next = units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 ?? retainedUnits[id]
+        if terminal?.id != id || previous?.unit_id != next?.unit_id || previous?.launch_id != next?.launch_id {
+            if let prior = terminal { cancelDraftReads(sessions[prior.id]) }
+            chat.close()
+        }
+        if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }
         if terminal?.id != id { selectedUnit = nil }
-        if let unit = units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 { selectedUnit = (id, unit); retainedUnits[id] = unit }
+        if let next { selectedUnit = (id, next); retainedUnits[id] = next }
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
         saveNewDraft(pendingSession)

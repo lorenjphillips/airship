@@ -999,6 +999,9 @@ text, slash selection/dismissal and failed-send recovery. A send moves its snaps
 Mock stores use memory only. Draft loading happens synchronously with selection before Send.
 Admission checks the selected draft's unit and launch against the current projection before capturing
 request arguments. Name reuse retains the original mounted unit and blocks sends into the replacement.
+Explicit replacement selection cancels the original read tasks and follower synchronously before
+changing the selected immutable unit or launch and before loading the replacement draft. Late
+pages and stream callbacks cannot acquire the replacement's native binding or local input records.
 Ambiguous legacy attempts stay in their original preference scope; original operation inspection
 remains available without assigning the attempt to a replacement unit or querying its queue.
 Queue completion updates its captured scope after selection changes. Rendering, mutation revisions
