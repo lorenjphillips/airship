@@ -383,6 +383,9 @@ before and after reading unit, adoption and runner state. Every audit still read
 panes and authoritative birth receipts together, verifies PID/start identities, checks active
 move ownership and refreshes authority roots. Changed or incomplete evidence runs full launch
 reconciliation under the same lifecycle gate and five-second deadline.
+The native tmux audit collects pane fields and authoritative session-environment receipts in
+one invocation. Its immutable pane snapshot also serves fallback observation on the same socket;
+sharing retains the original snapshot time and never extends the next fallback deadline.
 Stored authority roots may be reused only at an unchanged writer revision, checked before
 and after loading the roots. Native caller ancestry and PID/start identity are revalidated
 independently on every admission; cached storage rows never substitute for that native proof.
@@ -523,6 +526,9 @@ invalidates that view; decision filtering and subscriber registration still use 
 Unchanged subscriptions share immutable private unit rows and their exact serialized byte count.
 Each subscriber retains its full byte charge; public decorations are rebuilt without cloning
 private launch specifications or repeating unchanged byte-count serialization.
+The watch client serializes each complete public frame into one bounded output buffer and
+writes the JSONL record together, matching ordinary status output rather than issuing many
+small writes while serializing.
 Committed unit and observation events wake existing subscribers without replacing their snapshot.
 Host objects exceeding 256 KiB fail explicitly with store_busy and the status --brief remedy.
 Status receipt checks read only units with unconfirmed delivery attempts.

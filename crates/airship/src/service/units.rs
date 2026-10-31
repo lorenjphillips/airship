@@ -1753,22 +1753,25 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
     }
     let launcher = context.launcher.clone();
     let audit = context.audit.clone();
-    tokio::task::spawn_blocking(move || {
-        let verified = !urgent
-            && audit
-                .lock()
-                .map_err(|_| storage::Error::Closed)?
-                .verify(&launcher)
-                .unwrap_or(false);
+    let panes = tokio::task::spawn_blocking(move || {
+        let mut audit = audit.lock().map_err(|_| storage::Error::Closed)?;
+        let verified = !urgent && audit.verify(&launcher).unwrap_or(false);
         if verified {
-            Ok(())
+            Ok(audit.panes.take())
         } else {
-            launcher.reconcile()
+            drop(audit);
+            launcher.reconcile()?;
+            Ok(None)
         }
     })
     .await
     .map_err(|failure| error("internal", failure.to_string()))?
     .map_err(unit_error)?;
+    if let Some((checked, panes)) = panes {
+        context
+            .observers
+            .audited_panes(context.launcher.server.socket().clone(), checked, panes);
+    }
     let jobs = shared_snapshot(service).await?;
     for job in jobs
         .jobs

@@ -69,6 +69,23 @@ impl ScreenEvidence {
     }
 }
 
+impl Observers {
+    pub(super) fn audited_panes(
+        &self,
+        socket: airship_engine::host::tmux::Socket,
+        checked: std::time::Instant,
+        rows: Arc<Vec<airship_engine::host::tmux::Pane>>,
+    ) {
+        if let Ok(mut terminal) = self.terminal.lock() {
+            terminal.panes = Some(PaneEvidence {
+                checked,
+                socket,
+                rows,
+            });
+        }
+    }
+}
+
 #[cfg(test)]
 mod terminal_tests {
     use super::*;

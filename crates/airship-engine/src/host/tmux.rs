@@ -1087,12 +1087,23 @@ impl ManagedServer {
         let mut receipts = BTreeMap::new();
         let mut targets = Vec::new();
         let mut args = Vec::new();
+        let supervisors = self
+            .0
+            .supervisors
+            .as_ref()
+            .map(|registry| registry.receipts())
+            .transpose()?
+            .unwrap_or_default();
         for name in names {
             token(name)?;
-            if let Some(registry) = &self.0.supervisors
-                && let Some(receipt) = registry.for_unit(name)?
-            {
-                receipts.insert((*name).into(), receipt.launch);
+            let mut matching = supervisors
+                .iter()
+                .filter(|receipt| receipt.unit == *name && receipt.primary());
+            if let Some(receipt) = matching.next() {
+                if matching.next().is_some() {
+                    return Err(Error::Io(io::Error::other("ambiguous supervisor unit")));
+                }
+                receipts.insert((*name).into(), receipt.launch.clone());
                 continue;
             }
             if !args.is_empty() {
@@ -1120,6 +1131,40 @@ impl ManagedServer {
             }
         }
         Ok(receipts)
+    }
+    pub fn audit_panes(&self, names: &[&str]) -> Result<(Vec<Pane>, BTreeMap<String, String>)> {
+        for name in names {
+            token(name)?;
+        }
+        if let Some(registry) = &self.0.supervisors
+            && registry
+                .receipts()?
+                .iter()
+                .any(|receipt| receipt.primary() && names.contains(&receipt.unit.as_str()))
+        {
+            return Ok((self.read().panes()?, self.launch_receipts(names)?));
+        }
+        let mut args = vec![
+            "list-panes".into(),
+            "-a".into(),
+            "-F".into(),
+            format::pane_format(),
+        ];
+        for name in names {
+            args.extend([
+                ";".into(),
+                "show-environment".into(),
+                "-t".into(),
+                format!("={name}"),
+                "AIRSHIP_LAUNCH".into(),
+            ]);
+        }
+        let output = self.0.invoke(args)?;
+        let (mut panes, receipts) = format::audit(&output, names)?;
+        if let Some(registry) = &self.0.supervisors {
+            panes.extend(registry.panes()?);
+        }
+        Ok((panes, receipts))
     }
     pub fn launch_receipt(&self, name: &str) -> Result<String> {
         if let Some(registry) = &self.0.supervisors

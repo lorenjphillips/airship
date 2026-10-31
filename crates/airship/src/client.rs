@@ -430,8 +430,13 @@ fn emit(host: &str, kind: &str, data: Option<&Value>) -> io::Result<()> {
         event,
     };
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &line).map_err(io::Error::other)?;
-    output.write_all(b"\n")?;
+    write_event_line(&mut output, &line)
+}
+
+fn write_event_line(output: &mut impl Write, line: &EventLine) -> io::Result<()> {
+    let mut bytes = serde_json::to_vec(line).map_err(io::Error::other)?;
+    bytes.push(b'\n');
+    output.write_all(&bytes)?;
     output.flush()
 }
 
@@ -452,9 +457,7 @@ fn emit_remote(host: &str, kind: &str, data: &Value) -> io::Result<()> {
         event,
     };
     let mut output = io::stdout().lock();
-    serde_json::to_writer(&mut output, &line).map_err(io::Error::other)?;
-    output.write_all(b"\n")?;
-    output.flush()
+    write_event_line(&mut output, &line)
 }
 
 #[derive(Default)]
@@ -839,6 +842,44 @@ mod tests {
     use super::ResyncBudget;
 
     use super::*;
+
+    #[test]
+    fn complete_watch_frame_uses_one_write_and_preserves_jsonl()
+    -> Result<(), Box<dyn std::error::Error>> {
+        #[derive(Default)]
+        struct Output {
+            bytes: Vec<u8>,
+            writes: usize,
+            flushes: usize,
+        }
+        impl Write for Output {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> io::Result<()> {
+                self.flushes += 1;
+                Ok(())
+            }
+        }
+        let line = EventLine {
+            schema: airship_protocol::SCHEMA.into(),
+            command: "status".into(),
+            host: "fixture".into(),
+            event: json!({"type":"host","host":"fixture","ts":1000,"data":{"units":[{"last_message":"x".repeat(200 * 1024)}]}}),
+        };
+        let mut output = Output::default();
+        write_event_line(&mut output, &line)?;
+        assert_eq!(output.writes, 1);
+        assert_eq!(output.flushes, 1);
+        assert_eq!(output.bytes.last(), Some(&b'\n'));
+        assert_eq!(
+            serde_json::from_slice::<Value>(&output.bytes)?,
+            serde_json::to_value(line)?
+        );
+        Ok(())
+    }
 
     async fn move_wait_fixture(
         home: &Path,

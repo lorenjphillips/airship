@@ -147,6 +147,33 @@ pub(super) fn sessions(text: &str) -> Result<Vec<Session>> {
         })
         .collect()
 }
+
+pub(super) fn audit(
+    text: &str,
+    names: &[&str],
+) -> Result<(Vec<Pane>, std::collections::BTreeMap<String, String>)> {
+    let lines: Vec<_> = text.split_terminator('\n').collect();
+    let split = lines
+        .len()
+        .checked_sub(names.len())
+        .ok_or(Error::Invalid("missing launch receipts"))?;
+    let mut pane_text = lines[..split].join("\n");
+    if split > 0 {
+        pane_text.push('\n');
+    }
+    let panes = panes(&pane_text)?;
+    let receipts = names
+        .iter()
+        .zip(&lines[split..])
+        .map(|(name, line)| {
+            let launch = line
+                .strip_prefix("AIRSHIP_LAUNCH=")
+                .ok_or(Error::Invalid("missing launch receipt"))?;
+            Ok(((*name).into(), launch.into()))
+        })
+        .collect::<Result<_>>()?;
+    Ok((panes, receipts))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -174,5 +201,25 @@ mod tests {
         ] {
             assert!(panes(value).is_err());
         }
+    }
+
+    #[test]
+    fn batched_audit_preserves_pane_and_authoritative_receipt_identity() -> Result<()> {
+        let pane = "%1|42|fixture|0||unit-a|fixture|unit-a|pane-tag|1000|80|24\n";
+        let (panes, receipts) = audit(
+            &format!("{pane}AIRSHIP_LAUNCH=born-a\nAIRSHIP_LAUNCH=born-b\n"),
+            &["unit-a", "unit-b"],
+        )?;
+        assert_eq!(panes[0].launch, "pane-tag");
+        assert_eq!(receipts.get("unit-a").map(String::as_str), Some("born-a"));
+        assert_eq!(receipts.get("unit-b").map(String::as_str), Some("born-b"));
+        for text in [
+            format!("{pane}AIRSHIP_LAUNCH=born-a\n"),
+            format!("{pane}wrong=born-a\nAIRSHIP_LAUNCH=born-b\n"),
+            format!("{pane}AIRSHIP_LAUNCH=born-a\nAIRSHIP_LAUNCH=born-b\nextra\n"),
+        ] {
+            assert!(audit(&text, &["unit-a", "unit-b"]).is_err());
+        }
+        Ok(())
     }
 }

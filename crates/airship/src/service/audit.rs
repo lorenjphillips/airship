@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 pub(super) struct Stable {
     eligible: Option<(u64, Option<Snapshot>)>,
     roots_revision: Option<u64>,
+    pub(super) panes: Option<(std::time::Instant, Arc<Vec<Pane>>)>,
 }
 
 fn request(launcher: &Launcher, request: Request) -> storage::Result<Reply> {
@@ -68,6 +69,7 @@ fn pane_matches(unit: &units::Unit, pane: &Pane) -> bool {
 
 impl Stable {
     pub(super) fn verify(&mut self, launcher: &Launcher) -> storage::Result<bool> {
+        self.panes = None;
         let DbReply::UnitsRevision(revision) =
             launcher.writer.submit_blocking(DbRequest::UnitsRevision)?
         else {
@@ -119,15 +121,11 @@ impl Stable {
             .filter(|unit| unit.closed.is_none() && unit.phase == "live")
             .collect();
         if !live.is_empty() {
-            let panes = launcher
-                .server
-                .read()
-                .panes()
-                .map_err(|failure| storage::Error::Io(io::Error::other(failure)))?;
             let names: Vec<_> = live.iter().map(|unit| unit.name.as_str()).collect();
-            let receipts = launcher
+            let checked = std::time::Instant::now();
+            let (panes, receipts) = launcher
                 .server
-                .launch_receipts(&names)
+                .audit_panes(&names)
                 .map_err(|failure| storage::Error::Io(io::Error::other(failure)))?;
             let mut processes = BTreeMap::new();
             for unit in live {
@@ -155,6 +153,7 @@ impl Stable {
                     return Ok(false);
                 }
             }
+            self.panes = Some((checked, Arc::new(panes)));
         }
         if self.roots_revision != Some(revision) {
             launcher.verification_roots()?;
