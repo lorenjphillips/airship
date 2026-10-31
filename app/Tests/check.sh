@@ -19,6 +19,10 @@ export AIRSHIP_TEST_NO_SERVICES=1 AIRSHIP_TEST_CONTAINED=1 AIRSHIP_APP_ICONS="$a
 export CLANG_MODULE_CACHE_PATH="$work/clang-cache" SWIFTPM_MODULECACHE_OVERRIDE="$work/swift-cache"
 [ -x /usr/bin/sandbox-exec ] || { echo 'PENDING: native containment unavailable' >&2; exit 77; }
 profile="(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (literal \"/dev/null\") (subpath \"$work\") (regex #\"^$replacement/NSIRD_[A-Za-z0-9._-]+-${tag}_[A-Za-z0-9]+(/.*)?$\") (regex #\"^$replacement/NSIRD_(swift-build|swift-test|swift-package|SWBBuildService|xctest)_[A-Za-z0-9]+(/.*)?$\") (regex #\"^$usertemp/(swbuild\\.tmp|TemporaryDirectory)\\.[A-Za-z0-9]+(/.*)?$\"))(deny process-exec (literal \"/bin/launchctl\") (literal \"/usr/bin/systemctl\"))"
+if [ "${1:-}" = dist ]; then
+  profile="$profile(deny file-read* (subpath \"$(CDPATH= cd -- "$app" && pwd -P)/.build\"))"
+  export AIRSHIP_BUILD_READS_DENIED=1
+fi
 if [ "${1:-}" = swiftpm ] || [ "${1:-}" = build ]; then
   action=test
   [ "$1" != build ] || action=build

@@ -50,7 +50,8 @@ extension NativeChecks {
         let relocated = work.appendingPathComponent("Relocated.app")
         try FileManager.default.copyItem(at: bundle, to: relocated)
         let profile = "(version 1)(allow default)(deny file-read* (subpath " + String(data: try JSONSerialization.data(withJSONObject: app.appendingPathComponent(".build").path, options: .fragmentsAllowed), encoding: .utf8)! + "))"
-        let command = ["sandbox-exec", "-p", profile, relocated.appendingPathComponent("Contents/MacOS/" + executableName).path]
+        let relocatedExecutable = relocated.appendingPathComponent("Contents/MacOS/" + executableName).path
+        let command = ProcessInfo.processInfo.environment["AIRSHIP_BUILD_READS_DENIED"] == "1" ? [relocatedExecutable] : ["sandbox-exec", "-p", profile, relocatedExecutable]
         let resources = try run(command, environment: ["AIRSHIP_MOCK":"1", "AIRSHIP_PREVIEW":"1", "AIRSHIP_CHECK_RESOURCES":"1"], timeout: 30)
         try equal(Set(resources.out.split(separator: "\n").map(String.init)), ["icons: ok", "terminal: ok", "terminfo: ok"], "Relocated resources")
         let image = work.appendingPathComponent("distribution.png")

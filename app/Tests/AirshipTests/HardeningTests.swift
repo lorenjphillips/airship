@@ -94,6 +94,8 @@ final class HardeningTests: XCTestCase {
         let s = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
         s.feedUp = true; s.visibility(false)
         let now = Date(); s.lastSeen["box-a"] = now
+        XCTAssertTrue(s.isStale("box-a", now: now))
+        s.frames["box-a"] = HostStatus(id: "box-a", reachable: true)
         XCTAssertFalse(s.isStale("box-a", now: now.addingTimeInterval(16)))
         XCTAssertTrue(s.isStale("box-a", now: now.addingTimeInterval(31)))
         s.shutdown()

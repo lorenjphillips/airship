@@ -66,7 +66,8 @@ pub(in crate::service) async fn watch(
                     }
                     revalidate(&service, &mut caller, &invocation).await?;
                     if host == service.host {
-                        let reply = dispatch(&service, &mut caller, &invocation, None, None).await?;
+                        let reply =
+                            dispatch(&service, &mut caller, &invocation, None, None).await?;
                         let data = reply.data;
                         return Ok(Envelope::success("status", &host, data));
                     }
@@ -75,40 +76,57 @@ pub(in crate::service) async fn watch(
                     }
                     revalidate(&service, &mut caller, &invocation).await?;
                     let policy_revision = framework::policy(&service).await?;
-                    let key = airship_engine::operations::RequestKey::generate(now()).map_err(storage_error)?;
-                    let channel = channel.as_mut().ok_or_else(|| error("internal", "watch channel unavailable"))?;
-                    let response = channel.forward(ForwardRequest {
-                        invocation:invocation.clone(), body:None,
-                        request_key:airship_protocol::ipc::RequestKey { random:key.random, issued_at:key.issued_at },
-                        scope:TargetScope { host:host.clone(),unit:None }, remaining:Duration::from_secs(30),policy_revision,
-                    }, &caller).await.map_err(failure)?;
+                    let key = airship_engine::operations::RequestKey::generate(now())
+                        .map_err(storage_error)?;
+                    let channel = channel
+                        .as_mut()
+                        .ok_or_else(|| error("internal", "watch channel unavailable"))?;
+                    let response = channel
+                        .forward(
+                            ForwardRequest {
+                                invocation: invocation.clone(),
+                                body: None,
+                                request_key: airship_protocol::ipc::RequestKey {
+                                    random: key.random,
+                                    issued_at: key.issued_at,
+                                },
+                                scope: TargetScope {
+                                    host: host.clone(),
+                                    unit: None,
+                                },
+                                remaining: Duration::from_secs(30),
+                                policy_revision,
+                            },
+                            &caller,
+                        )
+                        .await
+                        .map_err(failure)?;
                     match response {
                         Message::Reply { envelope, .. } => Ok(envelope),
                         _ => Err(error("delegation_invalid", "invalid watch response")),
                     }
-                }.await;
+                }
+                .await;
                 let present = force || tokio::time::Instant::now() >= next_presentation;
-                let (kind, data) = match result {
-                    Ok(envelope) if envelope.ok => {
-                        let data = envelope.data["hosts"].as_array().and_then(|rows| rows.iter().find(|row| row["id"] == host)).cloned();
-                        match data {
-                            Some(data) if force || data != last => { if present { last = data.clone(); } ("host",data) }
-                            Some(_) => ("host_beat",Value::Null),
-                            None => ("host_error",json!({"reachable":true,"error":error("delegation_invalid","status response omitted selected host")})),
-                        }
-                    }
-                    Ok(envelope) => ("host_error",json!({"reachable":true,"error":envelope.error})),
-                    Err(failure) => {
-                        channel = None;
-                        ("host_error",json!({"reachable":false,"error":failure}))
-                    }
-                };
+                if result.is_err() {
+                    channel = None;
+                }
+                let (kind, data) = watch_frame(result, &host, force, present, &mut last);
                 if present {
-                    if tx.send((host.clone(), kind, data)).await.is_err() { return; }
+                    if tx.send((host.clone(), kind, data)).await.is_err() {
+                        return;
+                    }
                     next_presentation = tokio::time::Instant::now() + presentation;
                 }
-                if force { ticks.reset(); }
-                force = match race(refresh.changed(), race(ticks.tick(), tokio::time::sleep_until(next_presentation))).await {
+                if force {
+                    ticks.reset();
+                }
+                force = match race(
+                    refresh.changed(),
+                    race(ticks.tick(), tokio::time::sleep_until(next_presentation)),
+                )
+                .await
+                {
                     Left(Ok(())) => true,
                     Left(Err(_)) => return,
                     Right(_) => false,
@@ -161,5 +179,102 @@ pub(in crate::service) async fn watch(
             Right(Right(None)) => return Ok(()),
             _ => return Err(io::Error::other("invalid watch refresh")),
         }
+    }
+}
+
+fn watch_frame(
+    result: Result<Envelope, ErrorRecord>,
+    host: &str,
+    force: bool,
+    present: bool,
+    last: &mut Value,
+) -> (&'static str, Value) {
+    let (kind, data) = match result {
+        Ok(envelope) if envelope.ok => {
+            match envelope.data["hosts"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == host))
+                .cloned()
+            {
+                Some(data) if force || data != *last => ("host", data),
+                Some(_) => ("host_beat", Value::Null),
+                None => (
+                    "host_error",
+                    json!({"reachable":true,"error":error("delegation_invalid","status response omitted selected host")}),
+                ),
+            }
+        }
+        Ok(envelope) => (
+            "host_error",
+            json!({"reachable":true,"error":envelope.error}),
+        ),
+        Err(failure) => ("host_error", json!({"reachable":false,"error":failure})),
+    };
+    if present {
+        match kind {
+            "host" => *last = data.clone(),
+            "host_error" => *last = Value::Null,
+            _ => {}
+        }
+    }
+    (kind, data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(units: Value) -> Result<Envelope, ErrorRecord> {
+        Ok(Envelope::success(
+            "status",
+            "box-a",
+            json!({"hosts":[{"id":"box-a","units":units}]}),
+        ))
+    }
+
+    #[test]
+    fn recovery_after_presented_error_is_a_full_frame() {
+        let mut last = Value::Null;
+        assert_eq!(
+            watch_frame(frame(json!([])), "box-a", true, true, &mut last).0,
+            "host"
+        );
+        assert_eq!(
+            watch_frame(frame(json!([])), "box-a", false, true, &mut last).0,
+            "host_beat"
+        );
+        let failed = watch_frame(
+            Err(error("transport", "offline")),
+            "box-a",
+            false,
+            true,
+            &mut last,
+        );
+        assert_eq!(failed.0, "host_error");
+        assert_eq!(failed.1["reachable"], false);
+        let (kind, data) = watch_frame(frame(json!([])), "box-a", false, true, &mut last);
+        assert_eq!(kind, "host");
+        assert_eq!(data["id"], "box-a");
+        assert_eq!(
+            watch_frame(frame(json!([])), "box-a", false, true, &mut last).0,
+            "host_beat"
+        );
+    }
+
+    #[test]
+    fn unpresented_error_keeps_the_presented_frame() {
+        let mut last = Value::Null;
+        watch_frame(frame(json!([])), "box-a", true, true, &mut last);
+        watch_frame(
+            Err(error("transport", "offline")),
+            "box-a",
+            false,
+            false,
+            &mut last,
+        );
+        assert_eq!(
+            watch_frame(frame(json!([])), "box-a", false, true, &mut last).0,
+            "host_beat"
+        );
     }
 }

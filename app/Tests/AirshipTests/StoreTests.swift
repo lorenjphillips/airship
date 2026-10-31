@@ -23,7 +23,9 @@ final class StoreTests: XCTestCase {
         XCTAssertFalse(s.isStale("box-a"))
         s.apply(.hostError(id: "box-a", error: BriefError(code: "transport", message: "offline"), ts: 2))
         XCTAssertTrue(s.isStale("box-a")); XCTAssertEqual(s.frames["box-a"]?.units?.first?.name, "worker")
-        s.apply(.beat(id: "box-a", ts: 3)); XCTAssertFalse(s.isStale("box-a")); XCTAssertNil(s.frames["box-a"]?.error)
+        s.apply(.beat(id: "box-a", ts: 3)); XCTAssertTrue(s.isStale("box-a")); XCTAssertNotNil(s.frames["box-a"]?.error)
+        s.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [Unit(name: "worker")]), ts: 4))
+        XCTAssertFalse(s.isStale("box-a")); XCTAssertNil(s.frames["box-a"]?.error)
         s.shutdown()
     }
     @MainActor func testDecisionMovingRequeuesAndRetriesOnNewHostVerbatim() async {
