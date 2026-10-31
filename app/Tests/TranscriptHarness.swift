@@ -86,6 +86,23 @@ struct TermTarget: Equatable, Sendable { var host: String; var target: String; v
         let pendingPID = Int32(try String(contentsOf: loadingPID, encoding: .utf8))!
         pending.stop(); try await Task.sleep(nanoseconds: 1_100_000_000)
         precondition(kill(pendingPID, 0) == -1, "closing during initial load left its process alive")
+        let burst = dir.appendingPathComponent("burst"), burstPID = dir.appendingPathComponent("burst-pid")
+        let burstBody = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(burstPID.path) + "\ni=0\nwhile [ $i -lt 4000 ]; do printf '%s\\n' " + Shell.q(eventLine) + "; i=$((i+1)); done\nwhile IFS= read -r line; do :; done\n"
+        try burstBody.write(to: burst, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: burst.path)
+        var overflow = false, largestBatch = 0
+        let bounded = Transcript(path: burst.path, target: TermTarget(host: "studio", target: "planner", title: "planner")) { lines in
+            largestBatch = max(largestBatch, lines.count)
+            for line in lines { if case .failure(let error) = line, error.error?.details?["resync"]?.bool == true { overflow = true } }
+        }
+        bounded.start()
+        func occupyMainActor() { Thread.sleep(forTimeInterval: 0.5) }
+        occupyMainActor()
+        for _ in 0..<100 where !overflow { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(overflow && largestBatch <= ChatDeliveryLimit.events, "Slow display must receive bounded explicit resync instead of an unbounded callback backlog")
+        let burstProcess = Int32(try String(contentsOf: burstPID, encoding: .utf8))!
+        bounded.stop(); try await Task.sleep(for: .milliseconds(1100))
+        precondition(kill(burstProcess, 0) == -1, "Overflow left an owned reader alive")
         print("Owned 1.6 MB initial page transitions without overlap; close during initial load also ends its process.")
         print("Eight immediate-exit streams retained their final reset before EOF.")
         print(String(format: "Follower close: process ended; idle CPU %.4f s / 0.5 s; transcript regressions passed", idle))

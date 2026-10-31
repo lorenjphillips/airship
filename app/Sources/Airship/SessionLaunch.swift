@@ -57,6 +57,7 @@ enum RecentFolders {
         if !timings.contains(where: { $0.step == step }) { timings.append((step, Date())) }
     }
     var target: TermTarget?
+    var launchedUnit: Unit?
     var text = ""
     var pendingText = ""
     var startInTerminal = false
@@ -118,8 +119,9 @@ enum RecentFolders {
         let chosen = host ?? defaultDraftHost(kind)
         let selected = ShellActions.currentUnit(self).flatMap { $0.0 == chosen && folderAllowed($0.1.dir ?? "", host: chosen) ? $0.1.dir : nil }
         let draft = SessionLaunch(CreateState(kind: kind, host: chosen, cwd: folder ?? selected ?? ""))
-        if !mock, host == nil, folder == nil, let data = sessionPreferences.data(forKey: "newDraft.v1"),
-           let saved = try? JSONDecoder().decode(NewSessionDraft.self, from: data) {
+        if !mock, let data = sessionPreferences.data(forKey: "newDraft.v1"),
+           let saved = try? JSONDecoder().decode(NewSessionDraft.self, from: data),
+           saved.unresolvedStart != nil || host == nil && folder == nil {
             draft.state = saved.state; draft.text = saved.text
             draft.folderExplicit = saved.folderExplicit
             draft.folderChoices = saved.folderChoices ?? [:]
@@ -142,13 +144,13 @@ enum RecentFolders {
                 if !draft.folderExplicit && !folderAllowed(draft.state.cwd, host: draft.state.host) { draft.state.cwd = "" }
             }
         }
-        draft.folderExplicit = folder != nil || draft.folderExplicit
+        if !draft.startUncertain { draft.folderExplicit = folder != nil || draft.folderExplicit }
         pendingSession = draft
         chat.close()
         terminal = nil
         ShellState.shared.selection = nil
         ShellState.shared.terminalAutofocus = true
-        if kind == "lane" { draft.state.role = framework.laneRoles.first?.name ?? ""; draft.laneOpen = true }
+        if kind == "lane", !draft.startUncertain { draft.state.role = framework.laneRoles.first?.name ?? ""; draft.laneOpen = true }
         if !draft.startUncertain { scheduleDraftResolution(draft) }
     }
 
@@ -274,13 +276,13 @@ enum RecentFolders {
             draft.pendingText = ""; draft.laneOpen = draft.state.kind == "lane"; saveNewDraft(draft); return
         }
         launchQueued = false
-        chat.keepFirstDraft(draft.text, target: target, store: self)
+        chat.keepFirstDraft(draft.text, target: target, store: self, unit: draft.launchedUnit)
         draft.text = ""
         if !active || terminal || text.hasPrefix("/") {
             draft.pendingText = ""
             return
         }
-        await chat.sendFirst(target, text: text, store: self)
+        await chat.sendFirst(target, text: text, store: self, unit: draft.launchedUnit)
     }
 
     var launchBusy: Bool { launchQueued || pendingSession?.busy == true || sessions.values.contains { $0.busy } }
@@ -317,7 +319,7 @@ enum RecentFolders {
         refresh()
         guard result.succeeded else {
             draft.failure = result; draft.message = ""
-            draft.startUncertain = result.code == "operation_outcome_unknown"
+            draft.startUncertain = result.code == "operation_outcome_unknown" || result.error?.details?["operation_id"]?.string != nil
             saveNewDraft(draft)
             return
         }
@@ -341,7 +343,8 @@ enum RecentFolders {
         draft.state.runtime = decoded.runtime ?? (draft.state.kind == "lane" ? "" : draft.state.runtime)
         draft.state.cwd = decoded.dir ?? draft.state.cwd
         let target = TermTarget(host: host, target: name, title: name)
-        chat.keepFirstDraft(draft.text, target: target, store: self)
+        draft.launchedUnit = decoded
+        chat.keepFirstDraft(draft.text, target: target, store: self, unit: decoded)
         sessionPreferences.removeObject(forKey: "newDraft.v1")
         draft.target = target
         let shouldOpen = active && (pendingSession === draft || terminal == draft.target)

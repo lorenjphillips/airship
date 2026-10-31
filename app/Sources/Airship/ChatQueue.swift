@@ -9,16 +9,7 @@ struct ChatQueue: View {
     @Bindable var chat: ChatSession
     private var snapshot: MessageQueue { chat.queue(unit) }
     private var pending: [QueuedMessage] { (snapshot.messages ?? []).filter { $0.status != "delivered" } }
-    private var visible: [QueuedMessage] {
-        (snapshot.messages ?? []).filter { message in
-            guard !message.id.isEmpty else { return false }
-            if message.status != "delivered" { return true }
-            if chat.deliveredQueueIDs.contains(message.id) { return false }
-            if let session = message.session_id, let current = unit?.session_id, session != current { return false }
-            // Native transcript arrivals own the feed row. Retain Delivered until it arrives.
-            return !chat.history.items.contains { $0.event.kind == "user" && $0.event.text == message.text && ($0.event.ts ?? message.delivered_at ?? message.created ?? 0) >= (message.created ?? 0) }
-        }
-    }
+    private var visible: [QueuedMessage] { chat.visibleQueueMessages(unit) }
     var body: some View {
         if !visible.isEmpty {
             VStack(alignment: .leading, spacing: 2) {

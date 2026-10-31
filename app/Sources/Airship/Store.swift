@@ -101,9 +101,12 @@ enum ConnectionPhase: String {
     // ASSUMED(Take over lasts only for this app process and this unit session identity.)
     var takenOver: Set<String> = []
     private var selectedUnit: (String, Unit)?
+    private var retainedUnits: [String: Unit] = [:]
     func unitForDisplay(_ target: TermTarget) -> Unit? {
-        units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
-            ?? (selectedUnit?.0 == target.id ? selectedUnit?.1 : nil)
+        let cached = selectedUnit?.0 == target.id ? selectedUnit?.1 : retainedUnits[target.id]
+        let current = units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
+        if let saved = cached?.unit_id, let currentID = current?.unit_id, saved != currentID { return cached }
+        return current ?? cached
     }
     func takeoverKey(_ target: TermTarget) -> String {
         let unit = unitForDisplay(target)
@@ -114,7 +117,7 @@ enum ConnectionPhase: String {
         return unit.allowsComposition(takenOver: takenOver.contains(takeoverKey(target)))
     }
     func canSend(_ target: TermTarget) -> Bool {
-        canMutate(target.host) && units.contains { $0.0 == target.host && $0.1.displayName == target.target }
+        canMutate(target.host) && units.contains { $0.0 == target.host && $0.1.displayName == target.target && $0.1.unit_id == unitForDisplay(target)?.unit_id }
     }
     var chatVisible = true
     let historySearch = HistorySearch()
@@ -373,12 +376,13 @@ enum ConnectionPhase: String {
                 } else { clearedDialogs.removeValue(forKey: key) }
             }
             if let target = terminal, target.host == id {
-                if let unit = visible.units?.first(where: { $0.displayName == target.target }) ?? unitForDisplay(target) {
+                if let unit = visible.units?.first(where: { $0.displayName == target.target && ($0.unit_id == nil || unitForDisplay(target)?.unit_id == nil || $0.unit_id == unitForDisplay(target)?.unit_id) }) ?? unitForDisplay(target) {
                     selectedUnit = (target.id, unit)
+                    retainedUnits[target.id] = unit
                 }
             }
             frames[id] = visible; lastSeen[id] = Date()
-            if let target = terminal, target.host == id, let queue = visible.units?.first(where: { $0.displayName == target.target })?.queue {
+            if let target = terminal, target.host == id, let queue = visible.units?.first(where: { $0.displayName == target.target && $0.unit_id == unitForDisplay(target)?.unit_id })?.queue {
                 chat.observeQueue(queue, target: target)
             }
             feedState(true)
@@ -490,7 +494,7 @@ enum ConnectionPhase: String {
         if terminal?.id != id { if let prior = terminal { cancelDraftReads(sessions[prior.id]) }; chat.close() }
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         if terminal?.id != id { selectedUnit = nil }
-        if let unit = units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 { selectedUnit = (id, unit) }
+        if let unit = units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 { selectedUnit = (id, unit); retainedUnits[id] = unit }
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
         saveNewDraft(pendingSession)

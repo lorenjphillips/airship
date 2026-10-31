@@ -389,6 +389,8 @@ struct Unit: Codable, Equatable, Identifiable {
     var queue: MessageQueue?
     var attachment_support: AttachmentSupport?
     var interrupt_supported: Bool?
+    var unit_id: String?
+    var launch_id: String?
 
     var displayName: String { name ?? id?.split(separator: ":").last.map(String.init) ?? "?" }
     var roleName: String { role ?? "agent" }
@@ -837,6 +839,7 @@ struct QueuedMessage: Codable, Equatable, Identifiable {
     var delivered_at: Double?
     var session_id: String?
     var operation: String?
+    var native_event_id: String?
 }
 struct MessageQueue: Codable, Equatable {
     var revision: Int? = 0
@@ -853,21 +856,19 @@ extension QueuedMessage {
         delivered_at = try? c.decodeIfPresent(Double.self, forKey: .delivered_at)
         session_id = try? c.decodeIfPresent(String.self, forKey: .session_id)
         operation = try? c.decodeIfPresent(String.self, forKey: .operation)
+        native_event_id = try? c.decodeIfPresent(String.self, forKey: .native_event_id)
         attachments = try? c.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
         error = try? c.decodeIfPresent(CLIError.self, forKey: .error)
     }
 }
 
-// Acknowledgement outlives the bounded transcript window. Timestamps distinguish
-// repeated prompts, and delivered records older than the loaded tail are already history.
 extension MessageQueue {
-    func acknowledgedIDs(known: Set<String>, userMessages: [(text: String, ts: Double?)], oldest: Double?) -> Set<String> {
+    func acknowledgedIDs(known: Set<String>, nativeEventIDs: Set<String>, session: String?) -> Set<String> {
         let records = messages ?? []
         guard !records.isEmpty else { return known }
         let matched = records.filter { message in
-            guard message.status == "delivered" else { return false }
-            if let at = message.delivered_at, let oldest, at < oldest { return true }
-            return userMessages.contains { $0.text == message.text && ($0.ts ?? message.delivered_at ?? message.created ?? 0) >= (message.created ?? 0) }
+            guard message.status == "delivered", let event = message.native_event_id, message.session_id == session, session != nil else { return false }
+            return nativeEventIDs.contains(event)
         }.map(\.id)
         return known.intersection(Set(records.map(\.id))).union(matched)
     }

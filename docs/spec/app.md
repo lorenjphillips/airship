@@ -470,16 +470,19 @@ and the sidebar remain the recovery path without guessing which unit belongs to 
 
 First Send freezes placement and runs unnamed `start --role K --idle --host H [--runtime R] --cwd D`
 with explicit model flags. It selects the returned address and immediately requests
-`send NAME --text T --queue`. The service owns input readiness. Neither a transcript, roster nor an
+`send UNIT --text T --queue --launch-id LAUNCH` when immutable unit and launch IDs are available;
+older services retain name targeting. The service atomically fences launch changes at queue admission.
+The service owns input readiness. Neither a transcript, roster nor an
 app-side ready wait is required. New is released after start, before send completion. A leading
 slash starts the unit and retains the command for a second Send once command discovery completes.
 
 The local submission record is distinct from the editable next draft and from native transcript
 events. It preserves exact text, attachments, local message identity and returned operation/queue
-IDs before requesting input. Its visible phases are requesting acceptance, accepted/queued, input
-attempted, delivered, unknown and not sent. A local request is never rendered as a native user
+IDs before requesting input. Internal phases distinguish requesting acceptance, accepted/queued,
+input attempted, delivered, unknown and not sent. Concise labels show Sending, Queued, Sent,
+Checking delivery or Delivery uncertain. A local request is never rendered as a native user
 message. Startup activity, expected session IDs and arbitrary transcript events cannot confirm it.
-A failed request restores the original draft only if no newer edits exist; otherwise its separate
+A confirmed pre-acceptance failure restores the original draft only if no newer edits exist; otherwise its separate
 record retains the original text and attachments. Confirmed pre-acceptance retries preserve the
 local message identity. The public CLI has no caller-supplied idempotency key: accepted or unknown
 operations are inspected, never retried with a new key.
@@ -494,6 +497,9 @@ but cannot authorize another send. Session/runtime/launch projection changes cle
 Expected session identity is not native binding; a transcript with a conflicting identity is refused.
 Read cancellation stops owned processes on selection, host/draft changes, hiding and shutdown.
 No transcript timer or optimistic history entry is used.
+The parser admits one chunk at a time and coalesces main-thread delivery into at most 400 pending
+frames and 8 MiB. Overflow closes the owned reader and shows explicit reconnect recovery, without
+changing any input outcome or retrying input. Deferred frames during a tail read are also bounded.
 
 New's menu and kind chip offer Orchestrator, Agent and Lane. Every kind, including Lane, opens the same composer and chips; first Send creates a plain idle session of that kind. Lane also retains inline framework role/reference validation and the separate explicit Start lane action, which dispatches `lane ROLE [REF] --host H` using framework workspace policy. Nothing launches on New or chip edits. Frameworks with no lane roles explain this inline. Explorer's New Agent Here opens a prefilled local agent draft.
 
@@ -981,10 +987,17 @@ launch. Fresh-session previews use empty history.
 
 ### Durable conversation drafts and queued sends
 
-`ConversationDrafts.swift` persists local preferences per host/unit, recording session identity
+`ConversationDrafts.swift` persists local preferences per host/immutable unit, recording session identity
 while carrying unsent text across refresh/new sessions. Switching units restores that unit’s
 text, slash selection/dismissal and failed-send recovery. A send moves its snapshot into a persistent submission record and immediately enables the next draft; a failed send remains recoverable on its original unit after switching or relaunch.
 Mock stores use memory only. Draft loading happens synchronously with selection before Send.
+Admission checks the selected draft's unit and launch against the current projection before capturing
+request arguments. Name reuse retains the original mounted unit and blocks sends into the replacement.
+Ambiguous legacy attempts stay in their original preference scope; original operation inspection
+remains available without assigning the attempt to a replacement unit or querying its queue.
+Queue completion updates its captured scope after selection changes. Rendering, mutation revisions
+and admission use the newest queue snapshot. Unresolved inputs are retained; at most 100 settled
+native acknowledgments or cancellations remain as local receipt records.
 
 Native Chat sends ordinary text through `send --queue`. The shared status feed’s `unit.queue`
 drives `ChatQueue.swift`: 28 pt single-line rows above the composer, at most four visible before
@@ -1001,6 +1014,9 @@ on failure. Stop remains the separate lifecycle action in unit controls and menu
 
 Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local
 preferences, so paging, bounded history eviction and relaunch do not resurface delivered queue rows.
+Acknowledgment requires the exact native event ID and session from the service receipt. Text and
+host/app timestamps never identify a delivered message. Older receipts without native event IDs
+remain visibly delivered instead of guessing which native event they represent.
 
 ### File and image attachments
 

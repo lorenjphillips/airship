@@ -17,17 +17,21 @@ struct ConversationInput: Codable, Identifiable {
     var queuedAttachments: [ChatAttachment]?
     var queueRevision: Int?
     var attemptObserved: Bool?
+    var nativeEventID: String?
+    var unitID: String?
+    var launchID: String?
+    var draftKey: String?
     var phase = Phase.submitting
     var failure: Envelope?
     var transcriptEvent: String?
     var label: String {
         switch phase {
-        case .submitting: "Requesting acceptance…"
-        case .accepted: "Accepted by host · checking delivery"
-        case .queued: "Accepted · queued for input"
-        case .attempted: "Input attempted · checking delivery"
-        case .delivered: "Delivered · waiting for reply"
-        case .unknown: "Outcome unknown · inspect before retrying"
+        case .submitting: "Sending…"
+        case .accepted: "Checking delivery…"
+        case .queued: "Queued"
+        case .attempted: "Checking delivery…"
+        case .delivered: "Sent"
+        case .unknown: "Delivery uncertain"
         case .notAttempted: "Not sent · draft preserved"
         case .drafted: "Placed in Terminal · press Return there"
         case .cancelled: "Cancelled before input"
@@ -61,6 +65,7 @@ struct ConversationInput: Codable, Identifiable {
         hostCreated = message.created ?? hostCreated
         session = message.session_id ?? session
         queuedText = message.text; queuedAttachments = message.attachments
+        nativeEventID = message.native_event_id ?? nativeEventID
         guard phase != .delivered && phase != .cancelled else { return }
         switch message.status {
         case "pending":
@@ -74,6 +79,10 @@ struct ConversationInput: Codable, Identifiable {
     }
     func matches(_ message: QueuedMessage) -> Bool {
         message.id == messageID || operationID != nil && message.operation == operationID
+    }
+    static func retained(_ inputs: [Self]) -> [Self] {
+        let settled = Set(inputs.filter { $0.transcriptEvent != nil || $0.phase == .cancelled }.suffix(100).map(\.id))
+        return inputs.filter { $0.transcriptEvent == nil && $0.phase != .cancelled || settled.contains($0.id) }
     }
 }
 
@@ -104,8 +113,17 @@ struct ConversationInput: Codable, Identifiable {
            let saved = try? JSONDecoder().decode([String: Draft].self, from: data) { values = saved }
     }
     func get(_ key: String) -> Draft { values[key] ?? Draft() }
+    func migrate(_ legacy: String, to key: String, unitID: String?) -> String {
+        guard legacy != key, values[key] == nil, let saved = values[legacy] else { return key }
+        if (saved.inputs ?? []).contains(where: { $0.unitID == nil || $0.unitID != unitID }) { return legacy }
+        values[key] = saved; values.removeValue(forKey: legacy)
+        if durable, let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: "conversationDrafts.v1") }
+        return key
+    }
     func put(_ value: Draft, key: String) {
-        values[key] = value
+        var saved = value
+        if let inputs = saved.inputs { saved.inputs = ConversationInput.retained(inputs) }
+        values[key] = saved
         if durable, let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: "conversationDrafts.v1") }
     }
 }

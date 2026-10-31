@@ -8,6 +8,7 @@ import Foundation
     var failSend = false
     var failConfig = false
     var uncertainStart = false
+    var acceptedStartFailure = false
     var starts = 0
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(CLIArgs.full(args, host: host))
@@ -16,6 +17,11 @@ import Foundation
             if failConfig { return .local("unreachable", "Configuration unavailable", hint: "Reconnect and retry") }
             return .success(.object(["config": .object(["defaults": .object(["orchestrator_runtime": .string("claude"), "agent_runtime": .string("codex")]), "hosts": .object(["build-box": .object(["repos": .object(["project": .string("/workspace/project")])])])])]))
         case "start":
+            if acceptedStartFailure {
+                var result = Envelope.local("internal", "Start response interrupted")
+                result.error?.details = .object(["operation_id": .string("original-start")])
+                return result
+            }
             if uncertainStart { return .local("operation_outcome_unknown", "Inspect the original start", hint: "Refresh and inspect the operation before creating another session") }
             if failStart { return .local("no_capacity", "No capacity", hint: "Choose another host") }
             starts += 1
@@ -186,6 +192,22 @@ import Foundation
         store.closeTerminal(); store.beginNew("orchestrator")
         check(store.pendingSession?.startUncertain == true && store.pendingSession?.text == "Preserve uncertain launch", "Unknown outcome fence and text survive restored draft")
         check(store.pendingSession?.state.host == "box-a" && store.pendingSession?.state.kind == "agent", "Unknown start keeps its original destination and kind during restore")
+        let acceptedSuite = "accepted-start-" + UUID().uuidString
+        let acceptedPrefs = UserDefaults(suiteName: acceptedSuite)!
+        defer { acceptedPrefs.removePersistentDomain(forName: acceptedSuite) }
+        let acceptedRunner = DraftRunner(); acceptedRunner.acceptedStartFailure = true
+        let acceptedStore = AirshipStore(env: [:], runner: acceptedRunner, preferences: acceptedPrefs)
+        acceptedStore.beginNew("agent", host: "box-a", folder: "/workspace/original")
+        let acceptedDraft = acceptedStore.pendingSession!; acceptedDraft.text = "Original start text"
+        await acceptedDraft.resolution?.value; await acceptedStore.launchDraft(acceptedDraft)
+        check(acceptedDraft.startUncertain && acceptedDraft.failure?.error?.details?["operation_id"]?.string == "original-start", "Any accepted start error retains its original operation fence")
+        acceptedStore.shutdown()
+        let reopened = AirshipStore(env: [:], runner: acceptedRunner, preferences: acceptedPrefs)
+        reopened.beginNew("lane", host: "build-box", folder: "/workspace/replacement")
+        check(reopened.pendingSession?.startUncertain == true && reopened.pendingSession?.state.host == "box-a" && reopened.pendingSession?.state.cwd == "/workspace/original" && reopened.pendingSession?.text == "Original start text", "Explicit New destination cannot overwrite a restored uncertain start")
+        await reopened.launchDraft(reopened.pendingSession!)
+        check(acceptedRunner.calls.filter { $0.first == "start" }.count == 1, "Relaunched uncertain start never issues a second start")
+        reopened.shutdown()
         let mock = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: mockRunner, preferences: prefs)
         mock.beginNew(); let mockDraft = mock.pendingSession!; mockDraft.text = "Preview"
         await mockDraft.resolution?.value

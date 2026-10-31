@@ -76,6 +76,7 @@ final class Transcript: @unchecked Sendable {
     private let queue = DispatchQueue(label: "airship.transcript", qos: .utility)
     private let path: String
     private let target: TermTarget
+    private let selector: String
     private let handler: Handler
     private var process: Process?
     private var input: FileHandle?
@@ -89,9 +90,12 @@ final class Transcript: @unchecked Sendable {
     private var receivedPage = false
     private var reportedFailure = false
     private var initialDeadline: DispatchWorkItem?
+    private var pendingLines: [TranscriptLine] = []
+    private var pendingBytes = 0
+    private var deliveryScheduled = false
 
-    init(path: String, target: TermTarget, loadTail: Bool = false, onLines: @escaping Handler) {
-        self.path = path; self.target = target; readingTail = loadTail; handler = onLines
+    init(path: String, target: TermTarget, selector: String? = nil, loadTail: Bool = false, onLines: @escaping Handler) {
+        self.path = path; self.target = target; self.selector = selector ?? target.target; readingTail = loadTail; handler = onLines
     }
     deinit { teardown() }
     func start() {
@@ -102,7 +106,7 @@ final class Transcript: @unchecked Sendable {
         }
     }
     func stop() {
-        queue.async { [self] in stopped = true; generation += 1; teardown() }
+        queue.async { [self] in stopped = true; generation += 1; pendingLines = []; pendingBytes = 0; teardown() }
     }
     private func teardown() {
         initialDeadline?.cancel(); initialDeadline = nil
@@ -124,7 +128,7 @@ final class Transcript: @unchecked Sendable {
         eofSeen = false; exitedStatus = nil; receivedPage = false; reportedFailure = false
         let p = Process(), stdin = Pipe(), stdout = Pipe()
         p.executableURL = URL(fileURLWithPath: path)
-        let args = ["transcript", target.target, "--tail", "200"] + (readingTail ? [] : ["--follow"])
+        let args = ["transcript", selector, "--tail", "200"] + (readingTail ? [] : ["--follow"])
         p.arguments = CLIArgs.full(args, host: target.host)
         p.environment = CLIArgs.environment()
         p.standardInput = stdin; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
@@ -141,7 +145,7 @@ final class Transcript: @unchecked Sendable {
                 return
             }
             guard let self else { fh.readabilityHandler = nil; return }
-            self.queue.async {
+            self.queue.sync {
                 guard gen == self.generation, !self.stopped else { return }
                 self.consume(chunk, generation: gen)
             }
@@ -191,21 +195,45 @@ final class Transcript: @unchecked Sendable {
     private func consume(_ data: Data, generation: Int) {
         buffer.append(data)
         var lines: [TranscriptLine] = []
+        var bytes = 0
         while let newline = buffer.firstIndex(of: 10) {
             let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
             if let parsed = TranscriptParser.parse(line) {
                 if case .page = parsed { receivedPage = true }
                 if case .failure = parsed { reportedFailure = true }
                 lines.append(parsed)
+                bytes += line.count
             }
         }
         // Contract records are bounded; discard malformed unbounded lines.
         let limit = readingTail ? 64 * 1_048_576 : 1_048_576
         if buffer.count > limit { buffer.removeAll() }
-        if !lines.isEmpty { deliver(lines, generation: generation) }
+        if !lines.isEmpty { deliver(lines, generation: generation, bytes: bytes) }
     }
-    private func deliver(_ lines: [TranscriptLine], generation gen: Int) {
+    private func deliver(_ lines: [TranscriptLine], generation gen: Int, bytes: Int = 1024) {
+        pendingLines += lines; pendingBytes += bytes
+        if pendingLines.count > ChatDeliveryLimit.events || pendingBytes > ChatDeliveryLimit.bytes {
+            generation += 1; stopped = true; teardown()
+            var failure = Envelope.local("store_busy", "Conversation display fell behind", hint: "Reconnect to load the latest native conversation. No input was retried.")
+            failure.error?.details = .object(["resync": .bool(true)])
+            pendingLines = [.failure(failure), .ended]; pendingBytes = 1024
+        }
+        guard !deliveryScheduled else { return }
+        deliveryScheduled = true
         let callback = handler
-        DispatchQueue.main.async { MainActor.assumeIsolated { callback(lines) } }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            let batch = self.queue.sync {
+                let batch = self.pendingLines
+                self.pendingLines = []; self.pendingBytes = 0; self.deliveryScheduled = false
+                return batch
+            }
+            if !batch.isEmpty { MainActor.assumeIsolated { callback(batch) } }
+        }
     }
+}
+
+enum ChatDeliveryLimit {
+    static let events = 400
+    static let bytes = 8 * 1_048_576
 }
