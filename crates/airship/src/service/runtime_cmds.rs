@@ -914,9 +914,17 @@ pub(super) async fn native_probe(
     kind: &str,
     cwd: Option<&Path>,
 ) -> Result<airship_engine::host::probe::Output, ErrorRecord> {
+    probe_argv(service, roster::native_argv(adapter, kind), kind, cwd).await
+}
+async fn probe_argv(
+    service: &Service,
+    argv: Vec<String>,
+    kind: &str,
+    cwd: Option<&Path>,
+) -> Result<airship_engine::host::probe::Output, ErrorRecord> {
     let (launcher, executable) = probe_context(service)?;
     let spec = airship_engine::host::probe::Spec {
-        argv: roster::native_argv(adapter, kind),
+        argv,
         cwd: cwd.unwrap_or(&service.home).to_owned(),
         environment: BTreeMap::new(),
         timeout_ms: if kind == "status" { 8000 } else { 5000 },
@@ -984,10 +992,15 @@ async fn runtime_tools(
     {
         return Ok(value);
     }
+    let runtime_adapter = service
+        .units
+        .as_ref()
+        .and_then(|context| context.runtimes.get(runtime))
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
     let mut results = gather(
         ["version", "status", "help"]
             .into_iter()
-            .map(|kind| native_probe(service, adapter, kind, None))
+            .map(|kind| probe_argv(service, runtime_adapter.probe_argv(kind), kind, None))
             .collect(),
     )
     .await

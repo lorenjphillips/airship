@@ -820,6 +820,10 @@ native text is discarded. The private helper socket is removed on completion. Th
 its Airship result. `stub` supplies a synthetic device flow and a boolean completion marker,
 with no credentials, runtime executable, service or tmux server.
 
+Tool probes use the launch adapter's executable identity independently of its transcript reader.
+The bundled stub probes the candidate Airship executable's `_stub-tui` version, help and synthetic
+authentication status; sharing Claude transcript parsing does not require a Claude installation.
+
 - **`probe()`** parses `--help` (and `exec --help`) once per CLI version into the service capabilities cache:
 
 | Flag | Meaning | Used by |

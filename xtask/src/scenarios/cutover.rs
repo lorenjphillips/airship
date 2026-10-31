@@ -273,6 +273,14 @@ impl Smoke {
                 Ok(shown["unit"]["activity"] == "idle"
                     && shown["unit"]["observation_complete"] == true)
             })?;
+            let models = self.cli(&["models", "ls", "--refresh"], true)?;
+            let tools = &models["hosts"][0]["runtimes"]["stub"];
+            require(
+                tools["installed"] == true
+                    && tools["logged_in"] == true
+                    && tools["version"] == "1.0.0",
+                format!("bundled runtime probe failed: {tools}"),
+            )?;
             self.cli(&["send", UNIT, "--text", MESSAGE], true)?;
             let before = self.cli(&["show", UNIT], true)?;
             let unit_dir = home.join("units").join(UNIT);

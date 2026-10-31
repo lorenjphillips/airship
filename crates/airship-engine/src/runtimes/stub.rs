@@ -70,6 +70,16 @@ impl Stub {
     }
 }
 impl Runtime for Stub {
+    fn probe_argv(&self, kind: &str) -> Vec<String> {
+        let mut argv = self.adapter().probe_argv(kind);
+        if !argv.is_empty() {
+            argv.splice(
+                0..1,
+                [self.executable.display().to_string(), "_stub-tui".into()],
+            );
+        }
+        argv
+    }
     fn configure_environment(&self, directory: &Path, environment: &mut BTreeMap<String, String>) {
         for (key, suffix) in [
             ("HOME", "home"),
@@ -101,6 +111,24 @@ impl Runtime for Stub {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn tool_probes_use_the_bundled_runtime() {
+        let adapter = Stub {
+            executable: "/fixture/airship".into(),
+        };
+        for (kind, arguments) in [
+            ("version", vec!["--version"]),
+            ("status", vec!["auth", "status", "--json"]),
+            ("help", vec!["--help"]),
+        ] {
+            let expected: Vec<_> = ["/fixture/airship", "_stub-tui"]
+                .into_iter()
+                .chain(arguments)
+                .collect();
+            assert_eq!(adapter.probe_argv(kind), expected);
+        }
+        assert!(adapter.probe_argv("unknown").is_empty());
+    }
     #[test]
     fn stub_uses_native_executable_and_private_runtime_root()
     -> Result<(), Box<dyn std::error::Error>> {

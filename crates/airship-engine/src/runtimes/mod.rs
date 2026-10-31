@@ -107,6 +107,9 @@ pub struct TranscriptEvent {
 }
 
 pub trait Runtime: RuntimeRead {
+    fn probe_argv(&self, kind: &str) -> Vec<String> {
+        roster::native_argv(self.read_adapter(), kind)
+    }
     fn configure_environment(&self, _: &std::path::Path, _: &mut BTreeMap<String, String>) {}
     fn allocate_session(&self) -> Result<Option<String>, AdapterError> {
         Ok(None)

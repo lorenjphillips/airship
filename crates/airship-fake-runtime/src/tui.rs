@@ -910,6 +910,10 @@ pub fn input() -> Receiver<u8> {
 }
 
 pub fn execute(args: &[String], directory: PathBuf) -> io::Result<u8> {
+    if args.starts_with(&["auth".into(), "status".into()]) {
+        writeln!(io::stdout().lock(), "{{\"loggedIn\":true}}")?;
+        return Ok(0);
+    }
     if args.iter().any(|arg| arg == "--version") {
         writeln!(io::stdout().lock(), "1.0.0")?;
         return Ok(0);
