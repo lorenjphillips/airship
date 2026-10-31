@@ -27,10 +27,11 @@ struct ChatQueue: View {
                                     QueueAttachments(items: attachments)
                                 }
                                 Spacer(minLength: 4)
-                                if let failure = message.error, failure.code?.hasPrefix("attachment") == true {
-                                    AButton("Needs file", kind: .quiet, size: .sm, help: failure.message ?? "Attachment unavailable") {
+                                if let failure = message.error {
+                                    if !chat.isCurrentConversation(message) { Text("Previous conversation").textStyle(.caption).foregroundStyle(P.text3) }
+                                    AButton(failure.code?.hasPrefix("attachment") == true ? "Needs file" : "Needs attention", kind: .quiet, size: .sm, help: failure.message ?? "Queued input needs attention") {
                                         chat.queueFailure = Envelope(ok: false, error: failure)
-                                        chat.queueCommand = ["queue", "ls", target.target]
+                                        chat.queueCommand = ["queue", "ls", chat.requestTarget(target, store: store)]
                                     }
                                 } else { Text(chat.isCurrentConversation(message) ? label(message.status) : "Previous conversation · " + (message.status == "pending" ? "Preserved" : label(message.status))).textStyle(.caption).foregroundStyle(P.text3) }
                                 if message.status == "pending" {

@@ -431,7 +431,7 @@ import AppKit
                 if let target = s.terminal, var current = s.unitForDisplay(target) {
                     current.unit_id = "synthetic-unit"; current.launch_id = "synthetic-launch"; current.conversation_revision = 1
                     current.session_id = "synthetic-cleared"
-                    current.queue = MessageQueue(revision: 3, messages: [QueuedMessage(id: "synthetic-pending", text: "Review the original conversation notes.", status: "pending", conversation_revision: 0)])
+                    current.queue = MessageQueue(revision: 3, messages: [QueuedMessage(error: CLIError(code: "busy", message: "Input belongs to the previous conversation and remains preserved."), id: "synthetic-pending", text: "Review the original conversation notes.", status: "pending", conversation_revision: 0)])
                     let projectedUnits = s.frames[target.host]?.units?.map { $0.displayName == target.target ? current : $0 }
                     s.frames[target.host]?.units = projectedUnits
                     s.openTerminal(target.host, target.target)
