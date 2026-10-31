@@ -78,8 +78,8 @@ move ID, source/destination database generations, manifest digest and phase epoc
 ```
 airship move <[host:]unit> --to <host|auto> [--when idle|now] [--after-blockers] [--leave ID[,ID…]]
              [--carry auto|resume|handoff] [--model M] [--effort E] [--ctx-limit N] [--rename NEW]
-             [--note TEXT] [--strict] [--detach] [--json]                       agent_safe
-airship move check <[host:]unit> --to <host|auto|all> [--when …] [--leave …] [--fresh] [--json]   read
+             [--workspace PATH] [--note TEXT] [--strict] [--detach] [--json]                       agent_safe
+airship move check <[host:]unit> --to <host|auto|all> [--workspace PATH] [--when …] [--leave …] [--fresh] [--json]   read
 airship move ls [--host all] [--active|--attention|--recent] [--json]                   read
 airship move show <id> [--json]        records, report, events, phase timings, recovery commands
 airship move wait <id> [--timeout S]   exits with the move's terminal code
@@ -336,7 +336,7 @@ D takes the first match. The result is reported in the check `dest.repo`.
    - If D can reach the remote, `git clone --bare <remote>`. The reachability probe is `GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND='ssh -o BatchMode=yes' git ls-remote --exit-code <url> HEAD`, with a 15 s timeout, cached 10 min.
    - Otherwise `git init --bare` plus `remote add origin <source url>`, and the history arrives as a full bundle. WARN `dest.repo`: "box-b can't reach the remote; the agent's pushes will fail until it can".
 
-D only ever adds a linked worktree under `$AIRSHIP_HOME/worktrees` to a user's clone. It never checks anything out in the user's own working tree.
+D only adds a linked worktree under `$AIRSHIP_HOME/worktrees` to a user's clone. An explicit `--workspace` imports into a new or empty separate destination folder. D never checks anything out in a user's nonempty working tree.
 
 ### 8.3 "Have" negotiation (thin bundle)
 
@@ -361,6 +361,20 @@ D only ever adds a linked worktree under `$AIRSHIP_HOME/worktrees` to a user's c
 ## 9. Landing and path mapping
 
 ### 9.1 Path
+
+`move` and `move check` accept `--workspace PATH` for a separate destination checkout.
+The destination service expands `~/` against its own home and canonicalizes existing ancestors,
+including system temporary-directory aliases. Explicit paths must be below the destination user
+home or a temporary root; roots themselves, hidden directories, the home Library directory,
+Airship state and its ancestors, traversal, files and symlinks are refused. A nonempty folder,
+including an existing clone, fails nonleavable `dest.path` with a remedy to choose a new empty
+folder or the managed checkout. Folder validation has no filesystem write effects. Prepare rechecks,
+creates missing directories and persists the canonical folder path and device/inode in the move's
+owned artifacts before import. A repeated prepare accepts a populated folder only with matching
+ownership and verified carried contents; replacement or changed contents refuse. Launch uses the
+same immutable request path. Existing working trees and the exact native session ID are preserved.
+The native managed fallback remains the move-owned workspace when this option is omitted.
+
 
 - **Git modes** land at `$AIRSHIP_HOME/worktrees/<repo-name>/<unit>`. Under the same username this is the same absolute path on every host, so usually no path map is needed.
 - An existing path is reused only when it is a clean worktree that D's index records as created by an earlier move of this unit. Otherwise FAIL `dest.path`: "path taken by something airship didn't create".

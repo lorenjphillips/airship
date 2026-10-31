@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/move-report",
-  "title": "`move check` data (cli.md §9.9, moves.md §18)",
+  "title": "`move check` data (cli.md \u00a79.9, moves.md \u00a718)",
   "anyOf": [
     {
       "$ref": "#/$defs/move_report_one"
@@ -183,7 +183,30 @@
               }
             },
             "workspace": {
-              "type": "object"
+              "type": "object",
+              "properties": {
+                "lands_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "provisional": {
+                  "type": "boolean"
+                },
+                "missing": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                },
+                "explicit": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ]
+                }
+              }
             },
             "deps": {
               "type": "array",

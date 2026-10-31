@@ -127,8 +127,36 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 385);
+    assert_eq!(tested, 387);
 }
+#[test]
+fn move_workspace_is_a_literal_destination_path_for_check_and_move() {
+    for command in [CommandId::Move, CommandId::MoveCheck] {
+        let spec = catalog::COMMANDS
+            .iter()
+            .find(|spec| spec.id == command)
+            .expect("move catalog");
+        for path in [
+            "~/new checkout",
+            "/tmp/checkout;$(literal)",
+            "../invalid-on-destination",
+        ] {
+            let parsed = command_parser(spec)
+                .try_get_matches_from(["box-a:worker", "--to", "box-b", "--workspace", path])
+                .expect("parse workspace");
+            assert_eq!(
+                parsed.get_one::<String>("workspace").map(String::as_str),
+                Some(path)
+            );
+        }
+        assert!(
+            command_parser(spec)
+                .try_get_matches_from(["box-a:worker", "--to", "box-b", "--workspace"])
+                .is_err()
+        );
+    }
+}
+
 #[test]
 fn registry_matches_owning_spec() {
     let spec = include_str!("../../../docs/spec/cli.md");

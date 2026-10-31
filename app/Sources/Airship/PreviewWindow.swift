@@ -422,6 +422,20 @@ import AppKit
                 let to = s.hosts.first { $0 != h } ?? h
                 return sheet(MoveSheet(pending: PendingMove(source: MoveSource(host: h, name: u.displayName), to: to)).environment(s))
             },
+            Screen(name: "move-folder", kind: .sheet(.wide), note: "Move into a new destination folder", prepare: { s in
+                (s.cli as? MockCLI)?.useChatResponse("move", .success(.object(["verdict": .string("ok"), "plan": .object(["workspace": .object(["lands_at": .string("/workspace/Airship/new checkout"), "missing": .bool(true), "explicit": .bool(true)])]), "checks": .array([.object(["id": .string("dest.path"), "level": .string("info"), "title": .string("New folder will be created during prepare")])])])))
+            }) { s in
+                let (h, u) = unit(s, "build-auth") ?? (firstHost(s), Unit(name: "build-auth"))
+                let to = s.hosts.first(where: { $0 != h }) ?? "box-a"
+                return sheet(MoveSheet(pending: PendingMove(source: MoveSource(host: h, name: u.displayName), to: to), workspace: "~/Airship/new checkout").environment(s))
+            },
+            Screen(name: "move-folder-taken", kind: .sheet(.wide), note: "Move folder recovery stays in the sheet", prepare: { s in
+                (s.cli as? MockCLI)?.useChatResponse("move", .success(.object(["verdict": .string("fail"), "checks": .array([.object(["id": .string("dest.path"), "level": .string("fail"), "title": .string("Destination folder is not empty"), "remedy": .string("Choose a new empty folder or use the managed checkout"), "leavable": .bool(false)])])])))
+            }) { s in
+                let (h, u) = unit(s, "build-auth") ?? (firstHost(s), Unit(name: "build-auth"))
+                let to = s.hosts.first(where: { $0 != h }) ?? "box-a"
+                return sheet(MoveSheet(pending: PendingMove(source: MoveSource(host: h, name: u.displayName), to: to), workspace: "~/project").environment(s))
+            },
             Screen(name: "move-progress", kind: .sheet(.wide), note: "Move details while a move runs") { s in sheet(MoveDetailView(id: "mv-example").environment(s)) },
             Screen(name: "move-failure", kind: .sheet(.wide), note: "Move details of a frozen move") { s in sheet(MoveDetailView(id: "mv-frozen").environment(s)) },
             Screen(name: "evacuate", kind: .sheet(.standard), note: "Evacuate this Mac") { s in sheet(EvacuateSheet(host: firstHost(s)).environment(s)) },

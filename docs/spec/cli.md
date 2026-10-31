@@ -398,7 +398,7 @@ Decide
 
 Move
   move <target> --to HOST|auto [move options]                                          [W] controller  streaming
-  move check <target> --to HOST|auto|all [--when idle|now] [--leave ID,…] [--fresh]    [R] controller
+  move check <target> --to HOST|auto|all [--workspace PATH] [--when idle|now] [--leave ID,…] [--fresh]    [R] controller
   move ls [--active|--attention|--recent]                                              [R] fanout
   move show <id>                                                                       [R]
   move wait <id> [--timeout S]                                                         [R] streaming
@@ -1068,6 +1068,7 @@ Protocol, check catalogue and app flow: `moves.md`. All targets accept `other` r
 | `--carry auto\|resume\|handoff` | Session strategy. `resume` forces exact resume (handoff becomes a fail). |
 | `--model M`, `--effort E`, `--ctx-limit N` | Override on the destination (needed when an explicit model is missing there). |
 | `--rename NEW` | Destination name when taken. |
+| `--workspace PATH` | New or empty destination checkout folder, resolved and checked on D. Accepts an absolute path or `~/` under the destination home or temporary root. Omit for the managed checkout. Also accepted by `move check`; checks never create folders. |
 | `--note TEXT` | Added to the resume prompt (forgery-checked). |
 | `--strict` | Every warn becomes a fail. |
 | `--detach` | Return at once with `{move_id, log}`, exit 0. Forced when a unit moves itself. |
@@ -1077,7 +1078,7 @@ Protocol, check catalogue and app flow: `moves.md`. All targets accept `other` r
 - `data` on success: `{move_id, unit, from, to, outcome:"moved", target, session_id, seconds, phases:[{name, ms}], report, notes:[string], left_behind:[{path, why}]}`.
 - Failure exits per §3.3.
 
-**`move check <target> --to HOST|auto|all`** — read-only preflight. See §9.9.
+**`move check <target> --to HOST|auto|all [--workspace PATH]`** — read-only preflight. See §9.9.
 
 **`move ls`** — `data`: `{moves:[{id, unit, from, to, phase, state:"active|rolled_back|frozen|release_pending|done", outcome, started, updated, failed_phase, error, hint}]}`. Default shows active and attention records; `--recent` adds the last 7 days. Failed phases retain their original error and remedy after recovery, including when the source remained running and its authoritative record was cancelled.
 
@@ -1131,7 +1132,7 @@ Managed units learn about it through their brief (all runtimes) and, for hook ru
 {"version":"1.0.0","schema":"airship/v1",
  "global_flags":[{"name":"--json","type":"bool","help":"JSON envelope on stdout"}],
  "commands":[{
-   "path":["move","check"],"usage":"airship move check <target> --to HOST|auto|all [--when idle|now] [--leave ID,…] [--fresh]",
+   "path":["move","check"],"usage":"airship move check <target> --to HOST|auto|all [--workspace PATH] [--when idle|now] [--leave ID,…] [--fresh]",
    "summary":"Read-only move preflight","group":"move",
    "args":[{"name":"target","flags":[],"type":"target","required":true,"repeatable":false,"dynamic_choices":"units","help":"[host:]name or pane"},
            {"name":"to","flags":["--to"],"type":"string","required":true,"dynamic_choices":"hosts+auto+all","help":"destination"}],

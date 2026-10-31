@@ -1337,6 +1337,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: move-res
 |---|---|---|
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
 | `--to` | true | destination host, or auto |
+| `--workspace` | false | new or empty destination checkout folder; checked on destination |
 | `--when` | false | idle: wait for the next idle point; now: interrupt |
 | `--after-blockers` | false | wait for declared blockers instead of failing |
 | `--leave` | false | turn these leavable fails into warns |
@@ -1359,6 +1360,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: move-rep
 |---|---|---|
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
 | `--to` | true | destination |
+| `--workspace` | false | new or empty destination checkout folder; checked on destination |
 | `--when` | false | idle or now |
 | `--leave` | false | turn these leavable fails into warns |
 | `--fresh` | false | ignore cached facts |

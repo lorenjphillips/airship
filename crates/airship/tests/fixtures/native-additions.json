@@ -43,6 +43,31 @@
           "null"
         ]
       }
+    },
+    "move-report": {
+      "/$defs/move_report_one/properties/plan/properties/workspace/properties": {
+        "lands_at": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "provisional": {
+          "type": "boolean"
+        },
+        "missing": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "explicit": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      }
     }
   }
 }

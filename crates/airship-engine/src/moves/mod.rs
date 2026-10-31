@@ -1,6 +1,7 @@
 pub mod carry;
 pub(crate) mod command;
 pub mod deps;
+pub mod landing;
 pub mod options;
 pub mod preflight;
 pub mod recovery;

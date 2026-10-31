@@ -689,6 +689,7 @@ struct MovePlan: Codable, Equatable {
     struct Workspace: Codable, Equatable {
         var mode: String?; var branch: String?; var lands_at: String?; var repo: String?
         var history: String?; var history_mb: Double?
+        var missing: Bool?; var explicit: Bool?
         var carry: CarryCounts?
         var not_carried: [PathWhy]?
         var left_behind: [PathWhy]?

@@ -94,9 +94,21 @@ final class NativeChecks {
         let fixture = work.appendingPathComponent("explorer-fixture")
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
         try compile("explorer", sources: [explorer, harness("ExplorerListingHarness")], arguments: [fixture.path])
+        try moves()
         try shortcuts()
         try permissions()
         try compilerOverlay()
+    }
+
+    func moves() throws {
+        func scratch(_ name: String, _ content: String) throws -> String {
+            let path = work.appendingPathComponent(name)
+            try content.write(to: path, atomically: false, encoding: .utf8)
+            return path.path
+        }
+        let labels = try scratch("MoveActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    /// The mark's colour") + "}\n")
+        let moveState = try scratch("MoveState.swift", "import Foundation\n" + slice(text("Sources/Airship/Moves.swift"), from: "struct MoveSource:", to: "enum MovePhase"))
+        try compile("moves", sources: [app.appendingPathComponent("Sources/Airship/Model.swift").path, labels, moveState, app.appendingPathComponent("Tests/MoveHarness.swift").path])
     }
 
     func shortcuts() throws {
@@ -208,6 +220,7 @@ struct NativeChecksMain {
         switch mode {
         case "harnesses": try checks.harnesses()
         case "overlay": try checks.compilerOverlay()
+        case "moves": try checks.moves()
         case "full": try checks.fullHarness()
         case "gui": try checks.previews()
         case "dist": try checks.distribution()

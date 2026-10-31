@@ -289,7 +289,10 @@ The protocol, preflight report and states are in `moves.md`. The app renders the
 - The source host shows no chip.
 
 ### 9.2 Drop sheet
-- **Header:** "Move fix-login to box-b", subline "box-a → box-b · lands at ~/.airship/worktrees/app/fix-login".
+- **Header:** "Move fix-login".
+- **Destination machine:** shared popup lists configured machines and permits changing the initial drop destination.
+- **Checkout:** managed checkout by default, or a new checkout folder with a shared text field on the selected machine. New and missing folders are explained inline. The destination service validates absolute or `~/` paths and refuses nonempty existing checkouts; Swift never checks a remote path locally. The reported landing path stays selectable in the sheet.
+- **Recovery:** folder refusal shows the message, remedy, copyable check command and Check again in the same sheet. Selecting managed checkout or another empty/new folder repairs the request without another modal.
 - **When:** "At next idle (nothing is lost)" or "Now (the current turn is interrupted and re-run)".
 - **Permissions,** always visible:
   - "box-b: Asks first" or "box-b: Full Access (runs tools without asking)".
@@ -300,10 +303,10 @@ The protocol, preflight report and states are in `moves.md`. The app renders the
 - **Plan:** session resume, handoff or fresh; repo source and history size; deps to install; services that will stop; the model used.
 - **Checks** use the shared CheckList (§10): fails first, then waits and warnings, then "17 checks passed" (collapsed).
 - **Button:** "Move", or "Move after it finishes" when there are waits (adds `--after-blockers`). It is disabled while checking, or while any fail is neither leavable-and-ticked nor resolved.
-- **Run:** `airship move <host:unit> --to <dst> --when idle|now [--leave …] [--after-blockers] --detach --json`. The sheet closes on `{move_id}`.
+- **Run:** `airship move <host:unit> --to <dst> --when idle|now [--workspace PATH] [--leave …] [--after-blockers] --detach --json`. The sheet closes on `{move_id}`.
 
 ### 9.3 Command argv builder
-`MoveSheetState.argv()` is a pure function with unit tests. It covers every combination of when, leave and waits.
+`MoveSheetState.argv()` is a pure function with unit tests. It covers destination, folder, when, leave and waits. Checks capture the full request plus a generation. Every choice invalidates the report synchronously, and older async completions cannot enable Move. Rechecks clear prior success before awaiting the CLI.
 
 ### 9.4 Progress and terminal states
 Progress comes from `unit.move{role, phase, peer, state, outcome, failed_phase, error, hint, warnings[], since}`.

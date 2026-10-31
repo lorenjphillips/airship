@@ -3,7 +3,7 @@ import SwiftUI
 /// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
-    private let rows = ["Take over", "Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Model", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider"]
+    private let rows = ["Take over", "Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Model", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider", "Move machine", "Move checkout", "Move folder"]
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x16) {
             Text("Controls").textStyle(.title).foregroundStyle(P.text)
@@ -32,6 +32,9 @@ struct ControlStatesPreview: View {
         case "Queue edit": AIconButton("pencil", size: .sm, help: "Edit queued message") {}
         case "Usage": AButton("Usage · 94%", kind: .quiet, size: .sm) {}
         case "API key": ASecretField(text: .constant(""))
+        case "Move machine": APopup(value: "Build box", items: [AMenuItem("Studio") {}, AMenuItem("Build box") {}])
+        case "Move checkout": APopup(value: "Managed checkout", items: [AMenuItem("Managed checkout") {}, AMenuItem("New checkout folder") {}])
+        case "Move folder": AField(text: .constant("~/Airship/worker"), mono: true)
         case "Provider": APopup(value: "Endpoint", items: [AMenuItem("Model", sectionTitle: "Endpoint") {}])
         case "Setup agent": ASegmented(["Claude", "Codex"], selection: .constant("Claude"), size: .sm)
         case "Primary": AButton("Run", kind: .primary, key: "⌘⏎") {}

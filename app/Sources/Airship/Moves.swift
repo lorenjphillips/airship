@@ -13,22 +13,60 @@ struct MoveSource: Equatable {
     }
 }
 struct PendingMove: Equatable { var source: MoveSource; var to: String }
+struct MoveRequest: Hashable {
+    var target: String
+    var destination: String
+    var workspace: String?
+    var when: String
+    var leave: Set<String>
+
+    func arguments(check: Bool) -> [String] {
+        var args = check ? ["move", "check", target] : ["move", target]
+        args += ["--to", destination, "--when", when]
+        if let workspace { args += ["--workspace", workspace] }
+        if !leave.isEmpty { args += ["--leave", leave.sorted().joined(separator: ",")] }
+        return args
+    }
+}
+
 struct MoveSheetState {
     var pending: PendingMove
     var when = "idle"
     var leave: Set<String> = []
+    var workspace = ""
+    var customWorkspace = false
     var report: MoveReport?
+    private(set) var checkedRequest: MoveRequest?
+    private(set) var checkID = UUID()
+    var request: MoveRequest {
+        MoveRequest(target: pending.source.target, destination: pending.to, workspace: customWorkspace ? workspace : nil, when: when, leave: leave)
+    }
+    var checked: Bool { checkedRequest == request }
     var afterBlockers: Bool { (report?.checks ?? []).contains { $0.grade == "wait" } }
     var canMove: Bool {
         guard let report, let verdict = report.verdict, ["ok", "warn", "wait", "fail"].contains(verdict) else { return false }
         if report.verdict == "fail" && !(report.checks ?? []).contains(where: { $0.grade == "fail" }) { return false }
         return !(report.checks ?? []).contains { $0.grade == "fail" && !($0.leavable == true && leave.contains($0.id ?? "")) }
     }
+    mutating func invalidate() {
+        checkID = UUID()
+        checkedRequest = nil
+        report = nil
+    }
+    mutating func beginCheck() -> UUID {
+        invalidate()
+        return checkID
+    }
+    func accepts(_ id: UUID, request: MoveRequest) -> Bool { checkID == id && self.request == request }
+    mutating func completeCheck(_ id: UUID, request: MoveRequest, report: MoveReport?) {
+        guard accepts(id, request: request) else { return }
+        self.report = report
+        checkedRequest = report == nil ? nil : request
+    }
     func argv() -> [String] {
-        var a = ["move", pending.source.target, "--to", pending.to, "--when", when]
-        if !leave.isEmpty { a += ["--leave", leave.sorted().joined(separator: ",")] }
-        if afterBlockers { a += ["--after-blockers"] }
-        return a + ["--detach"]
+        var args = request.arguments(check: false)
+        if afterBlockers { args += ["--after-blockers"] }
+        return args + ["--detach"]
     }
 }
 

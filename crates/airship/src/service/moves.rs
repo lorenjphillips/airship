@@ -640,6 +640,24 @@ fn artifact(service: &Service, id: &str, name: &str) -> Result<PathBuf, ErrorRec
     Ok(service.home.join("moves").join(id).join(name))
 }
 
+fn destination_home() -> Result<PathBuf, ErrorRecord> {
+    std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .ok_or_else(|| error("preflight_failed", "Destination home is unavailable"))
+}
+
+fn destination_workspace(
+    service: &Service,
+    id: &str,
+    requested: Option<&str>,
+) -> Result<PathBuf, ErrorRecord> {
+    match requested {
+        Some(path) => moves::landing::resolve(&service.home, &destination_home()?, path)
+            .map_err(adapter_error),
+        None => artifact(service, id, "workspace"),
+    }
+}
+
 fn adapter_error(failure: airship_engine::runtimes::AdapterError) -> ErrorRecord {
     error(&failure.code, failure.message)
 }
@@ -1114,7 +1132,11 @@ async fn effect(
         }
         Phase::Prepare => {
             let bundle = artifact(service, id, "bundle")?;
-            let workspace = artifact(service, id, "workspace")?;
+            let requested = source.spec["request"]["arguments"]["workspace"]
+                .as_str()
+                .map(str::to_owned);
+            let workspace = destination_workspace(service, id, requested.as_deref())?;
+            let move_dir = move_directory(service, id, "")?;
             let digest = destination
                 .manifest_sha256
                 .clone()
@@ -1147,13 +1169,25 @@ async fn effect(
                 .unwrap_or_else(|| service.home.clone());
             let workspace_copy = workspace.clone();
             tokio::task::spawn_blocking(move || {
-                moves::session::directory(
-                    &home,
-                    workspace_copy
-                        .strip_prefix(&home)
-                        .map_err(|failure| error("internal", failure.to_string()))?,
-                )
-                .map_err(adapter_error)?;
+                if let Some(requested) = requested {
+                    let prepared =
+                        moves::landing::prepare(&home, &destination_home()?, &requested, &move_dir)
+                            .map_err(adapter_error)?;
+                    if prepared != workspace_copy {
+                        return Err(error(
+                            "preflight_failed",
+                            "Destination folder changed during prepare",
+                        ));
+                    }
+                } else {
+                    moves::session::directory(
+                        &home,
+                        workspace_copy
+                            .strip_prefix(&home)
+                            .map_err(|failure| error("internal", failure.to_string()))?,
+                    )
+                    .map_err(adapter_error)?;
+                }
                 if moves::workspace::bundle_digest(&bundle).map_err(adapter_error)? != digest {
                     return Err(error("preflight_failed", "prepare bundle digest mismatch"));
                 }
@@ -1404,9 +1438,22 @@ async fn launch_unit(
     let mut spec = saved.spec.clone();
     if !rollback {
         spec.worktree = None;
-        spec.cwd = artifact(service, &source.binding.id, "workspace")?
-            .display()
-            .to_string();
+        spec.cwd = destination_workspace(
+            service,
+            &source.binding.id,
+            source.spec["request"]["arguments"]["workspace"].as_str(),
+        )?
+        .display()
+        .to_string();
+        if let Some(requested) = source.spec["request"]["arguments"]["workspace"].as_str() {
+            moves::landing::owned(
+                &service.home,
+                &destination_home()?,
+                requested,
+                &artifact(service, &source.binding.id, "")?,
+            )
+            .map_err(adapter_error)?;
+        }
         spec.launch.cwd = spec.cwd.clone();
     }
     if source.binding.source != source.binding.destination && !rollback {
@@ -2572,7 +2619,19 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
     let id = request["move_id"]
         .as_str()
         .ok_or_else(|| error("invalid_value", "Probe move identity missing"))?;
-    let landing = artifact(service, id, "workspace")?;
+    let requested = request["workspace"].as_str();
+    let workspace = match requested {
+        Some(path) => moves::landing::inspect(&service.home, &destination_home()?, path)
+            .map_err(adapter_error),
+        None => artifact(service, id, "workspace").map(|path| moves::landing::Landing {
+            path,
+            missing: true,
+        }),
+    };
+    let landing = workspace
+        .as_ref()
+        .ok()
+        .map(|workspace| workspace.path.clone());
     let raw = units::raw_config(&service.home)?;
     let mut loader = airship_engine::framework::Loader::new(&service.home);
     loader.native_modes = airship_framework_default::NATIVE_MODES
@@ -2625,9 +2684,31 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
     .await
     .map_err(|failure| error("internal", failure.to_string()))?;
     facts["lands_at"] = json!(landing);
+    facts["workspace_missing"] = json!(workspace.as_ref().ok().map(|workspace| workspace.missing));
+    facts["workspace_explicit"] = json!(requested.is_some());
+    facts["workspace_check"] = match workspace {
+        Ok(workspace) => moves::options::check(
+            "dest.path",
+            "info",
+            format!(
+                "Destination checkout: {}{}",
+                workspace.path.display(),
+                if workspace.missing {
+                    " (created during prepare)"
+                } else {
+                    " (empty folder)"
+                }
+            ),
+            moves::landing::REMEDY,
+        ),
+        Err(failure) => {
+            moves::options::check("dest.path", "fail", failure.message, moves::landing::REMEDY)
+        }
+    };
     let mut checks = Vec::new();
-    if framework.document["move"]["preflight"]["exec"].is_object()
-        || framework.document["move"]["preflight"]["exec"].is_string()
+    if landing.is_some()
+        && (framework.document["move"]["preflight"]["exec"].is_object()
+            || framework.document["move"]["preflight"]["exec"].is_string())
     {
         let result = super::session_cmds::framework_hook(service,&framework,"/move/preflight/exec","move.preflight","move-check",json!({"side":"dst","unit":airship_engine::units::public_unit(&saved),"spec":saved.spec,"process_tree":[],"cwd":landing,"repo":{},"mode":workspace_mode}),framework.document["move"]["preflight"]["timeout_s"].as_u64().unwrap_or(10).clamp(1,10)).await;
         match result {
@@ -3532,7 +3613,7 @@ async fn preflight_destination(
         format!("Destination unit name: {name}"),
         "Choose --rename NEW for an unused destination name",
     ));
-    let probe_request = json!({"schema":"airship/move-probe/v1","source":source.auxiliary,"unit":saved,"move_id":source.move_id});
+    let probe_request = json!({"schema":"airship/move-probe/v1","source":source.auxiliary,"unit":saved,"move_id":source.move_id,"workspace":invocation.arguments.get("workspace")});
     let auxiliary_facts = if selected == service.host {
         preflight_probe(service, &probe_request).await
     } else {
@@ -3582,15 +3663,25 @@ async fn preflight_destination(
         &required,
     ));
     let landing = auxiliary_facts["lands_at"].clone();
-    checks.push(check(
-        "dest.path",
-        if landing.is_string() { "info" } else { "warn" },
-        landing
-            .as_str()
-            .map(|path| format!("Planned destination workspace: {path}"))
-            .unwrap_or_else(|| "Destination workspace could not be inspected".into()),
-        "Restore destination path inspection before moving",
-    ));
+    if auxiliary_facts["workspace_check"].is_object() {
+        checks.push(auxiliary_facts["workspace_check"].clone());
+    } else {
+        checks.push(check(
+            "dest.path",
+            if invocation.arguments.contains_key("workspace") {
+                "fail"
+            } else if landing.is_string() {
+                "info"
+            } else {
+                "warn"
+            },
+            landing
+                .as_str()
+                .map(|path| format!("Planned destination workspace: {path}"))
+                .unwrap_or_else(|| "Destination workspace could not be inspected".into()),
+            "Restore destination path inspection or choose the managed checkout before moving",
+        ));
+    }
     moves::preflight::apply_case(&mut checks, &auxiliary_facts);
     for extra in auxiliary_facts["framework_checks"]
         .as_array()
@@ -3672,7 +3763,7 @@ async fn preflight_destination(
             .map(String::from);
         return Err(failure);
     }
-    let report = json!({"schema":"airship/move-check/v1","unit":format!("{}:{}",saved.host,saved.name),"from":saved.host,"to":selected,"when":if text(invocation,"when").is_empty(){"idle"}else{text(invocation,"when")},"verdict":verdict,"checks":checks,"plan":{"session":{"runtime":saved.spec.runtime,"id":reference.id,"strategy":strategy.strategy,"bytes":reference.bytes},"workspace":{"lands_at":landing,"provisional":invocation.command==CommandId::MoveCheck},"model":{"value":target_spec.model,"provider":target_spec.launch.provider.as_ref().and_then(|provider| provider["id"].as_str()),"source":target_spec.inputs.model_source,"changed":target_spec.model!=saved.spec.model},"ctx_limit":target_spec.inputs.ctx_limit,"permissions":{"source":saved.spec.permissions,"dest":permissions}},"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
+    let report = json!({"schema":"airship/move-check/v1","unit":format!("{}:{}",saved.host,saved.name),"from":saved.host,"to":selected,"when":if text(invocation,"when").is_empty(){"idle"}else{text(invocation,"when")},"verdict":verdict,"checks":checks,"plan":{"session":{"runtime":saved.spec.runtime,"id":reference.id,"strategy":strategy.strategy,"bytes":reference.bytes},"workspace":{"lands_at":landing,"provisional":invocation.command==CommandId::MoveCheck,"missing":auxiliary_facts["workspace_missing"],"explicit":auxiliary_facts["workspace_explicit"]},"model":{"value":target_spec.model,"provider":target_spec.launch.provider.as_ref().and_then(|provider| provider["id"].as_str()),"source":target_spec.inputs.model_source,"changed":target_spec.model!=saved.spec.model},"ctx_limit":target_spec.inputs.ctx_limit,"permissions":{"source":saved.spec.permissions,"dest":permissions}},"session":{"id":reference.id,"strategy":strategy.strategy},"warnings":reference.warnings});
     Ok((saved, reference, identity, report))
 }
 
