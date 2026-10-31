@@ -4,7 +4,7 @@ pub mod jobs;
 mod merge;
 pub mod publish;
 mod template;
-mod validate;
+pub mod validate;
 
 pub use template::render;
 

@@ -737,6 +737,10 @@ Checks, each reported as a Check (§6.4):
 `AIRSHIP_HOME` (10 s each) and validates outputs. `--host` also runs `requires.commands` checks on
 each host. Exit 0 when nothing fails; otherwise exit 14, `error.code=framework_checks_failed`, with
 the checks in `error.details.checks`.
+Dry-run helpers use a disposable working directory and runtime configuration, retain the declaring
+framework directory for assets, and run under native containment that denies network access and
+writes outside scratch. Each describe/hook result includes a bounded output tail; unavailable
+containment or failed execution is a failed check rather than an unexecuted warning.
 
 ---
 

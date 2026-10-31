@@ -233,6 +233,26 @@ fn run(
     stderr_tail: &mut String,
 ) -> Result<Value> {
     let invocation = invocation(entry, context.python.as_deref(), &context.path)?;
+    dispatch_command(
+        invocation,
+        entry,
+        hook,
+        request,
+        context,
+        timeout,
+        stderr_tail,
+    )
+}
+
+pub fn dispatch_command(
+    invocation: Invocation,
+    entry: &EntryPoint,
+    hook: &str,
+    request: &Value,
+    context: &Context,
+    timeout: Duration,
+    stderr_tail: &mut String,
+) -> Result<Value> {
     run_process(
         invocation,
         Run {
@@ -276,7 +296,9 @@ fn run_process(
     if input.len() > OUTPUT_LIMIT {
         return Err(failed("hook request exceeds 1 MiB"));
     }
-    let cwd = if hook == "move.rehydrate" {
+    let cwd = if request["dry_run"] == true {
+        &context.home
+    } else if hook == "move.rehydrate" {
         request["input"]["root"]
             .as_str()
             .map(Path::new)

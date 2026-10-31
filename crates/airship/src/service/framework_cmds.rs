@@ -183,7 +183,7 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
                             "Adapter effort compatibility unavailable",
                             "No adapter-known effort roster was supplied to validation.",
                         ));
-                        checks.push(check("framework.hooks","warn","Hook dry-run validation unavailable","Hook-specific dry-run inputs and contained helper execution are required."));
+                        checks.extend(hook_checks(&framework, &config, host, home, &context)?);
                     }
                     if invocation
                         .options
@@ -318,6 +318,96 @@ fn readme(framework: &Framework) -> Result<String, ErrorRecord> {
 fn check(id: &str, level: &str, title: &str, detail: &str) -> Value {
     json!({"id":id,"area":"framework","level":level,"title":title,"detail":detail,"remedy":null,"command":null,"operator_only":false,"leavable":false})
 }
+fn hook_checks(
+    framework: &Framework,
+    config: &Value,
+    host: &str,
+    home: &Path,
+    sample: &Value,
+) -> Result<Vec<Value>, ErrorRecord> {
+    let context = super::framework::context(
+        home,
+        host,
+        config["frameworks"]["python"].as_str().map(Into::into),
+    )?;
+    let mut hooks = vec![
+        ("/refresh/busy_probe/exec".to_owned(), "refresh.busy"),
+        ("/status/exec".to_owned(), "status.collect"),
+        ("/move/preflight/exec".to_owned(), "move.preflight"),
+        ("/move/rehydrate/exec".to_owned(), "move.rehydrate"),
+    ];
+    for name in framework.roles.keys() {
+        hooks.push((
+            format!(
+                "/roles/{}/resolve",
+                name.replace('~', "~0").replace('/', "~1")
+            ),
+            "role.resolve",
+        ));
+    }
+    for (index, _) in framework.document["ticks"]["checks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        hooks.push((format!("/ticks/checks/{index}/exec"), "tick.check"));
+    }
+    let mut checks = Vec::new();
+    for (pointer, hook) in hooks {
+        let Some(entry) = framework.entry_point(&pointer).map_err(failure)? else {
+            continue;
+        };
+        for mode in ["describe", hook] {
+            let id = format!("framework.hooks{pointer}.{mode}");
+            let result = crate::framework_builtin::invocation(
+                &entry,
+                &context.airship_bin,
+                context.python.as_deref(),
+                &context.path,
+            )
+            .map_err(|failure| airship_engine::framework::hooks::HookFailure {
+                failure,
+                stderr_tail: String::new(),
+            })
+            .and_then(|invocation| {
+                airship_engine::framework::validate::dry_run(
+                    invocation,
+                    &entry,
+                    mode,
+                    sample,
+                    &context,
+                    std::time::Duration::from_secs(10),
+                )
+            });
+            let (level, detail) = match result {
+                Ok(reply) => ("pass", format!("{}\n{}", reply.response, reply.stderr_tail)),
+                Err(failed) => (
+                    "fail",
+                    format!("{}\n{}", failed.failure.message, failed.stderr_tail),
+                ),
+            };
+            let detail: String = detail
+                .chars()
+                .rev()
+                .take(4096)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect();
+            checks.push(check(&id, level, &format!("Hook {mode} dry-run"), &detail));
+        }
+    }
+    if checks.is_empty() {
+        checks.push(check(
+            "framework.hooks",
+            "pass",
+            "No executable hooks declared",
+            "",
+        ));
+    }
+    Ok(checks)
+}
 fn context(framework: &Framework, config: &Value, host: &str, home: &Path) -> Value {
     airship_engine::units::brief::context(framework, config, host, home)
 }
@@ -368,6 +458,59 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[test]
+    fn deep_validation_executes_hooks_and_reports_failure_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new()?;
+        let root = fixture.0.join("frameworks/synthetic-check");
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(root.join("framework.json"), json!({"api":1,"name":"synthetic-check","version":"1.0.0","summary":"Synthetic validation","requires_core":">=1.0","status":{"exec":"check.sh"}}).to_string())?;
+        let script = root.join("check.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\nprintf 'hook executed' >&2\nprintf '%s' '{\"api\":1,\"ok\":true,\"result\":{}}'\n",
+        )?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+        let request = Invocation {
+            command: CommandId::FrameworkValidate,
+            arguments: serde_json::from_value(json!({"name":"synthetic-check","deep":true}))?,
+            options: Default::default(),
+        };
+        let report = read(&fixture.0, "fixture", &request).map_err(io_error)?;
+        let rows = report["checks"].as_array().ok_or("checks")?;
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("framework.hooks"))
+                    && row["level"] == "pass"
+                    && row["detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.contains("hook executed")))
+                .count(),
+            2
+        );
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\nprintf 'synthetic hook failure' >&2\nexit 4\n",
+        )?;
+        let failed = read(&fixture.0, "fixture", &request)
+            .err()
+            .ok_or("hook failure accepted")?;
+        assert_eq!(failed.code, "framework_checks_failed");
+        assert!(
+            failed.details["checks"]
+                .as_array()
+                .ok_or("failure checks")?
+                .iter()
+                .any(|row| row["level"] == "fail"
+                    && row["detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.contains("synthetic hook failure")))
+        );
+        Ok(())
+    }
     struct Fixture(std::path::PathBuf);
     impl Fixture {
         fn new() -> Result<Self, Box<dyn std::error::Error>> {

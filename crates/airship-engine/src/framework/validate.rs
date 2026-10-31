@@ -3,6 +3,187 @@ use airship_protocol::public::Warning;
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+pub fn dry_run(
+    invocation: super::hooks::Invocation,
+    entry: &super::EntryPoint,
+    hook: &str,
+    input: &Value,
+    context: &super::hooks::Context,
+    timeout: std::time::Duration,
+) -> std::result::Result<super::hooks::Reply, super::hooks::HookFailure> {
+    let mut stderr_tail = String::new();
+    let result = (|| {
+        use std::{ffi::OsString, os::unix::fs::DirBuilderExt, path::PathBuf};
+        if !cfg!(target_os = "macos") || !std::path::Path::new("/usr/bin/sandbox-exec").is_file() {
+            return Err(Failure::new(
+                "framework_hook_failed",
+                "Hook dry-run containment unavailable",
+            ));
+        }
+        struct Scratch(PathBuf);
+        impl Drop for Scratch {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "airship-hook-check-{}",
+            crate::operations::random_hex(16).map_err(|e| Failure::invalid(e.to_string()))?
+        ));
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .map_err(|e| Failure::invalid(e.to_string()))?;
+        let scratch = Scratch(path);
+        let root = scratch
+            .0
+            .canonicalize()
+            .map_err(|e| Failure::invalid(e.to_string()))?;
+        let quoted = serde_json::to_string(&root).map_err(|e| Failure::invalid(e.to_string()))?;
+        let profile = format!(
+            "(version 1)(allow default)(deny network*)(deny mach-lookup)(deny file-write*)(allow file-write* (subpath {quoted}))(allow file-write* (literal \"/dev/null\"))(deny signal)(allow signal (target same-sandbox))(deny process-exec (literal \"/bin/launchctl\") (literal \"/usr/bin/systemctl\"))"
+        );
+        let mut arguments: Vec<OsString> = vec![
+            "-p".into(),
+            profile.into(),
+            invocation.program.into_os_string(),
+        ];
+        arguments.extend(invocation.arguments);
+        let invocation = super::hooks::Invocation {
+            program: "/usr/bin/sandbox-exec".into(),
+            arguments,
+        };
+        let environment = context
+            .environment
+            .iter()
+            .filter(|(key, _)| {
+                !matches!(
+                    key.to_str(),
+                    Some(
+                        "HOME"
+                            | "TMPDIR"
+                            | "CFFIXED_USER_HOME"
+                            | "XDG_CONFIG_HOME"
+                            | "XDG_CACHE_HOME"
+                            | "CODEX_HOME"
+                            | "CLAUDE_CONFIG_DIR"
+                    )
+                )
+            })
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .chain(
+                [
+                    "HOME",
+                    "TMPDIR",
+                    "CFFIXED_USER_HOME",
+                    "XDG_CONFIG_HOME",
+                    "XDG_CACHE_HOME",
+                    "CODEX_HOME",
+                    "CLAUDE_CONFIG_DIR",
+                ]
+                .map(|key| (key.into(), root.as_os_str().into())),
+            )
+            .collect();
+        let context = super::hooks::Context {
+            home: root.clone(),
+            airship_bin: context.airship_bin.clone(),
+            host: "validation".into(),
+            path: context.path.clone(),
+            python: context.python.clone(),
+            environment,
+        };
+        let mut input = input.clone();
+        input["root"] = serde_json::json!(root);
+        let request = serde_json::json!({"api":1,"hook":hook,"dry_run":true,"input":input,"state":null,"core":{"version":airship_protocol::VERSION},"framework":{"dir":entry.directory,"name":entry.framework}});
+        super::hooks::dispatch_command(
+            invocation,
+            entry,
+            hook,
+            &request,
+            &context,
+            timeout,
+            &mut stderr_tail,
+        )
+    })();
+    result
+        .map(|response| super::hooks::Reply {
+            response,
+            stderr_tail: stderr_tail.clone(),
+        })
+        .map_err(|failure| super::hooks::HookFailure {
+            failure,
+            stderr_tail,
+        })
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use super::*;
+    use crate::framework::{
+        EntryPoint,
+        hooks::{Context, Invocation},
+    };
+    use std::{
+        path::Path,
+        time::{Duration, Instant},
+    };
+
+    #[test]
+    fn hooks_execute_with_disposable_home_failure_tail_and_deadline()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let entry = EntryPoint {
+            path: "/bin/sh".into(),
+            directory: "/".into(),
+            framework: "fixture".into(),
+            builtin: None,
+        };
+        let context = Context {
+            home: "/unavailable".into(),
+            airship_bin: "/unavailable/airship".into(),
+            host: "fixture".into(),
+            path: "/usr/bin:/bin".into(),
+            python: None,
+            environment: BTreeMap::new(),
+        };
+        let invoke = |body: &str, timeout| {
+            dry_run(
+                Invocation {
+                    program: "/bin/sh".into(),
+                    arguments: vec!["-c".into(), body.into(), "fixture".into()],
+                },
+                &entry,
+                "tick.check",
+                &serde_json::json!({}),
+                &context,
+                timeout,
+            )
+        };
+        let reply = invoke("input=$(cat); case \"$input\" in *'\"dry_run\":true'*) ;; *) exit 2;; esac; [ \"$PWD\" = \"$AIRSHIP_HOME\" ] || exit 3; printf worked > \"$HOME/marker\"; printf '{\"api\":1,\"ok\":true,\"result\":{\"root\":\"%s\"}}' \"$HOME\"", Duration::from_secs(2)).map_err(|e| e.failure)?;
+        let root = reply.response["result"]["root"]
+            .as_str()
+            .ok_or("scratch root")?;
+        assert!(!Path::new(root).exists());
+        let failed = invoke(
+            "cat >/dev/null; printf 'synthetic failure' >&2; exit 4",
+            Duration::from_secs(2),
+        )
+        .err()
+        .ok_or("failed hook accepted")?;
+        assert!(failed.stderr_tail.contains("synthetic failure"));
+        assert!(
+            invoke(
+                "cat >/dev/null; printf '{\"api\":1,\"ok\":false}'",
+                Duration::from_secs(2)
+            )
+            .is_err()
+        );
+        let start = Instant::now();
+        assert!(invoke("cat >/dev/null; /bin/sleep 10", Duration::from_millis(100)).is_err());
+        assert!(start.elapsed() < Duration::from_secs(2));
+        Ok(())
+    }
+}
+
 pub(super) fn name(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 32
