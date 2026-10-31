@@ -790,7 +790,7 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
             let ingress = service.ingress.clone();
             readers.spawn(async move {
                 loop {
-                    let message = wire::receive_charged(&mut reader, ingress.clone()).await;
+                    let message = wire::receive_subscription(&mut reader, ingress.clone()).await;
                     let closed = message.is_err();
                     if incoming_tx.send(message).await.is_err() || closed {
                         break;

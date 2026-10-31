@@ -10,11 +10,21 @@ pub struct Charge {
     _bulk: Option<bulk::Reservation>,
 }
 
+const FRAME_DEADLINE: Duration = Duration::from_secs(30);
+
 async fn frame(
     stream: &mut (impl AsyncRead + Unpin),
     budget: Arc<Semaphore>,
+    lead: Option<u8>,
 ) -> io::Result<(Message, OwnedSemaphorePermit)> {
-    let length = stream.read_u32().await? as usize;
+    let length = match lead {
+        Some(lead) => {
+            let mut rest = [0; 3];
+            stream.read_exact(&mut rest).await?;
+            u32::from_be_bytes([lead, rest[0], rest[1], rest[2]]) as usize
+        }
+        None => stream.read_u32().await? as usize,
+    };
     if length == 0 || length > ipc::MAX_FRAME_LEN {
         return Err(io::Error::other("invalid IPC frame size"));
     }
@@ -35,47 +45,71 @@ pub async fn receive(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Messag
         .map(|(message, _)| message)
 }
 
-pub async fn receive_charged(
+async fn incoming(
     stream: &mut (impl AsyncRead + Unpin),
     budget: Arc<Semaphore>,
+    lead: Option<u8>,
 ) -> io::Result<(Message, Charge)> {
-    tokio::time::timeout(Duration::from_secs(30), async {
-        let (message, charge) = frame(stream, budget.clone()).await?;
-        let Message::Bulk { frame: begin } = message else {
+    let (message, charge) = frame(stream, budget.clone(), lead).await?;
+    let Message::Bulk { frame: begin } = message else {
+        return Ok((
+            message,
+            Charge {
+                _frame: charge,
+                _bulk: None,
+            },
+        ));
+    };
+    let mut assembly = bulk::Assembly::new(begin).map_err(io::Error::other)?;
+    drop(charge);
+    loop {
+        let (message, charge) = frame(stream, budget.clone(), None).await?;
+        let Message::Bulk { frame: part } = message else {
+            return Err(io::Error::other("bulk content interrupted"));
+        };
+        if part == bulk::Frame::End {
+            let (value, reservation) = assembly.finish().map_err(io::Error::other)?;
+            let message = ipc::decode_value(value).map_err(io::Error::other)?.message;
+            if matches!(message, Message::Bulk { .. }) {
+                return Err(io::Error::other("nested bulk content"));
+            }
             return Ok((
                 message,
                 Charge {
                     _frame: charge,
-                    _bulk: None,
+                    _bulk: Some(reservation),
                 },
             ));
-        };
-        let mut assembly = bulk::Assembly::new(begin).map_err(io::Error::other)?;
-        drop(charge);
-        loop {
-            let (message, charge) = frame(stream, budget.clone()).await?;
-            let Message::Bulk { frame: part } = message else {
-                return Err(io::Error::other("bulk content interrupted"));
-            };
-            if part == bulk::Frame::End {
-                let (value, reservation) = assembly.finish().map_err(io::Error::other)?;
-                let message = ipc::decode_value(value).map_err(io::Error::other)?.message;
-                if matches!(message, Message::Bulk { .. }) {
-                    return Err(io::Error::other("nested bulk content"));
-                }
-                return Ok((
-                    message,
-                    Charge {
-                        _frame: charge,
-                        _bulk: Some(reservation),
-                    },
-                ));
-            }
-            assembly.push(part).map_err(io::Error::other)?;
         }
-    })
-    .await
-    .map_err(io::Error::other)?
+        assembly.push(part).map_err(io::Error::other)?;
+    }
+}
+
+pub async fn receive_charged(
+    stream: &mut (impl AsyncRead + Unpin),
+    budget: Arc<Semaphore>,
+) -> io::Result<(Message, Charge)> {
+    tokio::time::timeout(FRAME_DEADLINE, incoming(stream, budget, None))
+        .await
+        .map_err(io::Error::other)?
+}
+
+async fn after_idle(
+    stream: &mut (impl AsyncRead + Unpin),
+    budget: Arc<Semaphore>,
+    deadline: Duration,
+) -> io::Result<(Message, Charge)> {
+    let lead = stream.read_u8().await?;
+    tokio::time::timeout(deadline, incoming(stream, budget, Some(lead)))
+        .await
+        .map_err(io::Error::other)?
+}
+
+pub async fn receive_subscription(
+    stream: &mut (impl AsyncRead + Unpin),
+    budget: Arc<Semaphore>,
+) -> io::Result<(Message, Charge)> {
+    after_idle(stream, budget, FRAME_DEADLINE).await
 }
 
 async fn send_frame(stream: &mut (impl AsyncWrite + Unpin), message: Message) -> io::Result<()> {
@@ -193,7 +227,7 @@ pub async fn receive_binary(
         bulk::Verifier::new(content.clone(), bulk::BINARY_LIMIT).map_err(io::Error::other)?;
     tokio::time::timeout(Duration::from_secs(30), async {
         loop {
-            let (message, _charge) = frame(stream, budget.clone()).await?;
+            let (message, _charge) = frame(stream, budget.clone(), None).await?;
             let Message::Bulk { frame } = message else {
                 return Err(io::Error::other("binary upload interrupted"));
             };
@@ -216,6 +250,40 @@ mod tests {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
+    }
+
+    #[test]
+    fn subscription_waits_through_idle_but_bounds_a_started_frame() -> io::Result<()> {
+        let _serial = SERIAL
+            .lock()
+            .map_err(|failure| io::Error::other(failure.to_string()))?;
+        runtime()?.block_on(async {
+            let budget = || Arc::new(Semaphore::new(ipc::MAX_FRAME_LEN));
+            let deadline = Duration::from_millis(40);
+            let message = Message::UploadReady {
+                id: "fixture".into(),
+            };
+            let (mut sender, mut receiver) = tokio::io::duplex(4096);
+            let reader = async {
+                let (received, _) = after_idle(&mut receiver, budget(), deadline).await?;
+                Ok::<_, io::Error>(received)
+            };
+            let writer = async {
+                tokio::time::sleep(deadline * 5).await;
+                send(&mut sender, message.clone()).await
+            };
+            let (received, sent) = tokio::join!(reader, writer);
+            sent?;
+            assert_eq!(
+                serde_json::to_value(received?).map_err(io::Error::other)?,
+                serde_json::to_value(&message).map_err(io::Error::other)?
+            );
+
+            let (mut sender, mut receiver) = tokio::io::duplex(4096);
+            sender.write_all(&[0]).await?;
+            assert!(after_idle(&mut receiver, budget(), deadline).await.is_err());
+            Ok(())
+        })
     }
 
     #[test]

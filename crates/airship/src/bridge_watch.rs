@@ -141,7 +141,7 @@ pub(in crate::service) async fn watch(
     let ingress = service.ingress.clone();
     tasks.spawn(async move {
         loop {
-            let message = wire::receive_charged(&mut reader, ingress.clone()).await;
+            let message = wire::receive_subscription(&mut reader, ingress.clone()).await;
             let closed = message.is_err();
             if input_tx.send(message).await.is_err() || closed {
                 return;

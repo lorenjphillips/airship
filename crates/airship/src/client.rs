@@ -773,7 +773,14 @@ async fn watch_once(
     let mut readers = tokio::task::JoinSet::new();
     readers.spawn(async move {
         loop {
-            let message = wire::receive(&mut reader).await;
+            let message = wire::receive_subscription(
+                &mut reader,
+                std::sync::Arc::new(tokio::sync::Semaphore::new(
+                    airship_protocol::ipc::MAX_FRAME_LEN,
+                )),
+            )
+            .await
+            .map(|(message, _)| message);
             let closed = message.is_err();
             if tx.send(message).await.is_err() || closed {
                 break;
