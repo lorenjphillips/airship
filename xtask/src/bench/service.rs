@@ -1389,6 +1389,16 @@ fn freeze_started(database: &rusqlite::Connection, id: &str) -> io::Result<bool>
         .map_err(io::Error::other)
 }
 
+fn move_aborted(database: &rusqlite::Connection, id: &str) -> io::Result<bool> {
+    database
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND terminal=1 AND state!='\"committed\"')",
+            [id],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)
+}
+
 fn move_once(bench: &mut Bench) -> io::Result<Value> {
     let shown = bench.cli(0, &["show", "bench-000"])?.0;
     let session = shown["unit"]["session_id"].clone();
@@ -1482,7 +1492,7 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
         if terminal {
             break;
         }
-        let aborted: bool = destination.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND terminal=1)",[id],|row|row.get(0)).map_err(io::Error::other)?;
+        let aborted = move_aborted(&destination, id)?;
         if aborted || Instant::now() >= deadline {
             let diagnostics = |database: &rusqlite::Connection| -> io::Result<Vec<Value>> {
                 let mut query=database.prepare("SELECT payload FROM move_steps WHERE move_id=?1 AND json_extract(payload,'$.outcome') IN ('failed','unknown')").map_err(io::Error::other)?;
@@ -1535,6 +1545,40 @@ fn move_once(bench: &mut Bench) -> io::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn committed_move_between_polls_is_not_an_abort() -> io::Result<()> {
+        let database = rusqlite::Connection::open_in_memory().map_err(io::Error::other)?;
+        database
+            .execute_batch(
+                "CREATE TABLE move_records(id TEXT,role TEXT,state TEXT,terminal INTEGER)",
+            )
+            .map_err(io::Error::other)?;
+        assert!(!move_aborted(&database, "synthetic-move")?);
+        for (state, terminal, aborted) in [
+            ("prepared", false, false),
+            ("committed", true, false),
+            ("aborted", true, true),
+            ("expired", true, true),
+        ] {
+            database
+                .execute("DELETE FROM move_records", [])
+                .map_err(io::Error::other)?;
+            database
+                .execute(
+                    "INSERT INTO move_records VALUES(?1,'destination',?2,?3)",
+                    rusqlite::params!["synthetic-move", json!(state).to_string(), terminal],
+                )
+                .map_err(io::Error::other)?;
+            assert_eq!(move_aborted(&database, "synthetic-move")?, aborted);
+            assert!(!move_aborted(&database, "another-move")?);
+        }
+        database
+            .execute("UPDATE move_records SET role='source'", [])
+            .map_err(io::Error::other)?;
+        assert!(!move_aborted(&database, "synthetic-move")?);
+        Ok(())
+    }
+
     #[test]
     fn freeze_timing_reads_serialized_phase() -> io::Result<()> {
         let database = rusqlite::Connection::open_in_memory().map_err(io::Error::other)?;
