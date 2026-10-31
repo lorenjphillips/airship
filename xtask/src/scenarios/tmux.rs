@@ -832,7 +832,9 @@ fn stop_birth_checks(server: &ManagedServer, root: &std::path::Path) -> io::Resu
     })?;
     let stopped = server.stop(&owned);
     require(
-        !NativeProcessInspector.inspect(child).is_ok_and(|record| record.identity == child_identity)
+        !NativeProcessInspector
+            .inspect(child)
+            .is_ok_and(|record| record.identity == child_identity)
             || matches!(stopped, Err(Error::StopUnconfirmed(_))),
         "dead pane skipped live descendant verification",
     )?;
