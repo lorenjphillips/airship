@@ -110,6 +110,14 @@ mod native {
     #[test]
     fn private_home_adoption_keeps_exact_runtime_binding() -> Result<(), Box<dyn std::error::Error>>
     {
+        if std::env::var("AIRSHIP_ADOPTION_RUNTIME_FIXTURE").as_deref() == Ok("1") {
+            let _rollout = fs::File::open(
+                std::env::var_os("AIRSHIP_ADOPTION_ROLLOUT_FIXTURE")
+                    .ok_or_else(|| io::Error::other("missing fixture rollout"))?,
+            )?;
+            std::thread::sleep(Duration::from_secs(30));
+            return Ok(());
+        }
         if let Some(root) = std::env::var_os("AIRSHIP_ADOPTION_FIXTURE") {
             return exercise(Path::new(&root));
         }
@@ -153,14 +161,14 @@ mod native {
         fs::create_dir(&cwd)?;
         let environment =
             BTreeMap::from([("HOME".into(), root.join("home").display().to_string())]);
-        for (adapter, runtime, program) in [
-            (ReadAdapter::Claude, "claude", "/bin/sleep"),
-            (ReadAdapter::Codex, "codex", "/usr/bin/tail"),
+        for (adapter, runtime) in [
+            (ReadAdapter::Claude, "claude"),
+            (ReadAdapter::Codex, "codex"),
         ] {
             let private = root.join(format!("private-{runtime}"));
             fs::create_dir_all(private.join("sessions"))?;
             let executable = root.join(runtime);
-            fs::copy(program, &executable)?;
+            fs::copy(std::env::current_exe()?, &executable)?;
             let session = "abcdef01-1234-4234-8234-123456789abc";
             let rollout = private
                 .join("sessions")
@@ -173,13 +181,11 @@ mod native {
                 ),
             )?;
             let mut command = Command::new(&executable);
-            if runtime == "claude" {
-                command.arg("30");
-            } else {
-                command.arg("-f").arg(&rollout);
-            }
             command
+                .args(["--exact", "runtimes::adoption::tests::native::private_home_adoption_keeps_exact_runtime_binding"])
                 .env_clear()
+                .env("AIRSHIP_ADOPTION_RUNTIME_FIXTURE", "1")
+                .env("AIRSHIP_ADOPTION_ROLLOUT_FIXTURE", &rollout)
                 .envs(&environment)
                 .env("AIRSHIP_HOME", root.join("airship"))
                 .env("AIRSHIP_TEST_NO_SERVICES", "1")
@@ -229,7 +235,11 @@ mod native {
             );
             let found = adapter
                 .discover_adoption(&server, "%1", &environment, Some(&private))?
-                .ok_or_else(|| io::Error::other("explicit private home was not adopted"))?;
+                .ok_or_else(|| {
+                    io::Error::other(format!(
+                        "explicit private home was not adopted for {runtime}"
+                    ))
+                })?;
             assert_eq!(found.session, session);
             assert_eq!(found.adoption.runtime, child.identity);
             assert_eq!(found.cwd.canonicalize()?, cwd);
