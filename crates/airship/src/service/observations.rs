@@ -205,7 +205,8 @@ struct FileWatches {
     watcher: Option<NativeWatcher>,
     changes: Arc<std::sync::Mutex<FileChanges>>,
     roots: BTreeSet<PathBuf>,
-    registered: BTreeMap<String, PathBuf>,
+    active: BTreeSet<String>,
+    registration_dirty: bool,
     wanted: BTreeSet<PathBuf>,
     checked: BTreeMap<String, tokio::time::Instant>,
     transcripts: BTreeMap<String, PathBuf>,
@@ -257,7 +258,8 @@ impl FileWatches {
             watcher,
             changes,
             roots: BTreeSet::new(),
-            registered: BTreeMap::new(),
+            active: BTreeSet::new(),
+            registration_dirty: true,
             wanted: BTreeSet::new(),
             checked: BTreeMap::new(),
             transcripts: BTreeMap::new(),
@@ -268,22 +270,36 @@ impl FileWatches {
         }
     }
 
+    fn set_transcript(&mut self, launch: String, path: PathBuf) -> bool {
+        if self.transcripts.get(&launch) == Some(&path) {
+            return false;
+        }
+        self.transcripts.insert(launch, path);
+        self.registration_dirty = true;
+        true
+    }
+
     fn select(&mut self, units: &[&Unit], start: usize, pending: Option<&String>) -> Option<usize> {
-        let active: BTreeSet<_> = units.iter().map(|unit| unit.launch_id.as_str()).collect();
-        self.checked
-            .retain(|launch, _| active.contains(launch.as_str()));
-        self.transcripts
-            .retain(|launch, _| active.contains(launch.as_str()));
-        self.stamps
-            .retain(|launch, _| active.contains(launch.as_str()));
-        self.dirty.retain(|launch| active.contains(launch.as_str()));
-        self.attention
-            .retain(|launch| active.contains(launch.as_str()));
+        if self.active.len() != units.len()
+            || units
+                .iter()
+                .any(|unit| !self.active.contains(&unit.launch_id))
+        {
+            self.active = units.iter().map(|unit| unit.launch_id.clone()).collect();
+            self.checked
+                .retain(|launch, _| self.active.contains(launch));
+            let previous = self.transcripts.len();
+            self.transcripts
+                .retain(|launch, _| self.active.contains(launch));
+            self.registration_dirty |= previous != self.transcripts.len();
+            self.stamps.retain(|launch, _| self.active.contains(launch));
+            self.dirty.retain(|launch| self.active.contains(launch));
+            self.attention.retain(|launch| self.active.contains(launch));
+        }
         let changes = std::mem::take(&mut *self.changes.lock().ok()?);
         if changes.rescan {
             self.checked.clear();
-            self.dirty
-                .extend(active.iter().map(|launch| (*launch).to_owned()));
+            self.dirty.extend(self.active.iter().cloned());
             if let Some(watcher) = self.watcher.as_mut() {
                 for root in &self.roots {
                     let _ = watcher.unwatch(root);
@@ -291,14 +307,13 @@ impl FileWatches {
             }
             self.roots.clear();
         }
-        let registration_changed = self.registered != self.transcripts;
+        let registration_changed = std::mem::take(&mut self.registration_dirty);
         if registration_changed {
             self.wanted = self
                 .transcripts
                 .values()
                 .filter_map(|path| watch_root(path).map(Path::to_path_buf))
                 .collect();
-            self.registered.clone_from(&self.transcripts);
         }
         if (registration_changed || self.roots.len() != self.wanted.len())
             && let Some(watcher) = self.watcher.as_mut()
@@ -1358,8 +1373,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         }
         if let Some(path) = turn.observation.transcript.as_ref() {
             let path = PathBuf::from(path);
-            if files.transcripts.get(&unit.launch_id) != Some(&path) {
-                files.transcripts.insert(unit.launch_id.clone(), path);
+            if files.set_transcript(unit.launch_id.clone(), path) {
                 files.checked.remove(&unit.launch_id);
                 context.observers.changed.notify_one();
             }
@@ -1607,9 +1621,7 @@ mod tests {
         std::fs::write(&path, b"first")?;
         let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
         files.watcher = None;
-        files
-            .transcripts
-            .insert(units[0].launch_id.clone(), path.clone());
+        files.set_transcript(units[0].launch_id.clone(), path.clone());
         assert_eq!(files.select(&live, 0, None), Some(0));
         files
             .changes
@@ -1645,7 +1657,7 @@ mod tests {
         std::fs::write(&second, b"second")?;
         let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
         files.watcher.as_ref().ok_or("native watcher unavailable")?;
-        files.transcripts.insert(launch.clone(), first.clone());
+        files.set_transcript(launch.clone(), first.clone());
         assert_eq!(files.select(&live, 0, None), Some(0));
         assert!(
             files
@@ -1653,8 +1665,8 @@ mod tests {
                 .contains(watch_root(&first).ok_or("watch root")?)
         );
         let cached = files
-            .registered
-            .get(launch)
+            .wanted
+            .first()
             .ok_or("registered path")?
             .as_os_str()
             .as_encoded_bytes()
@@ -1663,17 +1675,21 @@ mod tests {
         assert_eq!(
             cached,
             files
-                .registered
-                .get(launch)
+                .wanted
+                .first()
                 .ok_or("registered path")?
                 .as_os_str()
                 .as_encoded_bytes()
                 .as_ptr()
         );
-        files.transcripts.insert(launch.clone(), second.clone());
+        files.set_transcript(launch.clone(), second.clone());
         files.checked.remove(launch);
         assert_eq!(files.select(&live, 0, None), Some(0));
-        assert_eq!(files.registered.get(launch), Some(&second));
+        assert!(
+            files
+                .wanted
+                .contains(watch_root(&second).ok_or("watch root")?)
+        );
         assert!(
             files
                 .roots
@@ -1686,6 +1702,12 @@ mod tests {
                 .roots
                 .contains(watch_root(&second).ok_or("watch root")?)
         );
+        assert_eq!(files.select(&[], 0, None), None);
+        assert!(files.checked.is_empty());
+        assert!(files.stamps.is_empty());
+        assert!(files.transcripts.is_empty());
+        assert!(files.active.is_empty());
+        assert!(files.roots.is_empty());
         drop(files);
         std::fs::remove_dir_all(root)?;
         Ok(())
@@ -1698,7 +1720,7 @@ mod tests {
         let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
         files.watcher = None;
         for unit in &units {
-            files.transcripts.insert(
+            files.set_transcript(
                 unit.launch_id.clone(),
                 PathBuf::from(format!("/fixture/{}.jsonl", unit.id)),
             );
@@ -1755,7 +1777,7 @@ mod tests {
         let path = PathBuf::from("/fixture/transcript.jsonl");
         let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
         files.watcher = None;
-        files.transcripts.insert(launch.clone(), path.clone());
+        files.set_transcript(launch.clone(), path.clone());
         files
             .roots
             .insert(watch_root(&path).ok_or("watch root missing")?.to_path_buf());
@@ -1776,7 +1798,7 @@ mod tests {
         let live = vec![&units[0]];
         let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
         files.watcher = None;
-        files.transcripts.insert(
+        files.set_transcript(
             units[0].launch_id.clone(),
             "/fixture/transcript.jsonl".into(),
         );

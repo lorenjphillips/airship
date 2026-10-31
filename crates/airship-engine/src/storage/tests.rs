@@ -1197,6 +1197,26 @@ fn substituted_lock_inode_fences_owner() -> TestResult {
 }
 
 #[test]
+fn unit_and_observation_admission_rejects_a_substituted_owner() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let path = fixture.paths.home().join("run/owner.lock");
+    std::fs::rename(&path, fixture.paths.home().join("run/owner.saved"))?;
+    std::fs::write(&path, [])?;
+    for request in [
+        DbRequest::Units(crate::units::Request::Read),
+        DbRequest::UnitsAudit,
+        DbRequest::Observations(crate::observations::Request::Read("unit".into())),
+    ] {
+        assert!(matches!(
+            writer.submit_blocking(request),
+            Err(Error::Paths(crate::paths::Error::Substituted))
+        ));
+    }
+    Ok(())
+}
+
+#[test]
 fn live_publication_gap_forces_resync_before_later_mutation() -> TestResult {
     for commit_error in [false, true] {
         let fixture = Fixture::new()?;

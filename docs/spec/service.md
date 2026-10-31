@@ -935,6 +935,8 @@ incremental observation readers. Duplicate notifications with unchanged native f
 and modification timestamps do not repeat observation work. Removed or renamed watched files rearm
 the watcher through reconciliation. Watch registration sets are rebuilt only when the active
 transcript map changes; failed registrations and rescan hints still rearm existing paths.
+Cache retirement scans run when active launch membership changes. Unchanged polls reuse that
+membership and the registered watch topology.
 The dirty-path set is bounded to 1024 paths; watcher errors and rescan hints invalidate
 observation timing and request reconciliation. Watched transcripts reconcile every 30 seconds;
 unavailable watchers and unresolved transcript paths fall back to one-second observation.
@@ -961,7 +963,9 @@ idle or doing checkpoint housekeeping; it is unavailable throughout request hand
 maintenance, which forces the existing actor revision request. Completed revisions are published before checkpoint
 housekeeping so a reply does not force observers back into duplicate database requests.
 Requests without row changes do not repeat the post-request WAL scan; idle ticks, mutations
-and due checkpoints retain it, and request admission keeps its existing WAL pressure checks.
+and due checkpoints retain it, and request admission keeps its existing WAL pressure checks. Observation and unit requests
+reuse the owner/path validation already completed at admission for their immediate WAL scan;
+actual checkpoints still validate ownership before checkpoint effects.
 This hint never authorizes callers or effects; those retain fresh owner, path, authority and
 native identity validation.
 

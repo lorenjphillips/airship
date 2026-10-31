@@ -1503,7 +1503,7 @@ impl Database {
                 let before = cursor(&self.connection).map(|value| value.0.seq);
                 let result = (|| {
                     self.reconcile_commit()?;
-                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    self.checkpoint_after_admission(4 * 1024 * 1024)?;
                     if self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024) > 64 * 1024 * 1024
                     {
                         return Err(Error::StoreBusy);
@@ -1680,7 +1680,7 @@ impl Database {
                 let before = cursor(&self.connection).map(|value| value.0.seq);
                 let result = (|| {
                     self.reconcile_commit()?;
-                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    self.checkpoint_after_admission(4 * 1024 * 1024)?;
                     if self.outstanding_wal_bytes.saturating_add(4 * 1024 * 1024) > 64 * 1024 * 1024
                     {
                         return Err(Error::StoreBusy);
@@ -1868,6 +1868,10 @@ impl Database {
 
     fn checkpoint_if_due(&mut self, write_reserve: u64) -> Result<()> {
         self._owner.validate()?;
+        self.checkpoint_after_admission(write_reserve)
+    }
+
+    fn checkpoint_after_admission(&mut self, write_reserve: u64) -> Result<()> {
         self.refresh_wal_pressure()?;
         if self.clock.now().saturating_sub(self.last_checkpoint) >= 30
             || self
