@@ -6,7 +6,8 @@ fn pointer(path: &str, key: &str) -> String {
     format!("{path}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 fn forget(provenance: &mut BTreeMap<String, Provenance>, path: &str) {
-    provenance.retain(|key, _| key != path && !key.starts_with(&format!("{path}/")));
+    let prefix = format!("{path}/");
+    provenance.retain(|key, _| key != path && !key.starts_with(&prefix));
 }
 fn stamp(
     value: &Value,
