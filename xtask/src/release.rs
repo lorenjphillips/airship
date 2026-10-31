@@ -113,6 +113,31 @@ fn checksums(directory: &Path) -> io::Result<()> {
     fs::write(directory.join("SHA256SUMS"), text)
 }
 
+fn release_rustflags(
+    encoded: Option<&str>,
+    plain: Option<&str>,
+    paths: &[(PathBuf, &str)],
+) -> String {
+    let mut flags: Vec<String> = match encoded {
+        Some(value) => value
+            .split('\u{1f}')
+            .filter(|flag| !flag.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        None => plain
+            .unwrap_or_default()
+            .split_whitespace()
+            .map(str::to_owned)
+            .collect(),
+    };
+    flags.extend(
+        paths
+            .iter()
+            .map(|(path, label)| format!("--remap-path-prefix={}={label}", path.display())),
+    );
+    flags.join("\u{1f}")
+}
+
 fn build(platform: &str, out: &Path) -> io::Result<()> {
     let targets = PLATFORMS
         .iter()
@@ -124,11 +149,22 @@ fn build(platform: &str, out: &Path) -> io::Result<()> {
             "release must be built on its target operating system",
         ));
     }
+    let mut paths = Vec::new();
+    for (key, label) in [("HOME", "/build/home"), ("CARGO_HOME", "/build/cargo")] {
+        if let Some(path) = std::env::var_os(key) {
+            paths.push((fs::canonicalize(path)?, label));
+        }
+    }
+    paths.push((fs::canonicalize(root())?, "/build/airship"));
+    let encoded = std::env::var("CARGO_ENCODED_RUSTFLAGS").ok();
+    let plain = std::env::var("RUSTFLAGS").ok();
+    let flags = release_rustflags(encoded.as_deref(), plain.as_deref(), &paths);
     let target_dir = root().join("target/release-artifacts");
     for target in targets {
         checked(
             Command::new("cargo")
                 .current_dir(root())
+                .env("CARGO_ENCODED_RUSTFLAGS", &flags)
                 .args([
                     "build",
                     "--locked",
@@ -546,6 +582,27 @@ fn brand() -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_flags_preserve_arguments_and_remap_build_paths() {
+        let paths = [(PathBuf::from("/build fixture/source"), "/build/airship")];
+        assert_eq!(
+            release_rustflags(
+                Some("-C\u{1f}link-arg=with spaces"),
+                Some("ignored"),
+                &paths
+            ),
+            "-C\u{1f}link-arg=with spaces\u{1f}--remap-path-prefix=/build fixture/source=/build/airship"
+        );
+        assert_eq!(
+            release_rustflags(None, Some("-C debuginfo=0"), &paths),
+            "-C\u{1f}debuginfo=0\u{1f}--remap-path-prefix=/build fixture/source=/build/airship"
+        );
+        assert_eq!(
+            release_rustflags(Some(""), Some("ignored"), &paths),
+            "--remap-path-prefix=/build fixture/source=/build/airship"
+        );
+    }
 
     #[test]
     fn workspace_version_is_authoritative() -> io::Result<()> {

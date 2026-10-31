@@ -31,6 +31,8 @@ automated checks. Review public signature changes before regenerating the contra
 
 `make release-artifacts` writes the selected platform executable in `dist/`, `dist/install.sh` and
 `dist/SHA256SUMS`, then scrubs them. The installer verifies the native executable checksum. Install smoke tests use `--no-init` with a throwaway HOME.
+Release compilation remaps the workspace, home and Cargo home paths to stable paths under
+`/build`, including dependency diagnostic locations, while retaining compiler flags from the environment.
 
 ## Configure signing and notarization
 
