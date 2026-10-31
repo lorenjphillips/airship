@@ -32503,7 +32503,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         }
       ],
@@ -32535,7 +32535,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         }
       ],
@@ -32567,7 +32567,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         }
       ],
@@ -32599,7 +32599,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         }
       ],
@@ -32631,7 +32631,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         },
         {
@@ -32667,7 +32667,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         },
         {
@@ -32703,7 +32703,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         }
       ],
@@ -32735,7 +32735,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         }
       ],
@@ -32767,7 +32767,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         },
         {
@@ -32803,7 +32803,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         }
       ],
@@ -32835,7 +32835,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         },
         {
@@ -32871,7 +32871,7 @@
       "status": "implemented",
       "evidence": [
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
         },
         {
@@ -32979,7 +32979,7 @@
           "check": "cargo test -p airship --test contracts schema_bytes_match_reference"
         },
         {
-          "commit": "b618d96",
+          "commit": "504f19b",
           "check": "cargo test -p airship --test contracts checkpoint_schema_discovery_is_offline_and_rejects_unknown_flags"
         }
       ],
