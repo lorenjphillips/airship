@@ -28,18 +28,25 @@ import Foundation
         DispatchQueue.global().async { _ = FileHandle.standardInput.readDataToEndOfFile(); ended.signal() }
         var seen: [String: Data] = [:]
         var bound = FileManager.default.fileExists(atPath: transcript.path)
+        var ownership = try page().map { data in ["unit_id", "launch_id", "conversation_revision", "session_id"].map { String(describing: data[$0] ?? "") } }
         let deadline = Date().addingTimeInterval(25)
         while Date() < deadline, ended.wait(timeout: .now() + 0.02) == .timedOut {
             guard let data = try page() else { continue }
-            if !bound {
+            let currentOwnership = ["unit_id", "launch_id", "conversation_revision", "session_id"].map { String(describing: data[$0] ?? "") }
+            if !bound || ownership != currentOwnership {
                 bound = true
-                try emit(["schema": "airship/v1", "event": ["type": "transcript_reset", "data": ["session_id": data["session_id"] as Any? ?? NSNull()]]]); return
+                ownership = currentOwnership
+                var identity: [String: Any] = [:]
+                for key in ["unit_id", "launch_id", "conversation_revision", "session_id"] { identity[key] = data[key] }
+                try emit(["schema": "airship/v1", "event": ["type": "transcript_reset", "data": identity]]); return
             }
             for event in data["events"] as? [[String: Any]] ?? [] {
                 guard let id = event["id"] as? String else { continue }
                 let encoded = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
                 if seen[id] != encoded {
-                    try emit(["schema": "airship/v1", "event": ["type": "transcript", "data": event]])
+                    var owned = event
+                    for key in ["unit_id", "launch_id", "conversation_revision", "session_id"] { owned[key] = data[key] }
+                    try emit(["schema": "airship/v1", "event": ["type": "transcript", "data": owned]])
                     seen[id] = encoded
                 }
             }

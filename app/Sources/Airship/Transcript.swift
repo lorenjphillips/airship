@@ -9,6 +9,10 @@ struct TranscriptEvent: Codable, Equatable, Identifiable, Sendable {
     var model: String?
     var tool: TranscriptTool?
     var attachments: [ChatAttachment]?
+    var unit_id: String?
+    var launch_id: String?
+    var conversation_revision: UInt64?
+    var session_id: String?
 }
 struct TranscriptTool: Codable, Equatable, Sendable {
     var call_id: String?
@@ -29,6 +33,9 @@ struct TranscriptPage: Decodable, Sendable {
     var before: String?
     var cursor: String?
     var reason: String?
+    var unit_id: String?
+    var launch_id: String?
+    var conversation_revision: UInt64?
 
     var unavailableMessage: String? {
         switch reason {
@@ -41,7 +48,7 @@ struct TranscriptPage: Decodable, Sendable {
     }
 }
 enum TranscriptLine: Sendable {
-    case page(TranscriptPage), event(TranscriptEvent), reset(String?), failure(Envelope), ended
+    case page(TranscriptPage), event(TranscriptEvent), reset(TranscriptPage?), failure(Envelope), ended
 }
 enum TranscriptParser {
     private struct Frame: Decodable {
@@ -64,7 +71,7 @@ enum TranscriptParser {
         switch frame.event?.type {
         case "transcript": return frame.event?.data?.decode(TranscriptEvent.self).map(TranscriptLine.event)
         case "resync_required": return .reset(nil)
-        case "transcript_reset": return .reset(frame.event?.data?["session_id"]?.string)
+        case "transcript_reset": return .reset(frame.event?.data?.decode(TranscriptPage.self))
         default: return nil
         }
     }

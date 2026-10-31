@@ -9,7 +9,7 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(parsed.tool?.status, "running")
         let reset = #"{"schema":"airship/v1","event":{"type":"transcript_reset","data":{"session_id":"next"}}}"#
         guard case .reset(let id) = TranscriptParser.parse(Data(reset.utf8)) else { return XCTFail("reset frame") }
-        XCTAssertEqual(id, "next")
+        XCTAssertEqual(id?.session_id, "next")
         XCTAssertNil(TranscriptParser.parse(Data("{not json}".utf8)))
         let history = ChatHistory()
         history.apply([parsed]); let before = history.preparations
@@ -142,7 +142,7 @@ final class TranscriptTests: XCTestCase {
         let lines = data.split(separator: 10).compactMap { TranscriptParser.parse(Data($0)) }
         XCTAssertEqual(lines.count, 9)
         guard let last = lines.last, case .reset(let session) = last else { return XCTFail("last frame resets the transcript") }
-        XCTAssertEqual(session, "synthetic-next")
+        XCTAssertEqual(session?.session_id, "synthetic-next")
     }
 
     @MainActor func testImmediateEOFRetainsFinalResetBeforeEnded() async throws {

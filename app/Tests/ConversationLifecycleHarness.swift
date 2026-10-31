@@ -13,9 +13,10 @@ import Foundation
     var operation = JSONValue.object([:])
     var modelsCancelled = 0
     let name: String
-    var unitID: String { "u-" + runtime }
-    var launchID: String { "launch-" + runtime }
-    var session: String { "native-" + runtime }
+    var namespace = ""
+    var unitID: String { namespace + "u-" + runtime }
+    var launchID: String { namespace + "launch-" + runtime }
+    var session: String { namespace + "native-" + runtime }
     init(path: String, root: URL, runtime: String) {
         self.path = path; self.root = root; self.runtime = runtime; name = "conversation-" + runtime
     }
@@ -366,6 +367,121 @@ import Foundation
             readingDrafts.configure(durable: false); readingDrafts.configure(durable: true)
             check(readingDrafts.get(replacementKey).boundSession == nil && readingDrafts.get(target.host + "|unit:" + runner.unitID).inputs?.first?.operationID == retained.operationID, "Persisted replacement binding and original pending scope remain separate")
             readingStore.shutdown()
+            let generationRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            generationRunner.namespace = "generation-"
+            try FileManager.default.createDirectory(at: generationRunner.directory, withIntermediateDirectories: true)
+            let generationStore = AirshipStore(env: [:], runner: generationRunner, preferences: prefs)
+            generationStore.chat = ChatSession(draftPreferences: prefs)
+            var generationUnit = Unit(name: generationRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: generationRunner.unitID, launch_id: generationRunner.launchID, conversation_revision: 0)
+            if runtime == "claude" { generationUnit.session_id = generationRunner.session }
+            generationStore.frames[target.host] = HostStatus(id: target.host, reachable: true, units: [generationUnit])
+            generationStore.openTerminal(target.host, target.target)
+            await generationStore.chat.open(target, store: generationStore)
+            try await until("Fresh generation has no transcript and owns one follower", { generationRunner.callsOnDisk().count == 2 && generationStore.chat.awaitingFirstTranscript })
+            generationStore.chat.draft = "Generation zero input\n\tKeep spaces  "
+            generationStore.chat.send(target, store: generationStore)
+            try await until("Generation zero send is suspended", { generationRunner.pending != nil })
+            generationRunner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("generation-message"), "operation_id": .string("generation-operation")]))); generationRunner.pending = nil
+            try await until("Generation zero acceptance settles", { !generationStore.chat.sending })
+            let generationInputID = generationStore.chat.inputs.last!.id
+            generationStore.chat.draft = "Next generation draft\t  "
+            generationStore.chat.draftAttachments = [nextFile]
+            let beforeBinding = generationStore.chat.projectionIdentity(target, store: generationStore)
+            generationUnit.session_id = generationRunner.session
+            generationUnit.queue = MessageQueue(revision: 1, messages: [QueuedMessage(id: "generation-message", text: "Generation zero input\n\tKeep spaces  ", status: "pending", operation: "generation-operation", conversation_revision: 0)])
+            generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [generationUnit]), ts: nil))
+            await generationStore.chat.open(target, store: generationStore, restarting: false)
+            check(generationRunner.callsOnDisk().count == 2 && generationStore.chat.inputs.last?.id == generationInputID && generationStore.chat.projectionIdentity(target, store: generationStore) == beforeBinding && generationStore.chat.draft == "Next generation draft\t  ", "First native ID leaves revision, follower, accepted identity and next edits stable")
+            let generationPage: [String: Any] = ["unit_id": generationRunner.unitID, "launch_id": generationRunner.launchID, "conversation_revision": 0, "session_id": generationRunner.session, "events": [["id": "generation-reply", "kind": "assistant", "text": "Original reply"]]]
+            let generationBytes = try JSONSerialization.data(withJSONObject: generationPage)
+            try generationBytes.write(to: generationRunner.transcript)
+            try await until("Generation zero binds real history", { generationStore.chat.history.items.contains { $0.id == "generation-reply" } })
+            let heldGenerationPage = Task { await generationStore.chat.latest(target, store: generationStore) }
+            try await until("Generation page is held across authenticated clear", { generationRunner.transcriptPending != nil })
+            generationStore.chat.send(target, store: generationStore)
+            try await until("Original generation send response remains suspended", { generationRunner.pending != nil })
+            generationStore.chat.draft = "Keep the next draft\n\t  "
+            generationStore.chat.draftAttachments = [nextFile]
+            generationUnit.conversation_revision = 1; generationUnit.session_id = "cleared-" + runtime
+            generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [generationUnit]), ts: nil))
+            generationRunner.transcriptPending?.resume(returning: .success(try JSONDecoder().decode(JSONValue.self, from: generationBytes))); generationRunner.transcriptPending = nil
+            await heldGenerationPage.value
+            check(generationStore.chat.history.items.isEmpty && generationStore.chat.draft == "Keep the next draft\n\t  " && generationStore.chat.draftAttachments == [nextFile], "Authenticated clear invalidates old page and history synchronously while retaining next edits")
+            var generationUnknown = Envelope.local("operation_outcome_unknown", "Original acceptance response was lost")
+            generationUnknown.error?.details = .object(["operation_id": .string("generation-unknown")])
+            generationRunner.pending?.resume(returning: generationUnknown); generationRunner.pending = nil
+            try await until("Old-generation unknown completion settles", { !generationStore.chat.sending })
+            check(generationStore.chat.inputs.count == 2 && generationStore.chat.inputs.first?.id == generationInputID && generationStore.chat.inputs.last?.phase == .unknown && generationStore.chat.draft == "Keep the next draft\n\t  ", "Clear preserves original accepted and unknown work without copying text into the composer")
+            try await until("Clear terminates old follower before replacement open", { generationRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            generationStore.chat.selectDraft(target, store: generationStore)
+            check(generationStore.chat.inputs.allSatisfy { $0.conversationRevision == 0 && $0.unitID == generationRunner.unitID && $0.launchID == generationRunner.launchID } && generationStore.chat.inputLabel(generationStore.chat.inputs.last!).contains("Previous conversation"), "Accepted and unknown records retain one original immutable binding after clear")
+            check(generationRunner.calls.filter { $0.first == "send" }.allSatisfy { args in args[1] == generationRunner.unitID && args.firstIndex(of: "--conversation-revision").map { args[$0 + 1] } == "0" && args.firstIndex(of: "--launch-id").map { args[$0 + 1] } == generationRunner.launchID }, "Every original Send carries the captured unit, launch and revision")
+            let currentProjection = generationStore.chat.projectionIdentity(target, store: generationStore)
+            var staleGeneration = generationUnit; staleGeneration.conversation_revision = 0; staleGeneration.session_id = generationRunner.session
+            generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [staleGeneration]), ts: nil))
+            check(generationStore.unitForDisplay(target)?.conversation_revision == 1 && generationStore.chat.projectionIdentity(target, store: generationStore) == currentProjection, "Late old feed frames cannot roll the selected conversation revision backward")
+            await generationStore.chat.open(target, store: generationStore)
+            try await until("Wrong-generation source is refused before native binding", { generationStore.chat.failure?.code == "conversation_changed" })
+            check(generationStore.chat.history.items.isEmpty && generationStore.chat.sessionIdentity(target, store: generationStore) == generationUnit.session_id, "Wrong-generation page cannot replace the cleared native identity")
+            generationStore.chat.close(); generationStore.chat = ChatSession(draftPreferences: prefs)
+            generationStore.chat.selectDraft(target, store: generationStore)
+            check(generationStore.chat.inputs.count == 2 && generationStore.chat.inputs.allSatisfy { $0.conversationRevision == 0 } && generationStore.chat.draft == "Keep the next draft\n\t  " && generationStore.chat.sendUncertain, "Relaunch preserves previous-revision uncertainty separately from current draft and native binding")
+            let originalUnknown = generationStore.chat.inputs.last!
+            generationRunner.operation = .object(["id": .string("generation-unknown"), "phase": .string("failed"), "outcome": .string("unknown")])
+            generationRunner.queue = generationUnit.queue!
+            let generationSends = generationRunner.calls.filter { $0.first == "send" }.count
+            await generationStore.chat.inspectInput(originalUnknown, target: target, store: generationStore)
+            check(generationStore.chat.inputs.last?.phase == .unknown && generationRunner.calls.filter { $0.first == "send" }.count == generationSends && generationRunner.calls.last == ["queue", "ls", generationRunner.unitID], "Previous-revision inspection uses original operation and immutable unit without input replay")
+            let generationStaged = generationRunner.directory.appendingPathComponent("transcript.next")
+            var currentPage = generationPage
+            currentPage["conversation_revision"] = 1; currentPage["session_id"] = generationUnit.session_id
+            currentPage["events"] = [["id": "current-reply", "kind": "assistant", "text": "Current reply"]]
+            try JSONSerialization.data(withJSONObject: currentPage).write(to: generationStaged)
+            check(rename(generationStaged.path, generationRunner.transcript.path) == 0, "Current generation source remains contained")
+            await generationStore.chat.open(target, store: generationStore)
+            try await until("Cleared generation binds only its own reply", { generationStore.chat.history.items.contains { $0.id == "current-reply" } })
+            let heldFull = Task { await generationStore.chat.full(TranscriptEvent(id: "current-reply"), target: target, store: generationStore) }
+            try await until("Expanded event read captures current ownership", { generationRunner.transcriptPending != nil })
+            generationRunner.transcriptPending?.resume(returning: .success(.object(["id": .string("future-detail"), "kind": .string("assistant"), "text": .string("Wrong generation"), "unit_id": .string(generationRunner.unitID), "launch_id": .string(generationRunner.launchID), "conversation_revision": .number(2), "session_id": .string("later-clear-" + runtime)]))); generationRunner.transcriptPending = nil
+            await heldFull.value
+            check(generationStore.chat.history.items.isEmpty && generationStore.chat.failure?.code == "conversation_changed", "Expanded event ownership is checked before rendering")
+            await generationStore.chat.open(target, store: generationStore)
+            try await until("Current source reopens after rejected expansion", { generationStore.chat.history.items.contains { $0.id == "current-reply" } })
+            currentPage["conversation_revision"] = 2; currentPage["session_id"] = "later-clear-" + runtime
+            currentPage["events"] = [["id": "future-reply", "kind": "assistant", "text": "Future reply"]]
+            try JSONSerialization.data(withJSONObject: currentPage).write(to: generationStaged)
+            check(rename(generationStaged.path, generationRunner.transcript.path) == 0, "Later native clear remains contained")
+            try await until("Stream reset ahead of the feed cannot acquire a new generation", { generationStore.chat.failure?.code == "conversation_changed" })
+            check(generationStore.chat.history.items.isEmpty && generationStore.unitForDisplay(target)?.conversation_revision == 1 && generationStore.chat.inputs.last?.conversationRevision == 0 && generationStore.chat.draft == "Keep the next draft\n\t  ", "Reset ownership preserves selected revision, original uncertainty and next text until authoritative feed")
+            generationStore.shutdown()
+            try await until("Generation tests release all owned children", { generationRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            let refusalRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            refusalRunner.namespace = "refusal-"
+            let refusalStore = AirshipStore(env: [:], runner: refusalRunner, preferences: prefs)
+            refusalStore.chat = ChatSession(draftPreferences: prefs)
+            var refusalUnit = Unit(name: refusalRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: refusalRunner.unitID, launch_id: refusalRunner.launchID, conversation_revision: 0)
+            refusalStore.frames[target.host] = HostStatus(id: target.host, reachable: true, units: [refusalUnit])
+            refusalStore.openTerminal(target.host, target.target)
+            refusalStore.chat.keepFirstDraft("Original first draft\t  ", target: target, store: refusalStore, unit: refusalUnit)
+            let refusedFirst = Task { await refusalStore.chat.sendFirst(target, text: "Original first draft\t  ", store: refusalStore, unit: refusalUnit) }
+            try await until("First Send captures its generation before awaiting acceptance", { refusalRunner.pending != nil })
+            let refusedID = refusalStore.chat.inputs.last!.id
+            refusalUnit.conversation_revision = 1
+            refusalStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [refusalUnit]), ts: nil))
+            refusalStore.chat.selectDraft(target, store: refusalStore)
+            refusalRunner.pending?.resume(returning: .local("busy", "Conversation changed before acceptance")); refusalRunner.pending = nil
+            await refusedFirst.value
+            check(refusalStore.chat.draft.isEmpty && refusalStore.chat.inputs.last?.phase == .notAttempted && refusalStore.chat.inputs.last?.conversationRevision == 0 && refusalStore.chat.inputs.last?.text == "Original first draft\t  ", "Confirmed old-generation refusal preserves exact original input without restoring it into the cleared composer")
+            refusalStore.chat.draft = "Explicit current input\n\t  "
+            refusalStore.chat.send(target, store: refusalStore)
+            try await until("Explicit current input uses the new binding", { refusalRunner.pending != nil })
+            let currentRequest = refusalRunner.calls.last!
+            check(currentRequest.firstIndex(of: "--conversation-revision").map { currentRequest[$0 + 1] } == "1" && refusalStore.chat.inputs.last?.id != refusedID && refusalStore.chat.inputs.last?.conversationRevision == 1, "Explicit Send after clear gets current revision and a distinct input identity")
+            refusalRunner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("current-accepted")])))
+            refusalRunner.pending = nil
+            try await until("Explicit current input acceptance settles", { !refusalStore.chat.sending })
+            check(refusalRunner.calls.filter { $0.first == "send" }.count == 2 && refusalStore.chat.inputs.first?.id == refusedID && refusalStore.chat.inputs.last?.phase == .queued, "Clear and failed acceptance never issue an automatic retry")
+            refusalStore.shutdown()
         }
         print("Conversation lifecycle harness: \(checks) checks passed")
     }

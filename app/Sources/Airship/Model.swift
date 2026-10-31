@@ -342,6 +342,19 @@ struct MoveInfo: Codable, Equatable {
     var isTerminal: Bool { ["rolled_back", "frozen", "release_pending"].contains(state ?? "") }
 }
 
+struct ConversationBinding: Codable, Equatable {
+    var unitID: String?
+    var launchID: String?
+    var revision: UInt64?
+
+    var identity: String { [unitID ?? "", launchID ?? "", revision.map(String.init) ?? ""].joined(separator: "|") }
+    var sendArguments: [String] {
+        guard unitID != nil else { return [] }
+        return (launchID.map { ["--launch-id", $0] } ?? []) + (revision.map { ["--conversation-revision", String($0)] } ?? [])
+    }
+    func sameConversation(as other: Self) -> Bool { unitID == other.unitID && revision == other.revision }
+}
+
 struct Unit: Codable, Equatable, Identifiable {
     var id: String?
     var name: String?
@@ -391,6 +404,8 @@ struct Unit: Codable, Equatable, Identifiable {
     var interrupt_supported: Bool?
     var unit_id: String?
     var launch_id: String?
+    var conversation_revision: UInt64?
+    var conversationBinding: ConversationBinding { ConversationBinding(unitID: unit_id, launchID: launch_id, revision: conversation_revision) }
 
     var displayName: String { name ?? id?.split(separator: ":").last.map(String.init) ?? "?" }
     var roleName: String { role ?? "agent" }
@@ -840,6 +855,7 @@ struct QueuedMessage: Codable, Equatable, Identifiable {
     var session_id: String?
     var operation: String?
     var native_event_id: String?
+    var conversation_revision: UInt64?
 }
 struct MessageQueue: Codable, Equatable {
     var revision: Int? = 0
@@ -857,6 +873,7 @@ extension QueuedMessage {
         session_id = try? c.decodeIfPresent(String.self, forKey: .session_id)
         operation = try? c.decodeIfPresent(String.self, forKey: .operation)
         native_event_id = try? c.decodeIfPresent(String.self, forKey: .native_event_id)
+        conversation_revision = try? c.decodeIfPresent(UInt64.self, forKey: .conversation_revision)
         attachments = try? c.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
         error = try? c.decodeIfPresent(CLIError.self, forKey: .error)
     }

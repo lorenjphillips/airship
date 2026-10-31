@@ -390,7 +390,17 @@ enum ConnectionPhase: String {
                 } else { clearedDialogs.removeValue(forKey: key) }
             }
             if let target = terminal, target.host == id {
-                if let unit = visible.units?.first(where: { $0.displayName == target.target && ($0.unit_id == nil || unitForDisplay(target)?.unit_id == nil || $0.unit_id == unitForDisplay(target)?.unit_id) }) ?? unitForDisplay(target) {
+                let previous = unitForDisplay(target)
+                if let index = visible.units?.firstIndex(where: { $0.displayName == target.target }),
+                   let previous, previous.unit_id == visible.units?[index].unit_id,
+                   let revision = previous.conversation_revision,
+                   (visible.units?[index].conversation_revision ?? 0) < revision {
+                    visible.units?[index] = previous
+                }
+                if let unit = visible.units?.first(where: { $0.displayName == target.target && ($0.unit_id == nil || previous?.unit_id == nil || $0.unit_id == previous?.unit_id) }) ?? previous {
+                    if previous?.conversationBinding != unit.conversationBinding {
+                        cancelDraftReads(sessions[target.id]); chat.invalidateProjection()
+                    }
                     selectedUnit = (target.id, unit)
                     retainedUnits[target.id] = unit
                 }
@@ -507,9 +517,9 @@ enum ConnectionPhase: String {
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         let previous = terminal.flatMap { unitForDisplay($0) }
         let next = units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 ?? retainedUnits[id]
-        if terminal?.id != id || previous?.unit_id != next?.unit_id || previous?.launch_id != next?.launch_id {
+        if terminal?.id != id || previous?.conversationBinding != next?.conversationBinding {
             if let prior = terminal { cancelDraftReads(sessions[prior.id]) }
-            chat.close()
+            chat.invalidateProjection()
         }
         if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }
         if terminal?.id != id { selectedUnit = nil }

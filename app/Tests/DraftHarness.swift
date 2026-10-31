@@ -80,6 +80,17 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         var restored = receiptStore.get("studio|worker").inputs![0]
         restored.observe(QueuedMessage(id: "message", status: "pending"), revision: 7, authoritative: true)
         precondition(restored.phase == .unknown && restored.queueRevision == 8, "Persisted attempt and queue revision reject older inspection snapshots")
+        restored.unitID = "original-unit"; restored.launchID = "original-launch"; restored.conversationRevision = 7
+        let originalBinding = restored.binding
+        restored.observe(QueuedMessage(id: "message", status: "delivered", conversation_revision: 8), revision: 9, authoritative: true)
+        precondition(restored.phase == .unknown && restored.binding == originalBinding, "Different-generation queue evidence cannot settle an old unknown input")
+        relaunched.put(.init(inputs: [restored], binding: ConversationBinding(unitID: "original-unit", launchID: "original-launch", revision: 8)), key: "studio|worker")
+        let generationStore = ConversationDrafts(defaults: defaults); generationStore.configure(durable: true)
+        precondition(generationStore.get("studio|worker").binding?.revision == 8 && generationStore.get("studio|worker").inputs?.first?.binding == originalBinding, "Current draft and original input bindings persist independently")
+        let legacyUnit = try JSONDecoder().decode(Unit.self, from: Data(#"{"name":"legacy","extra":true}"#.utf8))
+        precondition(legacyUnit.conversationBinding.sendArguments.isEmpty && legacyUnit.conversation_revision == nil)
+        let currentUnit = try JSONDecoder().decode(Unit.self, from: Data(#"{"unit_id":"unit","launch_id":"launch","conversation_revision":0}"#.utf8))
+        precondition(currentUnit.conversationBinding.sendArguments == ["--launch-id", "launch", "--conversation-revision", "0"])
         print("Draft, attachment, delivery acknowledgement, paging and tolerance checks passed")
     }
 }

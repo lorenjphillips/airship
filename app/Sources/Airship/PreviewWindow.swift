@@ -426,6 +426,21 @@ import AppKit
                     s.sessions[target.id]?.markSubmitted()
                 }
             }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-draft-cleared", kind: .window, note: "Previous conversation input retained after a verified clear", prepare: { s in
+                await freshSession(s, transcript: "transcript-awaiting")
+                if let target = s.terminal, var current = s.unitForDisplay(target) {
+                    current.unit_id = "synthetic-unit"; current.launch_id = "synthetic-launch"; current.conversation_revision = 1
+                    current.session_id = "synthetic-cleared"
+                    current.queue = MessageQueue(revision: 3, messages: [QueuedMessage(id: "synthetic-pending", text: "Review the original conversation notes.", status: "pending", conversation_revision: 0)])
+                    s.frames[target.host]?.units = s.frames[target.host]?.units?.map { $0.displayName == target.target ? current : $0 }
+                    s.openTerminal(target.host, target.target)
+                    var failure = Envelope.local("operation_outcome_unknown", "Earlier input acceptance is still unconfirmed", hint: "Inspect the original operation. Clearing the conversation does not retry it.")
+                    failure.error?.details = .object(["operation_id": .string("synthetic-operation")])
+                    s.chat.inputs = [ConversationInput(text: "Check the original plan before making changes.", command: ["send", "synthetic-unit", "--conversation-revision", "0", "--queue"], operationID: "synthetic-operation", unitID: "synthetic-unit", launchID: "synthetic-launch", conversationRevision: 0, phase: .unknown, failure: failure)]
+                    s.chat.sendFailure = failure; s.chat.draft = "A separate draft for the current conversation."
+                    s.sessions[target.id]?.markSubmitted()
+                }
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-palette", kind: .window, note: "Searchable draft chip values", prepare: { s in
                 await newDraft(s); s.paletteQuery = "host:"; s.paletteOpen = true
             }) { s in AnyView(RootView().environment(s)) },

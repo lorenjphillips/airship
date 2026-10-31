@@ -16,7 +16,7 @@ struct ChatQueue: View {
                 HStack {
                     Text("Queue · \(pending.count)").textStyle(.captionMedium).foregroundStyle(P.text2).monospacedDigit().help("Messages are sent at the next ready point. Tab reaches Edit, Earlier, Later and Remove; Space activates a control.")
                     Spacer()
-                    Text(visible.count > 4 ? "Scroll for \(visible.count - 4) more" : "Sent when ready").textStyle(.caption).foregroundStyle(P.text3)
+                    Text(visible.count > 4 ? "Scroll for \(visible.count - 4) more" : visible.contains(where: { !chat.isCurrentConversation($0) }) ? "Previous input preserved" : "Sent when ready").textStyle(.caption).foregroundStyle(P.text3)
                 }.padding(.horizontal, 8).padding(.top, 6)
                 ScrollView {
                     VStack(spacing: 0) {
@@ -32,15 +32,15 @@ struct ChatQueue: View {
                                         chat.queueFailure = Envelope(ok: false, error: failure)
                                         chat.queueCommand = ["queue", "ls", target.target]
                                     }
-                                } else { Text(label(message.status)).textStyle(.caption).foregroundStyle(P.text3) }
+                                } else { Text(chat.isCurrentConversation(message) ? label(message.status) : "Previous conversation · " + (message.status == "pending" ? "Preserved" : label(message.status))).textStyle(.caption).foregroundStyle(P.text3) }
                                 if message.status == "pending" {
                                     AIconButton("pencil", size: .sm, help: "Edit queued message") {
                                         chat.editingMessage = message; chat.queueEditText = message.text; chat.queueEditRevision = snapshot.revision
-                                    }
+                                    }.disabled(!chat.isCurrentConversation(message))
                                     AIconButton("arrow.up", size: .sm, help: "Move queued message earlier") { move(message, by: -1) }
-                                        .disabled(pending.first?.id == message.id)
+                                        .disabled(pending.first?.id == message.id || !chat.isCurrentConversation(message))
                                     AIconButton("arrow.down", size: .sm, help: "Move queued message later") { move(message, by: 1) }
-                                        .disabled(pending.last?.id == message.id)
+                                        .disabled(pending.last?.id == message.id || !chat.isCurrentConversation(message))
                                     AIconButton("xmark", size: .sm, help: "Remove queued message") {
                                         chat.changeQueue("cancel", message: message, target: target, store: store)
                                     }

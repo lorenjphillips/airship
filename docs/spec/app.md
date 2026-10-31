@@ -1002,6 +1002,17 @@ request arguments. Name reuse retains the original mounted unit and blocks sends
 Explicit replacement selection cancels the original read tasks and follower synchronously before
 changing the selected immutable unit or launch and before loading the replacement draft. Late
 pages and stream callbacks cannot acquire the replacement's native binding or local input records.
+The selected binding captures `unit_id`, `launch_id` and optional `conversation_revision` together.
+Send captures that binding with its exact input and supplies both advertised writer fences. Missing
+fields retain older-service compatibility. The revision belongs to the immutable unit and is stable
+across first native-ID discovery. That discovery does not reload drafts or restart followers.
+An authenticated revision change synchronously cancels old reads and clears their history before
+the view opens the replacement projection. Lower-revision feed rows cannot restore the old context.
+Transcript ownership fields, when present, must match before any page binds native history.
+Unsent text and attachments survive a clear. Accepted and uncertain records retain their original
+revision and operation identity and remain labeled as previous-conversation work with operation
+inspection available. Never-attempted rows can be canceled through the host queue. Their completion cannot restore old text into the new composer;
+old native receipts cannot acknowledge new-context events. No clear replays an earlier input.
 Ambiguous legacy attempts stay in their original preference scope; original operation inspection
 remains available without assigning the attempt to a replacement unit or querying its queue.
 Queue completion updates its captured scope after selection changes. Rendering, mutation revisions

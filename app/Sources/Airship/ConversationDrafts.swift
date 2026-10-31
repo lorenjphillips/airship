@@ -20,10 +20,12 @@ struct ConversationInput: Codable, Identifiable {
     var nativeEventID: String?
     var unitID: String?
     var launchID: String?
+    var conversationRevision: UInt64?
     var draftKey: String?
     var phase = Phase.submitting
     var failure: Envelope?
     var transcriptEvent: String?
+    var binding: ConversationBinding { ConversationBinding(unitID: unitID, launchID: launchID, revision: conversationRevision) }
     var label: String {
         switch phase {
         case .submitting: "Sending…"
@@ -79,7 +81,8 @@ struct ConversationInput: Codable, Identifiable {
         if !fenced { failure = nil }
     }
     func matches(_ message: QueuedMessage) -> Bool {
-        message.id == messageID || operationID != nil && message.operation == operationID
+        if let revision = conversationRevision, let received = message.conversation_revision, revision != received { return false }
+        return message.id == messageID || operationID != nil && message.operation == operationID
     }
     static func retained(_ inputs: [Self]) -> [Self] {
         let settled = Set(inputs.filter { $0.transcriptEvent != nil || $0.phase == .cancelled }.suffix(100).map(\.id))
@@ -103,6 +106,7 @@ struct ConversationInput: Codable, Identifiable {
         var attachmentCommand: [String]? = nil
         var inputs: [ConversationInput]? = nil
         var boundSession: String? = nil
+        var binding: ConversationBinding? = nil
     }
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
