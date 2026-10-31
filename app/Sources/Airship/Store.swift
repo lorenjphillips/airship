@@ -295,6 +295,7 @@ enum ConnectionPhase: String {
     }
 
     func canMutate(_ host: String) -> Bool {
+        guard active else { return false }
         let host = host == "local" ? localConnectionHost : host
         if mock || !feedsEnabled { return frames[host]?.reachable != false }
         return connection == .connected && !isStale(host)
@@ -447,7 +448,8 @@ enum ConnectionPhase: String {
         let hint = e.error?.hint ?? e.error?.details?["inspect"]?.string
         let command = "airship " + Shell.join(CLIArgs.full(args, host: host))
         let msg = message(of: e)
-        let connectionHost = CLIArgs.connectionRead(args) && CLIArgs.connectionFailure(e) ? host ?? e.host ?? localConnectionHost : nil
+        let failedHost = host ?? e.host ?? localConnectionHost
+        let connectionHost = CLIArgs.connectionRead(args) && CLIArgs.connectionFailure(e) ? (failedHost == "local" ? localConnectionHost : failedHost) : nil
         if let connectionHost { feed?.verify(connectionHost) }
         if connectionHost != nil, toast?.error == true, toast?.connectionHost == nil { return }
         setToast(Toast(message: !msg.isEmpty ? msg : e.succeeded ? "Done" : "Command failed", hint: hint, command: e.succeeded ? nil : command, error: !e.succeeded, connectionHost: connectionHost))

@@ -72,15 +72,15 @@ fn minimal(spec: &CommandSpec, selected: Option<&ArgSpec>) -> Vec<String> {
 }
 #[test]
 fn catalog_and_all_arguments_parse() {
-    assert_eq!(catalog::COMMANDS.len(), 154);
-    assert_eq!(CommandId::ALL.len(), 154);
+    assert_eq!(catalog::COMMANDS.len(), 155);
+    assert_eq!(CommandId::ALL.len(), 155);
     assert_eq!(
         catalog::COMMANDS
             .iter()
             .map(|s| s.id.wire())
             .collect::<BTreeSet<_>>()
             .len(),
-        154
+        155
     );
     let mut tested = 0;
     for spec in catalog::COMMANDS {
@@ -269,7 +269,7 @@ fn envelope_shapes() -> Result<(), Box<dyn std::error::Error>> {
 }
 #[test]
 fn schema_bytes_match_reference() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(schema::SCHEMAS.len(), 48);
+    assert_eq!(schema::SCHEMAS.len(), 49);
     let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
     for (name, source) in schema::SCHEMAS {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))

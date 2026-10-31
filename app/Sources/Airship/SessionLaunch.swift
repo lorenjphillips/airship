@@ -255,14 +255,14 @@ enum RecentFolders {
     func launchDraft(_ draft: SessionLaunch, terminal: Bool = false) async {
         guard draft.target == nil, draft.editable, !launchQueued,
               terminal || !draft.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        guard !mock else { return }
+        guard !mock, canMutate(draft.state.host) else { return }
         launchQueued = true
         defer { launchQueued = false }
         // Freeze the chosen values while awaiting the read-only resolver.
         draft.busy = true
         await draft.resolution?.value
         draft.busy = false
-        guard !draft.resolutionFailed, draft.editable else { saveNewDraft(draft); return }
+        guard !draft.resolutionFailed, draft.editable, canMutate(draft.state.host) else { saveNewDraft(draft); return }
         let text = draft.text
         draft.startInTerminal = terminal
         draft.pendingText = terminal ? "" : text
@@ -285,7 +285,7 @@ enum RecentFolders {
     var launchBusy: Bool { launchQueued || pendingSession?.busy == true || sessions.values.contains { $0.busy } }
 
     func startSession(_ draft: SessionLaunch, resolve: Bool = false, plainSession: Bool = false) async {
-        guard !draft.busy, !draft.submitted, !draft.startUncertain, resolve || !draft.resolutionFailed else { return }
+        guard !draft.busy, !draft.submitted, !draft.startUncertain, canMutate(draft.state.host), resolve || !draft.resolutionFailed else { return }
         // Preview controls may change synthetic state but can never start or stop a unit.
         guard !mock else { return }
         draft.busy = true; draft.failure = nil; draft.message = "Starting…"
@@ -294,6 +294,7 @@ enum RecentFolders {
             await resolveDraft(draft)
             guard draft.failure == nil else { draft.message = ""; return }
         }
+        guard canMutate(draft.state.host) else { draft.message = ""; return }
         draft.message = "Starting " + RuntimeName.label(draft.state.runtime) + " on " + label(draft.state.host) + "…"
         draft.frameworkDispatch = draft.state.kind == "lane" && !plainSession
         draft.command = draft.state.argv(plainSession: plainSession)
@@ -379,7 +380,7 @@ enum RecentFolders {
     }
 
     func replaceSession(_ draft: SessionLaunch, with next: CreateState) async {
-        guard draft.editable, !mock else { return }
+        guard draft.editable, !mock, canMutate(next.host), canMutate(draft.target?.host ?? draft.state.host) else { return }
         // Input observation is synchronous on the main actor; disable/detach the surface before awaiting stop.
         draft.busy = true; draft.failure = nil; draft.message = "Changing session…"
         if let target = draft.target {
@@ -399,6 +400,10 @@ enum RecentFolders {
             if let unit = observed.data(as: StartSessionResult.self)?.unit,
                unit.activity == "working" || unit.last_message?.isEmpty == false {
                 draft.markSubmitted(); draft.busy = false; draft.message = "Session underway"
+                openTerminal(target.host, target.target); return
+            }
+            guard canMutate(target.host), canMutate(next.host) else {
+                draft.message = ""; draft.busy = false; draft.retryState = next
                 openTerminal(target.host, target.target); return
             }
             let args = ["stop", target.target]
@@ -424,7 +429,8 @@ enum RecentFolders {
     }
 
     func retrySession(_ draft: SessionLaunch, host: String? = nil, runtime: String? = nil) {
-        guard !draft.startUncertain else { return }
+        guard !draft.startUncertain, canMutate(host ?? draft.retryState?.host ?? draft.state.host),
+              draft.target.map({ canMutate($0.host) }) != false else { return }
         var next = draft.retryState ?? draft.state
         if let host { next.host = host; next.cwd = ""; next.runtime = ""; next.model = ModelSelection() }
         if let runtime { next.runtime = runtime; next.model = ModelSelection(); draft.rememberRuntime = true }

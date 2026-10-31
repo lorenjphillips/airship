@@ -73,7 +73,9 @@ and attachments. Four failed reconnections show Offline; explicit nontransient s
 shows Failed. A fresh feed observation establishes Connected. Local connection status and the
 selected host's status appear inline, with Reconnect for this Mac or Recheck for another machine.
 Unavailable hosts disable message submission. Other hosts remain usable when one remote host is
-unreachable. Shutdown and replacement invalidate both queued callbacks and outstanding startup
+unreachable. First launch, explicit retry and session replacement recheck connection readiness
+after asynchronous resolution; replacement requires both the source and destination before stopping
+the original session. Shutdown fences new mutations and invalidates both queued callbacks and outstanding startup
 reads; old results cannot reopen the feed or overwrite newer inventory.
 
 Only a fresh full frame from the affected host clears a corresponding safe-read connection

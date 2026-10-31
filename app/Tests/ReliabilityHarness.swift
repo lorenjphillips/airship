@@ -10,8 +10,10 @@ import Foundation
     var failModels = false
     var suspendInventory = false
     var inventoryReads: [CheckedContinuation<Envelope, Never>] = []
+    var onRead: (([String]) -> Void)?
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(args)
+        onRead?(args)
         switch args.prefix(2).joined(separator: " ") {
         case "version": return .success(.object(["version": .string("1.0.0"), "schema": .string(Schema.id)]))
         case "service status": return .success(.object(["running": .bool(ready), "ready": .bool(ready), "host": .string("box-a")]))
@@ -69,6 +71,9 @@ import Foundation
         check(store.toast != nil, "Heartbeat alone cannot clear a connection warning")
         store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true), ts: nil))
         check(store.toast == nil, "Authoritative same-host recovery clears safe-read warning")
+        store.show(offline, args: ["models", "ls"], host: "local")
+        store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true), ts: nil))
+        check(store.toast == nil, "Local alias recovery matches the verified local host")
         store.show(offline, args: ["send", "worker", "--text", "Exact text"], host: "box-b")
         store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true), ts: nil))
         check(store.toast?.command?.contains("send worker") == true, "Fresh frame never hides a failed action")
@@ -129,6 +134,45 @@ import Foundation
         runner.inventoryReads[0].resume(returning: .success(.object(["hosts": .array([])])))
         await shutdownRead.value
         check(store.inventory.first?.id == "new-box", "Shutdown invalidates in-flight reads without erasing cached state")
+        let gatedRunner = ReliabilityRunner()
+        let gated = AirshipStore(env: [:], runner: gatedRunner, preferences: preferences)
+        gated.frames["box-a"] = HostStatus(id: "box-a", reachable: true)
+        gated.frames["box-b"] = HostStatus(id: "box-b", reachable: false)
+        let launchDraft = SessionLaunch(CreateState(kind: "orchestrator", host: "box-b", runtime: "claude", cwd: "/workspace/project"))
+        launchDraft.text = "Retain this draft"
+        gated.pendingSession = launchDraft
+        await gated.launchDraft(launchDraft)
+        await gated.startSession(launchDraft)
+        gated.retrySession(launchDraft)
+        await Task.yield()
+        check(gatedRunner.calls.isEmpty && launchDraft.text == "Retain this draft", "Disconnected launch and retry issue no commands or discard text")
+        gated.frames["box-b"]?.reachable = true
+        var releaseResolution: CheckedContinuation<Void, Never>?
+        launchDraft.resolution = Task { await withCheckedContinuation { releaseResolution = $0 } }
+        let waitingLaunch = Task { await gated.launchDraft(launchDraft) }
+        for _ in 0..<1000 { if releaseResolution != nil && launchDraft.busy { break }; await Task.yield() }
+        check(releaseResolution != nil && launchDraft.busy, "Launch reached the resolver gate")
+        gated.frames["box-b"]?.reachable = false
+        releaseResolution?.resume(); await waitingLaunch.value
+        check(gatedRunner.calls.isEmpty && launchDraft.target == nil && launchDraft.text == "Retain this draft", "Connection loss during resolution fences first launch")
+        gated.frames["box-b"]?.reachable = true
+        gatedRunner.onRead = { args in if args.first == "config" { gated.frames["box-b"]?.reachable = false } }
+        await gated.startSession(launchDraft, resolve: true)
+        check(!gatedRunner.calls.contains { $0.first == "start" }, "Direct start rechecks connection after resolver reads")
+        gatedRunner.onRead = nil; gatedRunner.calls = []
+        let original = TermTarget(host: "box-a", target: "original", title: "original")
+        let replacement = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: "claude", cwd: "/workspace/project"))
+        replacement.target = original; replacement.text = "Keep replacement text"
+        gated.sessions[original.id] = replacement; gated.openTerminal(original.host, original.target)
+        var destination = replacement.state; destination.host = "box-b"
+        await gated.replaceSession(replacement, with: destination)
+        check(gatedRunner.calls.isEmpty && gated.terminal == original, "Offline destination cannot stop the original session")
+        gated.frames["box-b"]?.reachable = true
+        gatedRunner.onRead = { args in if args.first == "show" { gated.frames["box-b"]?.reachable = false } }
+        await gated.replaceSession(replacement, with: destination)
+        check(!gatedRunner.calls.contains { ["stop", "start"].contains($0.first ?? "") } && gated.terminal == original && replacement.text == "Keep replacement text", "Connection loss during replacement read preserves the original session")
+        gated.shutdown()
+        check(!gated.canMutate("box-a"), "Shutdown fences further session mutations")
         print("Reliability harness: \(checks) checks passed")
     }
 }
