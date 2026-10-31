@@ -5610,7 +5610,9 @@ async fn abort_local(service: &Service, destination: &Record) -> Result<(), Erro
                 key: attempt.step.key,
                 driver: destination.driver.clone(),
                 outcome: moves::Outcome::Failed,
-                failure: attempt.failure.or_else(|| Some("destination aborted with confirmed process death".into())),
+                failure: attempt
+                    .failure
+                    .or_else(|| Some("destination aborted with confirmed process death".into())),
                 evidence: moves::Evidence::None,
             },
         )

@@ -101,7 +101,11 @@ pub(super) fn run(bench: &mut Bench) -> io::Result<Value> {
         "rollback source readiness",
     )?;
     let before = bench.cli(0, &["show", "rollback-source"])?.0;
-    airship_engine::moves::session::directory(&bench.hosts[1].home, Path::new("units/rollback-source/runtime")).map_err(io::Error::other)?;
+    airship_engine::moves::session::directory(
+        &bench.hosts[1].home,
+        Path::new("units/rollback-source/runtime"),
+    )
+    .map_err(io::Error::other)?;
     fs::write(bench.root.join("fail-destination-start"), "fail")?;
     let began = Instant::now();
     let moved = bench
@@ -128,7 +132,10 @@ pub(super) fn run(bench: &mut Bench) -> io::Result<Value> {
     )?;
     let rollback_ms = began.elapsed().as_secs_f64() * 1000.0;
     let repeated = bench.cli(0, &["move", "rollback", id, "--operator"])?.0;
-    require(repeated["outcome"] == "rolled_back", "operator rollback did not report restored source")?;
+    require(
+        repeated["outcome"] == "rolled_back",
+        "operator rollback did not report restored source",
+    )?;
     let after = bench.cli(0, &["show", "rollback-source"])?.0;
     require(
         after["unit"]["session_id"] == session && before["unit"]["session_id"] == session,

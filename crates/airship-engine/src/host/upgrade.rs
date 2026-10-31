@@ -1215,20 +1215,27 @@ mod tests {
     }
 
     #[test]
-    fn move_started_during_shutdown_blocks_swap_and_restarts_old_service() -> TestResult {
+    fn move_started_during_shutdown_survives_swap_and_service_restart() -> TestResult {
         let fixture = Fixture::new()?;
+        let before = fixture.unit()?;
         let permit = fixture.prepare()?;
         stage_local(fixture.paths.home(), &fixture.artifact)
             .map_err(|e| io::Error::other(e.message))?;
         let mut manager = Manager::new(&permit);
         manager.inject_blocker = Some(fixture.paths.database());
-        assert!(execute(&permit, false, &manager, &probe(&fixture)).is_err());
-        assert_eq!(
-            fs::read(fixture.paths.home().join("bin/airship"))?,
-            b"old-native-fixture"
-        );
+        let result = execute(&permit, false, &manager, &probe(&fixture))
+            .map_err(|failure| io::Error::other(failure.message))?;
+        assert_eq!(result["version"], "9.1.0");
+        assert_eq!(fs::read(fixture.paths.home().join("bin/airship"))?, fixture.artifact.bytes);
+        assert_eq!(fs::read(previous(&permit))?, b"old-native-fixture");
+        assert_eq!(before, fixture.unit()?);
+        let connection = ro(&fixture.paths)?;
+        let retained: (String,i64,bool) = connection.query_row("SELECT state,revision,terminal FROM move_records WHERE id='mv-fixture'", [], |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?)))?;
+        assert_eq!(retained, ("waiting".into(), 1, false));
+        drop(connection);
+        assert_eq!(fixture.finish(&permit, true)?["version"], "9.1.0");
         assert!(manager.active.load(Ordering::SeqCst));
-        assert!(!previous(&permit).exists());
+        assert!(!pending(fixture.paths.home())?);
         Ok(())
     }
 

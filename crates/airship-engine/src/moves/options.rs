@@ -337,7 +337,8 @@ mod tests {
             "destination",
             &mut source,
             &serde_json::json!({}),
-        ).map_err(|failure| failure.message)?;
+        )
+        .map_err(|failure| failure.message)?;
         assert_eq!(source.inputs.ctx_limit, Some(140000));
         assert!(
             warnings
@@ -357,7 +358,8 @@ mod tests {
                 window: Some(1000000),
                 efforts: Vec::new(),
             }],
-        ).map_err(|failure| failure.message)?;
+        )
+        .map_err(|failure| failure.message)?;
         assert_eq!(observed.inputs.ctx_limit, Some(140000));
         assert_eq!(observed.inputs.ctx_window, Some(200000));
         Ok(())

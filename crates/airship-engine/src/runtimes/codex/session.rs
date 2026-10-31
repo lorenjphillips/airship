@@ -127,14 +127,31 @@ mod discovery_tests {
     fn relocated_rollout_requires_exact_session_and_current_process_cwd() -> Result {
         use crate::host::process::ProcessInspector;
         let cwd = std::env::current_dir()?;
-        let process = crate::host::process::NativeProcessInspector.inspect(std::process::id())?.identity;
+        let process = crate::host::process::NativeProcessInspector
+            .inspect(std::process::id())?
+            .identity;
         let metadata = serde_json::json!({"id":"87654321-4321-4321-8321-123456789abc","cwd":"/unavailable-source-workspace"});
-        assert!(super::rollout_cwd_matches(&metadata, &cwd, Some("87654321-4321-4321-8321-123456789abc"), &process));
+        assert!(super::rollout_cwd_matches(
+            &metadata,
+            &cwd,
+            Some("87654321-4321-4321-8321-123456789abc"),
+            &process
+        ));
         assert!(!super::rollout_cwd_matches(&metadata, &cwd, None, &process));
-        assert!(!super::rollout_cwd_matches(&metadata, &cwd, Some("87654321-4321-4321-8321-000000000000"), &process));
+        assert!(!super::rollout_cwd_matches(
+            &metadata,
+            &cwd,
+            Some("87654321-4321-4321-8321-000000000000"),
+            &process
+        ));
         let mut stale = process;
         stale.boot_id = "stale-fixture".into();
-        assert!(!super::rollout_cwd_matches(&metadata, &cwd, Some("87654321-4321-4321-8321-123456789abc"), &stale));
+        assert!(!super::rollout_cwd_matches(
+            &metadata,
+            &cwd,
+            Some("87654321-4321-4321-8321-123456789abc"),
+            &stale
+        ));
         Ok(())
     }
 
