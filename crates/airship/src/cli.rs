@@ -462,7 +462,10 @@ fn execute_at(
         if let Some(name) = framework_override.filter(|s| !s.is_empty()) {
             loaded.framework = name.into();
         }
-        framework = framework_choices(&loaded.framework, home);
+        let status_framework = spec.id == CommandId::Status && framework_override.is_none();
+        if !status_framework {
+            framework = framework_choices(&loaded.framework, home);
+        }
         config = Some(loaded);
         if !matches!(
             spec.id,
@@ -479,6 +482,10 @@ fn execute_at(
                 _ => {}
             }
             let envelope = crate::client::execute(home, loaded, invocation(spec, &matches));
+            if status_framework {
+                framework = status_framework_choices(&envelope, &loaded.host)
+                    .unwrap_or_else(|| framework_choices(&loaded.framework, home));
+            }
             service_envelope = Some(envelope.clone());
             return Ok(envelope.data);
         }
@@ -901,6 +908,28 @@ mod move_render_tests {
     use super::*;
 
     #[test]
+    fn status_uses_verified_host_framework_warnings_and_falls_back_on_errors() {
+        let mut envelope = Envelope::success(
+            "status",
+            "fixture-host",
+            json!({"hosts":[{"id":"fixture-host","framework":{"identity":"synthetic@1","errors":[],"warnings":[{"code":"framework_changed","message":"Synthetic change","hint":null}]}}]}),
+        );
+        let warnings =
+            status_framework_choices(&envelope, "fixture-host").map(|choices| choices.warnings);
+        assert_eq!(warnings.as_ref().map(Vec::len), Some(1));
+        assert_eq!(
+            warnings.as_ref().map(|rows| rows[0].code.as_str()),
+            Some("framework_changed")
+        );
+        assert!(status_framework_choices(&envelope, "other-host").is_none());
+        envelope.data["hosts"][0]["framework"]["errors"] = json!([{"message":"unavailable"}]);
+        assert!(status_framework_choices(&envelope, "fixture-host").is_none());
+        envelope.data["hosts"][0]["framework"]["errors"] = json!([]);
+        envelope.ok = false;
+        assert!(status_framework_choices(&envelope, "fixture-host").is_none());
+    }
+
+    #[test]
     fn moving_units_explain_waits_and_keep_json_unchanged() {
         let envelope = Envelope::success(
             "ls",
@@ -925,6 +954,26 @@ struct FrameworkChoices {
     roles: Vec<String>,
     tiers: Vec<String>,
     warnings: Vec<airship_protocol::public::Warning>,
+}
+
+fn status_framework_choices(envelope: &Envelope, host: &str) -> Option<FrameworkChoices> {
+    if !envelope.ok {
+        return None;
+    }
+    let row = envelope.data["hosts"]
+        .as_array()?
+        .iter()
+        .find(|row| row["id"] == host)?;
+    let framework = &row["framework"];
+    framework["identity"].as_str()?;
+    if !framework["errors"].as_array()?.is_empty() {
+        return None;
+    }
+    let warnings = serde_json::from_value(framework["warnings"].clone()).ok()?;
+    Some(FrameworkChoices {
+        warnings,
+        ..Default::default()
+    })
 }
 
 fn framework_choices(name: &str, home: &Path) -> FrameworkChoices {
