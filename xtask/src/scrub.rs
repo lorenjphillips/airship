@@ -285,6 +285,9 @@ impl Rules {
         {
             let start = offset + found;
             offset = start + 8;
+            if data.get(offset..offset + 8) != Some(b"\0\0\0\rIHDR") {
+                continue;
+            }
             loop {
                 let Some(header) = data.get(offset..offset + 8) else {
                     return Err(io::Error::other("truncated PNG metadata"));
@@ -295,11 +298,14 @@ impl Rules {
                     .checked_add(12)
                     .and_then(|n| n.checked_add(size))
                     .ok_or_else(|| io::Error::other("PNG size overflow"))?;
-                let body = data
-                    .get(offset + 8..end - 4)
+                let chunk = data
+                    .get(offset..end)
                     .ok_or_else(|| io::Error::other("truncated PNG chunk"))?;
+                let body = &chunk[8..chunk.len() - 4];
                 match &header[4..8] {
-                    b"tEXt" => self.text(path, &String::from_utf8_lossy(body), hits)?,
+                    b"tEXt" | b"eXIf" => {
+                        self.text(path, &String::from_utf8_lossy(body), hits)?;
+                    }
                     b"zTXt" => {
                         let split = body
                             .iter()
@@ -782,10 +788,90 @@ mod tests {
         }
         Ok(())
     }
+    pub(super) fn png_header() -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        data.extend_from_slice(&[0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0, 0, 0]);
+        data.extend_from_slice(&[0; 4]);
+        data
+    }
+    #[test]
+    fn executable_png_constants_keep_text_scanning() -> io::Result<()> {
+        let rules = rules()?;
+        for suffix in [
+            b"".as_slice(),
+            b"\0\0\0\rIDAT".as_slice(),
+            b"\0\0\0\x0cIHDR".as_slice(),
+            b"\xff\xff\xff\xffIHDR".as_slice(),
+        ] {
+            let mut data = b"\xcf\xfa\xed\xfe\0safe executable\0\x89PNG\r\n\x1a\n".to_vec();
+            data.extend_from_slice(suffix);
+            let mut hits = BTreeSet::new();
+            rules.blob("fixture.bin", &data, &mut hits, 0)?;
+            assert!(hits.is_empty());
+            data.extend_from_slice(b"\0zorblax\0");
+            rules.blob("fixture.bin", &data, &mut hits, 0)?;
+            assert!(hits.iter().any(|hit| hit.contains("denylist-token")));
+        }
+        Ok(())
+    }
+    #[test]
+    fn embedded_png_metadata_is_scanned() -> io::Result<()> {
+        let rules = rules()?;
+        for (kind, body) in [
+            (b"tEXt", b"Comment\0zorblax".as_slice()),
+            (b"iTXt", b"Comment\0\0\0\0\0zorblax".as_slice()),
+            (b"eXIf", b"II\x2a\0\x08\0\0\0zorblax\0".as_slice()),
+        ] {
+            let mut data = b"\xcf\xfa\xed\xfe\0\x89PNG\r\n\x1a\nconstant\0".to_vec();
+            data.extend_from_slice(&png_header());
+            data.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            data.extend_from_slice(kind);
+            data.extend_from_slice(body);
+            data.extend_from_slice(&[0; 4]);
+            data.extend_from_slice(b"\0\0\0\0IEND\0\0\0\0");
+            data.extend_from_slice(b"\0executable suffix");
+            let mut hits = BTreeSet::new();
+            rules.blob("fixture.icns", &data, &mut hits, 0)?;
+            assert!(hits.iter().any(|hit| hit.contains("denylist-token")));
+            hits.clear();
+            rules.blob("fixture.bin", &data, &mut hits, 0)?;
+            assert!(hits.iter().any(|hit| hit.contains("denylist-token")));
+        }
+        Ok(())
+    }
+    #[test]
+    fn ihdr_started_png_truncation_errors() -> io::Result<()> {
+        let rules = rules()?;
+        let header = png_header();
+        for length in 16..=header.len() {
+            let mut data = b"\xcf\xfa\xed\xfe\0".to_vec();
+            data.extend_from_slice(&header[..length]);
+            assert!(
+                rules
+                    .blob("fixture.bin", &data, &mut BTreeSet::new(), 0)
+                    .is_err()
+            );
+        }
+        let mut data = header.clone();
+        data.extend_from_slice(b"\0\0\0\0IEND\0\0\0");
+        assert!(
+            rules
+                .blob("fixture.bin", &data, &mut BTreeSet::new(), 0)
+                .is_err()
+        );
+        let mut data = header;
+        data.extend_from_slice(b"\0\0\0\x20tEXtshort");
+        assert!(
+            rules
+                .blob("fixture.bin", &data, &mut BTreeSet::new(), 0)
+                .is_err()
+        );
+        Ok(())
+    }
     #[test]
     fn png_metadata_scanned_pixels_ignored() -> io::Result<()> {
         let rules = rules()?;
-        let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut data = png_header();
         let text = b"Comment\0zorblax";
         data.extend_from_slice(&(text.len() as u32).to_be_bytes());
         data.extend_from_slice(b"tEXt");
@@ -819,7 +905,7 @@ mod archive_tests {
         let compressed = compressor.finish()?;
         let mut body = b"Comment\0\0".to_vec();
         body.extend_from_slice(&compressed);
-        let mut png = b"\x89PNG\r\n\x1a\n".to_vec();
+        let mut png = super::tests::png_header();
         png.extend_from_slice(&(body.len() as u32).to_be_bytes());
         png.extend_from_slice(b"zTXt");
         png.extend_from_slice(&body);
@@ -853,7 +939,7 @@ mod archive_tests {
         for bytes in [
             b"PK\x03\x04".as_slice(),
             b"\x1f\x8b".as_slice(),
-            b"\x89PNG\r\n\x1a\n".as_slice(),
+            b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".as_slice(),
         ] {
             assert!(
                 rules
