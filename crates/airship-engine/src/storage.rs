@@ -842,6 +842,7 @@ impl Reader {
                         if ready_tx.send(Ok(deadline.clone())).is_err() {
                             return;
                         }
+                        let mut unit_view = None;
                         while let Ok(job) = receiver.recv() {
                             match job {
                                 #[cfg(test)]
@@ -911,6 +912,7 @@ impl Reader {
                                             request,
                                             &pinned,
                                             registered,
+                                            &mut unit_view,
                                         ))
                                     })();
                                     reply.send(result.map(DbReply::Subscription));
@@ -2452,6 +2454,7 @@ fn subscribe(
     request: SnapshotRequest,
     pinned: &mpsc::SyncSender<Result<(u64, Weak<Subscriber>)>>,
     registered: mpsc::Receiver<()>,
+    unit_view: &mut Option<(i64, crate::units::view::Snapshot)>,
 ) -> Result<Subscription> {
     let SnapshotRequest {
         cursor: requested,
@@ -2468,8 +2471,14 @@ fn subscribe(
     if let Some(hook) = &seam {
         hook(SnapshotSeam::BeforePin);
     }
+    let version: i64 = connection.pragma_query_value(None, "data_version", |row| row.get(0))?;
     let transaction = connection.transaction()?;
     let (head, oldest) = cursor(&transaction)?;
+    let pinned_version: i64 =
+        transaction.pragma_query_value(None, "data_version", |row| row.get(0))?;
+    if version != pinned_version {
+        *unit_view = None;
+    }
     let mut subscription =
         Subscription::new(principal.clone(), head.seq, global_bytes, initial_bytes);
     pinned
@@ -2548,7 +2557,19 @@ fn subscribe(
                 if !chunk.is_empty() && !subscription.push_initial(Frame::SnapshotChunk(chunk))? {
                     return Ok(subscription);
                 }
-                match crate::units::view::read(&transaction) {
+                let units = if let Some((_, units)) = unit_view
+                    .as_ref()
+                    .filter(|(saved, _)| version == pinned_version && *saved == pinned_version)
+                {
+                    Ok(units.clone())
+                } else {
+                    crate::units::view::read(&transaction).inspect(|units| {
+                        if version == pinned_version {
+                            *unit_view = Some((pinned_version, units.clone()));
+                        }
+                    })
+                };
+                match units {
                     Ok(units) => {
                         if start.elapsed() > Duration::from_secs(5) {
                             subscription.resync();

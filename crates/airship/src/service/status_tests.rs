@@ -91,7 +91,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let shared = observations::public_unit(&service, &first).await.map_err(|e| io::Error::other(e.message))?;
             assert_eq!(listed[0], shared);
             let DbReply::Subscription(mut subscription) = service.writer.submit(DbRequest::SnapshotAndSubscribe {
-                authorization, cursor: None,
+                authorization: authorization.clone(), cursor: None,
             }).await? else { return Err("missing subscription".into()); };
             let mut snapshot = engine_units::view::Snapshot::default();
             loop {
@@ -117,6 +117,12 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }).await?;
             assert!(matches!(subscription.next().await, Some(Frame::Event(_))));
             assert_eq!(units::snapshot(&service).await.map_err(|e| io::Error::other(e.message))?.units.iter().find(|unit| unit.id == first.id).map(|unit| unit.phase.as_str()), Some("stopped"));
+            for _ in 0..16 {
+                let mut updated = status_subscription_units(&service.writer, authorization.clone()).await?;
+                assert_eq!(updated.units.len(), 100);
+                let unit = updated.units.iter_mut().find(|row| row.unit.id == first.id).ok_or("updated unit missing")?;
+                assert_eq!(unit.unit.phase, "stopped");
+            }
             let stopped = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
             let stopped = &stopped.units[0].unit;
             airship_engine::observations::request(&service.writer, airship_engine::observations::Request::Commit {
@@ -129,6 +135,11 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(event.kind, "runtime.observed");
             let observed = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
             assert_eq!(observed.units[0].value["last_message"], "synthetic observation");
+            for _ in 0..16 {
+                let updated = status_subscription_units(&service.writer, authorization.clone()).await?;
+                let unit = updated.units.iter().find(|row| row.unit.id == first.id).ok_or("observed unit missing")?;
+                assert_eq!(unit.value["last_message"], "synthetic observation");
+            }
             engine_units::request(&service.writer, Request::Transition {
                 unit: first.id.clone(), operation: first.operation_id, phase: "launch_unknown".into(), diagnostic: Some("synthetic update".into()),
             }).await?;
@@ -148,6 +159,30 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             Ok::<_, Box<dyn std::error::Error>>(())
         }).await?
     })
+}
+
+async fn status_subscription_units(
+    writer: &Writer,
+    authorization: Authorization,
+) -> Result<engine_units::view::Snapshot, Box<dyn std::error::Error>> {
+    let DbReply::Subscription(mut subscription) = writer
+        .submit(DbRequest::SnapshotAndSubscribe {
+            authorization,
+            cursor: None,
+        })
+        .await?
+    else {
+        return Err("subscription missing".into());
+    };
+    let mut units = engine_units::view::Snapshot::default();
+    loop {
+        match subscription.next().await.ok_or("subscription ended")? {
+            Frame::SnapshotUnits(snapshot) => units = snapshot,
+            Frame::SnapshotEnd(_) => return Ok(units),
+            Frame::SnapshotBegin(_) | Frame::SnapshotChunk(_) => {}
+            _ => return Err("unexpected initial subscription frame".into()),
+        }
+    }
 }
 
 #[test]

@@ -509,7 +509,9 @@ Cursor is `(generation, sequence)` scoped to host and authorized view. Sequence 
 Status snapshots include active unit rows and their launch/session-fenced cached observations,
 queues, session controls and pending settings in the pinned read transaction. The service uses the
 same public unit projection and decorations as ls, includes at most twenty history records, and
-sends a complete host object before SnapshotEnd. The watch client publishes that object unchanged.
+sends a complete host object before SnapshotEnd. The watch client publishes that object unchanged. Each database reader may retain one bounded
+unit view while its SQLite data version is unchanged across snapshot pinning. A version change
+invalidates that view; decision filtering and subscriber registration still use the pinned transaction.
 Committed unit and observation events wake existing subscribers without replacing their snapshot.
 Host objects exceeding 256 KiB fail explicitly with store_busy and the status --brief remedy.
 Status receipt checks read only units with unconfirmed delivery attempts.
