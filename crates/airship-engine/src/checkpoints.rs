@@ -109,14 +109,22 @@ fn sync(path: &Path) -> Result<()> {
         .map_err(fail)
 }
 fn sync_tree(root: &Path) -> Result<()> {
-    let mut directories=BTreeSet::new();
+    let mut directories = BTreeSet::new();
     for path in transfer::files(root)? {
         sync(&root.join(&path))?;
-        for parent in path.ancestors().skip(1).filter(|p|!p.as_os_str().is_empty()) { directories.insert(root.join(parent)); }
+        for parent in path
+            .ancestors()
+            .skip(1)
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            directories.insert(root.join(parent));
+        }
     }
-    let mut directories=directories.into_iter().collect::<Vec<_>>();
-    directories.sort_by_key(|path|std::cmp::Reverse(path.components().count()));
-    for directory in directories { sync(&directory)?; }
+    let mut directories = directories.into_iter().collect::<Vec<_>>();
+    directories.sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+    for directory in directories {
+        sync(&directory)?;
+    }
     sync(root)
 }
 fn private(path: &Path) -> Result<()> {
@@ -388,7 +396,7 @@ pub fn capture(
     {
         return Err(fail("checkpoint requires a repository root"));
     }
-    let refs = git(&source,&words(&["show-ref","--head"]))?;
+    let refs = git(&source, &words(&["show-ref", "--head"]))?;
     let history = git(
         &source,
         &words(&["log", "--format=", "--name-only", "-z", "--all", "HEAD"]),
@@ -546,10 +554,17 @@ pub fn capture(
         {
             return Err(fail("Git state changed during checkpoint"));
         }
-        if git(&source,&words(&["show-ref","--head"]))? != refs { return Err(fail("Git references changed during checkpoint")); }
-        for path in paths(&git(&source,&words(&["diff","--cached","--name-only","-z","HEAD"]))?) {
+        if git(&source, &words(&["show-ref", "--head"]))? != refs {
+            return Err(fail("Git references changed during checkpoint"));
+        }
+        for path in paths(&git(
+            &source,
+            &words(&["diff", "--cached", "--name-only", "-z", "HEAD"]),
+        )?) {
             permitted(&path)?;
-            if excluded.iter().any(|p|source.join(&path).starts_with(p)) {return Err(fail("staged paths overlap a protected runtime home"));}
+            if excluded.iter().any(|p| source.join(&path).starts_with(p)) {
+                return Err(fail("staged paths overlap a protected runtime home"));
+            }
         }
         session::put(
             &temp,

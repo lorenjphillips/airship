@@ -42,7 +42,12 @@ async fn exclusions(service: &Service) -> Result<Vec<PathBuf>, ErrorRecord> {
             }
             for adapter in context.read_adapters.values() {
                 let path = adapter.config_home(&env);
-                if !path.is_absolute() {return Err(error("invalid_value","checkpoint runtime homes must use absolute paths"));}
+                if !path.is_absolute() {
+                    return Err(error(
+                        "invalid_value",
+                        "checkpoint runtime homes must use absolute paths",
+                    ));
+                }
                 paths.push(path.canonicalize().unwrap_or(path));
             }
         }
@@ -467,12 +472,21 @@ mod tests {
                 .stdout(std::process::Stdio::null())
                 .stderr(std::process::Stdio::null())
                 .spawn()?;
-            let identity=NativeProcessInspector.inspect(child.id())?.identity;
-            let deadline=std::time::Instant::now()+Duration::from_secs(10);
+            let identity = NativeProcessInspector.inspect(child.id())?.identity;
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
             loop {
-                if let Some(status)=child.try_wait()? {return if status.success(){Ok(())}else{Err(io::Error::other("fixture Git failed"))};}
-                if std::time::Instant::now()>=deadline {
-                    if NativeProcessInspector.inspect(child.id())?.identity==identity {child.kill()?;child.wait()?;}
+                if let Some(status) = child.try_wait()? {
+                    return if status.success() {
+                        Ok(())
+                    } else {
+                        Err(io::Error::other("fixture Git failed"))
+                    };
+                }
+                if std::time::Instant::now() >= deadline {
+                    if NativeProcessInspector.inspect(child.id())?.identity == identity {
+                        child.kill()?;
+                        child.wait()?;
+                    }
                     return Err(io::Error::other("fixture Git timed out"));
                 }
                 std::thread::sleep(Duration::from_millis(5));
