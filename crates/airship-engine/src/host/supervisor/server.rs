@@ -200,12 +200,11 @@ fn handle(
             screen_only,
         } => {
             let mut state = state.lock().map_err(invalid)?;
-            let lines = if screen_only {
-                usize::from(state.parser.screen().size().0)
+            if screen_only {
+                state.capture_screen(escapes)
             } else {
-                lines
-            };
-            state.capture(lines, escapes)
+                state.capture(lines, escapes)
+            }
         }
         Request::Read { offset } => Ok(state.lock().map_err(invalid)?.read(offset)),
         Request::Screen { offset } => Ok(state.lock().map_err(invalid)?.screen(offset)),
