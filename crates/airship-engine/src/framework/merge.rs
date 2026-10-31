@@ -7,7 +7,48 @@ fn pointer(path: &str, key: &str) -> String {
 }
 fn forget(provenance: &mut BTreeMap<String, Provenance>, path: &str) {
     let prefix = format!("{path}/");
-    provenance.retain(|key, _| key != path && !key.starts_with(&prefix));
+    provenance.remove(path);
+    let keys: Vec<_> = provenance
+        .range(prefix.clone()..)
+        .take_while(|(key, _)| key.starts_with(&prefix))
+        .map(|(key, _)| key.clone())
+        .collect();
+    for key in keys {
+        provenance.remove(&key);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn forgetting_a_subtree_preserves_adjacent_and_escaped_paths() {
+        let origin = Provenance {
+            identity: "fixture".into(),
+            directory: "/fixture".into(),
+        };
+        let mut provenance: BTreeMap<_, _> = [
+            "/roles/a",
+            "/roles/a/exec",
+            "/roles/a/exec/env",
+            "/roles/ab",
+            "/roles/a~1b",
+            "/roles/b",
+        ]
+        .into_iter()
+        .map(|key| (key.to_owned(), origin.clone()))
+        .collect();
+        forget(&mut provenance, "/roles/a");
+        assert_eq!(
+            provenance.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["/roles/ab", "/roles/a~1b", "/roles/b"]
+        );
+        let before = provenance.clone();
+        forget(&mut provenance, "/missing");
+        assert_eq!(provenance, before);
+        forget(&mut provenance, "");
+        assert!(provenance.is_empty());
+    }
 }
 fn stamp(
     value: &Value,

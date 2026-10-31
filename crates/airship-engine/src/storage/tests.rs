@@ -145,6 +145,32 @@ fn subscription(
 }
 
 #[test]
+fn idle_delivery_requests_preserve_the_live_subscription() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let mut live = subscription(&writer, None)?;
+    loop {
+        if matches!(run(live.next())?, Some(Frame::SnapshotEnd(_))) {
+            break;
+        }
+    }
+    for _ in 0..16 {
+        assert!(matches!(
+            run(
+                writer.submit(DbRequest::Delivery(crate::delivery::Request::Arm(
+                    "absent-operation".into()
+                )))
+            )??,
+            DbReply::Delivery(crate::delivery::Reply::Updated(false))
+        ));
+    }
+    let generation = status(&writer)?.cursor.generation;
+    committed(&writer, request(&generation, fixture.clock.now())?)?;
+    assert!(matches!(run(live.next())?, Some(Frame::Event(_))));
+    Ok(())
+}
+
+#[test]
 fn canonical_home_owner_race_and_stable_lock() -> TestResult {
     let fixture = Fixture::new()?;
     symlink(fixture.paths.home(), fixture.root.join("alias"))?;
