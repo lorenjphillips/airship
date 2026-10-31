@@ -6,26 +6,6 @@
    "path": "README.md",
    "line": "Built by Marker.",
    "reason": "the one permitted attribution line"
-  },
-  {
-   "path": "crates/airship-engine/src/moves/preflight.rs",
-   "line": "let Some(project) = labels[\"com.docker.compose.project\"].as_str() else {",
-   "reason": "standard Docker Compose project and working directory label keys"
-  },
-  {
-   "path": "crates/airship-engine/src/moves/preflight.rs",
-   "line": "let dir = labels[\"com.docker.compose.project.working_dir\"]",
-   "reason": "standard Docker Compose project and working directory label keys"
-  },
-  {
-   "path": "crates/airship-engine/src/moves/preflight.rs",
-   "line": "let container = |project: &str, dir: &str| json!({\"Config\":{\"Labels\":{\"com.docker.compose.project\":project,\"com.docker.compose.project.working_dir\":dir}}});",
-   "reason": "standard Docker Compose project and working directory label keys"
-  },
-  {
-   "path": "crates/airship-engine/src/moves/preflight.rs",
-   "line": "json!({\"Config\":{\"Labels\":{\"com.docker.compose.project\":\"synthetic\",\"com.docker.compose.project.working_dir\":\"/synthetic/stack\"}}}),",
-   "reason": "standard Docker Compose project and working directory label keys"
   }
  ]
 }
