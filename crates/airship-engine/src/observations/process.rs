@@ -1,7 +1,7 @@
 use crate::host::process::{NativeProcessInspector, ProcessIdentity, ProcessInspector};
-use std::{io, path::PathBuf};
 #[cfg(test)]
 use std::time::Duration;
+use std::{io, path::PathBuf};
 
 pub fn descendants(root: &ProcessIdentity) -> io::Result<Vec<ProcessIdentity>> {
     descendants_with_budget(root, &mut crate::runtimes::ReadBudget::default())

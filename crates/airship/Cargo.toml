@@ -5,7 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-notify.workspace = true
+notify = { workspace = true, features = ["macos_kqueue"] }
 airship-fake-runtime = { path = "../airship-fake-runtime" }
 airship-framework-default = { path = "../airship-framework-default" }
 airship-engine = { path = "../airship-engine" }

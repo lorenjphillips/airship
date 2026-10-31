@@ -439,6 +439,7 @@ pub enum DbRequest {
     Notifications(crate::notifications::Request),
     Observations(crate::observations::Request),
     Units(crate::units::Request),
+    UnitsRevision,
     Sessions(crate::sessions::Request),
     ReadStatus,
     ListOperations {
@@ -495,6 +496,7 @@ pub enum DbReply {
     Notifications(crate::notifications::Reply),
     Observations(crate::observations::Reply),
     Units(crate::units::Reply),
+    UnitsRevision(u64),
     Sessions(serde_json::Value),
     Status(Status),
     Operations(Vec<Operation>),
@@ -644,6 +646,7 @@ impl RequestCharge {
                 DbRequest::RegisterLaunchRoot(root) => serde_json::to_vec(root)?.len(),
                 DbRequest::LoadLaunchRoots => 0,
                 DbRequest::ReadStatus
+                | DbRequest::UnitsRevision
                 | DbRequest::Maintain
                 | DbRequest::RotateGeneration
                 | DbRequest::UninstallHandoff => 0,
@@ -1611,6 +1614,12 @@ impl Database {
                 }
                 reply.send(result);
             }
+            DbRequest::UnitsRevision => {
+                let result = self
+                    .reconcile_commit()
+                    .map(|()| DbReply::UnitsRevision(self.connection.total_changes()));
+                reply.send(result);
+            }
             DbRequest::Units(request) => {
                 let mut changed = request.changes_state();
                 let before = cursor(&self.connection).map(|value| value.0.seq);
@@ -1629,13 +1638,17 @@ impl Database {
                     let now = self.clock.now().max(floor);
                     let read = matches!(request, crate::units::Request::Read);
                     let revision = self.connection.total_changes();
-                    let reply = if let Some((_, snapshot)) = self.unit_snapshot.as_ref()
-                        .filter(|(saved, _)| read && *saved == revision) {
+                    let reply = if let Some((_, snapshot)) = self
+                        .unit_snapshot
+                        .as_ref()
+                        .filter(|(saved, _)| read && *saved == revision)
+                    {
                         crate::units::Reply::Snapshot(snapshot.clone())
                     } else {
                         let reply = crate::units::store::apply(&mut self.connection, request, now)?;
                         if let crate::units::Reply::Snapshot(snapshot) = &reply {
-                            self.unit_snapshot = Some((self.connection.total_changes(), snapshot.clone()));
+                            self.unit_snapshot =
+                                Some((self.connection.total_changes(), snapshot.clone()));
                         }
                         reply
                     };

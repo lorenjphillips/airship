@@ -22,6 +22,7 @@ pub struct Context {
     pub framework: String,
     pub gate: tokio::sync::Mutex<()>,
     reconciled: std::sync::Mutex<Option<std::time::Instant>>,
+    snapshot: tokio::sync::Mutex<Option<(u64, Arc<Snapshot>)>>,
     pub runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>>,
     pub read_adapters: BTreeMap<String, airship_engine::runtimes::ReadAdapter>,
 }
@@ -207,6 +208,7 @@ pub fn initialize(
         observers: Default::default(),
         gate: tokio::sync::Mutex::new(()),
         reconciled: Default::default(),
+        snapshot: Default::default(),
         runtimes,
         read_adapters: BTreeMap::from([
             (
@@ -226,6 +228,27 @@ pub(super) async fn snapshot(service: &Service) -> Result<Snapshot, ErrorRecord>
         Reply::Snapshot(snapshot) => Ok(snapshot),
         _ => Err(error("internal", "unexpected unit snapshot")),
     }
+}
+
+pub(super) async fn shared_snapshot(service: &Service) -> Result<Arc<Snapshot>, ErrorRecord> {
+    let Some(context) = service.units.as_ref() else {
+        return snapshot(service).await.map(Arc::new);
+    };
+    let mut cached = context.snapshot.lock().await;
+    let DbReply::UnitsRevision(revision) = service
+        .writer
+        .submit(DbRequest::UnitsRevision)
+        .await
+        .map_err(unit_error)?
+    else {
+        return Err(error("internal", "unexpected unit revision reply"));
+    };
+    if let Some((_, snapshot)) = cached.as_ref().filter(|(saved, _)| *saved == revision) {
+        return Ok(snapshot.clone());
+    }
+    let snapshot = Arc::new(snapshot(service).await?);
+    *cached = Some((revision, snapshot.clone()));
+    Ok(snapshot)
 }
 pub(super) async fn view(service: &Service) -> Result<units::view::Snapshot, ErrorRecord> {
     match units::request(&service.writer, Request::View)
@@ -1678,11 +1701,31 @@ mod reconciliation_tests {
         let start = std::time::Instant::now();
         let mut last = None;
         assert!(reconciliation_due(&mut last, false, start));
-        assert!(!reconciliation_due(&mut last, false, start + Duration::from_millis(250)));
-        assert!(reconciliation_due(&mut last, true, start + Duration::from_millis(250)));
-        assert!(reconciliation_due(&mut last, true, start + Duration::from_millis(500)));
-        assert!(!reconciliation_due(&mut last, false, start + Duration::from_secs(5)));
-        assert!(reconciliation_due(&mut last, false, start + Duration::from_millis(5500)));
+        assert!(!reconciliation_due(
+            &mut last,
+            false,
+            start + Duration::from_millis(250)
+        ));
+        assert!(reconciliation_due(
+            &mut last,
+            true,
+            start + Duration::from_millis(250)
+        ));
+        assert!(reconciliation_due(
+            &mut last,
+            true,
+            start + Duration::from_millis(500)
+        ));
+        assert!(!reconciliation_due(
+            &mut last,
+            false,
+            start + Duration::from_secs(5)
+        ));
+        assert!(reconciliation_due(
+            &mut last,
+            false,
+            start + Duration::from_millis(5500)
+        ));
     }
 }
 
@@ -1692,7 +1735,7 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let guard = context.gate.lock().await;
-    let current = snapshot(service).await?;
+    let current = shared_snapshot(service).await?;
     let urgent = current.units.iter().any(|unit| {
         unit.closed.is_none()
             && (!matches!(unit.phase.as_str(), "live" | "stopped") || unit.spec.runner.is_some())

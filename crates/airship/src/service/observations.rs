@@ -8,12 +8,26 @@ use airship_engine::{
 use notify::Watcher;
 use std::collections::{BTreeMap, BTreeSet};
 
+#[cfg(target_os = "macos")]
+type NativeWatcher = notify::KqueueWatcher;
+#[cfg(not(target_os = "macos"))]
+type NativeWatcher = notify::RecommendedWatcher;
+
+fn watch_root(path: &Path) -> Option<&Path> {
+    if cfg!(target_os = "macos") {
+        Some(path)
+    } else {
+        path.parent()
+    }
+}
+
 pub struct Observers {
     readers: tokio::sync::Mutex<BTreeMap<String, Reader>>,
     next: std::sync::atomic::AtomicUsize,
     discovery: Arc<std::sync::Mutex<Option<Discovery>>>,
     files: std::sync::Mutex<FileWatches>,
     changed: Arc<tokio::sync::Notify>,
+    idle: std::sync::atomic::AtomicBool,
 }
 impl Default for Observers {
     fn default() -> Self {
@@ -21,6 +35,7 @@ impl Default for Observers {
         Self {
             files: std::sync::Mutex::new(FileWatches::new(changed.clone())),
             changed,
+            idle: std::sync::atomic::AtomicBool::new(false),
             readers: tokio::sync::Mutex::new(BTreeMap::new()),
             next: std::sync::atomic::AtomicUsize::new(0),
             discovery: Arc::new(std::sync::Mutex::new(None)),
@@ -35,11 +50,12 @@ struct FileChanges {
 }
 
 struct FileWatches {
-    watcher: Option<notify::RecommendedWatcher>,
+    watcher: Option<NativeWatcher>,
     changes: Arc<std::sync::Mutex<FileChanges>>,
     roots: BTreeSet<PathBuf>,
     checked: BTreeMap<String, tokio::time::Instant>,
     transcripts: BTreeMap<String, PathBuf>,
+    stamps: BTreeMap<String, (u64, u64, u64, i64, i64, i64, i64)>,
     dirty: BTreeSet<String>,
     attention: BTreeSet<String>,
 }
@@ -47,22 +63,34 @@ impl FileWatches {
     fn new(changed: Arc<tokio::sync::Notify>) -> Self {
         let changes = Arc::new(std::sync::Mutex::new(FileChanges::default()));
         let received = changes.clone();
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            if let Ok(mut changes) = received.lock() {
-                match event {
-                    Ok(event) => {
-                        if event.need_rescan() || changes.paths.len() + event.paths.len() > 1024 {
-                            changes.paths.clear();
-                            changes.rescan = true;
-                        } else {
-                            changes.paths.extend(event.paths);
+        let watcher = NativeWatcher::new(
+            move |event: notify::Result<notify::Event>| {
+                if let Ok(mut changes) = received.lock() {
+                    match event {
+                        Ok(event) => {
+                            if event.need_rescan()
+                                || matches!(
+                                    event.kind,
+                                    notify::EventKind::Remove(_)
+                                        | notify::EventKind::Modify(
+                                            notify::event::ModifyKind::Name(_)
+                                        )
+                                )
+                                || changes.paths.len() + event.paths.len() > 1024
+                            {
+                                changes.paths.clear();
+                                changes.rescan = true;
+                            } else {
+                                changes.paths.extend(event.paths);
+                            }
                         }
+                        Err(_) => changes.rescan = true,
                     }
-                    Err(_) => changes.rescan = true,
                 }
-            }
-            changed.notify_one();
-        })
+                changed.notify_one();
+            },
+            notify::Config::default(),
+        )
         .ok();
         Self {
             watcher,
@@ -70,6 +98,7 @@ impl FileWatches {
             roots: BTreeSet::new(),
             checked: BTreeMap::new(),
             transcripts: BTreeMap::new(),
+            stamps: BTreeMap::new(),
             dirty: BTreeSet::new(),
             attention: BTreeSet::new(),
         }
@@ -79,12 +108,23 @@ impl FileWatches {
         let active: BTreeSet<_> = units.iter().map(|unit| unit.launch_id.clone()).collect();
         self.checked.retain(|launch, _| active.contains(launch));
         self.transcripts.retain(|launch, _| active.contains(launch));
+        self.stamps.retain(|launch, _| active.contains(launch));
         self.dirty.retain(|launch| active.contains(launch));
         self.attention.retain(|launch| active.contains(launch));
+        let changes = std::mem::take(&mut *self.changes.lock().ok()?);
+        if changes.rescan {
+            self.checked.clear();
+            if let Some(watcher) = self.watcher.as_mut() {
+                for root in &self.roots {
+                    let _ = watcher.unwatch(root);
+                }
+            }
+            self.roots.clear();
+        }
         let transcripts = &self.transcripts;
         let wanted: BTreeSet<_> = transcripts
             .values()
-            .filter_map(|path| path.parent().map(Path::to_path_buf))
+            .filter_map(|path| watch_root(path).map(Path::to_path_buf))
             .collect();
         if let Some(watcher) = self.watcher.as_mut() {
             for root in self.roots.difference(&wanted) {
@@ -105,21 +145,22 @@ impl FileWatches {
                 }
             }
         }
-        let mut changes = self.changes.lock().ok()?;
-        if changes.rescan {
-            self.checked.clear();
-            changes.rescan = false;
-        }
         for (launch, path) in transcripts {
             if changes
                 .paths
                 .iter()
                 .any(|changed| path.starts_with(changed))
             {
-                self.dirty.insert(launch.clone());
+                let unchanged = self
+                    .stamps
+                    .get(launch)
+                    .zip(file_stamp(path).as_ref())
+                    .is_some_and(|(before, after)| before == after);
+                if !unchanged {
+                    self.dirty.insert(launch.clone());
+                }
             }
         }
-        changes.paths.clear();
         let order = || (0..units.len()).map(|offset| (start + offset) % units.len());
         let index = pending
             .and_then(|pending| units.iter().position(|unit| &unit.launch_id == pending))
@@ -129,7 +170,7 @@ impl FileWatches {
                     let unit = units[*index];
                     let transcript = transcripts.get(&unit.launch_id);
                     let watched = transcript
-                        .and_then(|path| path.parent())
+                        .and_then(|path| watch_root(path))
                         .is_some_and(|root| self.roots.contains(root));
                     self.checked.get(&unit.launch_id).is_none_or(|last| {
                         last.elapsed()
@@ -146,6 +187,15 @@ impl FileWatches {
         self.dirty.remove(&units[index].launch_id);
         self.checked
             .insert(units[index].launch_id.clone(), tokio::time::Instant::now());
+        if let Some(stamp) = self
+            .transcripts
+            .get(&units[index].launch_id)
+            .and_then(|path| file_stamp(path))
+        {
+            self.stamps.insert(units[index].launch_id.clone(), stamp);
+        } else {
+            self.stamps.remove(&units[index].launch_id);
+        }
         Some(index)
     }
 }
@@ -164,7 +214,7 @@ pub(super) async fn run(service: Arc<Service>) {
         match race(
             stop.changed(),
             race(
-                tokio::time::sleep(Duration::from_millis(250)),
+                tokio::time::sleep(Duration::from_millis(if service.units.as_ref().is_some_and(|context| context.observers.idle.load(std::sync::atomic::Ordering::Relaxed)) { 1000 } else { 250 })),
                 changed(&service),
             ),
         )
@@ -609,7 +659,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         return Ok(());
     };
     let _guard = context.gate.lock().await;
-    let snapshot = units::snapshot(service).await?;
+    let snapshot = units::shared_snapshot(service).await?;
     let live: Vec<_> = snapshot
         .units
         .iter()
@@ -641,6 +691,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .lock()
         .map_err(|_| error("internal", "file watcher state unavailable"))?
         .select(&live, start, pending.as_ref());
+    context.observers.idle.store(selected.is_none(), std::sync::atomic::Ordering::Relaxed);
     let Some(index) = selected else {
         return Ok(());
     };
@@ -1245,6 +1296,40 @@ mod tests {
             assert_eq!(pending.processes[..2], [process(1), process(2)]);
             assert_eq!(pending.opened, vec![file(process(1)), file(process(2))]);
         }
+    }
+
+    #[test]
+    fn duplicate_file_notifications_do_not_repeat_observation_work()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let units = units()?;
+        let live = vec![&units[0]];
+        let root = std::env::temp_dir().join(airship_engine::units::new_launch_id()?);
+        std::fs::create_dir(&root)?;
+        let path = root.join("session.jsonl");
+        std::fs::write(&path, b"first")?;
+        let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+        files.watcher = None;
+        files
+            .transcripts
+            .insert(units[0].launch_id.clone(), path.clone());
+        assert_eq!(files.select(&live, 0, None), Some(0));
+        files
+            .changes
+            .lock()
+            .map_err(|_| "changes lock")?
+            .paths
+            .insert(path.clone());
+        assert_eq!(files.select(&live, 0, None), None);
+        std::fs::write(&path, b"changed content")?;
+        files
+            .changes
+            .lock()
+            .map_err(|_| "changes lock")?
+            .paths
+            .insert(path);
+        assert_eq!(files.select(&live, 0, None), Some(0));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
     }
 
     #[test]

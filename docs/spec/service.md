@@ -904,7 +904,10 @@ own state before creating independent durable source jobs. Destination reservati
 apply local policy and capacity atomically. This does not delegate onward forwarding or
 allow a local CLI body to establish caller authority.
 
-Runtime transcript directory notifications wake the shared incremental observation readers.
+Runtime transcript file notifications on macOS and directory notifications elsewhere wake the shared
+incremental observation readers. Duplicate notifications with unchanged native file identity, size
+and modification timestamps do not repeat observation work. Removed or renamed watched files rearm
+the watcher through reconciliation.
 The dirty-path set is bounded to 1024 paths; watcher errors and rescan hints invalidate
 observation timing and request reconciliation. Watched transcripts reconcile every 30 seconds;
 unavailable watchers and unresolved transcript paths fall back to one-second observation.

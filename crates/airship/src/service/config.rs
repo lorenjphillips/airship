@@ -789,6 +789,13 @@ pub(super) async fn retry(service: &Service) -> Result<(), ErrorRecord> {
     if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() == Ok("1") {
         return Ok(());
     }
+    if control(service, airship_engine::config::control::Request::RetryPush)
+        .await?
+        .as_array()
+        .is_some_and(Vec::is_empty)
+    {
+        return Ok(());
+    }
     let own = NativeProcessInspector
         .inspect(std::process::id())
         .map_err(|e| error("caller_unverified", e.to_string()))?;
