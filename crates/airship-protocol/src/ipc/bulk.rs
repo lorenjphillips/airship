@@ -50,7 +50,7 @@ pub struct Reservation(usize);
 impl Reservation {
     pub fn new(bytes: usize) -> Result<Self, Error> {
         RETAINED
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 n.checked_add(bytes).filter(|n| *n <= RETAINED_LIMIT)
             })
             .map_err(|_| Error::Capacity)?;
@@ -66,7 +66,7 @@ pub struct Transfer;
 impl Transfer {
     pub fn new() -> Result<Self, Error> {
         TRANSFERS
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                 (n < 2).then_some(n + 1)
             })
             .map_err(|_| Error::Capacity)?;
@@ -306,7 +306,7 @@ impl Verifier {
             return Err(Error::Invalid);
         }
         let mut bytes = Vec::with_capacity(data.len() / 2);
-        for pair in data.as_bytes().chunks_exact(2) {
+        for pair in data.as_bytes().as_chunks::<2>().0 {
             fn nibble(b: u8) -> Result<u8, Error> {
                 match b {
                     b'0'..=b'9' => Ok(b - b'0'),
