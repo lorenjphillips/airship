@@ -114,6 +114,7 @@ import Observation
     private var deferred: [TranscriptLine] = []
     private var reads: [UUID: Task<Envelope, Never>] = [:]
     private var queueRevisions: [String: Int] = [:]
+    private var queueSnapshots: [String: MessageQueue] = [:]
 
     private func read(_ args: [String], host: String, store: AirshipStore) async -> Envelope {
         let id = UUID()
@@ -357,8 +358,11 @@ import Observation
         defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
         let result = await store.cli.run(input.command, host: target.host, timeout: input.attachments.isEmpty ? 30 : 660)
         inFlight.remove(target.id)
-        var completed = input
+        var completed = drafts.get(target.id).inputs?.first(where: { $0.id == input.id }) ?? input
         completed.complete(result)
+        let snapshots = [queueSnapshots[target.id], store.unitForDisplay(target)?.queue].compactMap { $0 }
+        if let snapshot = snapshots.max(by: { ($0.revision ?? 0) < ($1.revision ?? 0) }),
+           let message = snapshot.messages?.first(where: { completed.matches($0) }) { completed.observe(message, revision: snapshot.revision) }
         finishInput(completed, target: target)
         store.sessions[target.id]?.pendingText = ""
         store.refresh()
@@ -372,7 +376,7 @@ import Observation
         saved.inputs = values
         let latest = values.last
         saved.failure = latest?.failure; saved.command = latest?.failure == nil ? [] : latest?.command ?? []
-        if input.failure != nil && saved.text.isEmpty && (saved.attachments ?? []).isEmpty && latest?.id == input.id {
+        if input.phase == .notAttempted && saved.text.isEmpty && (saved.attachments ?? []).isEmpty && latest?.id == input.id {
             saved.text = input.text; saved.attachments = input.attachments
         }
         drafts.put(saved, key: target.id)
@@ -403,7 +407,7 @@ import Observation
         let result = await read(args, host: target.host, store: store)
         guard store.active, reading == token, !Task.isCancelled else { return }
         if result.succeeded, let queue = result.data(as: MessageQueue.self) {
-            if let message = queue.messages?.first(where: { updated.matches($0) }) { updated.observe(message) }
+            if let message = queue.messages?.first(where: { updated.matches($0) }) { updated.observe(message, revision: queue.revision, authoritative: true) }
             if draftTarget == target.id { queueOverride = queue }
         } else if draftTarget == target.id { queueFailure = result; queueCommand = args }
         if !updated.fenced { updated.failure = nil }
@@ -435,12 +439,13 @@ import Observation
         guard contextSession == nil, currentTarget == target.id, draftTarget == target.id else { return }
         guard (snapshot.revision ?? 0) >= (queueRevisions[target.id] ?? 0) else { return }
         queueRevisions[target.id] = snapshot.revision ?? 0
+        queueSnapshots[target.id] = snapshot
         let oldest = history.items.compactMap { $0.event.ts }.min()
         let users = history.items.filter { $0.event.kind == "user" }.map { (text: $0.event.text ?? "", ts: $0.event.ts) }
         let acknowledged = snapshot.acknowledgedIDs(known: deliveredQueueIDs, userMessages: users, oldest: oldest)
         if acknowledged != deliveredQueueIDs { deliveredQueueIDs = acknowledged; persistDraft() }
         for index in inputs.indices {
-            if let message = snapshot.messages?.first(where: { inputs[index].matches($0) }) { inputs[index].observe(message) }
+            if let message = snapshot.messages?.first(where: { inputs[index].matches($0) }) { inputs[index].observe(message, revision: snapshot.revision) }
         }
         if inputs.last?.failure == nil && !inputs.contains(where: \.fenced) { sendFailure = nil }
         observeInputs(target: target)
@@ -449,10 +454,15 @@ import Observation
         guard currentTarget == target.id, draftTarget == target.id, contextSession == nil else { return }
         for index in inputs.indices where inputs[index].phase == .delivered && inputs[index].transcriptEvent == nil {
             guard let session = transcriptSession, let created = inputs[index].hostCreated, inputs[index].session == session else { continue }
-            if let event = history.items.first(where: { $0.event.kind == "user" && $0.event.text == inputs[index].text && ($0.event.ts ?? 0) >= created && ($0.event.attachments ?? []).map(\.name) == inputs[index].attachments.map { Optional($0.name) } }) {
+            let text = inputs[index].queuedText ?? inputs[index].text
+            let attachments = inputs[index].queuedAttachments?.map(\.name) ?? inputs[index].attachments.map { Optional($0.name) }
+            if let event = history.items.first(where: { $0.event.kind == "user" && $0.event.text == text && ($0.event.ts ?? 0) >= created && ($0.event.attachments ?? []).map(\.name) == attachments }) {
                 inputs[index].transcriptEvent = event.id; inputs[index].session = session
             }
         }
+    }
+    func visibleInputs(_ unit: Unit?) -> [ConversationInput] {
+        inputs.filter { input in input.transcriptEvent == nil && input.phase != .cancelled && !(queue(unit).messages ?? []).contains(where: { input.matches($0) }) }
     }
     func queue(_ unit: Unit?) -> MessageQueue { queueOverride ?? unit?.queue ?? MessageQueue() }
     func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
@@ -466,7 +476,13 @@ import Observation
             let result = await store.cli.run(args, host: target.host)
             store.refresh(); queueBusy = false
             guard draftTarget == target.id else { return }
-            if result.succeeded { queueOverride = result.data(as: MessageQueue.self); editingMessage = nil }
+            if result.succeeded {
+                queueOverride = result.data(as: MessageQueue.self); editingMessage = nil
+                if action == "cancel", let message {
+                    for index in inputs.indices where inputs[index].matches(message) { inputs[index].phase = .cancelled; inputs[index].failure = nil }
+                }
+                if let queueOverride { observeQueue(queueOverride, target: target) }
+            }
             else {
                 queueFailure = result
                 let fresh = await store.cli.run(["queue", "ls", target.target], host: target.host)

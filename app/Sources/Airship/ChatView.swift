@@ -99,7 +99,7 @@ struct ChatPane: View {
                                     .frame(maxWidth: .infinity)
 
                             }
-                            ForEach(chat.inputs.filter { $0.transcriptEvent == nil }) { input in
+                            ForEach(chat.visibleInputs(unit)) { input in
                                 VStack(alignment: .leading, spacing: 6) {
                                     Text(input.text).textStyle(.body).foregroundStyle(P.text2).textSelection(.enabled)
                                     if !input.attachments.isEmpty { Text(input.attachments.map(\.name).joined(separator: ", ")).textStyle(.caption).foregroundStyle(P.text3) }
@@ -257,6 +257,10 @@ struct ChatPane: View {
         if let failure = chat.sendFailure {
             ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: chat.sendUncertain ? failure.error?.details?["inspect"]?.string ?? "airship " + Shell.join(CLIArgs.full(["queue", "ls", term.target], host: term.host)) : "airship " + Shell.join(CLIArgs.full(chat.failedSendCommand, host: term.host)))
             if chat.sendUncertain {
+                if let input = chat.inputs.last(where: { $0.fenced && $0.phase != .submitting }) {
+                    AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) { Task { await chat.inspectInput(input, target: term, store: store) } }
+                        .disabled(chat.inspecting)
+                }
                 AButton("Check Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
             }
         }

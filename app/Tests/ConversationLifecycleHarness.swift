@@ -27,7 +27,13 @@ import Foundation
             if runtime == "claude" { unit["session_id"] = .string(session) }
             return .success(.object(["unit": .object(unit)]))
         case "send": return await withCheckedContinuation { pending = $0 }
-        case "queue": return .success(try! JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(queue)))
+        case "queue":
+            if args.count > 3, let index = queue.messages?.firstIndex(where: { $0.id == args[3] }) {
+                if args[1] == "edit", let flag = args.firstIndex(of: "--text") { queue.messages?[index].text = args[flag + 1] }
+                if args[1] == "cancel" { queue.messages?.remove(at: index) }
+                queue.revision = (queue.revision ?? 0) + 1
+            }
+            return .success(try! JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(queue)))
         case "operation": return .success(.object(["operation": operation]))
         default: return .success()
         }
@@ -113,6 +119,10 @@ import Foundation
             try await until("Unknown send becomes inspectable", { !store.chat.sending })
             let attempted = store.chat.inputs.last!
             check(attempted.phase == .unknown && attempted.attachments == [nextFile] && store.chat.sendUncertain, "Real not_submitted outcome retains exact input and fences replay")
+            check(store.chat.draft.isEmpty && store.chat.draftAttachments.isEmpty, "Unknown input is preserved only in its receipt, never restored as an editable duplicate")
+            runner.queue = MessageQueue(revision: 3, messages: [QueuedMessage(id: "message-2", text: attempted.text, status: "pending", created: created + 3, operation: "operation-2")])
+            store.chat.observeQueue(runner.queue, target: target)
+            check(store.chat.inputs.last?.phase == .unknown && store.chat.sendUncertain, "An old pending row cannot reopen an uncertain message")
             let count = runner.calls.filter { $0.first == "send" }.count
             store.chat.send(target, store: store)
             await Task.yield()
@@ -122,9 +132,68 @@ import Foundation
             store.chat.selectDraft(target, store: store)
             check(store.chat.sendUncertain && store.chat.inputs.last?.operationID == "operation-2", "Relaunch retains operation and replay fence")
             runner.operation = .object(["id": .string("operation-2"), "phase": .string("succeeded"), "outcome": .string("confirmed"), "result": .object(["result": .string("sent"), "message_id": .string("message-2")])])
-            runner.queue.messages?.append(QueuedMessage(id: "message-2", text: attempted.text, status: "delivered", created: created + 3, delivered_at: created + 4, session_id: runner.session, operation: "operation-2"))
+            runner.queue.messages = [QueuedMessage(id: "message-2", text: attempted.text, status: "delivered", created: created + 3, delivered_at: created + 4, session_id: runner.session, operation: "operation-2")]
             await store.chat.inspectInput(attempted, target: target, store: store)
             check(store.chat.inputs.last?.phase == .delivered && !store.chat.sendUncertain && runner.calls.filter { $0.first == "send" }.count == count, "Inspection reconciles the same durable message without input")
+            check(store.chat.draft.isEmpty, "Late delivery confirmation cannot leave a duplicate original ready to send")
+            await store.chat.open(target, store: store)
+            store.chat.draft = "Receipt wins a delayed response"
+            store.chat.send(target, store: store)
+            try await until("Delayed send reaches reply gate", { runner.pending != nil })
+            let fast = QueuedMessage(id: "message-3", text: "Receipt wins a delayed response", status: "delivered", created: created + 5, delivered_at: created + 6, session_id: runner.session, operation: "operation-3")
+            runner.queue = MessageQueue(revision: 4, messages: [fast])
+            store.chat.observeQueue(runner.queue, target: target)
+            runner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("message-3")]))); runner.pending = nil
+            try await until("Delayed completion settles", { !store.chat.sending })
+            check(store.chat.inputs.last?.phase == .delivered && store.chat.inputs.last?.hostCreated == fast.created, "A late queued completion cannot overwrite an observed durable receipt")
+            store.chat.draft = "Original queued edit"
+            store.chat.send(target, store: store)
+            try await until("Queue edit send reaches reply gate", { runner.pending != nil })
+            runner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("message-4")]))); runner.pending = nil
+            try await until("Queue edit acceptance settles", { !store.chat.sending })
+            let pending = QueuedMessage(id: "message-4", text: "Original queued edit", status: "pending", created: created + 7, operation: "operation-4")
+            runner.queue = MessageQueue(revision: 5, messages: [pending])
+            await store.chat.inspectQueue(target, store: store)
+            check(!store.chat.visibleInputs(unit).contains { $0.messageID == pending.id }, "Host queue owns the accepted row without duplicate local progress")
+            store.chat.queueEditText = "Edited queued text"
+            store.chat.changeQueue("edit", message: pending, target: target, store: store)
+            try await until("Queue edit completes", { !store.chat.queueBusy })
+            check(store.chat.inputs.last?.queuedText == "Edited queued text" && store.chat.inputs.last?.text == "Original queued edit", "Queue edits reconcile dispatched text while retaining original intent")
+            runner.queue.revision = 7
+            runner.queue.messages?[0].status = "delivered"
+            runner.queue.messages?[0].session_id = runner.session
+            runner.queue.messages?[0].delivered_at = created + 8
+            await store.chat.inspectQueue(target, store: store)
+            let editedEvents = events + [["id": "edited-user", "kind": "user", "text": "Edited queued text", "ts": created + 8]]
+            try JSONSerialization.data(withJSONObject: ["session_id": runner.session, "events": editedEvents, "cursor": "native:2"]).write(to: staged)
+            check(rename(staged.path, runner.transcript.path) == 0, "Synthetic transcript replacement remains inside fixture")
+            try await until("Edited message reconciles exact native delivery", { store.chat.inputs.last?.transcriptEvent == "edited-user" })
+            store.chat.draft = "Cancel this queued message"
+            store.chat.send(target, store: store)
+            try await until("Cancellation send reaches reply gate", { runner.pending != nil })
+            runner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("message-5")]))); runner.pending = nil
+            try await until("Cancellation message is accepted", { !store.chat.sending })
+            let cancel = QueuedMessage(id: "message-5", text: "Cancel this queued message", status: "pending", created: created + 9, operation: "operation-5")
+            runner.queue = MessageQueue(revision: 8, messages: [cancel])
+            await store.chat.inspectQueue(target, store: store)
+            store.chat.changeQueue("cancel", message: cancel, target: target, store: store)
+            try await until("Queue cancellation completes", { !store.chat.queueBusy })
+            check(store.chat.inputs.last?.phase == .cancelled && !store.chat.visibleInputs(unit).contains { $0.messageID == cancel.id }, "Confirmed cancellation retires queued progress without claiming delivery")
+            store.chat.draft = "Acceptance needs inspection"
+            store.chat.send(target, store: store)
+            try await until("Acceptance-unknown send reaches reply gate", { runner.pending != nil })
+            var acceptanceUnknown = Envelope.local("operation_outcome_unknown", "Acceptance response was lost")
+            acceptanceUnknown.error?.details = .object(["operation_id": .string("operation-6")])
+            runner.pending?.resume(returning: acceptanceUnknown); runner.pending = nil
+            try await until("Acceptance uncertainty persists", { !store.chat.sending })
+            store.chat.close(); store.chat = ChatSession(draftPreferences: prefs); store.chat.selectDraft(target, store: store)
+            runner.operation = .object(["id": .string("operation-6"), "phase": .string("succeeded"), "result": .object(["result": .string("queued"), "message_id": .string("message-6")])])
+            runner.queue = MessageQueue(revision: 10, messages: [QueuedMessage(id: "message-6", text: "Acceptance needs inspection", status: "pending", created: created + 10, operation: "operation-6")])
+            let uncertainAcceptance = store.chat.inputs.last!
+            let sendsBeforeInspection = runner.calls.filter { $0.first == "send" }.count
+            await store.chat.inspectInput(uncertainAcceptance, target: target, store: store)
+            check(store.chat.inputs.last?.phase == .queued && !store.chat.sendUncertain && store.chat.draft.isEmpty, "Authoritative never-attempted acceptance recovers after relaunch without restoring duplicate text")
+            check(runner.calls.filter { $0.first == "send" }.count == sendsBeforeInspection, "Acceptance inspection never reissues input")
             store.chat.draft = "Draft predating this client"
             store.chat.inputs = []
             store.chat.sendFailure = nil
@@ -132,6 +201,22 @@ import Foundation
             await store.chat.inspectQueue(target, store: store)
             check(store.chat.queue(nil).messages?.first?.id == "prior-client-message" && store.chat.inputs.isEmpty, "Accepted host row remains inspectable without fabricating a local send")
             check(store.chat.draft == "Draft predating this client" && !store.chat.canSubmit(target, store: store), "Older client unknown queue preserves draft and blocks duplicate input")
+            let legacy = TermTarget(host: "box-a", target: "legacy-" + runtime, title: "legacy-" + runtime)
+            let legacyDirectory = root.appendingPathComponent(legacy.target)
+            try FileManager.default.createDirectory(at: legacyDirectory, withIntermediateDirectories: true)
+            try "legacy-session".write(to: legacyDirectory.appendingPathComponent("expected"), atomically: false, encoding: .utf8)
+            runner.queue = MessageQueue(revision: 1, messages: [QueuedMessage(id: "legacy-pending", text: "Already accepted", status: "pending", created: created, operation: "legacy-operation")])
+            let legacyUnit = Unit(name: legacy.target, role: "orchestrator", runtime: runtime, activity: "idle", session_id: "legacy-session", started: 100, queue: runner.queue)
+            store.frames[legacy.host]?.units = [legacyUnit]
+            store.chat.close(); store.chat = ChatSession(draftPreferences: prefs)
+            store.openTerminal(legacy.host, legacy.target)
+            await store.chat.open(legacy, store: store)
+            try await until("Old-client pending conversation has no native history", { store.chat.unavailable != nil && !store.chat.loading })
+            check(store.chat.inputs.isEmpty && store.chat.queue(legacyUnit).messages?.map(\.id) == ["legacy-pending"], "Old accepted row has one authoritative representation without a fabricated local record")
+            store.chat.draft = "A separate fresh draft"
+            check(store.chat.canSubmit(legacy, store: store), "Pending old-client input does not freeze next draft Send")
+            store.beginNew(host: "box-a")
+            check(store.pendingSession != nil && runner.calls.filter { $0.first == "send" }.count == sendsBeforeInspection, "New remains usable and old pending input is never replayed")
             store.shutdown()
             try await until("Owned transcript children stop on shutdown", { runner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
         }

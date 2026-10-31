@@ -63,6 +63,23 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         precondition(descriptors.messages?.first?.attachments?.first?.name == "notes.md")
         let sparse = try JSONDecoder().decode(ChatAttachment.self, from: Data("{}".utf8))
         precondition(sparse.name == nil && sparse.size == nil)
+        var intent = ConversationInput(text: "Exact message", command: ["send", "worker"], messageID: "message")
+        intent.complete(.success(.object(["result": .string("sent")])))
+        intent.complete(.success(.object(["result": .string("queued")])))
+        precondition(intent.phase == .delivered, "Late queued success cannot regress confirmed delivery")
+        intent.phase = .unknown
+        intent.observe(QueuedMessage(id: "message", text: "Exact message", status: "pending"))
+        precondition(intent.phase == .unknown && intent.fenced, "Pending observation cannot erase unknown input")
+        intent.observe(QueuedMessage(id: "message", text: "Exact message", status: "delivering"))
+        precondition(intent.phase == .unknown, "Attempt observation cannot clear uncertainty")
+        intent.observe(QueuedMessage(id: "message", text: "Exact message", status: "delivered", session_id: "native"))
+        precondition(intent.phase == .delivered && !intent.fenced, "Exact message receipt resolves uncertainty")
+        intent.phase = .unknown; intent.attemptObserved = true; intent.queueRevision = 8
+        relaunched.put(.init(inputs: [intent]), key: "studio|worker")
+        let receiptStore = ConversationDrafts(defaults: defaults); receiptStore.configure(durable: true)
+        var restored = receiptStore.get("studio|worker").inputs![0]
+        restored.observe(QueuedMessage(id: "message", status: "pending"), revision: 7, authoritative: true)
+        precondition(restored.phase == .unknown && restored.queueRevision == 8, "Persisted attempt and queue revision reject older inspection snapshots")
         print("27 draft, attachment, delivery acknowledgement, paging and tolerance checks passed")
     }
 }

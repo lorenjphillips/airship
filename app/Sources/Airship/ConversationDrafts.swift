@@ -2,7 +2,7 @@ import Foundation
 
 struct ConversationInput: Codable, Identifiable {
     enum Phase: String, Codable {
-        case submitting, accepted, queued, attempted, delivered, unknown, notAttempted, drafted
+        case submitting, accepted, queued, attempted, delivered, unknown, notAttempted, drafted, cancelled
     }
     var id = UUID().uuidString
     var text: String
@@ -13,6 +13,10 @@ struct ConversationInput: Codable, Identifiable {
     var messageID: String?
     var operationID: String?
     var hostCreated: Double?
+    var queuedText: String?
+    var queuedAttachments: [ChatAttachment]?
+    var queueRevision: Int?
+    var attemptObserved: Bool?
     var phase = Phase.submitting
     var failure: Envelope?
     var transcriptEvent: String?
@@ -26,36 +30,44 @@ struct ConversationInput: Codable, Identifiable {
         case .unknown: "Outcome unknown · inspect before retrying"
         case .notAttempted: "Not sent · draft preserved"
         case .drafted: "Placed in Terminal · press Return there"
+        case .cancelled: "Cancelled before input"
         }
     }
     var fenced: Bool { [.submitting, .accepted, .attempted, .unknown].contains(phase) }
+    var inputMayHaveBeenAttempted: Bool { attemptObserved == true || phase == .attempted || ["terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(failure?.code ?? "") }
     mutating func complete(_ result: Envelope) {
         operationID = result.error?.details?["operation_id"]?.string ?? operationID
         messageID = result.data?["message_id"]?.string ?? result.error?.details?["message_id"]?.string ?? messageID
+        guard phase != .delivered && phase != .cancelled else { return }
         if result.succeeded {
             switch result.data?["result"]?.string {
-            case "queued": phase = .queued
-            case "sent": phase = .delivered
-            case "drafted": phase = .drafted
+            case "queued": if ![.attempted, .unknown].contains(phase) { phase = .queued }
+            case "sent": phase = .delivered; attemptObserved = true
+            case "drafted": phase = .drafted; attemptObserved = true
             default: phase = .unknown
             }
             failure = phase == .unknown ? .local("operation_outcome_unknown", "Message acceptance could not be verified", hint: "Inspect the operation and queue before retrying.") : nil
         } else {
+            if ["terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(result.code ?? "") { attemptObserved = true }
             phase = operationID != nil || messageID != nil || ["operation_outcome_unknown", "terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(result.code ?? "") ? .unknown : .notAttempted
             failure = result
         }
     }
-    mutating func observe(_ message: QueuedMessage) {
+    mutating func observe(_ message: QueuedMessage, revision: Int? = nil, authoritative: Bool = false) {
         guard matches(message) else { return }
+        if let previous = queueRevision, let revision, revision < previous { return }
+        queueRevision = revision ?? queueRevision
         messageID = message.id; operationID = message.operation ?? operationID
         hostCreated = message.created ?? hostCreated
         session = message.session_id ?? session
-        guard phase != .delivered else { return }
+        queuedText = message.text; queuedAttachments = message.attachments
+        guard phase != .delivered && phase != .cancelled else { return }
         switch message.status {
-        case "pending": phase = .queued
-        case "delivering": phase = .attempted
-        case "delivered": phase = .delivered
-        case "delivery_unknown": phase = .unknown
+        case "pending":
+            if ![.attempted, .unknown].contains(phase) || phase == .unknown && !inputMayHaveBeenAttempted && authoritative && revision != nil { phase = .queued }
+        case "delivering": attemptObserved = true; if phase != .unknown { phase = .attempted }
+        case "delivered": attemptObserved = true; phase = .delivered
+        case "delivery_unknown": attemptObserved = true; phase = .unknown
         default: return
         }
         if !fenced { failure = nil }
