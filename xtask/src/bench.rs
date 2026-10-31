@@ -91,7 +91,7 @@ fn options(args: &[String]) -> io::Result<Options> {
     result.case = match case {
         Some(
             "offline" | "status-100" | "observation" | "remote" | "move-recovery" | "idle"
-            | "slow-subscriber",
+            | "idle-one" | "slow-subscriber",
         ) => case.unwrap_or_default().into(),
         Some("soak") => return Err(io::Error::other("soak is deferred")),
         _ => return Err(io::Error::other("bench requires a recognized --case")),
@@ -101,7 +101,7 @@ fn options(args: &[String]) -> io::Result<Options> {
         .transpose()?;
     if let Some(seconds) = result.seconds {
         let maximum = match result.case.as_str() {
-            "idle" => 600,
+            "idle" | "idle-one" => 600,
             "slow-subscriber" => 90,
             _ => 0,
         };
@@ -372,6 +372,7 @@ mod tests {
         }
         assert!(options(&args(&["soak"])).is_err_and(|e| e.to_string().contains("deferred")));
         assert!(options(&args(&["idle", "--seconds", "600"])).is_ok());
+        assert!(options(&args(&["idle-one", "--seconds", "30"])).is_ok());
         assert!(options(&args(&["slow-subscriber", "--seconds", "90"])).is_ok());
         for arguments in [
             vec!["idle", "--seconds", "0"],

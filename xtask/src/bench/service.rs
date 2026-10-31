@@ -128,7 +128,8 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
     fs::write(
         &wrapper,
         format!(
-            "#!/bin/sh\ncase \"$*\" in *peer*new-session*|*peer*respawn-pane*) if test -f {}; then exit 42; fi;; esac\nexec {} -N \"$@\"\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$*\" >> {}\ncase \"$*\" in *peer*new-session*|*peer*respawn-pane*) if test -f {}; then exit 42; fi;; esac\nexec {} -N \"$@\"\n",
+            shell(&fixture.root().join("tmux-calls.log")),
             shell(&fixture.root().join("fail-destination-start")),
             shell(&tmux)
         ),
@@ -190,9 +191,14 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
             fs::read_to_string(&profiles[0])?
         ),
     )?;
-    let seconds = options
-        .seconds
-        .unwrap_or(if options.case == "idle" { 600 } else { 90 });
+    let seconds =
+        options
+            .seconds
+            .unwrap_or(if matches!(options.case.as_str(), "idle" | "idle-one") {
+                600
+            } else {
+                90
+            });
     let mut command = Command::new("/usr/bin/sandbox-exec");
     command
         .arg("-f")
@@ -223,7 +229,7 @@ pub(super) fn run(options: &Options, binary: &Path, workspace: &Path) -> io::Res
     fs::write(fixture.root().join("worker.pid"), pid.to_string())?;
     let deadline = Instant::now()
         + Duration::from_secs(match options.case.as_str() {
-            "idle" => 660,
+            "idle" | "idle-one" => 660,
             "slow-subscriber" => 120,
             _ => 600,
         });
@@ -907,7 +913,11 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         .child
         .id();
     let empty = resources(service_pid)?;
-    let units = bench.units(if case == "move-recovery" { 1 } else { 100 })?;
+    let units = bench.units(if matches!(case.as_str(), "move-recovery" | "idle-one") {
+        1
+    } else {
+        100
+    })?;
     eprintln!("bench {case}: fixture ready");
     let mut report = json!({"profile":"gate0","case":case,"samples":samples,"warmup":warmup,"preheats":3,"empty_service":empty,"idle_service":resources(service_pid)?,"units":units.len()});
     if case == "move-recovery" {
@@ -933,11 +943,19 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
                 }
             }
             report["wall_ms"] = stats(&timings, Some(25.0));
+            let mut frames = Vec::new();
+            for index in 0..(3 + warmup + samples) {
+                let elapsed = first_watch_frame(&mut bench)?;
+                if index >= 3 + warmup {
+                    frames.push(elapsed);
+                }
+            }
+            report["watch_first_frame_ms"] = stats(&frames, Some(25.0));
         }
         "observation" => {
             report["publication_ms"] = observation(&mut bench, samples, warmup)?;
         }
-        "idle" => {
+        "idle" | "idle-one" => {
             report["idle"] = idle(&mut bench, seconds)?;
         }
         "slow-subscriber" => {
@@ -960,6 +978,59 @@ pub(super) fn worker(args: &[String]) -> io::Result<()> {
         serde_json::to_vec_pretty(&report)?,
     )?;
     Ok(())
+}
+
+fn first_watch_frame(bench: &mut Bench) -> io::Result<f64> {
+    bench.serial += 1;
+    let out = bench.root.join(format!("watch-{}.jsonl", bench.serial));
+    let err = out.with_extension("stderr");
+    let mut command = Command::new(&bench.binary);
+    command
+        .args(["status", "--watch", "--json"])
+        .env("AIRSHIP_HOME", &bench.hosts[0].home)
+        .env(
+            "HOME",
+            bench.hosts[0]
+                .home
+                .parent()
+                .ok_or_else(|| io::Error::other("fixture HOME missing"))?,
+        )
+        .env(
+            "AIRSHIP_SERVICE_SOCKET",
+            bench.hosts[0].home.join("run/service.sock"),
+        )
+        .env("AIRSHIP_TMUX_SOCKET", &bench.hosts[0].socket)
+        .stdin(Stdio::null())
+        .stdout(fs::File::create(&out)?)
+        .stderr(fs::File::create(&err)?);
+    let began = Instant::now();
+    let mut child = OwnedChild::spawn(&mut command)?;
+    loop {
+        let bytes = fs::read(&out)?;
+        require(
+            bytes.len() <= 2 * 1024 * 1024,
+            "watch output exceeded fixture bound",
+        )?;
+        if let Some(end) = bytes.iter().position(|byte| *byte == b'\n') {
+            let frame: Value = serde_json::from_slice(&bytes[..end])?;
+            require(
+                frame["event"]["data"]["units"]
+                    .as_array()
+                    .is_some_and(|units| units.len() == 100),
+                format!("watch omitted native units: {frame}"),
+            )?;
+            return Ok(began.elapsed().as_secs_f64() * 1000.0);
+        }
+        require(
+            child.child.try_wait()?.is_none(),
+            format!("watch exited before a frame: {}", fs::read_to_string(&err)?),
+        )?;
+        require(
+            began.elapsed() < Duration::from_secs(5),
+            "watch first frame deadline",
+        )?;
+        thread::sleep(Duration::from_micros(50));
+    }
 }
 
 fn observation(bench: &mut Bench, samples: usize, warmup: usize) -> io::Result<Value> {
@@ -1032,6 +1103,9 @@ fn idle(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
         .ok_or_else(|| io::Error::other("service PID"))?
         .child
         .id();
+    let calls_before = fs::read_to_string(bench.root.join("tmux-calls.log"))?
+        .lines()
+        .count();
     let before = resources(pid)?;
     let combined_before = bench.footprint()?;
     let began = Instant::now();
@@ -1053,8 +1127,21 @@ fn idle(bench: &mut Bench, seconds: u64) -> io::Result<Value> {
             + v["child_cpu_ns"].as_u64().unwrap_or(0)
     };
     let percent = (cpu(&after).saturating_sub(cpu(&before))) as f64 / 1e9 / elapsed * 100.0;
+    let mut calls = BTreeMap::<String, usize>::new();
+    for line in fs::read_to_string(bench.root.join("tmux-calls.log"))?
+        .lines()
+        .skip(calls_before)
+    {
+        if let Some(command) = line
+            .split_whitespace()
+            .skip(2)
+            .find(|part| !part.starts_with('-'))
+        {
+            *calls.entry(command.to_owned()).or_default() += 1;
+        }
+    }
     Ok(
-        json!({"seconds":elapsed,"service_before":before,"service_after":after,"combined_before":combined_before,"combined_after":combined_after,"service_and_reaped_helpers_cpu_percent":percent,"cpu_budget_percent":1.0,"within_cpu_budget":percent<1.0,"service_rss_bytes":stats(&rss,Some(128.0*1024.0*1024.0)),"native_supervisor":"not enabled; private tmux terminal path","combined_footprint":"per-component live RSS/CPU/wakeups/fds; tmux terminal path and synthetic runtime roots"}),
+        json!({"seconds":elapsed,"service_before":before,"service_after":after,"combined_before":combined_before,"combined_after":combined_after,"service_and_reaped_helpers_cpu_percent":percent,"tmux_calls":calls,"cpu_budget_percent":1.0,"within_cpu_budget":percent<1.0,"service_rss_bytes":stats(&rss,Some(128.0*1024.0*1024.0)),"native_supervisor":"not enabled; private tmux terminal path","combined_footprint":"per-component live RSS/CPU/wakeups/fds; tmux terminal path and synthetic runtime roots"}),
     )
 }
 
@@ -1489,6 +1576,35 @@ mod tests {
         assert_eq!(cpu_counter_ns(24000000, 24000000)?, 1000000000);
         assert_eq!(cpu_counter_ns(1000000000, 1000000000)?, 1000000000);
         assert!(cpu_counter_ns(1, 0).is_err());
+        Ok(())
+    }
+    #[test]
+    fn native_cpu_counters_agree_with_self_rusage() -> io::Result<()> {
+        use libproc::pid_rusage::{RUsageInfoV2, pidrusage};
+        use nix::sys::resource::{UsageWho, getrusage};
+        let pid = i32::try_from(std::process::id()).map_err(io::Error::other)?;
+        let first = pidrusage::<RUsageInfoV2>(pid).map_err(io::Error::other)?;
+        let before = getrusage(UsageWho::RUSAGE_SELF).map_err(io::Error::other)?;
+        let started = Instant::now();
+        while started.elapsed() < Duration::from_millis(200) {
+            std::hint::black_box(started.elapsed());
+        }
+        let after = getrusage(UsageWho::RUSAGE_SELF).map_err(io::Error::other)?;
+        let last = pidrusage::<RUsageInfoV2>(pid).map_err(io::Error::other)?;
+        let raw =
+            last.ri_user_time + last.ri_system_time - first.ri_user_time - first.ri_system_time;
+        let actual = cpu_counter_ns(raw, cpu_frequency()?)?;
+        let expected = u64::try_from(
+            after.user_time().num_microseconds() + after.system_time().num_microseconds()
+                - before.user_time().num_microseconds()
+                - before.system_time().num_microseconds(),
+        )
+        .map_err(io::Error::other)?
+            * 1000;
+        println!(
+            "native CPU calibration: raw={raw}, converted_ns={actual}, self_rusage_ns={expected}"
+        );
+        assert!(actual.abs_diff(expected) < expected / 10);
         Ok(())
     }
     #[test]
