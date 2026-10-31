@@ -214,7 +214,7 @@ mod native {
             fs::write(
                 &tmux,
                 format!(
-                    "#!/bin/sh\ncase \"$3\" in\nlist-panes) printf '%s\\n' '%1|{}|{runtime}|0||fixture|fixture|||' ;;\ncapture-pane) printf '%s\\n' 'fixture idle' ;;\n*) exit 1 ;;\nesac\n",
+                    "#!/bin/sh\ncase \"$3\" in\nlist-panes) printf '%s\\n' '%1|{}|{runtime}|0||fixture|fixture||||80|24' ;;\ncapture-pane) printf '%s\\n' 'fixture idle' ;;\n*) exit 1 ;;\nesac\n",
                     child.identity.pid
                 ),
             )?;
