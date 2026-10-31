@@ -1091,3 +1091,7 @@ may retire a terminal left by a closed unit with the same name only after matchi
 unit, pane and launch identities, confirming the recorded process tree is stopped, and checking
 that no move still holds the former unit. An existing unit returning to that host retains its own
 stopped pane and launch history.
+Retiring a closed terminal also clears its saved pane reference through the writer, retaining the
+native session and history. Absent-terminal recovery finishes that same fenced, repeatable update
+before a fresh launch; future returning moves then create a new terminal instead of reusing a
+retired pane identifier.

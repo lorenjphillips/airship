@@ -211,6 +211,11 @@ pub enum Request {
         pane: String,
         root: LaunchRoot,
     },
+    RetirePane {
+        unit: String,
+        launch: String,
+        pane: String,
+    },
     Transition {
         unit: String,
         operation: String,
@@ -396,6 +401,7 @@ impl Request {
             Self::Client { launch, root } | Self::Receipt { launch, root, .. } => {
                 launch.len() + serde_json::to_vec(root)?.len() + 256
             }
+            Self::RetirePane { unit, launch, pane } => unit.len() + launch.len() + pane.len(),
             Self::Transition {
                 unit,
                 operation,

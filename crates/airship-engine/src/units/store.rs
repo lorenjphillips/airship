@@ -854,6 +854,18 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             transaction.execute("UPDATE units SET pane=?1,phase='live',diagnostic=NULL,revision=revision+1 WHERE id=?2 AND launch_id=?3 AND closed IS NULL",params![pane,unit_id,launch])?;
             event(&transaction, &unit_id, "live", now)?;
         }
+        Request::RetirePane { unit, launch, pane } => {
+            super::move_hooks::require_available(&transaction, &unit)?;
+            let saved = units(&transaction)?.into_iter().find(|saved| {
+                saved.id == unit && saved.launch_id == launch && saved.closed.is_some()
+                    && saved.phase == "closed"
+            }).ok_or(Error::RevisionChanged)?;
+            if let Some(current) = saved.pane {
+                if current != pane { return Err(Error::RevisionChanged); }
+                transaction.execute("UPDATE units SET pane=NULL,revision=revision+1 WHERE id=?1", [&unit])?;
+                event(&transaction, &unit, "terminal_retired", now)?;
+            }
+        }
         Request::Transition {
             unit,
             operation,

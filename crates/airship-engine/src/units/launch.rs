@@ -648,6 +648,24 @@ impl Launcher {
         }
         let panes = self.server.read().panes().map_err(failure)?;
         let Some((saved, root)) = closed_pane_owner(&snapshot, unit, &panes)? else {
+            for saved in snapshot.units.iter().filter(|saved| {
+                saved.id != unit.id
+                    && saved.name == unit.name
+                    && saved.closed.is_some()
+                    && saved.phase == "closed"
+            }) {
+                if let Some(pane) = saved
+                    .pane
+                    .as_ref()
+                    .filter(|id| !panes.iter().any(|pane| &pane.id == *id))
+                {
+                    self.request(Request::RetirePane {
+                        unit: saved.id.clone(),
+                        launch: saved.launch_id.clone(),
+                        pane: pane.clone(),
+                    })?;
+                }
+            }
             return Ok(());
         };
         if super::move_hooks::reconciliation_held(&self.writer, &saved.id)? {
@@ -668,7 +686,13 @@ impl Launcher {
                 &saved.name,
                 &saved.launch_id,
             )
-            .map_err(failure)
+            .map_err(failure)?;
+        self.request(Request::RetirePane {
+            unit: saved.id.clone(),
+            launch: saved.launch_id.clone(),
+            pane: saved.pane.clone().ok_or(storage::Error::RevisionChanged)?,
+        })?;
+        Ok(())
     }
     pub fn spawn(&self, unit: &Unit, launch: &Launch, prepared: Prepared) -> storage::Result<()> {
         if let Some(binding) = prepared.provider.clone() {

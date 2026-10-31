@@ -1429,3 +1429,52 @@ fn not_attempted_proof_does_not_fail_an_explicit_stop_or_close() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn retired_terminal_reference_is_fenced_and_repeatable_without_losing_history() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "retired")?;
+    let request = Request::RetirePane {
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        pane: unit.pane.clone().ok_or(Error::MigrationRequired)?,
+    };
+    assert!(matches!(
+        apply(&mut connection, request.clone(), 1002),
+        Err(Error::RevisionChanged)
+    ));
+    apply(
+        &mut connection,
+        Request::Transition {
+            unit: unit.id.clone(),
+            operation: unit.operation_id.clone(),
+            phase: "closed".into(),
+            diagnostic: None,
+        },
+        1003,
+    )?;
+    let before = snapshot(&connection)?;
+    assert!(matches!(
+        apply(
+            &mut connection,
+            Request::RetirePane {
+                unit: unit.id.clone(),
+                launch: "stale-launch".into(),
+                pane: unit.pane.clone().ok_or(Error::MigrationRequired)?,
+            },
+            1004
+        ),
+        Err(Error::RevisionChanged)
+    ));
+    apply(&mut connection, request.clone(), 1004)?;
+    let retired = snapshot(&connection)?;
+    assert!(retired.units[0].pane.is_none());
+    assert_eq!(retired.units[0].session_id, unit.session_id);
+    assert_eq!(retired.history[0].record, before.history[0].record);
+    apply(&mut connection, request, 1005)?;
+    assert_eq!(
+        snapshot(&connection)?.units[0].revision,
+        retired.units[0].revision
+    );
+    Ok(())
+}
