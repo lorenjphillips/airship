@@ -65,6 +65,7 @@ struct ConversationInput: Codable, Identifiable {
         guard matches(message) else { return }
         if let previous = queueRevision, let revision, revision < previous { return }
         queueRevision = revision ?? queueRevision
+        if unitID != nil, conversationRevision == nil { conversationRevision = message.conversation_revision }
         messageID = message.id; operationID = message.operation ?? operationID
         hostCreated = message.created ?? hostCreated
         session = message.session_id ?? session

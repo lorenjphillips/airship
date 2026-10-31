@@ -475,6 +475,11 @@ import Foundation
             let generationSends = generationRunner.calls.filter { $0.first == "send" }.count
             await generationStore.chat.inspectInput(originalUnknown, target: target, store: generationStore)
             check(generationStore.chat.inputs.last?.phase == .unknown && generationRunner.calls.filter { $0.first == "send" }.count == generationSends && generationRunner.calls.last == ["queue", "ls", generationRunner.unitID], "Previous-revision inspection uses original operation and immutable unit without input replay")
+            generationStore.chat.inputs[1].conversationRevision = nil
+            check(!generationStore.chat.canSubmit(target, store: generationStore), "A legacy input with missing revision remains fenced until exact ownership is observed")
+            generationRunner.queue = MessageQueue(revision: 10, messages: [QueuedMessage(id: "legacy-generation-message", text: generationStore.chat.inputs[1].text, status: "delivery_unknown", operation: "generation-unknown", conversation_revision: 0)])
+            await generationStore.chat.inspectInput(generationStore.chat.inputs[1], target: target, store: generationStore)
+            check(generationStore.chat.inputs[1].conversationRevision == 0 && generationStore.chat.inputs[1].phase == .unknown && generationStore.chat.canSubmit(target, store: generationStore) && generationRunner.calls.filter { $0.first == "send" }.count == generationSends, "Exact original-unit queue evidence can recover legacy revision ownership without settling or replaying unknown input")
             let generationStaged = generationRunner.directory.appendingPathComponent("transcript.next")
             var currentPage = generationPage
             currentPage["conversation_revision"] = 1; currentPage["session_id"] = generationUnit.session_id
