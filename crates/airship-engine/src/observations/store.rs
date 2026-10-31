@@ -86,7 +86,6 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             if !valid {
                 return Err(Error::RevisionChanged);
             }
-            crate::sessions::observe(&transaction, &projection, now)?;
             let name: String = transaction.query_row(
                 "SELECT name FROM units WHERE id=?1",
                 [&fence.unit],
@@ -158,6 +157,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 .checked_add(u64::from(changed))
                 .ok_or(Error::StoreBusy)?;
             if changed {
+                crate::sessions::observe(&transaction, &projection, now)?;
                 transaction.execute("INSERT INTO runtime_observations(unit,launch,session,runtime,unit_revision,revision,data) VALUES(?1,?2,?3,?4,?5,?6,?7) ON CONFLICT(unit) DO UPDATE SET launch=excluded.launch,session=excluded.session,runtime=excluded.runtime,unit_revision=excluded.unit_revision,revision=excluded.revision,data=excluded.data",params![fence.unit,fence.launch,fence.session,projection.runtime,db(fence.unit_revision)?,db(revision)?,serde_json::to_string(&projection.data)?])?;
                 transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.observed',?2,?3,'public',?4,?5)",params![random_hex(16)?,fence.unit,db(revision)?,json!({"launch":fence.launch,"session_id":fence.session,"complete":projection.data["complete"],"events":count}).to_string(),db(now)?])?;
                 transaction.execute(
@@ -229,6 +229,7 @@ mod tests {
             }
         ));
         let count: i64 = db.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+        let changes = db.total_changes();
         assert!(matches!(
             apply(&mut db, commit(1, "original"), 1001)?,
             Reply::Committed {
@@ -236,6 +237,7 @@ mod tests {
                 changed: false
             }
         ));
+        assert_eq!(db.total_changes(), changes);
         assert_eq!(
             db.query_row("SELECT count(*) FROM events", [], |row| row
                 .get::<_, i64>(0))?,

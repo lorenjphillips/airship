@@ -4,7 +4,7 @@ use airship_engine::host::process::{
 };
 use airship_engine::units::{self as engine_units, Begin, Reply, Request, Spec};
 
-struct Inspector(u32);
+pub(super) struct Inspector(pub(super) u32);
 
 impl ProcessInspector for Inspector {
     fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot> {

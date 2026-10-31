@@ -1,0 +1,269 @@
+use super::*;
+use airship_engine::{
+    host::tmux::Pane,
+    units::{self, Launcher, Reply, Request, Snapshot},
+};
+use std::collections::BTreeMap;
+
+#[derive(Default)]
+pub(super) struct Stable {
+    eligible: Option<(u64, Option<Snapshot>)>,
+}
+
+fn request(launcher: &Launcher, request: Request) -> storage::Result<Reply> {
+    match launcher.writer.submit_blocking(DbRequest::Units(request))? {
+        DbReply::Units(reply) => Ok(reply),
+        _ => Err(storage::Error::Closed),
+    }
+}
+
+fn eligible(launcher: &Launcher, snapshot: &Snapshot) -> storage::Result<bool> {
+    if snapshot
+        .jobs
+        .iter()
+        .any(|job| !["finished", "cancelled"].contains(&job.phase.as_str()))
+    {
+        return Ok(false);
+    }
+    for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
+        if !matches!(unit.phase.as_str(), "live" | "stopped") || unit.spec.runner.is_some() {
+            return Ok(false);
+        }
+        let Reply::Session(units::session_ops::Reply::State(state)) = request(
+            launcher,
+            Request::Session(Box::new(units::session_ops::Request::Read(unit.id.clone()))),
+        )?
+        else {
+            return Err(storage::Error::Closed);
+        };
+        if state.adoption.is_some() {
+            return Ok(false);
+        }
+        if units::step_exec::current(launcher, &unit.id)?.is_some_and(|step| {
+            step.execution
+                .as_ref()
+                .is_some_and(|execution| execution.dispatching && !execution.stopped)
+        }) {
+            return Ok(false);
+        }
+        if unit.phase == "live"
+            && !snapshot.launches.iter().any(|launch| {
+                launch.id == unit.launch_id && launch.phase == "released" && launch.root.is_some()
+            })
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn pane_matches(unit: &units::Unit, pane: &Pane) -> bool {
+    Some(&pane.id) == unit.pane.as_ref()
+        && pane.session == unit.name
+        && pane.unit == unit.name
+        && pane.launch == unit.launch_id
+        && !pane.dead
+}
+
+impl Stable {
+    pub(super) fn verify(&mut self, launcher: &Launcher) -> storage::Result<bool> {
+        let DbReply::UnitsRevision(revision) =
+            launcher.writer.submit_blocking(DbRequest::UnitsRevision)?
+        else {
+            return Err(storage::Error::Closed);
+        };
+        if self
+            .eligible
+            .as_ref()
+            .is_none_or(|(saved, _)| *saved != revision)
+        {
+            let Reply::Snapshot(snapshot) = request(launcher, Request::Read)? else {
+                return Err(storage::Error::Closed);
+            };
+            let eligible = eligible(launcher, &snapshot)?;
+            let DbReply::UnitsRevision(after) =
+                launcher.writer.submit_blocking(DbRequest::UnitsRevision)?
+            else {
+                return Err(storage::Error::Closed);
+            };
+            if revision != after {
+                self.eligible = None;
+                return Ok(false);
+            }
+            self.eligible = Some((revision, eligible.then_some(snapshot)));
+        }
+        let Some((_, Some(snapshot))) = &self.eligible else {
+            return Ok(false);
+        };
+        let DbReply::Moves(airship_engine::moves::Reply::Records(records)) =
+            launcher.writer.submit_blocking(DbRequest::Moves(
+                airship_engine::moves::Request::List { active_only: true },
+            ))?
+        else {
+            return Err(storage::Error::Closed);
+        };
+        if records.iter().any(|record| {
+            snapshot
+                .units
+                .iter()
+                .any(|unit| unit.id == record.binding.unit)
+                && (!record.state.terminal()
+                    || airship_engine::moves::rollback::quarantined(record))
+        }) {
+            return Ok(false);
+        }
+        let live: Vec<_> = snapshot
+            .units
+            .iter()
+            .filter(|unit| unit.closed.is_none() && unit.phase == "live")
+            .collect();
+        if !live.is_empty() {
+            let panes = launcher
+                .server
+                .read()
+                .panes()
+                .map_err(|failure| storage::Error::Io(io::Error::other(failure)))?;
+            let names: Vec<_> = live.iter().map(|unit| unit.name.as_str()).collect();
+            let receipts = launcher
+                .server
+                .launch_receipts(&names)
+                .map_err(|failure| storage::Error::Io(io::Error::other(failure)))?;
+            let mut processes = BTreeMap::new();
+            for unit in live {
+                let Some(root) = snapshot
+                    .launches
+                    .iter()
+                    .find(|launch| launch.id == unit.launch_id)
+                    .and_then(|launch| launch.root.as_ref())
+                else {
+                    return Ok(false);
+                };
+                let process = root.managed()?.process;
+                let current = processes.entry(process.pid).or_insert_with(|| {
+                    NativeProcessInspector
+                        .inspect(process.pid)
+                        .ok()
+                        .map(|current| current.identity)
+                });
+                if current.as_ref() != Some(&process)
+                    || receipts.get(&unit.name) != Some(&unit.launch_id)
+                    || !panes
+                        .iter()
+                        .any(|pane| pane_matches(unit, pane) && pane.pid == process.pid)
+                {
+                    return Ok(false);
+                }
+            }
+        }
+        launcher.verification_roots()?;
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use airship_engine::{
+        host::tmux::{Client, Hosting, Socket},
+        units::{Begin, Spec},
+    };
+
+    #[test]
+    fn writer_changes_invalidate_stable_eligibility_and_changed_panes_refuse()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(units::new_launch_id()?);
+        std::fs::create_dir(&root)?;
+        let result = fixture(&root);
+        std::fs::remove_dir_all(root)?;
+        result
+    }
+
+    fn fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let uid = std::fs::metadata(root)?.uid();
+        let paths = Paths::resolve(&root.join("home"), uid)?;
+        let writer = Arc::new(Writer::open(
+            paths.clone(),
+            "fixture".into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )?);
+        let launcher = Launcher {
+            writer: writer.clone(),
+            paths,
+            server: Client::new(
+                "/fixture/tmux".into(),
+                Socket::Name("fixture".into()),
+                Default::default(),
+            )?
+            .managed(Hosting::Unregistered),
+            roots: Default::default(),
+        };
+        let mut audit = Stable::default();
+        assert!(audit.verify(&launcher)?);
+        assert!(audit.verify(&launcher)?);
+        let DbReply::Status(status) = writer.submit_blocking(DbRequest::ReadStatus)? else {
+            return Err("status missing".into());
+        };
+        let caller = identity::verify_local(
+            PeerCredentials {
+                uid,
+                gid: uid,
+                pid: Some(42),
+            },
+            &super::super::status_tests::Inspector(uid),
+            &scope("fixture", uid, &[]),
+        )?;
+        let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
+        let spec: Spec = serde_json::from_value(json!({
+            "role":"fixture","runtime":"stub","cwd":root,"tier":null,"weight":null,
+            "model":null,"effort":null,"permissions":"ask","framework":"none",
+            "parent":null,"tags":{},"capabilities":[],"oneshot":false,
+            "launch":{"unit":"fixture","cwd":root,"unit_dir":root,"mode":"tui",
+                "model":null,"effort":null,"permission":"ask","allow":[],"brief":null,
+                "prompt":null,"session_id":null,"resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}
+        }))?;
+        let Reply::Accepted { mut unit, .. } = request(
+            &launcher,
+            Request::Begin(Box::new(Begin {
+                authorization,
+                generation: status.cursor.generation,
+                key: RequestKey::generate(now())?,
+                command: "start".into(),
+                payload: json!({"name":"fixture"}),
+                name: "fixture".into(),
+                spec: Some(Box::new(spec)),
+                launch_id: units::new_launch_id()?,
+                slots: 10,
+                heavy_slots: 10,
+                dry_run: false,
+            })),
+        )?
+        else {
+            return Err("unit missing".into());
+        };
+        assert!(!audit.verify(&launcher)?);
+        assert!(!audit.verify(&launcher)?);
+        unit.pane = Some("%1".into());
+        let mut pane = Pane {
+            id: "%1".into(),
+            pid: 42,
+            command: "fixture".into(),
+            dead: false,
+            exit_status: None,
+            session: unit.name.clone(),
+            window: "fixture".into(),
+            unit: unit.name.clone(),
+            launch: unit.launch_id.clone(),
+            activity_at: Some(1000),
+            width: 80,
+            height: 24,
+        };
+        assert!(pane_matches(&unit, &pane));
+        pane.dead = true;
+        assert!(!pane_matches(&unit, &pane));
+        pane.dead = false;
+        pane.launch = "replacement".into();
+        assert!(!pane_matches(&unit, &pane));
+        Ok(())
+    }
+}

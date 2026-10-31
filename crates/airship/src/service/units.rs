@@ -22,6 +22,7 @@ pub struct Context {
     pub framework: String,
     pub gate: tokio::sync::Mutex<()>,
     reconciled: std::sync::Mutex<Option<std::time::Instant>>,
+    audit: Arc<std::sync::Mutex<super::audit::Stable>>,
     snapshot: tokio::sync::Mutex<Option<(u64, Arc<Snapshot>)>>,
     pub runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>>,
     pub read_adapters: BTreeMap<String, airship_engine::runtimes::ReadAdapter>,
@@ -208,6 +209,7 @@ pub fn initialize(
         observers: Default::default(),
         gate: tokio::sync::Mutex::new(()),
         reconciled: Default::default(),
+        audit: Default::default(),
         snapshot: Default::default(),
         runtimes,
         read_adapters: BTreeMap::from([
@@ -1719,10 +1721,23 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
         .await
         .map_err(unit_error)?;
     let launcher = context.launcher.clone();
-    tokio::task::spawn_blocking(move || launcher.reconcile())
-        .await
-        .map_err(|failure| error("internal", failure.to_string()))?
-        .map_err(unit_error)?;
+    let audit = context.audit.clone();
+    tokio::task::spawn_blocking(move || {
+        let verified = !urgent
+            && audit
+                .lock()
+                .map_err(|_| storage::Error::Closed)?
+                .verify(&launcher)
+                .unwrap_or(false);
+        if verified {
+            Ok(())
+        } else {
+            launcher.reconcile()
+        }
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))?
+    .map_err(unit_error)?;
     let jobs = snapshot(service).await?.jobs;
     for job in jobs
         .iter()

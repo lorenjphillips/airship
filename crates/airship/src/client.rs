@@ -613,7 +613,6 @@ async fn watch_once(
                         continue;
                     }
                     Message::SnapshotChunk { data, .. } => {
-                        service::bound_status(&data)?;
                         snapshot = data;
                         continue;
                     }

@@ -378,6 +378,11 @@ released under its original generation. An uncertain spawn is never dispatched a
 Stable live and stopped units without unfinished jobs are audited at most five seconds apart;
 new lifecycle work bypasses that interval. Admission still verifies current process and launch
 identity before effects, independently of the periodic audit.
+Stable audit eligibility is cached only at an unchanged writer revision, with matching revisions
+before and after reading unit, adoption and runner state. Every audit still reads all native
+panes and authoritative birth receipts together, verifies PID/start identities, checks active
+move ownership and refreshes authority roots. Changed or incomplete evidence runs full launch
+reconciliation under the same lifecycle gate and five-second deadline.
 On macOS, runtime file discovery reads bounded native vnode descriptors through the safe process
 inspection binding. Both descriptor reads and path metadata must agree on device and inode;
 process start identity remains verified before and after discovery. No polling helper is spawned.
@@ -914,6 +919,13 @@ The dirty-path set is bounded to 1024 paths; watcher errors and rescan hints inv
 observation timing and request reconciliation. Watched transcripts reconcile every 30 seconds;
 unavailable watchers and unresolved transcript paths fall back to one-second observation.
 Notifications never establish session ownership or replace native process/file evidence.
+Fallback observation sweeps share pane listings for at most one second on the same native
+socket. Screen captures may be reused only with identical native pane, launch, command,
+geometry and verified process start identity, and an unchanged activity timestamp strictly
+older than the capture second. Same-second activity and clock regression require recapture.
+Transcript changes, pending discovery and attention states require fresh terminal evidence.
+Fallback process-tree, descriptor and transcript identity checks remain unchanged. Unchanged
+observation commits do not rewrite retained-session metadata or invalidate reader snapshots.
 
 Authenticated bridge Hello exchanges supported private protocol minors and capability names.
 Peers select the highest common minor and intersect capabilities; delegation-v1 is required.

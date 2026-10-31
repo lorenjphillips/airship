@@ -12,6 +12,8 @@ pub struct Pane {
     pub unit: String,
     pub launch: String,
     pub activity_at: Option<u64>,
+    pub width: u32,
+    pub height: u32,
 }
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Session {
@@ -37,6 +39,8 @@ pub(super) fn pane_format() -> String {
         "@airship_unit",
         "@airship_launch",
         "window_activity",
+        "pane_width",
+        "pane_height",
     ])
 }
 pub(super) fn session_format() -> String {
@@ -73,7 +77,7 @@ fn rows(text: &str, columns: usize) -> Result<Vec<Vec<String>>> {
     Ok(result)
 }
 pub(super) fn panes(text: &str) -> Result<Vec<Pane>> {
-    rows(text, 10)?
+    rows(text, 12)?
         .into_iter()
         .map(|row| {
             pane_id(&row[0])?;
@@ -107,6 +111,12 @@ pub(super) fn panes(text: &str) -> Result<Vec<Pane>> {
                 window: row[6].clone(),
                 unit: row[7].clone(),
                 launch: row[8].clone(),
+                width: row[10]
+                    .parse()
+                    .map_err(|_| Error::Invalid("invalid pane width"))?,
+                height: row[11]
+                    .parse()
+                    .map_err(|_| Error::Invalid("invalid pane height"))?,
                 activity_at: if row[9].is_empty() {
                     None
                 } else {
@@ -143,7 +153,7 @@ mod tests {
     #[test]
     fn names_preserve_spaces_tabs_unicode_and_escapes() -> Result<()> {
         let rows = panes(
-            "%12|42|fake\\ runtime|0||unit\\ name|窓\tname\\|name\\\\end|unit|launch|1000\n",
+            "%12|42|fake\\ runtime|0||unit\\ name|窓\tname\\|name\\\\end|unit|launch|1000|80|24\n",
         )?;
         assert_eq!(rows[0].activity_at, Some(1000));
         assert_eq!(rows[0].command, "fake runtime");
@@ -155,12 +165,12 @@ mod tests {
     #[test]
     fn malformed_rows_refuse() {
         for value in [
-            "%1|4|sh|2||x|y|||1000\n",
-            "%x|4|sh|0||x|y|||1000\n",
-            "%1|0|sh|0||x|y|||1000\n",
+            "%1|4|sh|2||x|y|||1000|80|24\n",
+            "%x|4|sh|0||x|y|||1000|80|24\n",
+            "%1|0|sh|0||x|y|||1000|80|24\n",
             "%1|4|sh|0||x|y||",
-            "%1|4|sh|0|bad|x|y|||1000\n",
-            "%1|4|sh|0||x|y|||bad\n",
+            "%1|4|sh|0|bad|x|y|||1000|80|24\n",
+            "%1|4|sh|0||x|y|||bad|80|24\n",
         ] {
             assert!(panes(value).is_err());
         }

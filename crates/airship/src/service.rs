@@ -1,3 +1,4 @@
+mod audit;
 #[path = "bridge_service.rs"]
 mod bridge;
 mod checkpoints;

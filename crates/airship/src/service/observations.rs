@@ -28,6 +28,101 @@ pub struct Observers {
     files: std::sync::Mutex<FileWatches>,
     changed: Arc<tokio::sync::Notify>,
     idle: std::sync::atomic::AtomicBool,
+    terminal: Arc<std::sync::Mutex<TerminalEvidence>>,
+}
+
+#[derive(Default)]
+struct TerminalEvidence {
+    panes: Option<(
+        std::time::Instant,
+        airship_engine::host::tmux::Socket,
+        Vec<airship_engine::host::tmux::Pane>,
+    )>,
+    screens: BTreeMap<String, ScreenEvidence>,
+}
+
+struct ScreenEvidence {
+    pane: airship_engine::host::tmux::Pane,
+    process: airship_engine::host::process::ProcessIdentity,
+    frame: String,
+    captured: u64,
+}
+
+impl ScreenEvidence {
+    fn unchanged(
+        &self,
+        pane: &airship_engine::host::tmux::Pane,
+        process: &airship_engine::host::process::ProcessIdentity,
+        time: u64,
+    ) -> bool {
+        !pane.dead
+            && self.pane == *pane
+            && self.process == *process
+            && pane.width > 0
+            && pane.height > 0
+            && time >= self.captured
+            && pane
+                .activity_at
+                .is_some_and(|activity| activity < self.captured)
+    }
+}
+
+#[cfg(test)]
+mod terminal_tests {
+    use super::*;
+    use airship_engine::host::{
+        process::{NativeStartIdentity, ProcessIdentity},
+        tmux::Pane,
+    };
+
+    #[test]
+    fn screen_reuse_requires_quiet_native_identity_and_geometry() {
+        let pane = Pane {
+            id: "%1".into(),
+            pid: 42,
+            command: "fixture".into(),
+            dead: false,
+            exit_status: None,
+            session: "fixture".into(),
+            window: "fixture".into(),
+            unit: "fixture".into(),
+            launch: "launch".into(),
+            activity_at: Some(1000),
+            width: 80,
+            height: 24,
+        };
+        let process = ProcessIdentity {
+            boot_id: "fixture-boot".into(),
+            pid: 42,
+            uid: 1000,
+            start: NativeStartIdentity::LinuxTicks(1),
+        };
+        let mut evidence = ScreenEvidence {
+            pane: pane.clone(),
+            process: process.clone(),
+            frame: "fixture".into(),
+            captured: 1000,
+        };
+        assert!(!evidence.unchanged(&pane, &process, 1001));
+        evidence.captured = 1001;
+        assert!(evidence.unchanged(&pane, &process, 1031));
+        assert!(!evidence.unchanged(&pane, &process, 999));
+        let mut changed = pane.clone();
+        changed.activity_at = Some(1001);
+        assert!(!evidence.unchanged(&changed, &process, 1002));
+        changed = pane.clone();
+        changed.width = 120;
+        assert!(!evidence.unchanged(&changed, &process, 1002));
+        changed = pane.clone();
+        changed.dead = true;
+        assert!(!evidence.unchanged(&changed, &process, 1002));
+        changed = pane.clone();
+        changed.launch = "replacement".into();
+        assert!(!evidence.unchanged(&changed, &process, 1002));
+        let mut reused = process.clone();
+        reused.start = NativeStartIdentity::LinuxTicks(2);
+        assert!(!evidence.unchanged(&pane, &reused, 1002));
+    }
 }
 impl Default for Observers {
     fn default() -> Self {
@@ -36,6 +131,7 @@ impl Default for Observers {
             files: std::sync::Mutex::new(FileWatches::new(changed.clone())),
             changed,
             idle: std::sync::atomic::AtomicBool::new(false),
+            terminal: Default::default(),
             readers: tokio::sync::Mutex::new(BTreeMap::new()),
             next: std::sync::atomic::AtomicUsize::new(0),
             discovery: Arc::new(std::sync::Mutex::new(None)),
@@ -60,6 +156,7 @@ struct FileWatches {
     stamps: BTreeMap<String, FileStamp>,
     dirty: BTreeSet<String>,
     attention: BTreeSet<String>,
+    fresh: bool,
 }
 impl FileWatches {
     fn new(changed: Arc<tokio::sync::Notify>) -> Self {
@@ -103,6 +200,7 @@ impl FileWatches {
             stamps: BTreeMap::new(),
             dirty: BTreeSet::new(),
             attention: BTreeSet::new(),
+            fresh: false,
         }
     }
 
@@ -116,6 +214,7 @@ impl FileWatches {
         let changes = std::mem::take(&mut *self.changes.lock().ok()?);
         if changes.rescan {
             self.checked.clear();
+            self.dirty.extend(active.iter().cloned());
             if let Some(watcher) = self.watcher.as_mut() {
                 for root in &self.roots {
                     let _ = watcher.unwatch(root);
@@ -186,7 +285,9 @@ impl FileWatches {
                     })
                 })
             })?;
-        self.dirty.remove(&units[index].launch_id);
+        self.fresh = self.dirty.remove(&units[index].launch_id)
+            || self.attention.contains(&units[index].launch_id)
+            || pending == Some(&units[index].launch_id);
         self.checked
             .insert(units[index].launch_id.clone(), tokio::time::Instant::now());
         if let Some(stamp) = self
@@ -194,8 +295,10 @@ impl FileWatches {
             .get(&units[index].launch_id)
             .and_then(|path| file_stamp(path))
         {
+            self.fresh |= self.stamps.get(&units[index].launch_id) != Some(&stamp);
             self.stamps.insert(units[index].launch_id.clone(), stamp);
         } else {
+            self.fresh = true;
             self.stamps.remove(&units[index].launch_id);
         }
         Some(index)
@@ -697,12 +800,15 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .next
         .load(std::sync::atomic::Ordering::Relaxed)
         % live.len();
-    let selected = context
-        .observers
-        .files
-        .lock()
-        .map_err(|_| error("internal", "file watcher state unavailable"))?
-        .select(&live, start, pending.as_ref());
+    let (selected, fresh) = {
+        let mut files = context
+            .observers
+            .files
+            .lock()
+            .map_err(|_| error("internal", "file watcher state unavailable"))?;
+        let selected = files.select(&live, start, pending.as_ref());
+        (selected, files.fresh)
+    };
     context
         .observers
         .idle
@@ -742,8 +848,18 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .and_then(|launch| launch.root.clone());
     let managed_server = super::session_cmds::server(service, &unit).await?;
     let server = managed_server.read();
+    let socket = managed_server.socket().clone();
     let saved = unit.clone();
     let discovery = context.observers.discovery.clone();
+    let terminal = context.observers.terminal.clone();
+    {
+        let mut terminal = terminal
+            .lock()
+            .map_err(|_| error("internal", "terminal evidence unavailable"))?;
+        terminal
+            .screens
+            .retain(|launch, _| live.iter().any(|unit| &unit.launch_id == launch));
+    }
     let mut previous = projection.data.clone();
     if let Some(identity) = saved
         .spec
@@ -772,9 +888,22 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     previous["started"] = json!(unit.started);
     previous["session_id"] = json!(unit.session_id);
     let result = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
-        let panes = server
-            .panes()
-            .map_err(|_| error("not_running", "runtime pane unavailable"))?;
+        let mut terminal = terminal
+            .lock()
+            .map_err(|_| error("internal", "terminal evidence unavailable"))?;
+        let panes = match terminal.panes.as_ref().filter(|(checked, selected, _)| {
+            !fresh && *selected == socket && checked.elapsed() < Duration::from_secs(1)
+        }) {
+            Some((_, _, panes)) => panes.clone(),
+            None => {
+                let checked = std::time::Instant::now();
+                let panes = server
+                    .panes()
+                    .map_err(|_| error("not_running", "runtime pane unavailable"))?;
+                terminal.panes = Some((checked, socket, panes.clone()));
+                panes
+            }
+        };
         let pane = panes
             .iter()
             .find(|pane| {
@@ -787,9 +916,33 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             && root
                 .as_ref()
                 .is_some_and(|root| managed_server.process_matches(pane, &root.process));
-        let frame = server
-            .capture_screen(&pane.id, true)
-            .map_err(|_| error("not_running", "runtime screen unavailable"))?;
+        let frame = match terminal.screens.get(&saved.launch_id).filter(|screen| {
+            !fresh
+                && running
+                && root
+                    .as_ref()
+                    .is_some_and(|root| screen.unchanged(pane, &root.process, now()))
+        }) {
+            Some(screen) => screen.frame.clone(),
+            None => {
+                let frame = server
+                    .capture_screen(&pane.id, true)
+                    .map_err(|_| error("not_running", "runtime screen unavailable"))?;
+                if let Some(root) = &root {
+                    terminal.screens.insert(
+                        saved.launch_id.clone(),
+                        ScreenEvidence {
+                            pane: pane.clone(),
+                            process: root.process.clone(),
+                            frame: frame.clone(),
+                            captured: now(),
+                        },
+                    );
+                }
+                frame
+            }
+        };
+        drop(terminal);
         let activity_at = pane.activity_at.unwrap_or(0);
         let mut budget = airship_engine::runtimes::ReadBudget::default();
         let config = adapter.config_home(&saved.spec.launch.env);
@@ -1067,13 +1220,26 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             return Err(failure);
         }
     };
+    let settling = context
+        .observers
+        .terminal
+        .lock()
+        .map_err(|_| error("internal", "terminal evidence unavailable"))?
+        .screens
+        .get(&unit.launch_id)
+        .is_some_and(|screen| {
+            screen
+                .pane
+                .activity_at
+                .is_some_and(|activity| activity >= screen.captured)
+        });
     {
         let mut files = context
             .observers
             .files
             .lock()
             .map_err(|_| error("internal", "file watcher state unavailable"))?;
-        if !dead && turn.observation.blocked.is_some() {
+        if !dead && (turn.observation.blocked.is_some() || settling) {
             files.attention.insert(unit.launch_id.clone());
         } else {
             files.attention.remove(&unit.launch_id);
@@ -1344,6 +1510,7 @@ mod tests {
             .paths
             .insert(path);
         assert_eq!(files.select(&live, 0, None), Some(0));
+        assert!(files.fresh);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

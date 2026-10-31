@@ -456,6 +456,8 @@ impl Registry {
                     launch: receipt.unit_launch().into(),
                     unit: receipt.unit,
                     activity_at: None,
+                    width: 0,
+                    height: 0,
                 })
             })
             .collect()

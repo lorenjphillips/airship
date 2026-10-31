@@ -85,6 +85,8 @@ fn adopted_runtime_is_fenced_by_both_pane_and_runtime_identity() -> Result<()> {
         unit: "fixture-unit".into(),
         launch: "fixture-launch".into(),
         activity_at: None,
+        width: 0,
+        height: 0,
     };
     adoption.verify_tree(&pane, &[root.clone(), runtime.clone()])?;
     assert!(
