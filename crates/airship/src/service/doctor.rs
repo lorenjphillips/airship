@@ -246,7 +246,13 @@ async fn runtime_rows(
                 .as_ref()
                 .ok()
                 .and_then(|output| roster::native_version(&output.stdout, &output.stderr))
-                .unwrap_or_default(),
+                .unwrap_or_else(|| {
+                    version
+                        .as_ref()
+                        .err()
+                        .map(|failure| failure.message.clone())
+                        .unwrap_or_default()
+                }),
         )
         .remedy(format!("install {name} and check the runtime PATH")),
     );
@@ -366,6 +372,16 @@ pub(super) async fn local(service: &Service) -> Result<Vec<Check>, ErrorRecord> 
         .server
         .on_blocking_pool(|server| server.read().running())
         .await;
+    if let Err(failure) = &managed {
+        rows.push(
+            Check::new(
+                "runtime.context",
+                Level::Warn,
+                "Managed runtime context could not be inspected",
+            )
+            .detail(failure.to_string()),
+        );
+    }
     let managed = managed.ok();
     let probes = context
         .read_adapters

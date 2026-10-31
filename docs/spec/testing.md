@@ -65,7 +65,7 @@ cargo xtask test-migration
 cargo xtask test-moves
 cargo xtask scrub
 cargo xtask dependencies --check
-cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|idle|slow-subscriber|soak>
+cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|idle|idle-one|slow-subscriber|soak>
 ```
 
 On macOS, `test-launchd` renders the installer plist inside a disposable fixture and starts its
@@ -705,7 +705,7 @@ move crash matrix remains required alongside the three latency budgets.
 ### Benchmark profile
 
 The single command spelling is:
-`cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|idle|slow-subscriber|soak>`.
+`cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|idle|idle-one|slow-subscriber|soak>`.
 Offline may specify --binary <release-airship>; soak uses --seconds 28800. No alternate benchmark
 entrypoint. Profile is 100 fixed synthetic idle units with bounded native session/observation
 metadata, frozen fixture digests and freshness baseline. Use 3 untimed warm-cache preheat runs
@@ -722,6 +722,7 @@ subscriber exercises frozen retained-byte/count/lag limits while healthy deliver
 | observation | Native synthetic observation/transcript bytes to committed publication, no stale projection substitution | 600 s group |
 | remote | Established isolated authenticated bridge, report RTT separately from control overhead | 10 s connect; 30 s request; 600 s group |
 | idle | Service plus 100 synthetic supervisors where terminal gate exists; component wakeups/RSS/CPU | 600 s measured; 660 s group |
+| idle-one | Same idle measurement with one actual synthetic unit for host idle diagnosis | 600 s default measured; 660 s group |
 | slow-subscriber | Frozen event/byte/queue bounds, overflow/resync, healthy-client latency | 90 s measured; 120 s group |
 | soak | Stabilized retention, bounded synthetic workload, restart/reconnect/rotation; no sustained growth | 28,800 s measured; 28,920 s group |
 
