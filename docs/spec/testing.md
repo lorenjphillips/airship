@@ -32,6 +32,10 @@ These rules apply before the first native executable integration test lands:
   Deny launchctl and native registration paths including ~/Library/LaunchAgents. Test only synthetic
   protected targets. If sandbox-exec is unavailable or a case cannot run under its profile, record
   that case pending and do not execute it uncontained. An allowlist alone is not a sandbox claim.
+  App client checks (`app/Tests/check.sh`) seed a disposable copy of the already-downloaded SwiftPM
+  repository and artifact caches and run offline. Inside the profile they disable only the compiler's
+  nested plugin sandbox and allow writes to fresh atomic-staging and build-temp directories created by
+  the Swift build and XCTest tools; final renames still land under the fixture root.
   Production NO_SERVICES refusal and runner checks remain defense in depth on both platforms.
 - Assert public JSON/exits, durable state and effect receipts. Keep all required legacy assertions;
   a compiling fixture or parser/schema check is not behavior coverage.

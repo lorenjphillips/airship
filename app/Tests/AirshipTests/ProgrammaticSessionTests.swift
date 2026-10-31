@@ -2,7 +2,7 @@ import XCTest
 @testable import Airship
 
 final class ProgrammaticSessionTests: XCTestCase {
-    @MainActor private func store(_ unit: Unit) -> AirshipStore {
+    @MainActor private func store(_ unit: Airship.Unit) -> AirshipStore {
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
         store.inventory = [InventoryHost(id: "host-a")]
         store.frames = ["host-a": HostStatus(id: "host-a", units: [unit])]

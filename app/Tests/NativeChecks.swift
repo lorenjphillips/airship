@@ -70,7 +70,7 @@ final class NativeChecks {
 
     func compile(_ name: String, sources: [String], extra: [String] = [], arguments: [String] = []) throws {
         let executable = work.appendingPathComponent(name + "-" + work.pathExtension).path
-        try run(["swiftc", "-O", "-assert-config", "Debug", "-swift-version", "5", "-parse-as-library"] + sources + extra + ["-o", executable], timeout: 600)
+        try run(["swiftc", "-disable-sandbox", "-O", "-assert-config", "Debug", "-swift-version", "5", "-parse-as-library"] + sources + extra + ["-o", executable], timeout: 600)
         let result = try run([executable] + arguments, timeout: 120)
         print(result.out.trimmingCharacters(in: .whitespacesAndNewlines))
     }
@@ -202,8 +202,8 @@ final class NativeChecks {
         guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
         try (String(package[..<end.lowerBound]) + "    ]\n)\n").write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Package.resolved"), to: root.appendingPathComponent("Package.resolved"))
-        try run(["swift", "build", "--jobs", "2", "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path], timeout: 600)
-        let binary = try run(["swift", "build", "--show-bin-path", "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+        try run(["swift", "build", "--jobs", "2", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path], timeout: 600)
+        let binary = try run(["swift", "build", "--show-bin-path", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path]).out.trimmingCharacters(in: .whitespacesAndNewlines)
         try run([URL(fileURLWithPath: binary).appendingPathComponent("Airship").path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1"], timeout: 60)
     }
 }
