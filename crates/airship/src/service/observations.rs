@@ -230,16 +230,21 @@ impl FileWatches {
     }
 
     fn select(&mut self, units: &[&Unit], start: usize, pending: Option<&String>) -> Option<usize> {
-        let active: BTreeSet<_> = units.iter().map(|unit| unit.launch_id.clone()).collect();
-        self.checked.retain(|launch, _| active.contains(launch));
-        self.transcripts.retain(|launch, _| active.contains(launch));
-        self.stamps.retain(|launch, _| active.contains(launch));
-        self.dirty.retain(|launch| active.contains(launch));
-        self.attention.retain(|launch| active.contains(launch));
+        let active: BTreeSet<_> = units.iter().map(|unit| unit.launch_id.as_str()).collect();
+        self.checked
+            .retain(|launch, _| active.contains(launch.as_str()));
+        self.transcripts
+            .retain(|launch, _| active.contains(launch.as_str()));
+        self.stamps
+            .retain(|launch, _| active.contains(launch.as_str()));
+        self.dirty.retain(|launch| active.contains(launch.as_str()));
+        self.attention
+            .retain(|launch| active.contains(launch.as_str()));
         let changes = std::mem::take(&mut *self.changes.lock().ok()?);
         if changes.rescan {
             self.checked.clear();
-            self.dirty.extend(active.iter().cloned());
+            self.dirty
+                .extend(active.iter().map(|launch| (*launch).to_owned()));
             if let Some(watcher) = self.watcher.as_mut() {
                 for root in &self.roots {
                     let _ = watcher.unwatch(root);
@@ -808,8 +813,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 && matches!(unit.phase.as_str(), "live" | "stopped" | "restart_intent")
         })
         .collect();
+    let active: BTreeSet<_> = live.iter().map(|unit| unit.launch_id.as_str()).collect();
     let mut readers = context.observers.readers.lock().await;
-    readers.retain(|launch, _| live.iter().any(|unit| &unit.launch_id == launch));
+    readers.retain(|launch, _| active.contains(launch.as_str()));
     if live.is_empty() {
         return Ok(());
     }
@@ -883,7 +889,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .map_err(|_| error("internal", "terminal evidence unavailable"))?;
         terminal
             .screens
-            .retain(|launch, _| live.iter().any(|unit| &unit.launch_id == launch));
+            .retain(|launch, _| active.contains(launch.as_str()));
     }
     let mut previous = projection.data.clone();
     if let Some(identity) = saved
