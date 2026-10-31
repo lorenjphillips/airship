@@ -2149,5 +2149,14 @@ fn completed_writer_revision_is_hidden_during_work_and_updated_after_commit() ->
     };
     assert_eq!(after, authoritative);
     assert_eq!(revision(&writer)?, authoritative);
+    let (entered, waiting) = mpsc::sync_channel(1);
+    let (release, gate) = mpsc::sync_channel(1);
+    *clock.gate.lock().map_err(|_| Error::Closed)? = Some((entered, gate));
+    let request = writer.clone();
+    let task = thread::spawn(move || request.submit_blocking(DbRequest::UnitsRevision));
+    waiting.recv_timeout(Duration::from_secs(2))?;
+    assert_eq!(writer.completed_revision(), Some(authoritative));
+    release.send(())?;
+    task.join().map_err(|_| Error::Closed)??;
     Ok(())
 }

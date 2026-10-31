@@ -379,8 +379,9 @@ Stable live and stopped units without unfinished jobs are audited at most five s
 new lifecycle work bypasses that interval. Admission still verifies current process and launch
 identity before effects, independently of the periodic audit.
 Stable audit eligibility is cached only at an unchanged writer revision, with matching revisions
-before and after reading unit, adoption and runner state in one writer turn. Every audit still reads all native
-panes and authoritative birth receipts together, verifies PID/start identities, checks active
+before and after reading unit, adoption and runner state in one writer turn. Every audit still
+reads all native panes and authoritative birth receipts together, verifies PID/start identities,
+checks active
 move ownership and refreshes authority roots. Changed or incomplete evidence runs full launch
 reconciliation under the same lifecycle gate and five-second deadline.
 The native tmux audit collects pane fields and authoritative session-environment receipts in
@@ -388,7 +389,7 @@ one invocation. Its immutable pane snapshot also serves fallback observation on 
 sharing retains the original snapshot time and never extends the next fallback deadline.
 The audit also proves that those units use the native default socket rather than adopted
 sessions. Observation may reuse that stored binding proof only at the same completed writer
-revision and socket; any writer activity or revision change restores the normal adoption read.
+revision and socket; request handling or a revision change restores the normal adoption read.
 Stored authority roots may be reused only at an unchanged writer revision, checked before
 and after loading the roots. Native caller ancestry and PID/start identity are revalidated
 independently on every admission; cached storage rows never substitute for that native proof.
@@ -953,12 +954,16 @@ Acceptance expiry is requested only while accepted lifecycle jobs exist; stable 
 not advance the database clock floor through an empty expiry transaction.
 Empty move, delivery and controller-tag work sets are reused only while the writer revision
 is unchanged. An empty pending runtime-policy set follows the same revision gate; nonempty
-sets still read and verify each unit policy before application. Nonempty work retains its existing polling cadence, including timed retries and
-retention. New committed work invalidates the empty result on the next 250-millisecond pass.
+sets still read and verify each unit policy before application. Nonempty work retains its existing
+polling cadence, including timed retries and retention. New committed work invalidates the empty result on the next 250-millisecond pass.
 Background caches may sample the last completed writer revision in memory while the actor is
-idle; it is unavailable throughout request handling, maintenance and checkpoint work, which
-forces the existing actor revision request. This hint never authorizes callers or effects;
-those retain fresh owner, path, authority and native identity validation.
+idle or doing checkpoint housekeeping; it is unavailable throughout request handling and
+maintenance, which forces the existing actor revision request. Completed revisions are published before checkpoint
+housekeeping so a reply does not force observers back into duplicate database requests.
+Requests without row changes do not repeat the post-request WAL scan; idle ticks, mutations
+and due checkpoints retain it, and request admission keeps its existing WAL pressure checks.
+This hint never authorizes callers or effects; those retain fresh owner, path, authority and
+native identity validation.
 
 Authenticated bridge Hello exchanges supported private protocol minors and capability names.
 Peers select the highest common minor and intersect capabilities; delegation-v1 is required.

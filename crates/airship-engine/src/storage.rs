@@ -1192,6 +1192,8 @@ impl Database {
             if let Ok(mut revision) = completed_revision.lock() {
                 *revision = None;
             }
+            let idle = envelope.is_none();
+            let before = self.connection.total_changes();
             if let Some(envelope) = envelope {
                 self.handle(envelope);
             }
@@ -1202,7 +1204,15 @@ impl Database {
                 let _ = self.maintain();
                 self.last_maintenance = Instant::now();
             }
-            let _ = self.checkpoint_if_due(0);
+            if let Ok(mut revision) = completed_revision.lock() {
+                *revision = Some(self.connection.total_changes());
+            }
+            if idle
+                || before != self.connection.total_changes()
+                || self.clock.now().saturating_sub(self.last_checkpoint) >= 30
+            {
+                let _ = self.checkpoint_if_due(0);
+            }
         }
         if let Ok(mut revision) = completed_revision.lock() {
             *revision = None;
