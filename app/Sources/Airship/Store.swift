@@ -257,6 +257,20 @@ enum ConnectionPhase: String {
         f.start(interval: 5)
     }
 
+    func preparePreviewFeed() -> Bool {
+        guard mock, ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1", let fixtures,
+              let text = try? String(contentsOf: fixtures.appendingPathComponent("status.jsonl"), encoding: .utf8) else { return false }
+        feed?.stop(); feed = nil; launchID = UUID(); frameTimes = [:]
+        for raw in text.split(separator: "\n") {
+            guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)),
+                  let data = try? JSONEncoder().encode(Fixtures.relativize(value)) else { return false }
+            let line = FeedParser.parse(data).0
+            if case .invalid = line { return false }
+            apply(line)
+        }
+        return !frames.isEmpty
+    }
+
     func feedState(_ up: Bool) {
         feedUp = up
         if up { feedFailures = 0; connection = .connected }

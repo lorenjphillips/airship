@@ -9,6 +9,7 @@ import Foundation
     var failConfig = false
     var uncertainStart = false
     var acceptedStartFailure = false
+    var operation = JSONValue.object([:])
     var starts = 0
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(CLIArgs.full(args, host: host))
@@ -28,6 +29,7 @@ import Foundation
             func value(_ flag: String) -> String { args.firstIndex(of: flag).map { args[$0 + 1] } ?? "" }
             return .success(.object(["unit": .object(["host": .string(value("--host")), "name": .string("fresh-\(starts)"), "role": .string(value("--role")), "runtime": .string(value("--runtime")), "dir": .string(value("--cwd")), "activity": .string("starting")])]))
         case "send": return failSend ? .local("unreachable", "Host unavailable") : .success(.object(["result": .string("sent")]))
+        case "operation": return .success(.object(["operation": operation]))
         case "wait": return .local("timeout", "Still starting") // Timeout must still send through the queue gate.
         default: return .success()
         }
@@ -207,7 +209,24 @@ import Foundation
         check(reopened.pendingSession?.startUncertain == true && reopened.pendingSession?.state.host == "box-a" && reopened.pendingSession?.state.cwd == "/workspace/original" && reopened.pendingSession?.text == "Original start text", "Explicit New destination cannot overwrite a restored uncertain start")
         await reopened.launchDraft(reopened.pendingSession!)
         check(acceptedRunner.calls.filter { $0.first == "start" }.count == 1, "Relaunched uncertain start never issues a second start")
+        let recoverable = reopened.pendingSession!
+        acceptedRunner.operation = .object(["id": .string("different-start"), "command": .string("start"), "phase": .string("failed"), "outcome": .string("not_attempted")])
+        await reopened.inspectStart(recoverable)
+        check(recoverable.startUncertain, "A different operation cannot release original start uncertainty")
+        acceptedRunner.operation = .object(["id": .string("original-start"), "command": .string("start"), "phase": .string("failed"), "outcome": .string("unknown")])
+        await reopened.inspectStart(recoverable)
+        check(recoverable.startUncertain, "Failure without no-attempt proof remains fenced")
+        for phase in ["failed", "cancelled"] {
+            recoverable.startUncertain = true; recoverable.failure = acceptedDraft.failure
+            acceptedRunner.operation = .object(["id": .string("original-start"), "command": .string("start"), "phase": .string(phase), "outcome": .string("not_attempted")])
+            await reopened.inspectStart(recoverable)
+            check(!recoverable.startUncertain && recoverable.editable && recoverable.text == "Original start text" && acceptedRunner.calls.filter { $0.first == "start" }.count == 1, "Exact terminal no-attempt proof enables editing without starting automatically")
+        }
         reopened.shutdown()
+        let recoveredStore = AirshipStore(env: [:], runner: acceptedRunner, preferences: acceptedPrefs)
+        recoveredStore.beginNew("agent")
+        check(recoveredStore.pendingSession?.startUncertain == false && recoveredStore.pendingSession?.text == "Original start text", "Confirmed no-attempt recovery persists across relaunch")
+        recoveredStore.shutdown()
         let mock = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: mockRunner, preferences: prefs)
         mock.beginNew(); let mockDraft = mock.pendingSession!; mockDraft.text = "Preview"
         await mockDraft.resolution?.value

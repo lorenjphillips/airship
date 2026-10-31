@@ -87,6 +87,7 @@ import Foundation
             check(store.chat.draft.isEmpty && store.chat.inputs.last?.phase == .submitting && store.chat.inputs.last?.text == exact, "Local request has exact text and is not accepted yet")
             await store.chat.open(target, store: store)
             try await until("Missing transcript starts exactly one follower", { runner.callsOnDisk().count == 2 })
+            try await until("Expected first transcript absence is a neutral waiting state", { store.chat.awaitingFirstTranscript })
             check(store.chat.history.items.isEmpty, "Expected native ID is not a conversation")
             store.chat.draft = "Next draft edited during acceptance"
             let nextFile = DraftAttachment(path: "/synthetic/next.txt", name: "next.txt", size: 8, kind: "file")
@@ -119,6 +120,14 @@ import Foundation
             await store.chat.open(target, store: store)
             try await until("Reopen restores the same native history", { store.chat.history.items.contains { $0.id == "first-reply" } })
             check(store.chat.inputs.last?.messageID == "message-1" && store.chat.draftAttachments == [nextFile], "Reopen preserves receipt and attachment identity")
+            let nativeBytes = try Data(contentsOf: runner.transcript)
+            store.chat.close(); store.chat = ChatSession(draftPreferences: prefs)
+            try FileManager.default.removeItem(at: runner.transcript)
+            await store.chat.open(target, store: store)
+            try await until("An established source can report missing after relaunch", { store.chat.unavailable != nil && !store.chat.loading })
+            check(!store.chat.awaitingFirstTranscript, "Persisted authentic binding distinguishes a lost source from first-message waiting")
+            try nativeBytes.write(to: staged); try FileManager.default.moveItem(at: staged, to: runner.transcript)
+            try await until("Restored established source retains original history", { store.chat.history.items.contains { $0.id == "first-reply" } })
             store.chat.send(target, store: store)
             try await until("Continued message reaches submission", { runner.pending != nil })
             var unknown = Envelope.local("not_submitted", "Native receipt has not arrived", hint: "Inspect original operation")
@@ -215,19 +224,45 @@ import Foundation
             var latestUnit = unit; latestUnit.queue = runner.queue
             store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [latestUnit]), ts: nil))
             check(store.chat.queue(latestUnit).revision == 11 && store.chat.canSubmit(target, store: store), "Newer delivered feed supersedes inspected unknown snapshot without another read")
-            let unsupportedText = "Exact\ttext with trailing spaces  \n"
-            store.chat.draft = unsupportedText
+            let refusedText = "Exact\ttext with trailing spaces  \n"
+            store.chat.draft = refusedText
             store.chat.send(target, store: store)
             try await until("Pre-effect refusal reaches response gate", { runner.pending != nil })
-            runner.pending?.resume(returning: .local("preflight_failed", "Text requires manual Terminal submission")); runner.pending = nil
+            runner.pending?.resume(returning: .local("busy", "Launch changed before input acceptance")); runner.pending = nil
             try await until("Pre-effect refusal restores original draft", { !store.chat.sending })
             let retryIdentity = store.chat.inputs.last?.id
-            check(store.chat.draft == unsupportedText && store.chat.inputs.last?.phase == .notAttempted && !store.chat.sendUncertain, "Pre-effect refusal preserves every unsupported input byte without claiming acceptance")
+            check(store.chat.draft == refusedText && store.chat.inputs.last?.phase == .notAttempted && !store.chat.sendUncertain, "Launch-fence refusal preserves every input byte without claiming acceptance")
             store.chat.send(target, store: store)
             try await until("Explicit pre-effect retry reaches response gate", { runner.pending != nil })
             check(store.chat.inputs.last?.id == retryIdentity, "Explicit confirmed-not-attempted retry retains the local message identity")
-            runner.pending?.resume(returning: .local("preflight_failed", "Text requires manual Terminal submission")); runner.pending = nil
+            runner.pending?.resume(returning: .local("busy", "Launch changed before input acceptance")); runner.pending = nil
             try await until("Explicit pre-effect retry settles", { !store.chat.sending })
+            for lostResponse in [false, true] {
+                let suffix = lostResponse ? "lost" : "external"
+                let messageID = "cancel-" + suffix, operationID = "cancel-send-" + suffix
+                store.chat.draft = "Cancel receipt " + suffix
+                store.chat.send(target, store: store)
+                try await until("Cancellable message reaches response gate", { runner.pending != nil })
+                runner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string(messageID), "operation_id": .string(operationID)]))); runner.pending = nil
+                try await until("Acceptance saves original operation before any queue frame", { !store.chat.sending })
+                check(store.chat.inputs.last?.operationID == operationID, "Successful acceptance preserves durable operation identity before queue observation")
+                runner.queue = MessageQueue(revision: lostResponse ? 15 : 14, messages: [])
+                if lostResponse {
+                    runner.holdQueue = true
+                    store.chat.changeQueue("cancel", message: QueuedMessage(id: messageID, status: "pending"), target: target, store: store)
+                    try await until("Cancellation reaches controlled response gate", { runner.queuePending != nil })
+                    runner.queuePending?.resume(returning: .local("operation_outcome_unknown", "Cancel response lost")); runner.queuePending = nil; runner.holdQueue = false
+                    try await until("Lost cancellation response settles", { !store.chat.queueBusy })
+                } else { store.chat.observeQueue(runner.queue, target: target) }
+                check(store.chat.inputs.last?.phase == .queued, "Queue omission alone never confirms cancellation")
+                store.chat.close(); store.chat = ChatSession(draftPreferences: prefs); store.chat.selectDraft(target, store: store)
+                let canceledInput = store.chat.inputs.last!
+                runner.operation = .object(["id": .string(operationID), "command": .string("send"), "phase": .string("cancelled"), "outcome": .string("confirmed"), "result": .object(["result": .string("cancelled"), "message_id": .string(messageID), "status": .string("cancelled")])])
+                let sendCount = runner.calls.filter { $0.first == "send" }.count
+                await store.chat.inspectInput(canceledInput, target: target, store: store)
+                check(store.chat.inputs.last?.phase == .cancelled && store.chat.draft.isEmpty && runner.calls.filter { $0.first == "send" }.count == sendCount, "Original operation proves cancellation after relaunch without restoring or replaying text")
+                store.chat.draft = "Draft predating this client"
+            }
             let sendsBeforeLegacy = runner.calls.filter { $0.first == "send" }.count
             var replacement = latestUnit; replacement.unit_id = "replacement-" + runtime; replacement.launch_id = "replacement-launch"
             store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [replacement]), ts: nil))
@@ -245,7 +280,7 @@ import Foundation
             let retained = ConversationInput(text: "Original recovery", command: ["send", runner.unitID], session: runner.session, messageID: "retained-message", operationID: "retained-operation", unitID: runner.unitID, launchID: runner.launchID, phase: .unknown)
             store.chat.inputs = [retained]
             runner.operation = .object(["id": .string("retained-operation"), "phase": .string("waiting")])
-            runner.queue = MessageQueue(revision: 12, messages: [QueuedMessage(id: "retained-message", text: retained.text, status: "delivery_unknown", operation: "retained-operation")])
+            runner.queue = MessageQueue(revision: 16, messages: [QueuedMessage(id: "retained-message", text: retained.text, status: "delivery_unknown", operation: "retained-operation")])
             await store.chat.inspectInput(retained, target: target, store: store)
             check(runner.calls.last?.prefix(3) == ["queue", "ls", runner.unitID][...], "Recovery reads use the captured immutable owner")
             store.chat.inputs = []; store.chat.sendFailure = nil
@@ -262,12 +297,12 @@ import Foundation
             store.openTerminal(legacy.host, legacy.target)
             store.chat.selectDraft(legacy, store: store)
             store.chat.draft = "Other conversation draft"
-            runner.queuePending?.resume(returning: .success(.object(["revision": .number(13), "messages": .array([])]))); runner.queuePending = nil; runner.holdQueue = false
+            runner.queuePending?.resume(returning: .success(.object(["revision": .number(17), "messages": .array([])]))); runner.queuePending = nil; runner.holdQueue = false
             try await until("Original queue mutation completes after selection changes", { !store.chat.queueBusy })
             check(store.chat.draft == "Other conversation draft" && store.chat.queue(legacyUnit).revision == 1, "Late mutation cannot replace another conversation projection")
             store.frames[target.host]?.units = [latestUnit, legacyUnit]
             store.openTerminal(target.host, target.target); store.chat.selectDraft(target, store: store)
-            check(store.chat.queue(latestUnit).revision == 13, "Original queue snapshot survives selection change")
+            check(store.chat.queue(latestUnit).revision == 17, "Original queue snapshot survives selection change")
             store.chat.close(); store.chat = ChatSession(draftPreferences: prefs)
             store.openTerminal(legacy.host, legacy.target)
             await store.chat.open(legacy, store: store)

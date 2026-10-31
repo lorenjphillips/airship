@@ -69,8 +69,8 @@ import AppKit
             s.explorerOpen = true; openUnit(s, "planner")
             if let target = s.terminal { s.terminalModes[target.id] = terminal }
         }
-        @MainActor func freshSession(_ s: AirshipStore) async {
-            (s.cli as? MockCLI)?.useTranscriptFixture("transcript-empty")
+        @MainActor func freshSession(_ s: AirshipStore, transcript: String = "transcript-empty") async {
+            (s.cli as? MockCLI)?.useTranscriptFixture(transcript)
             guard let (h, u) = unit(s, "planner") else { return }
             let draft = SessionLaunch(CreateState(kind: "orchestrator", name: u.displayName, host: h, runtime: u.runtime ?? "claude", cwd: u.dir ?? "~/src/app"))
             let pair = await s.sessionRoster(h); draft.roster = pair.0; draft.defaults = pair.1
@@ -412,12 +412,11 @@ import AppKit
                 s.pendingSession?.message = "Starting session…"
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-awaiting", kind: .window, note: "First send awaiting native transcript", prepare: { s in
-                await freshSession(s)
+                await freshSession(s, transcript: "transcript-awaiting")
                 if let t = s.terminal { s.sessions[t.id]?.markSubmitted(); s.chat.inputs = [ConversationInput(text: "Review the project.", command: ["send", t.target, "--text", "Review the project.", "--queue"], phase: .queued)] }
-                (s.cli as? MockCLI)?.useTranscriptFixture("transcript-awaiting")
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-unknown", kind: .window, note: "Unknown input with a separately editable next draft", prepare: { s in
-                await freshSession(s)
+                await freshSession(s, transcript: "transcript-awaiting")
                 if let target = s.terminal {
                     var failure = Envelope.local("not_submitted", "Input was attempted; its native receipt is unconfirmed", hint: "Check the original operation before retrying.")
                     failure.error?.details = .object(["operation_id": .string("synthetic-operation"), "inspect": .string("airship operation show synthetic-operation")])
@@ -426,7 +425,6 @@ import AppKit
                     s.chat.draft = "Next draft remains editable while delivery is checked."
                     s.sessions[target.id]?.markSubmitted()
                 }
-                (s.cli as? MockCLI)?.useTranscriptFixture("transcript-awaiting")
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-palette", kind: .window, note: "Searchable draft chip values", prepare: { s in
                 await newDraft(s); s.paletteQuery = "host:"; s.paletteOpen = true
@@ -661,6 +659,9 @@ import AppKit
         }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(0.3))
+            guard !store.mock || store.preparePreviewFeed() else {
+                NSLog("Airship preview: synthetic feed unavailable"); exit(2)
+            }
             let renderedStore: AirshipStore
             if name.hasPrefix("session-reliability-") {
                 func contained(_ path: String, root: String) -> Bool {
@@ -796,6 +797,8 @@ import AppKit
                         "chatAttachments": store.chat.draftAttachments.map { ["id": $0.id, "path": $0.path, "name": $0.name, "size": String($0.size), "kind": $0.kind, "lines": $0.lines] },
                         "historySearchOpen": store.sheet?.id == "historySearch", "filterText": ShellState.shared.filterText, "findOpen": store.chat.find.open, "findQuery": store.chat.find.query, "findCount": store.chat.find.matches.count, "findSelected": store.chat.find.selected,
                         "chatDraft": store.chat.draft, "chatBrowsing": store.chat.history.browsing,
+                        "inputPhases": store.chat.inputs.map { $0.phase.rawValue }, "inputTexts": store.chat.inputs.map(\.text),
+                        "awaitingFirstTranscript": store.chat.awaitingFirstTranscript,
                         "slashSelected": store.chat.composerCommands.selected,
                         "slashDismissed": store.chat.composerCommands.dismissed ?? "",
                         "selectedTool": store.chat.selectedToolID ?? "", "terminalMode": store.terminal.map { store.terminalModes[$0.id] == true } ?? false,

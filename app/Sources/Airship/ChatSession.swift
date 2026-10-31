@@ -12,6 +12,13 @@ import Observation
     var failure: Envelope?
     var command: [String] = []
     var unavailable: String?
+    private var unavailableReason: String?
+    private var boundSession: String?
+    var awaitingFirstTranscript: Bool {
+        ["session_unknown", "transcript_missing"].contains(unavailableReason ?? "") && boundSession == nil
+            && history.items.isEmpty && !inputs.contains { $0.phase == .delivered }
+            && !(queue(nil).messages ?? []).contains { $0.status == "delivered" }
+    }
     var ended = false
     var draft = "" { didSet { if !restoringDraft { composerCommands.selected = 0; composerCommands.dismissed = nil }; persistDraft() } }
     var draftAttachments: [DraftAttachment] = [] { didSet { persistDraft() } }
@@ -69,7 +76,7 @@ import Observation
     func persistDraft() {
         guard !restoringDraft, let key = draftKey else { return }
         drafts.put(.init(text: draft, session: draftSession, slashSelection: composerCommands.selected,
-                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: Array(deliveredQueueIDs), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs), key: key)
+                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: Array(deliveredQueueIDs), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs, boundSession: boundSession), key: key)
     }
     func selectDraft(_ target: TermTarget, store: AirshipStore) {
         drafts.configure(durable: !store.mock && durableDrafts)
@@ -86,6 +93,7 @@ import Observation
         draftUnitID = unit?.unit_id; draftLaunchID = unit?.launch_id
         draftTarget = target.id
         let saved = drafts.get(nextKey)
+        boundSession = saved.boundSession
         draftSession = store.unitForDisplay(target)?.session_id ?? saved.session
         inputs = saved.inputs ?? []
         if !inFlight.contains(target.id) {
@@ -173,7 +181,7 @@ import Observation
         contextSession = nil; contextAnchor = nil
         let active = token
         followingIdentity = identity
-        loading = true; ended = false; failure = nil; unavailable = nil
+        loading = true; ended = false; failure = nil; unavailable = nil; unavailableReason = nil
         command = ["transcript", requestTarget(target, store: store), "--tail", "200"]
         if store.mock {
             let result = await read(command, host: target.host, store: store)
@@ -203,6 +211,7 @@ import Observation
     private func apply(_ page: TranscriptPage, target: TermTarget, store: AirshipStore) {
         loading = false
         unavailable = page.unavailableMessage
+        unavailableReason = page.reason
         if page.reason == "runtime_unsupported" { close() }
         guard page.reason == nil else { return }
         let expected = sessionIdentity(target, store: store)
@@ -211,6 +220,7 @@ import Observation
             close(); return
         }
         transcriptSession = page.session_id
+        boundSession = page.session_id ?? boundSession
         if draftTarget == target.id { draftSession = page.session_id ?? draftSession; persistDraft() }
         history.replace(page)
         observeInputs(target: target)
@@ -276,7 +286,7 @@ import Observation
         let result = await read(args, host: target.host, store: store)
         guard active == token else { return }
         loadingTail = false
-        if result.succeeded, let page = result.data(as: TranscriptPage.self) { history.replace(page); failure = nil }
+        if result.succeeded, let page = result.data(as: TranscriptPage.self) { failure = nil; apply(page, target: target, store: store) }
         else { failure = result; command = args }
         let queued = deferred; deferred = []; consume(queued, target: target, store: store)
     }
@@ -436,6 +446,7 @@ import Observation
             updated = drafts.get(scope).inputs?.first(where: { $0.id == input.id }) ?? updated
             if result.succeeded, let record = result.data?["operation"], record["id"]?.string == operation {
                 if record["phase"]?.string == "succeeded", let data = record["result"] { updated.complete(.success(data)) }
+                else if record["phase"]?.string == "cancelled", record["outcome"]?.string == "confirmed", let data = record["result"], data["result"]?.string == "cancelled", updated.messageID == nil || data["message_id"]?.string == updated.messageID { updated.complete(.success(data)) }
             } else if draftTarget == target.id { queueFailure = result; queueCommand = ["operation", "show", operation] }
         }
         guard let selector = input.unitID ?? (input.session != nil && input.session == store.unitForDisplay(target)?.session_id ? target.target : nil) else {

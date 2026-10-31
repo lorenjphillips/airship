@@ -268,7 +268,14 @@ struct ChatPane: View {
             ErrorBlock(message: failure.error?.message ?? "Attachment failed", hint: failure.error?.hint,
                        command: "airship " + Shell.join(CLIArgs.full(chat.attachmentCommand, host: term.host)))
         }
-        if let reason = chat.unavailable {
+        if chat.awaitingFirstTranscript {
+            HStack {
+                Text("Waiting for conversation history").textStyle(.caption).foregroundStyle(P.text3)
+                Spacer()
+                if chat.ended { AButton("Reconnect", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } } }
+                AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
+            }
+        } else if let reason = chat.unavailable {
             ErrorBlock(message: "Chat unavailable", hint: reason, command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)))
             HStack {
                 AButton("Retry", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } }
@@ -290,7 +297,9 @@ struct ChatPane: View {
 
     private var readOnlyFooter: some View {
         VStack(alignment: .leading, spacing: 8) {
-            if let reason = chat.unavailable {
+            if chat.awaitingFirstTranscript {
+                Text("Waiting for conversation history").textStyle(.caption).foregroundStyle(P.text3)
+            } else if let reason = chat.unavailable {
                 ErrorBlock(message: "Chat unavailable", hint: reason, command: "airship " + Shell.join(CLIArgs.full(chat.command, host: term.host)))
             } else if let failure = chat.failure {
                 ErrorBlock(message: failure.error?.message ?? "Could not load conversation", hint: failure.error?.hint,

@@ -467,6 +467,8 @@ deadline; expiry is an unknown outcome, never permission to create another sessi
 start reads its exact operation; a confirmed result opens that returned unit with the original text
 still unsent. It never resumes input automatically. If the operation ID is missing, operation ls
 and the sidebar remain the recovery path without guessing which unit belongs to the request.
+An exact original start operation in failed/cancelled state with not_attempted outcome releases
+the draft for editing and explicit retry without starting automatically. Failure alone does not.
 
 First Send freezes placement and runs unnamed `start --role K --idle --host H [--runtime R] --cwd D`
 with explicit model flags. It selects the returned address and immediately requests
@@ -486,11 +488,15 @@ A confirmed pre-acceptance failure restores the original draft only if no newer 
 record retains the original text and attachments. Confirmed pre-acceptance retries preserve the
 local message identity. The public CLI has no caller-supplied idempotency key: accepted or unknown
 operations are inspected, never retried with a new key.
+Successful acceptance also retains the returned operation ID. Inspection accepts a confirmed
+cancellation of that exact send operation and message; disappearance from a queue alone never
+proves cancellation. Cancellation retires the local progress without restoring or replaying input.
 
 ⇧⌘J or the toolbar's Terminal segment on a draft means Start in Terminal: start using the current choices, attach explicitly, and keep any typed text in that unit's Chat draft without pasting it. Only a launched, unsubmitted session uses the existing stop-then-replace rules. Native sends and observed terminal submit/paste lock placement; startup activity and screen-tail text never mark submission. Existing/relaunched sessions remain immutable except model/effort/context through `set`. Programmatic read-only Chat and explicit Take over remain unchanged.
 
-Missing first transcripts remain visible as unavailable while preserving the composer. One follower
-owns the initial tail and live stream; the native follower waits through missing first history.
+Missing first transcripts show a neutral waiting notice while preserving the composer. Authentic native
+binding is retained across reopening; disappearance after binding remains a source/read error.
+One follower owns the initial tail and live stream; the native follower waits through missing first history.
 Binding/reset, explicit reconnect, visibility changes and an actual host reconnection can reopen it;
 ordinary status frames never respawn it. A missing feed row retains the selected unit and draft,
 but cannot authorize another send. Session/runtime/launch projection changes clear stale history.

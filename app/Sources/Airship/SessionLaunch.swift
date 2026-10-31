@@ -396,8 +396,16 @@ enum RecentFolders {
         let result = await task.value
         guard active, !task.isCancelled, !Task.isCancelled else { return }
         guard result.succeeded, let record = result.data?["operation"], record["id"]?.string == operation,
-              record["command"]?.string == "start", record["phase"]?.string == "succeeded", let data = record["result"] else {
+              record["command"]?.string == "start" else {
             draft.failure?.error?.hint = result.succeeded ? "The original start is still unconfirmed. Inspect its operation before creating another session." : result.error?.message
+            saveNewDraft(draft); return
+        }
+        if ["failed", "cancelled"].contains(record["phase"]?.string ?? ""), record["outcome"]?.string == "not_attempted" {
+            draft.startUncertain = false; draft.failure = nil; draft.submitted = false; draft.pendingText = ""
+            saveNewDraft(draft); return
+        }
+        guard record["phase"]?.string == "succeeded", let data = record["result"] else {
+            draft.failure?.error?.hint = "The original start is still unconfirmed. Inspect its operation before creating another session."
             saveNewDraft(draft); return
         }
         acceptStart(.success(data), draft: draft, plainSession: !draft.frameworkDispatch)

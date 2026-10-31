@@ -40,7 +40,7 @@ struct ConversationInput: Codable, Identifiable {
     var fenced: Bool { [.submitting, .accepted, .attempted, .unknown].contains(phase) }
     var inputMayHaveBeenAttempted: Bool { attemptObserved == true || phase == .attempted || ["terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(failure?.code ?? "") }
     mutating func complete(_ result: Envelope) {
-        operationID = result.error?.details?["operation_id"]?.string ?? operationID
+        operationID = result.data?["operation_id"]?.string ?? result.error?.details?["operation_id"]?.string ?? operationID
         messageID = result.data?["message_id"]?.string ?? result.error?.details?["message_id"]?.string ?? messageID
         guard phase != .delivered && phase != .cancelled else { return }
         if result.succeeded {
@@ -48,6 +48,7 @@ struct ConversationInput: Codable, Identifiable {
             case "queued": if ![.attempted, .unknown].contains(phase) { phase = .queued }
             case "sent": phase = .delivered; attemptObserved = true
             case "drafted": phase = .drafted; attemptObserved = true
+            case "cancelled": if !inputMayHaveBeenAttempted { phase = .cancelled }
             default: phase = .unknown
             }
             failure = phase == .unknown ? .local("operation_outcome_unknown", "Message acceptance could not be verified", hint: "Inspect the operation and queue before retrying.") : nil
@@ -101,6 +102,7 @@ struct ConversationInput: Codable, Identifiable {
         var attachmentFailure: Envelope? = nil
         var attachmentCommand: [String]? = nil
         var inputs: [ConversationInput]? = nil
+        var boundSession: String? = nil
     }
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
