@@ -1058,18 +1058,28 @@ async fn finish(
                 }
                 sent?;
                 if let Some(operation) = &receipt.delivery {
+                    let armed = delivery::arm(service, operation).await;
                     let worker = service.clone();
                     let operation = operation.clone();
                     let (completed, outcome) = tokio::sync::oneshot::channel();
-                    {
+                    let result = if let Err(failure) = armed {
+                        Err(failure)
+                    } else {
                         let mut jobs = service.jobs.lock().await;
                         while jobs.try_join_next().is_some() {}
                         jobs.spawn(async move {
                             let _ = completed.send(delivery::run_job(&worker, &operation).await);
                         });
-                    }
-                    match outcome.await.map_err(io::Error::other)? {
-                        Ok(result) => {
+                        drop(jobs);
+                        if receipt.delivery_async {
+                            Ok(None)
+                        } else {
+                            outcome.await.map_err(io::Error::other)?.map(Some)
+                        }
+                    };
+                    match result {
+                        Ok(None) => {}
+                        Ok(Some(result)) => {
                             data = if command == "refresh" {
                                 let mut refresh = data.clone();
                                 refresh["delivery"] = result;
@@ -1286,6 +1296,7 @@ struct Receipt {
     job: Option<String>,
     policy: Option<(String, String)>,
     delivery: Option<String>,
+    delivery_async: bool,
 }
 
 type DispatchResult = Result<(Value, Option<Receipt>), ErrorRecord>;
@@ -2016,6 +2027,7 @@ async fn dispatch_inner(
                     job: None,
                     policy: None,
                     delivery: None,
+                    delivery_async: false,
                 }),
             ));
         }
@@ -2058,6 +2070,7 @@ async fn dispatch_inner(
                     job: None,
                     policy: None,
                     delivery: None,
+                    delivery_async: false,
                 }),
             ));
         }

@@ -328,6 +328,7 @@ fn stopped(
             spec,
             launch_id,
             session_id: Some(session),
+            conversation_revision: 0,
             pane: None,
             phase: if history { "closed" } else { "stopped" }.into(),
             diagnostic: None,
@@ -381,6 +382,7 @@ fn queue(unit: &Unit, value: &Value) -> Result<Queue> {
             fields.finish()?;
             messages.push(Message {
                 native_event_id: None,
+                conversation_revision: None,
                 operation: identity("message", &format!("{}/{id}", unit.id)),
                 id,
                 text,

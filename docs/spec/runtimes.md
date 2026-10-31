@@ -425,6 +425,11 @@ Before first input, the assigned session ID may already be present or may remain
 case proves that a native transcript exists. Only a service-owned unused fresh launch can use
 adapter first-input evidence without a transcript; a resume is never converted into a fresh
 conversation. An uncertain first input without an authentic session ID prevents fresh restart.
+An unused launch may restart without native resume while retaining its assigned ID. The service
+requires its durable fresh boundary, stops the owned original process, and asks the adapter for
+bounded native-storage absence evidence. A matching file, symlink, inaccessible tree or exhausted
+scan budget refuses the restart. Once authentic transcript binding occurs, only exact-session
+resume is permitted.
 
 **Transcript paths:**
 - **claude:** `<config>/projects/<slug(realpath(cwd))>/<sid>.jsonl`, where `slug` replaces every
@@ -631,6 +636,13 @@ framework. Only units with `caps.refresh` take part.
 State fields on the unit: `phase ∈ {"", "handoff", "clearing"}`, `handoff_at`, `tries`,
 `cooldown_until`, `cleared_at`, `refresh` (a manual request flag).
 
+Automatic handoff clear currently refuses with `busy` before control input or reinjection.
+It must not carry old pending or unknown input across a replacement conversation. Retained
+handoff state remains inspectable. The sequence below defines the intended refresh lifecycle;
+it cannot run until its control receipt and reinjection honor conversation revisions.
+Authenticated native clear still binds the new ID and increments the same-launch revision;
+this never resets unknown attempts, transfers old queue ownership or grants fresh-input proof.
+
 ```
 Stop hook:
   answers pending            → block with the answers (always first)
@@ -683,25 +695,32 @@ SessionStart(source=clear): inject identity + handoff.md + units + open decision
    120 s for codex.
 4. Send the restart message through the gate.
 
-A unit with no session id starts fresh. That is reported, never hidden.
+A verified unused launch restarts without resume, retaining any assigned ID and reporting
+`resumed:false`. A missing ID without durable unused-launch proof refuses. An established or
+uncertain conversation never silently becomes fresh.
 
 ## 10. Delivery
 
 `send(server, pane, text)` types text into the agent's input box verbatim:
 
-1. The caller has already passed the ready gate (§7). `send()` does not re-check it.
+1. The caller passes the ready gate (§7), persists an attempt and rechecks the owned launch,
+   process, pane and conversation immediately before external input.
 2. `tmux load-buffer -b airship-<unit> -` with `text` on stdin, then
    `paste-buffer -p -d -b airship-<unit> -t <pane>`. The `-p` sends a bracketed paste when the app enabled
    it (both CLIs do), so newlines inside the text don't submit early, and the text arrives byte-exact.
    Answers are never whitespace-collapsed.
-3. Wait 0.4 s (claude) or 0.6 s (codex), then `send-keys -t <pane> Enter`.
-4. `submitted()` confirms within 5 s:
-   - claude: the `submitted_at` set by UserPromptSubmit is ≥ t0;
-   - codex: `input_draft()` is empty **and** (the rollout shows a `task_started` after t0, or `busy_hint`);
-   - stub: `stub-state.json` received count increased.
-5. If it isn't confirmed, raise `not_ready` with code `not_submitted` and the current `last_line`.
+3. Compare the live composer to the adapter's rendered projection of the unchanged payload,
+   then revalidate readiness and send Enter once. Visible edits, empty or unrecognized projections
+   suppress Enter. Rendered equivalence cannot prove byte receipt.
+4. Confirm only an exact native user event under the attempt's authentic session, source and
+   launch fences. Hook text, idle state, a vanished draft and process liveness are insufficient.
+5. Without a receipt retain delivery uncertainty; synchronous input returns `not_submitted`.
    Never retry Enter: the first submission may already have opened a dialog or a new composer.
    Leave any remaining text in the box; the caller must inspect the uncertain submission.
+
+Explicit `send --queue` replies after durable queue acceptance and job arming. Delivery continues
+asynchronously under the same gates; later native receipt or uncertainty belongs to that original
+message and operation. A late exact receipt may settle uncertainty without sending input again.
 
 - `interrupt()` sends `Escape`, waits 4 s, and confirms `busy` has cleared. It is used by `move --when now`
   and `--apply now`.

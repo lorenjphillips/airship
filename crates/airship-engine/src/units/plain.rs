@@ -380,6 +380,7 @@ mod tests {
             spec: spec.clone(),
             launch_id: "a".repeat(32),
             session_id: None,
+            conversation_revision: 0,
             pane: None,
             phase: "live".into(),
             diagnostic: None,

@@ -1394,13 +1394,20 @@ pub async fn dispatch(
     let raw = raw_config(context.launcher.paths.home())?;
     let host = &raw["hosts"][&service.host];
     if command == "restart" {
-        let mut saved = snapshot(service)
+        let current = snapshot(service)
             .await?
             .units
             .into_iter()
             .find(|unit| unit.name == name && unit.closed.is_none())
-            .ok_or_else(|| error("unit_not_found", "unit was not found"))?
-            .spec;
+            .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+        if units::conversation::state(&service.writer, &current.id, &current.launch_id)
+            .await
+            .map_err(unit_error)?
+            .first_input()
+        {
+            unused_native_session(service, &current).await?;
+        }
+        let mut saved = current.spec;
         if let Some(pending) = super::observations::policy::pending(
             service,
             &snapshot(service)
@@ -1483,6 +1490,31 @@ pub async fn dispatch(
         }
         _ => Err(error("internal", "unexpected unit admission reply")),
     }
+}
+
+async fn unused_native_session(service: &Service, unit: &units::Unit) -> Result<(), ErrorRecord> {
+    let session = unit.session_id.clone();
+    let adapter = *service
+        .units
+        .as_ref()
+        .and_then(|context| context.read_adapters.get(&unit.spec.runtime))
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
+    let config = adapter.config_home(&unit.spec.launch.env);
+    let cwd = std::path::PathBuf::from(&unit.spec.cwd);
+    let started = unit.started;
+    let absent = tokio::task::spawn_blocking(move || {
+        adapter.session_uncreated(&config, session.as_deref(), &cwd, started)
+    })
+    .await
+    .map_err(|_| error("internal", "native conversation check failed"))?
+    .map_err(unit_error)?;
+    if !absent {
+        return Err(error(
+            "busy",
+            "A native conversation may already exist; wait for exact session observation before restarting. Pending input is preserved.",
+        ));
+    }
+    Ok(())
 }
 
 async fn phase(
@@ -1623,6 +1655,22 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
         .map_err(|failure| error("internal", failure.to_string()))?
         .map_err(unit_error)?;
         if job.command == "restart" {
+            if job.spec.launch.resume_id.is_none()
+                && job.spec.runner.is_none()
+                && !units::plain::is_plain(&job.spec)
+            {
+                if !units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
+                    .await
+                    .map_err(unit_error)?
+                    .first_input()
+                {
+                    return Err(error(
+                        "busy",
+                        "Input or native history appeared before restart; the original conversation and queue are preserved",
+                    ));
+                }
+                unused_native_session(service, &unit).await?;
+            }
             units::request(
                 &service.writer,
                 Request::Replace {
@@ -1697,7 +1745,7 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
     let result = match job.command.as_str() {
         "start" if unit.phase == "live" => units::start_result(unit),
         "restart" if unit.phase == "live" && unit.launch_id == job.launch => {
-            json!({"unit":format!("{}:{}",unit.host,unit.name),"session_id":unit.session_id,"resumed":true})
+            json!({"unit":format!("{}:{}",unit.host,unit.name),"session_id":unit.session_id,"resumed":job.spec.launch.resume_id.is_some()})
         }
         "stop" | "close"
             if unit.phase
@@ -1822,6 +1870,7 @@ pub(super) async fn receipt(service: &Service, id: String) -> Result<Receipt, Er
         job: None,
         policy: None,
         delivery: None,
+        delivery_async: false,
     })
 }
 

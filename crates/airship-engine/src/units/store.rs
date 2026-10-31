@@ -12,6 +12,7 @@ CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES u
 CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_job_origins(operation TEXT PRIMARY KEY REFERENCES operations(id),phase TEXT NOT NULL,prior_operation TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_session_bindings(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),session TEXT NOT NULL,evidence TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS unit_conversation_generations(unit TEXT PRIMARY KEY REFERENCES units(id),revision INTEGER NOT NULL);
 CREATE INDEX IF NOT EXISTS unit_conversation_events ON events(entity_id,kind,revision);
 CREATE TABLE IF NOT EXISTS unit_conversation_transcripts(launch TEXT PRIMARY KEY REFERENCES unit_launches(id));
 CREATE TABLE IF NOT EXISTS unit_conversation_inputs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id));
@@ -26,10 +27,11 @@ CREATE TABLE IF NOT EXISTS unit_launches(id TEXT PRIMARY KEY,operation_id TEXT N
 CREATE TABLE IF NOT EXISTS unit_history_details(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_history(id TEXT PRIMARY KEY,unit_id TEXT NOT NULL REFERENCES units(id),launch_id TEXT NOT NULL REFERENCES unit_launches(id),name TEXT NOT NULL,host TEXT NOT NULL,role TEXT NOT NULL,runtime TEXT NOT NULL,cwd TEXT NOT NULL,session_id TEXT,started INTEGER NOT NULL,closed INTEGER NOT NULL,model TEXT,tags TEXT NOT NULL,UNIQUE(unit_id,launch_id));
 CREATE TABLE IF NOT EXISTS unit_reservations(unit_id TEXT PRIMARY KEY REFERENCES units(id),weight TEXT,created_at INTEGER NOT NULL);
+INSERT OR IGNORE INTO unit_conversation_generations SELECT l.unit_id,1 FROM unit_session_bindings b JOIN unit_launches l ON l.id=b.launch WHERE b.evidence='\"ClearingHook\"' GROUP BY l.unit_id;
 ";
 
 pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
-    let mut statement = connection.prepare("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id FROM units ORDER BY name,id LIMIT 10001")?;
+    let mut statement = connection.prepare("SELECT id,name,host,spec,launch_id,session_id,pane,phase,diagnostic,revision,started,closed,operation_id,coalesce((SELECT revision FROM unit_conversation_generations WHERE unit=units.id),0) FROM units ORDER BY name,id LIMIT 10001")?;
     let rows = statement.query_map([], |row| {
         Ok((
             row.get::<_, String>(0)?,
@@ -45,6 +47,7 @@ pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
             unsigned(row, 10)?,
             optional_unsigned(row, 11)?,
             row.get::<_, String>(12)?,
+            unsigned(row, 13)?,
         ))
     })?;
     let mut result = Vec::new();
@@ -64,12 +67,14 @@ pub(super) fn units(connection: &Connection) -> Result<Vec<Unit>> {
             started,
             closed,
             operation_id,
+            conversation_revision,
         ) = row?;
         bytes += spec.len();
         if result.len() >= 10000 || bytes > 8 * 1024 * 1024 {
             return Err(Error::StoreBusy);
         }
         result.push(Unit {
+            conversation_revision,
             id,
             name,
             host,
@@ -420,6 +425,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             spec,
             launch_id: request.launch_id.clone(),
             session_id: None,
+            conversation_revision: 0,
             pane: None,
             phase: "launch_intent".into(),
             diagnostic: None,
@@ -459,7 +465,10 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         {
             return Err(Error::InvalidRequest("delivery_unsettled"));
         }
-        if request.command == "restart" {
+        if request.command == "restart"
+            && unit.spec.runner.is_none()
+            && !super::plain::is_plain(&unit.spec)
+        {
             let conversation = super::conversation::read(&transaction, &unit.id, &unit.launch_id)?;
             if unit.session_id.is_none()
                 && (!conversation.first_input() || unit.spec.launch.prompt.is_some())
@@ -467,8 +476,8 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
                 return Err(Error::DeliveryCode("not_submitted"));
             }
             if unit.session_id.is_some()
-                && conversation.fresh_launch
                 && !conversation.transcript_bound
+                && !conversation.first_input()
             {
                 return Err(Error::InvalidRequest("conversation_unbound"));
             }
@@ -514,7 +523,12 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         }
     }
     if request.command == "restart" {
-        job_spec.launch.resume_id = unit.session_id.clone();
+        job_spec.launch.resume_id =
+            if super::conversation::read(&transaction, &unit.id, &unit.launch_id)?.first_input() {
+                None
+            } else {
+                unit.session_id.clone()
+            };
         job_spec.launch.session_id = unit.session_id.clone();
     }
     transaction.execute(
@@ -758,6 +772,15 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             let current=storage::load_launch_roots(&transaction)?.into_iter().find(|current|current.launch_id==launch && current.unit_id==unit).ok_or(Error::RevisionChanged)?;
             if current.managed()?.process != root.managed()?.process || root.launch_id!=launch || root.unit_id!=unit {return Err(Error::RevisionChanged);}
             crate::delivery::store::bind_first_input(&transaction, &root, &runtime, &pane, &session, &evidence)?;
+            match &evidence {
+                SessionEvidence::ClearingHook => {
+                    let revision = super::conversation::revision(&transaction, &unit)?;
+                    crate::delivery::store::bind_queue_generation(&transaction, &unit, revision, true, now)?;
+                    transaction.execute("INSERT INTO unit_conversation_generations VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET revision=excluded.revision", params![unit, db(revision.checked_add(1).ok_or(Error::StoreBusy)?)?])?;
+                },
+                SessionEvidence::StartingTranscript {..} => crate::delivery::store::bind_queue_generation(&transaction, &unit, saved.conversation_revision, false, now)?,
+                SessionEvidence::Adopted {..} => {},
+            }
             let mut spec=saved.spec;
             spec.launch.session_id=Some(session.clone());
             let payload=serde_json::to_string(&spec)?;
@@ -839,7 +862,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             let mut spec: Spec=serde_json::from_str(&payload)?;
             if spec.permissions != permissions {return Err(Error::RevisionChanged);}
             spec.launch.prompt=None;
-            if saved.session_id.is_none() && super::conversation::read(&transaction, &unit, &saved.launch_id)?.first_input() {
+            if spec.launch.resume_id.is_none() && super::conversation::read(&transaction, &unit, &saved.launch_id)?.first_input() {
                 transaction.execute("INSERT INTO unit_fresh_launches VALUES(?1)", [&launch])?;
             }
             transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2)",params![launch,serde_json::to_string(&spec)?])?;

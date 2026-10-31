@@ -96,7 +96,13 @@ and validates README translation navigation, shared assets and executable exampl
 `cargo xtask test-delivery` exercises deferred-transcript first input for both native adapters,
 including preallocated and late IDs, enabled/absent/delayed startup hooks, service restart,
 same-ID runtime resume and continued input, one continuous transcript follower, stale launch
-refusal and crash-after-input non-replay. Multiline code, tabs, leading/trailing whitespace, Unicode
+and conversation-revision refusal and crash-after-input non-replay. Both ID variants restart
+after a crash before input with the original pending row, retaining any assigned ID without
+requesting native resume. An authenticated clear increments the revision, rejects stale acceptance
+and preserves original pending and unknown input across service restart. Automatic handoff clear
+must refuse before effects. Every explicit queued send acknowledges durable pending intent with
+its original operation ID independently of native receipt, including edited and crashed input.
+Multiline code, tabs, leading/trailing whitespace, Unicode
 wrapping and supported collapsed pastes retain their exact native text. Edited composers remain
 unsubmitted and preserved across service restart. Each completed turn checks the exact native receive
 count, persisted native identity, public user and assistant events and queue receipt. The fixture

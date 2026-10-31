@@ -437,7 +437,13 @@ fn session_binding_requires_current_launch_revision_prior_session_and_transition
     ));
     let bound = snapshot(&connection)?.units.remove(0);
     assert_eq!(bound.session_id.as_deref(), Some("fresh-session"));
+    assert_eq!(bound.conversation_revision, 0);
     assert_eq!(bound.spec.launch.session_id, bound.session_id);
+    let retained = serde_json::json!({"unit":unit.id,"revision":1,"messages":[{"id":"pending","text":"old pending work","attachments":[],"status":"pending","created":1002,"operation":"pending-operation","draft":false},{"id":"unknown","text":"old uncertain work","attachments":[],"status":"delivery_unknown","created":1002,"operation":"unknown-operation","draft":false}]}).to_string();
+    connection.execute(
+        "INSERT INTO delivery_queues VALUES(?1,1,?2)",
+        params![unit.id, retained],
+    )?;
     let mut clear = Request::BindSession {
         unit: unit.id.clone(),
         launch: unit.launch_id.clone(),
@@ -466,7 +472,20 @@ fn session_binding_requires_current_launch_revision_prior_session_and_transition
     ));
     let bound = snapshot(&connection)?.units.remove(0);
     assert_eq!(bound.session_id.as_deref(), Some("cleared-session"));
+    assert_eq!(bound.conversation_revision, 1);
     assert_eq!(bound.spec.launch.session_id, bound.session_id);
+    let retained: String = connection.query_row(
+        "SELECT payload FROM delivery_queues WHERE unit=?1",
+        [&unit.id],
+        |row| row.get(0),
+    )?;
+    let retained: Value = serde_json::from_str(&retained)?;
+    assert_eq!(retained["messages"][0]["status"], "pending");
+    assert_eq!(retained["messages"][1]["status"], "delivery_unknown");
+    assert!(retained["messages"].as_array().is_some_and(|rows| {
+        rows.iter()
+            .all(|row| row["conversation_revision"] == 0 && row["error"]["code"] == "busy")
+    }));
     Ok(())
 }
 
@@ -870,6 +889,8 @@ fn not_attempted_requires_recorded_client_and_fences_stale_proofs() -> Result<()
         .find(|job| job.operation == next.operation_id)
         .ok_or(Error::NotFound)?;
     assert!(job.spec.launch.resume_id.is_none());
+    let launch = job.launch.clone();
+    let unit_id = unit.id.clone();
     apply(
         &mut connection,
         Request::Replace {
@@ -886,6 +907,7 @@ fn not_attempted_requires_recorded_client_and_fences_stale_proofs() -> Result<()
             .iter()
             .any(|launch| launch.id != unit.launch_id && launch.previous.is_none())
     );
+    assert!(super::super::conversation::read(&connection, &unit_id, &launch)?.first_input());
     Ok(())
 }
 
@@ -896,7 +918,8 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     let spec = *request.spec.ok_or(Error::MigrationRequired)?;
     let mut spec = spec;
     spec.launch.resume_id = spec.launch.session_id.clone();
-    let history = serde_json::json!({"id":"h-fixture","name":"sample","last_line":"retained text","exit":7,"resumable":true});
+    let mut history = serde_json::json!({"id":"h-fixture","name":"sample","last_line":"retained text","exit":7,"resumable":true});
+    let launch_id = request.launch_id.clone();
     let unit = Unit {
         id: "imported".into(),
         name: "sample".into(),
@@ -904,6 +927,7 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
         spec,
         launch_id: request.launch_id,
         session_id: Some("session-fixture".into()),
+        conversation_revision: 0,
         pane: None,
         phase: "closed".into(),
         diagnostic: None,
@@ -927,6 +951,8 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
         saved.units[0].session_id.as_deref(),
         Some("session-fixture")
     );
+    history["unit_id"] = "imported".into();
+    history["launch_id"] = launch_id.into();
     assert_eq!(saved.history[0].record, history);
     assert!(saved.launches[0].root.is_none());
     assert!(saved.launches[0].client.is_none());
@@ -1515,6 +1541,7 @@ fn fresh_conversation_boundary_survives_input_and_excludes_resumes() -> Result<(
         "UPDATE unit_jobs SET spec=?1",
         [serde_json::json!({"launch":{"mode":"tui"}}).to_string()],
     )?;
+    connection.execute("DELETE FROM unit_fresh_launches", [])?;
     for command in ["restart", "adopt"] {
         connection.execute("UPDATE unit_jobs SET command=?1", [command])?;
         assert!(!state(&connection)?.first_input());
@@ -1530,7 +1557,7 @@ fn fresh_conversation_boundary_survives_input_and_excludes_resumes() -> Result<(
 }
 
 #[test]
-fn unused_launch_restart_requires_distinct_native_identity_evidence() -> Result<()> {
+fn unused_launch_restart_preserves_assigned_identity_without_resume() -> Result<()> {
     for assigned in [false, true] {
         let mut connection = database()?;
         let unit = live(&mut connection, "unused")?;
@@ -1541,17 +1568,19 @@ fn unused_launch_restart_requires_distinct_native_identity_evidence() -> Result<
         let mut restart = begin_request("unused")?;
         restart.command = "restart".into();
         restart.spec = None;
-        let result = apply(&mut connection, Request::Begin(Box::new(restart)), 1002);
-        if assigned {
-            assert!(matches!(
-                result,
-                Err(Error::InvalidRequest("conversation_unbound"))
-            ));
-            assert_eq!(snapshot(&connection)?.units[0].launch_id, unit.launch_id);
-            assert_eq!(snapshot(&connection)?.units[0].phase, "live");
-        } else {
-            assert!(matches!(result?, Reply::Accepted { .. }));
-        }
+        let result = apply(&mut connection, Request::Begin(Box::new(restart)), 1002)?;
+        assert!(matches!(result, Reply::Accepted { .. }));
+        let saved = snapshot(&connection)?;
+        let job = saved
+            .jobs
+            .iter()
+            .find(|job| job.command == "restart")
+            .ok_or(Error::NotFound)?;
+        assert!(job.spec.launch.resume_id.is_none());
+        assert_eq!(
+            job.spec.launch.session_id,
+            if assigned { unit.session_id } else { None }
+        );
     }
     Ok(())
 }

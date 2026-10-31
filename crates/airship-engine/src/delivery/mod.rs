@@ -146,6 +146,8 @@ pub struct Message {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_revision: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_event_id: Option<String>,
     pub operation: String,
     pub draft: bool,
@@ -163,6 +165,8 @@ pub enum Action {
         unit: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         launch: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_revision: Option<u64>,
         text: String,
         attachments: Vec<attachments::Attachment>,
         draft: bool,

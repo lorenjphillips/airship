@@ -39,8 +39,10 @@ pub struct Tui {
     session_on_input: bool,
     delayed_start: bool,
     crash_on_input: bool,
+    crash_before_input: bool,
     edit_on_paste: bool,
     collapse_paste: bool,
+    hold_receipt: bool,
 }
 
 fn append(path: &Path, value: &Value) -> io::Result<()> {
@@ -142,6 +144,8 @@ impl Tui {
         let mut crash_on_input = false;
         let mut edit_on_paste = false;
         let mut collapse_paste = false;
+        let mut crash_before_input = false;
+        let mut hold_receipt = false;
         let expanded: Vec<String> = args
             .iter()
             .flat_map(|arg| {
@@ -176,6 +180,8 @@ impl Tui {
                 "--crash-on-input" => crash_on_input = true,
                 "--edit-on-paste" => edit_on_paste = true,
                 "--collapse-paste" => collapse_paste = true,
+                "--crash-before-input" => crash_before_input = true,
+                "--hold-receipt" => hold_receipt = true,
                 "--session-id" => session = Some(value()?.clone()),
                 "--resume" | "resume" => {
                     session = Some(value()?.clone());
@@ -314,8 +320,10 @@ impl Tui {
             session_on_input,
             delayed_start,
             crash_on_input,
+            crash_before_input,
             edit_on_paste,
             collapse_paste,
+            hold_receipt,
             record,
             resume,
         };
@@ -548,6 +556,12 @@ impl Tui {
             } else {
                 write!(output, "{marker} {}\r\n", draft.replace('\n', "\r\n  "))?;
             }
+            if self.emulation == Emulation::Codex {
+                write!(
+                    output,
+                    "\r\n  ? for shortcuts                                  94% context left\r\n"
+                )?;
+            }
         }
         output.flush()
     }
@@ -579,6 +593,20 @@ impl Tui {
             self.exit = Some(17);
             return Ok(());
         }
+        if self.hold_receipt {
+            self.hold_receipt = false;
+            self.state["status"] = json!("busy");
+            self.state["draft"] = json!("");
+            self.save()?;
+            self.draw(output)?;
+            let deadline = Instant::now() + Duration::from_secs(60);
+            while !self.directory.join("release-receipt").is_file() {
+                if Instant::now() >= deadline {
+                    return Err(io::Error::other("receipt release deadline"));
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
         if self.session_on_input {
             self.session_on_input = false;
             self.activate()?;
@@ -596,10 +624,22 @@ impl Tui {
             self.event("event_msg", json!({"type":"task_started"}))?;
         }
         self.draw(output)?;
-        if prompt == "/clear" {
+        if prompt == "/clear" && self.emulation == Emulation::Claude {
             self.hook("SessionEnd", json!({"reason":"clear"}))?;
+            self.state["previous_session_id"] = json!(self.session);
+            self.session = new_session();
+            self.transcript
+                .set_file_name(format!("{}.jsonl", self.session));
+            self.state["session_id"] = json!(self.session);
             self.state["tokens"] = json!(0);
+            self.state["last_message"] = json!("");
+            self.state["status"] = json!("idle");
+            self.session_on_input = true;
+            self.resume = false;
+            self.save()?;
             self.hook("SessionStart", json!({"source":"clear"}))?;
+            self.draw(output)?;
+            return Ok(());
         } else if prompt == "/compact" {
             self.hook("PreCompact", json!({"trigger":"manual"}))?;
             self.state["tokens"] = json!(0);
@@ -859,6 +899,11 @@ impl Tui {
         }
         if let Some(prompt) = self.initial.take() {
             self.turn(&prompt, input, output)?;
+        }
+        if self.crash_before_input {
+            self.save()?;
+            self.draw(output)?;
+            return Ok(17);
         }
         if self.headless {
             if let Some(path) = &self.last_output {

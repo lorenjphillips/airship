@@ -916,15 +916,21 @@ The adapter must verify its first-input composer under the current launch/proces
 Trust/login/dialog blocks still prevent readiness. The first queued send is confirmed only by
 the real session's exact native receipt, with no automatic retry of uncertain input.
 
-Public unit rows expose immutable `unit_id` alongside display `id` and current `launch_id`.
-Clients may use `unit_id` as a target and `send --launch-id ID` to require that launch atomically
-when accepting input. A stale launch returns `busy` before queue mutation or native input.
+Public unit rows and current transcript pages expose immutable `unit_id`, current `launch_id`
+and `conversation_revision`. Unit rows retain display `id`. Clients may use `unit_id` as a target
+and `send --launch-id ID --conversation-revision N` to require that captured binding atomically
+when accepting input. Either stale fence returns `busy` before queue mutation or native input.
+Initial native binding retains revision zero; authenticated same-launch conversation replacement
+increments it. Queue messages retain the revision under which they were accepted; old pending and
+unknown messages never move to a replacement conversation. Missing legacy ownership after retained
+clear evidence remains visibly unassigned and cannot drain automatically.
 Non-draft delivered queue rows include `native_event_id` identifying the exact public transcript user event
 in `session_id`; older retained rows and draft-paste receipts may omit it. Text and client time are not receipt identity.
 Close refuses with `busy` while pending or uncertain input would become inaccessible through history.
-Stop preserves the unit and its inspectable queue. An unused assigned ID without a verified native
-transcript refuses restart with `busy`; an unused no-ID launch can restart fresh only
-with durable unused-launch proof. Unknown input never grants that proof.
+Stop preserves the unit and its inspectable queue. An unused launch restarts without native resume
+only with durable unused-launch proof and bounded adapter verification that its assigned native
+session does not exist. It preserves the assigned ID, if any, and returns `resumed:false`.
+Unknown input never grants that proof; ambiguous native storage refuses with `busy`.
 
 Native input preserves the exact submitted text, including tabs, trailing whitespace and multiline
 code. Before Enter the adapter compares its rendered projection, including supported paste summaries.
@@ -1025,7 +1031,10 @@ refuse normally. Session exit/replacement exits 5 `not_running`. Dry run observe
 Remote targets use normal forwarding. Schema: `airship schema interrupt`.
 
 **`queue ls|cancel|edit|reorder <target>`** — list or change the unit's durable outbox.
-`send --queue` returns `message_id`, `status:"pending"` and the queue `revision` when queued.
+`send --queue` returns `result:"queued"`, `message_id`, `operation_id`, `status:"pending"` and
+the queue `revision` after durable acceptance and delivery-job arming. Native delivery runs
+asynchronously; this reply does not wait for input, a transcript or a model response. Inspect
+the original operation and queue for later delivery or uncertainty; never resend on that basis.
 List and mutations return `{unit, revision, messages:[{id,text,status,created,delivered_at?,session_id?}]}`.
 Statuses are `pending`, `delivering`, `delivered` and `delivery_unknown`. The last 20 delivered
 records are retained; pending capacity remains 20. The same snapshot is in `unit.queue` in status.
@@ -1044,7 +1053,7 @@ A submission with unknown outcome is retained as `delivery_unknown` and never re
 check the conversation in Terminal. A crashed delivery retains `delivering` for the same reason.
 Dry run checks without writes. Schema: `airship schema queue`.
 
-**`refresh <target>`** — request a context refresh now: handoff → clear → re-inject for hook runtimes, `/compact` for compact-mode runtimes (`runtimes.md` §9). Requires the `refresh` capability (else 6 `no_refresh_cap`). For compact mode a closed ready gate exits 5 unless `--queue`. `data`: `{unit, mode:"handoff|compact", phase}`.
+**`refresh <target>`** — request a context refresh now. Automatic handoff → clear → re-inject refuses with `busy` before native input because conversation replacement must preserve existing queue ownership and uncertain receipts. Existing handoff and input remain available. Compact-mode runtimes send `/compact` within the same conversation (`runtimes.md` §9). Requires the `refresh` capability (else 6 `no_refresh_cap`). For compact mode a closed ready gate exits 5 unless `--queue`. `data`: `{unit, mode:"compact", phase}`.
 
 **`close <target>`** — immediate, with no confirmation. Archive to history and remove the unit (kills it if alive). Resumable via `history resume`. `data`: `{history:<history>}`.
 

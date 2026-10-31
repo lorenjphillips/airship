@@ -1433,6 +1433,12 @@ async fn refresh(
             receipt,
         ));
     }
+    if adapter.clear_input().is_some() {
+        return Err(error(
+            "busy",
+            "Automatic conversation replacement is unavailable before a verified input boundary for the new conversation; refresh stopped before clearing and preserves all work",
+        ));
+    }
     let previous = state(service, &saved.id).await?;
     if let Some(cycle) = previous.refresh {
         return Ok((
@@ -1586,29 +1592,10 @@ async fn refresh_pass(service: &Service, unit: &engine_units::Unit) -> Result<()
         ));
     }
     if cycle.phase == "clearing" && unit.session_id != cycle.session {
-        let mut text = format!("You are unit {} on {}.\n", unit.name, unit.host);
-        let mut file = std::fs::File::open(&cycle.handoff)
-            .map_err(|e| error("invalid_value", e.to_string()))?;
-        let mut body = String::new();
-        std::io::Read::read_to_string(
-            &mut std::io::Read::take(&mut file, 1024 * 1024 + 1),
-            &mut body,
-        )
-        .map_err(|e| error("invalid_value", e.to_string()))?;
-        if body.len() > 1024 * 1024 {
-            return Err(error("content_too_large", "handoff exceeds 1 MiB"));
-        }
-        text.push_str("=== Latest handoff ===\n");
-        text.push_str(&body);
-        text.push('\n');
-        text.push_str(&refresh_text(
-            service,
-            unit,
-            &framework,
-            "resume",
-            &cycle.handoff,
-        )?);
-        return refresh_send(service, unit, &cycle, "resuming", &text).await;
+        return Err(error(
+            "busy",
+            "The native conversation changed; the original handoff and delivery state are preserved for inspection",
+        ));
     }
     let queue = match airship_engine::delivery::request(
         &service.writer,
@@ -1683,15 +1670,10 @@ async fn refresh_pass(service: &Service, unit: &engine_units::Unit) -> Result<()
         {
             return Ok(());
         }
-        let adapter = service
-            .units
-            .as_ref()
-            .and_then(|context| context.read_adapters.get(&unit.spec.runtime))
-            .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
-        let clear = adapter
-            .clear_input()
-            .ok_or_else(|| error("no_refresh_cap", "runtime has no clear operation"))?;
-        return refresh_send(service, unit, &cycle, "clearing", clear).await;
+        return Err(error(
+            "busy",
+            "Refresh stopped before replacing the native conversation; the handoff and queued input are preserved",
+        ));
     }
     Ok(())
 }

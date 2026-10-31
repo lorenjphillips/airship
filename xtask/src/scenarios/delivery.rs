@@ -204,7 +204,7 @@ pub fn run_suite() -> io::Result<()> {
         if let Some(baseline) = &baseline {
             command.arg(baseline);
         }
-        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(360))?;
+        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(600))?;
         require(
             status.success(),
             format!(
@@ -234,7 +234,7 @@ pub fn run_suite() -> io::Result<()> {
             )
             .into(),
         ],
-        Duration::from_secs(360),
+        Duration::from_secs(600),
         "delivery",
     )?;
     fixture.cleanup()?;
@@ -498,6 +498,11 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     if let Some(baseline) = baseline {
         upgrade_first_message(root, executable, baseline, &mut daemon)?;
     }
+    for runtime in ["claude", "codex"] {
+        unused_restart_scenario(root, executable, runtime, &mut daemon)?;
+        unobserved_native_input_scenario(root, executable, tmux, runtime, &mut daemon)?;
+    }
+    cleared_conversation_scenario(root, executable, tmux, &mut daemon)?;
     for (runtime, mode) in [
         ("claude", "enabled"),
         ("claude", "disabled"),
@@ -509,6 +514,8 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         ("codex", "edit"),
         ("claude", "collapsed"),
         ("codex", "collapsed"),
+        ("claude", "held"),
+        ("codex", "held"),
     ] {
         first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
     }
@@ -1245,6 +1252,452 @@ fn restart_fixture_service(
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))
 }
 
+fn cleared_conversation_scenario(
+    root: &Path,
+    executable: &Path,
+    tmux: &Path,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    let name = "verified-clear";
+    let directory = root.join(name);
+    let workspace = root.join("clear-workspace");
+    fs::create_dir_all(&workspace)?;
+    let shim = root.join("bin/claude");
+    let saved_shim = fs::read(&shim)?;
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("binary directory"))?
+        .join("airship-fake-runtime");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate claude --session-on-input --edit-on-paste \"$@\"\n",
+            quote(&directory),
+            quote(&fake)
+        ),
+    )?;
+    let started = cli(
+        executable,
+        &[
+            "start",
+            name,
+            "--runtime",
+            "claude",
+            "--idle",
+            "--cap",
+            "+refresh",
+            "--cwd",
+            workspace.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+        ],
+    )?;
+    cli(
+        executable,
+        &["wait", name, "--until", "ready", "--timeout", "5"],
+    )?;
+    let old_session = started["unit"]["session_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("assigned session"))?;
+    let shown = cli(executable, &["show", name])?;
+    let immutable = shown["unit"]["unit_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("unit identity"))?;
+    let launch = shown["unit"]["launch_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("launch identity"))?;
+    let pane = shown["unit"]["pane"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("pane"))?;
+    require(
+        envelope(executable, &["refresh", immutable])?["error"]["code"] == "busy"
+            && !directory.join("stub-received.jsonl").exists(),
+        "automatic clear was not refused before effects",
+    )?;
+    let unknown = cli(
+        executable,
+        &[
+            "send",
+            immutable,
+            "--text",
+            "preserve original uncertain input",
+            "--queue",
+            "--launch-id",
+            launch,
+            "--conversation-revision",
+            "0",
+        ],
+    )?;
+    wait(|| {
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        let queue = cli(executable, &["queue", "ls", immutable])?;
+        Ok((state["draft"] == "user edited draft"
+            && queue["messages"][0]["status"] == "delivery_unknown")
+            .then_some(()))
+    })?;
+    let pending = cli(
+        executable,
+        &[
+            "send",
+            immutable,
+            "--text",
+            "preserve previous conversation pending input",
+            "--queue",
+            "--conversation-revision",
+            "0",
+        ],
+    )?;
+    let key = |args: &[&str]| -> io::Result<()> {
+        let mut command = Command::new(tmux);
+        command
+            .arg("-S")
+            .arg(root.join("run/tmux.sock"))
+            .args(["send-keys", "-t", pane])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        require(
+            OwnedChild::spawn(&mut command)?
+                .wait(Duration::from_secs(5))?
+                .success(),
+            "contained manual input failed",
+        )
+    };
+    key(&vec!["BSpace"; "user edited draft".len()])?;
+    key(&["-l", "/clear"])?;
+    key(&["Enter"])?;
+    let renewed = wait(|| {
+        let shown = cli(executable, &["show", immutable])?;
+        Ok((shown["unit"]["conversation_revision"] == 1
+            && shown["unit"]["session_id"]
+                .as_str()
+                .is_some_and(|session| session != old_session))
+        .then_some(shown))
+    })?;
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    require(
+        renewed["unit"]["launch_id"] == launch
+            && renewed["unit"]["session_id"] == state["session_id"],
+        "clear changed launch or invented a native identity",
+    )?;
+    let project = airship_engine::runtimes::claude::session::project_key(&workspace)
+        .ok_or_else(|| io::Error::other("project"))?;
+    let transcripts = root.join("home/.claude/projects").join(project);
+    let new_session = state["session_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("native cleared identity"))?;
+    require(
+        transcripts.join(format!("{old_session}.jsonl")).is_file()
+            && !transcripts.join(format!("{new_session}.jsonl")).exists(),
+        "clear lost original transcript or invented its new transcript",
+    )?;
+    require(
+        cli(executable, &["transcript", immutable])?["events"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "clear invented native transcript events",
+    )?;
+    require(
+        envelope(
+            executable,
+            &[
+                "send",
+                immutable,
+                "--launch-id",
+                launch,
+                "--conversation-revision",
+                "0",
+                "--text",
+                "stale captured input",
+                "--queue",
+            ],
+        )?["error"]["code"]
+            == "busy",
+        "same-launch stale conversation accepted input",
+    )?;
+    restart_fixture_service(root, executable, daemon)?;
+    for _ in 0..3 {
+        cli(executable, &["tick", "--fast"])?;
+    }
+    let queue = cli(executable, &["queue", "ls", immutable])?;
+    require(
+        queue["messages"].as_array().is_some_and(|rows| {
+            rows.len() == 2
+                && rows[0]["id"] == unknown["message_id"]
+                && rows[0]["status"] == "delivery_unknown"
+                && rows[1]["id"] == pending["message_id"]
+                && rows[1]["status"] == "pending"
+                && rows.iter().all(|row| row["conversation_revision"] == 0)
+        }),
+        "clear moved or lost earlier accepted input",
+    )?;
+    let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
+    require(
+        received.lines().count() == 1
+            && serde_json::from_str::<Value>(&received)?["text"] == "/clear",
+        "old input replayed into the cleared conversation",
+    )?;
+    require(
+        cli(executable, &["show", immutable])?["unit"]["conversation_revision"] == 1,
+        "clear revision lost across restart",
+    )?;
+    cli(executable, &["stop", immutable])?;
+    fs::write(shim, saved_shim)?;
+    println!(
+        "verified clear: same launch, 1 authentic new native identity, 0 new transcript/events/inputs, 2 original queue rows retained, stale generation refused, 0 replays after service restart"
+    );
+    Ok(())
+}
+
+fn unobserved_native_input_scenario(
+    root: &Path,
+    executable: &Path,
+    tmux: &Path,
+    runtime: &str,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    let name = format!("unobserved-first-{runtime}");
+    let directory = root.join(&name);
+    let workspace = root.join(format!("{name}-workspace"));
+    fs::create_dir_all(&workspace)?;
+    let shim = root.join(format!("bin/{runtime}"));
+    let saved = fs::read(&shim)?;
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("binary directory"))?
+        .join("airship-fake-runtime");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --session-on-input --hooks-disabled \"$@\"\n",
+            quote(&directory),
+            quote(&fake)
+        ),
+    )?;
+    cli(
+        executable,
+        &[
+            "start",
+            &name,
+            "--runtime",
+            runtime,
+            "--idle",
+            "--cwd",
+            workspace.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+        ],
+    )?;
+    cli(
+        executable,
+        &["wait", &name, "--until", "ready", "--timeout", "5"],
+    )?;
+    let before = cli(executable, &["show", &name])?;
+    let pane = before["unit"]["pane"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("pane"))?;
+    drop(daemon.take());
+    for args in [vec!["-l", "@exit 17"], vec!["Enter"]] {
+        let mut command = Command::new(tmux);
+        command
+            .arg("-S")
+            .arg(root.join("run/tmux.sock"))
+            .args(["send-keys", "-t", pane])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        require(
+            OwnedChild::spawn(&mut command)?
+                .wait(Duration::from_secs(5))?
+                .success(),
+            "contained native input failed",
+        )?;
+    }
+    let state = wait(|| {
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        Ok((state["received"] == 1 && state["session_id"].is_string()).then_some(state))
+    })?;
+    let native = state["session_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("native session"))?;
+    wait(|| {
+        let mut command = Command::new(tmux);
+        let output = directory.join("pane-dead");
+        command
+            .arg("-S")
+            .arg(root.join("run/tmux.sock"))
+            .args(["display-message", "-p", "-t", pane, "#{pane_dead}"])
+            .stdin(Stdio::null())
+            .stdout(fs::File::create(&output)?)
+            .stderr(Stdio::null());
+        require(
+            OwnedChild::spawn(&mut command)?
+                .wait(Duration::from_secs(5))?
+                .success(),
+            "native exit inspection failed",
+        )?;
+        Ok((fs::read(output)? == b"1\n").then_some(()))
+    })?;
+    restart_fixture_service(root, executable, daemon)?;
+    let cached = cli(executable, &["show", &name])?;
+    require(
+        cached["unit"]["session_id"] == before["unit"]["session_id"]
+            && cached["unit"]["observation_complete"] != true,
+        "fixture bound unobserved native input before restart",
+    )?;
+    let refused = envelope(executable, &["restart", &name])?;
+    require(
+        refused["error"]["code"] == "busy",
+        format!("unobserved native conversation restarted: {refused}"),
+    )?;
+    let after = cli(executable, &["show", &name])?;
+    require(
+        after["unit"]["launch_id"] == before["unit"]["launch_id"]
+            && after["unit"]["session_id"] == before["unit"]["session_id"],
+        "restart refusal replaced original identity",
+    )?;
+    let transcript = cli(executable, &["transcript", &name, "--session", native])?;
+    require(
+        transcript["events"].as_array().is_some_and(|events| {
+            events
+                .iter()
+                .filter(|event| event["kind"] == "user" && event["text"] == "@exit 17")
+                .count()
+                == 1
+        }),
+        "unobserved native input disappeared",
+    )?;
+    require(
+        fs::read_to_string(directory.join("stub-received.jsonl"))?
+            .lines()
+            .count()
+            == 1,
+        "unobserved native input replayed",
+    )?;
+    cli(executable, &["stop", &name])?;
+    fs::write(shim, saved)?;
+    println!(
+        "unobserved input {runtime}: 1 native input while service offline, 1 authentic transcript, unchanged cached identity/launch, 0 fresh restarts/replays"
+    );
+    Ok(())
+}
+
+fn unused_restart_scenario(
+    root: &Path,
+    executable: &Path,
+    runtime: &str,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    let name = format!("unused-restart-{runtime}");
+    let directory = root.join(&name);
+    let workspace = root.join(format!("{name}-workspace"));
+    fs::create_dir_all(&workspace)?;
+    let shim = root.join(format!("bin/{runtime}"));
+    let saved = fs::read(&shim)?;
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("binary directory"))?
+        .join("airship-fake-runtime");
+    let launch = |crash: bool| {
+        format!(
+            "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --session-on-input {} \"$@\"\n",
+            quote(&directory),
+            quote(&fake),
+            if crash { "--crash-before-input" } else { "" }
+        )
+    };
+    fs::write(&shim, launch(true))?;
+    let started = cli(
+        executable,
+        &[
+            "start",
+            &name,
+            "--runtime",
+            runtime,
+            "--idle",
+            "--cwd",
+            workspace.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+        ],
+    )?;
+    cli(
+        executable,
+        &["wait", &name, "--until", "exited", "--timeout", "10"],
+    )?;
+    require(
+        !directory.join("stub-received.jsonl").exists(),
+        "crashed unused runtime received input",
+    )?;
+    let text = "@reply restored unused conversation";
+    let accepted = cli(executable, &["send", &name, "--text", text, "--queue"])?;
+    let before = cli(executable, &["queue", "ls", &name])?;
+    require(
+        before["messages"][0]["id"] == accepted["message_id"]
+            && before["messages"][0]["status"] == "pending",
+        "unused crash did not retain original pending input",
+    )?;
+    let absent = cli(executable, &["transcript", &name])?;
+    require(
+        absent["events"].as_array().is_some_and(Vec::is_empty),
+        "unused crash invented a transcript",
+    )?;
+    fs::write(&shim, launch(false))?;
+    restart_fixture_service(root, executable, daemon)?;
+    let restarted = cli(executable, &["restart", &name])?;
+    require(
+        restarted["resumed"] == false
+            && (started["unit"]["session_id"].is_null()
+                || restarted["session_id"] == started["unit"]["session_id"]),
+        "unused crash restart resumed or replaced its assigned identity",
+    )?;
+    wait(|| {
+        let shown = cli(executable, &["show", &name])?;
+        let queue = cli(executable, &["queue", "ls", &name])?;
+        let transcript = cli(executable, &["transcript", &name])?;
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        Ok((shown["unit"]["session_id"].is_string()
+            && shown["unit"]["session_id"] == state["session_id"]
+            && shown["spec"]["session_id"] == state["session_id"]
+            && queue["messages"][0]["id"] == accepted["message_id"]
+            && queue["messages"][0]["status"] == "delivered"
+            && transcript["events"].as_array().is_some_and(|events| {
+                events
+                    .iter()
+                    .filter(|event| {
+                        event["kind"] == "user"
+                            && event["text"] == text
+                            && event["id"] == queue["messages"][0]["native_event_id"]
+                    })
+                    .count()
+                    == 1
+                    && events
+                        .iter()
+                        .filter(|event| {
+                            event["kind"] == "assistant"
+                                && event["text"] == "restored unused conversation"
+                        })
+                        .count()
+                        == 1
+            }))
+        .then_some(()))
+    })?;
+    let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
+    require(
+        received.lines().count() == 1 && serde_json::from_str::<Value>(&received)?["text"] == text,
+        "unused crash input duplicated or changed",
+    )?;
+    let argv: Vec<String> = serde_json::from_slice(&fs::read(directory.join("stub-argv.json"))?)?;
+    require(
+        !argv
+            .iter()
+            .any(|arg| matches!(arg.as_str(), "--resume" | "resume")),
+        "unused crash passed a nonexistent conversation to resume",
+    )?;
+    cli(executable, &["close", &name])?;
+    fs::write(shim, saved)?;
+    println!(
+        "unused restart {runtime}: 0 inputs before crash, same assigned identity, 1 original pending row, 1 native input, 1 receipt, 1 public reply, 0 duplicates"
+    );
+    Ok(())
+}
+
 fn first_message_scenario(
     root: &Path,
     executable: &Path,
@@ -1269,12 +1722,13 @@ fn first_message_scenario(
         "crash" => "--crash-on-input",
         "edit" => "--edit-on-paste",
         "collapsed" => "--collapse-paste",
+        "held" => "--hold-receipt --hooks-disabled",
         _ => "",
     };
     fs::write(
         &shim,
         format!(
-            "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --session-on-input {options} \"$@\"\n",
+            "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --session-on-input {options} \"$@\"\n",
             quote(&directory),
             quote(&fake)
         ),
@@ -1369,24 +1823,13 @@ fn first_message_scenario(
         "first transcript exists before input",
     )?;
     restart_fixture_service(root, executable, daemon)?;
-    if runtime == "claude" {
-        let refused = envelope(executable, &["restart", &name])?;
-        require(
-            refused["error"]["code"] == "busy",
-            "unused assigned ID resumed without native proof",
-        )?;
-        require(
-            cli(executable, &["show", &name])?["unit"]["launch_id"] == shown["unit"]["launch_id"],
-            "refused restart replaced the launch",
-        )?;
-    } else {
-        cli(executable, &["restart", &name])?;
-        shown = cli(executable, &["show", &name])?;
-        require(
-            shown["unit"]["session_id"].is_null(),
-            "unused restart invented a session",
-        )?;
-    }
+    let restarted = cli(executable, &["restart", &name])?;
+    shown = cli(executable, &["show", &name])?;
+    require(
+        restarted["resumed"] == false
+            && shown["unit"]["session_id"] == started["unit"]["session_id"],
+        "unused restart changed identity or claimed native resume",
+    )?;
     cli(
         executable,
         &["wait", &name, "--until", "ready", "--timeout", "5"],
@@ -1456,6 +1899,11 @@ fn first_message_scenario(
         "stale launch changed the queue",
     )?;
     let text = "  leading and trailing  \n\tfn code() {\n\t  value\n}\n@reply first native reply\n@tokens 7\nUnicode input: λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café\n> quoted input  \nalpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n";
+    let conversation_revision = shown["unit"]["conversation_revision"]
+        .as_u64()
+        .ok_or_else(|| io::Error::other("conversation revision missing"))?
+        .to_string();
+    let acceptance_started = Instant::now();
     let sent = envelope(
         executable,
         &[
@@ -1463,26 +1911,55 @@ fn first_message_scenario(
             immutable,
             "--launch-id",
             launch,
+            "--conversation-revision",
+            &conversation_revision,
             "--text",
             text,
             "--queue",
         ],
     )?;
+    let acceptance_ms = acceptance_started.elapsed().as_millis();
     if sent["ok"] != true {
         fs::write(
             root.join("first-paste-screen.json"),
             serde_json::to_vec(&envelope(executable, &["peek", &name])?)?,
         )?;
+        return Err(io::Error::other(format!("first send failed: {sent}")));
     }
-    require(sent["ok"] == true, format!("first send failed: {sent}"))?;
-    let sent = sent["data"].clone();
-    let message = sent["message_id"].clone();
+    require(
+        sent["data"]["result"] == "queued"
+            && sent["data"]["status"] == "pending"
+            && sent["data"]["operation_id"].is_string()
+            && sent["data"]["revision"].is_u64(),
+        "queued send did not acknowledge durable acceptance independently of native delivery",
+    )?;
+    println!(
+        "first acceptance {runtime} {mode}: {acceptance_ms} ms, queued pending with operation identity"
+    );
+    let message = sent["data"]["message_id"].clone();
+    require(
+        message.is_string(),
+        "acceptance omitted its message identity",
+    )?;
+    if mode == "held" {
+        require(
+            acceptance_ms < 3000,
+            "queued ACK waited for the withheld native receipt",
+        )?;
+        wait(|| Ok(directory.join("stub-received.jsonl").exists().then_some(())))?;
+        absent_before_input()?;
+        let queue = cli(executable, &["queue", "ls", immutable])?;
+        require(
+            queue["messages"][0]["id"] == message
+                && queue["messages"][0]["operation"] == sent["data"]["operation_id"]
+                && queue["messages"][0]["status"] == "delivery_unknown"
+                && queue["messages"][0]["text"] == text,
+            "withheld receipt lost original armed acceptance",
+        )?;
+        fs::write(directory.join("release-receipt"), [])?;
+    }
     if mode == "edit" {
-        let expected_draft = if mode == "edit" {
-            "user edited draft"
-        } else {
-            text
-        };
+        let expected_draft = "user edited draft";
         wait(|| {
             let state: Value =
                 serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
@@ -1534,6 +2011,7 @@ fn first_message_scenario(
         require(
             queue["messages"].as_array().is_some_and(|rows| {
                 rows.len() == 2
+                    && rows[0]["id"] == message
                     && rows[0]["status"] == "delivery_unknown"
                     && rows[1]["status"] == "pending"
             }),
@@ -1633,6 +2111,15 @@ fn first_message_scenario(
             .lines()
             .map(serde_json::from_str)
             .collect::<Result<_, _>>()?;
+        require(
+            events.iter().all(|event| {
+                event["event"]["data"]["unit_id"] == immutable
+                    && event["event"]["data"]["launch_id"] == launch
+                    && event["event"]["data"]["conversation_revision"] == 0
+                    && event["event"]["data"]["session_id"] == state["session_id"]
+            }),
+            "follower event crossed its conversation ownership",
+        )?;
         Ok((events
             .iter()
             .any(|event| event["event"]["data"]["text"] == "first native reply")

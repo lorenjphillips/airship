@@ -77,6 +77,8 @@ pub struct Unit {
     pub spec: Spec,
     pub launch_id: String,
     pub session_id: Option<String>,
+    #[serde(default)]
+    pub conversation_revision: u64,
     pub pane: Option<String>,
     pub phase: String,
     pub diagnostic: Option<String>,
@@ -297,6 +299,7 @@ pub fn public_unit(unit: &Unit) -> Value {
     let mut value = serde_json::json!({"id":format!("{}:{}",unit.host,unit.name),"name":unit.name,"host":unit.host,"role":unit.spec.role,"runtime":unit.spec.runtime,"model":unit.spec.model,"effort":unit.spec.effort,"ctx_limit":null,"permissions":{"mode":unit.spec.permissions,"read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},"tier":unit.spec.tier,"weight":unit.spec.weight,"activity":if stopped {"stopped"} else if unit.phase == "live" {"starting"} else {"unknown"},"reason":unit.diagnostic.as_deref().unwrap_or(""),"session_id":unit.session_id,"origin":"launched","caps":{"refresh":unit.spec.capabilities.contains("refresh"),"inbox":unit.spec.capabilities.contains("inbox"),"restart":unit.spec.capabilities.contains("restart"),"oneshot":unit.spec.oneshot},"tags":unit.spec.tags,"parent":unit.spec.parent,"dir":unit.spec.cwd,"started":unit.started,"auto":true,"pending":null});
     value["owns_worktree"] = Value::Bool(worktree::owned_path(&unit.spec).is_some());
     value["unit_id"] = Value::String(unit.id.clone());
+    value["conversation_revision"] = serde_json::json!(unit.conversation_revision);
     if crate::runtimes::roster::no_runtime(&unit.spec.runtime) {
         value["runtime"] = Value::Null;
     }

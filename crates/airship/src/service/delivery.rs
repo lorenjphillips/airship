@@ -389,7 +389,7 @@ pub async fn dispatch(
             Some(requested.to_owned())
         };
         let projection = observations::projection(service, &unit).await?;
-        let base = json!({"unit":unit.name,"unit_id":unit.id,"launch_id":unit.launch_id,"host":service.host,"runtime":unit.spec.runtime,"session_id":selected_session,"events":[],"before":null,"cursor":null});
+        let base = json!({"unit":unit.name,"unit_id":unit.id,"launch_id":unit.launch_id,"conversation_revision":unit.conversation_revision,"host":service.host,"runtime":unit.spec.runtime,"session_id":selected_session,"events":[],"before":null,"cursor":null});
         let Some(session) = selected_session.as_ref() else {
             let mut value = base;
             value["reason"] = json!("session_unknown");
@@ -580,19 +580,20 @@ pub async fn dispatch(
             )
             .await
             .map_err(|_| error("internal", "attachment inspection failed"))??;
-            let reason = match gate(service, unit).await {
-                Ok((reason, _)) => reason,
-                Err(failure)
-                    if matches!(failure.code.as_str(), "not_running" | "busy" | "starting") =>
-                {
-                    failure.code
+            if !flag(invocation, "queue") {
+                let reason = match gate(service, unit).await {
+                    Ok((reason, _)) => reason,
+                    Err(failure)
+                        if matches!(failure.code.as_str(), "not_running" | "busy" | "starting") =>
+                    {
+                        failure.code
+                    }
+                    Err(failure) => return Err(failure),
+                };
+                if reason == "unit_moving" {
+                    return Err(error("unit_moving", "unit is leased by a move"));
                 }
-                Err(failure) => return Err(failure),
-            };
-            if reason == "unit_moving" {
-                return Err(error("unit_moving", "unit is leased by a move"));
-            }
-            let pending = decisions(service).await?.iter().any(|decision| {
+                let pending = decisions(service).await?.iter().any(|decision| {
                 decision.status == "answered"
                     && !decision.delivered
                     && matches!(&decision.input.asker,Asker::Unit{unit:asker} if asker==&unit.id)
@@ -601,17 +602,28 @@ pub async fn dispatch(
                 .messages
                 .iter()
                 .any(|message| message.status != "delivered");
-            if !flag(invocation, "queue") && (!reason.is_empty() || pending) {
-                return Err(error(
-                    if pending { "busy" } else { &reason },
-                    "input gate closed",
-                ));
+                if !reason.is_empty() || pending {
+                    return Err(error(
+                        if pending { "busy" } else { &reason },
+                        "input gate closed",
+                    ));
+                }
             }
             if flag(invocation, "draft") && flag(invocation, "queue") {
                 return Err(error("bad_args", "draft cannot be queued"));
             }
             Action::Send {
                 unit: unit.id.clone(),
+                conversation_revision: invocation
+                    .arguments
+                    .get("conversation_revision")
+                    .filter(|value| !value.is_null())
+                    .map(|_| {
+                        number(invocation, "conversation_revision").ok_or_else(|| {
+                            error("invalid_value", "conversation revision must be nonnegative")
+                        })
+                    })
+                    .transpose()?,
                 launch: invocation
                     .arguments
                     .get("launch_id")
@@ -810,7 +822,7 @@ pub async fn dispatch(
         _ => return Err(error("bad_args", "unsupported delivery command")),
     };
     let key = key.ok_or_else(|| error("invalid_value", "request key required"))?;
-    admit(
+    let (result, mut receipt) = admit(
         service,
         caller,
         action,
@@ -822,7 +834,15 @@ pub async fn dispatch(
             .and_then(Value::as_str)
             .unwrap_or("cli"),
     )
-    .await
+    .await?;
+    if invocation.command == CommandId::Send
+        && flag(invocation, "queue")
+        && result["result"] == "queued"
+        && let Some(receipt) = &mut receipt
+    {
+        receipt.delivery_async = true;
+    }
+    Ok((result, receipt))
 }
 pub(super) async fn admit(
     service: &Service,
@@ -878,6 +898,7 @@ pub(super) async fn admit(
                 job: None,
                 policy: None,
                 delivery: Some(operation),
+                delivery_async: false,
             }),
         )),
         Reply::Result(value) => Ok((value, None)),
@@ -885,8 +906,13 @@ pub(super) async fn admit(
     }
 }
 
-pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorRecord> {
+pub(super) async fn arm(service: &Service, operation: &str) -> Result<(), ErrorRecord> {
     request(service, Request::Arm(operation.into())).await?;
+    Ok(())
+}
+
+pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorRecord> {
+    arm(service, operation).await?;
     let Reply::Result(job) = request(service, Request::Job(operation.into())).await? else {
         return Err(error("internal", "delivery job reply"));
     };
@@ -939,7 +965,9 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                         break;
                     }
                     tokio::time::sleep(Duration::from_millis(100)).await;
-                    reconcile(service, &find_unit(service, &unit.id).await?).await?;
+                    let current = find_unit(service, &unit.id).await?;
+                    observations::request_input_observation(service, &current)?;
+                    reconcile(service, &current).await?;
                 }
             }
         }

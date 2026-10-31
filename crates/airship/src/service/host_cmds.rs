@@ -563,6 +563,7 @@ async fn propose(
             job: None,
             policy: None,
             delivery: None,
+            delivery_async: false,
         }),
     ))
 }

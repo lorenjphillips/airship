@@ -6417,6 +6417,23 @@ pub static COMMANDS: &[CommandSpec] = &[
         summary: "Type a message into a unit through the ready gate",
         args: &[
             ArgSpec {
+                name: "conversation_revision",
+                flags: &["--conversation-revision"],
+                kind: ArgType::Int,
+                required: false,
+                repeatable: false,
+                choices: None,
+                dynamic_choices: None,
+                help: "require this conversation revision before accepting input",
+                default: DefaultValue::None,
+                metavar: Some("N"),
+                nargs: None,
+                group: None,
+                operator_only: false,
+                operator_only_values: &[],
+                agent_safe: true,
+            },
+            ArgSpec {
                 name: "launch_id",
                 flags: &["--launch-id"],
                 kind: ArgType::String,

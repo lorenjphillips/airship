@@ -190,12 +190,17 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
         Action::Send {
             unit,
             launch,
+            conversation_revision,
             text,
             attachments,
             draft,
         } => {
             kind = "send";
             require_unit(&tx, unit)?;
+            let current_conversation = crate::units::conversation::revision(&tx, unit)?;
+            if conversation_revision.is_some_and(|expected| expected != current_conversation) {
+                return Err(code("busy"));
+            }
             if let Some(launch) = launch {
                 let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL)", params![unit, launch], |row| row.get(0))?;
                 if !current {
@@ -227,6 +232,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                 error: None,
                 delivered_at: None,
                 session_id: None,
+                conversation_revision: Some(current_conversation),
                 native_event_id: None,
                 operation: operation.clone(),
                 draft: *draft,
@@ -574,6 +580,22 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         if head.id != *id || head.status != "pending" {
             return Ok(Reply::Attempt(None));
         }
+        let current_conversation = crate::units::conversation::revision(&tx, &fence.unit)?;
+        if head.conversation_revision.is_none() && current_conversation > 0 {
+            let error = json!({"code":"busy","message":"Legacy input has no verified conversation revision after a native clear; it is preserved without delivery"});
+            if head.error.as_ref() != Some(&error) {
+                head.error = Some(error);
+                save_queue(&tx, &mut queue, now)?;
+            }
+            tx.commit()?;
+            return Ok(Reply::Attempt(None));
+        }
+        if head
+            .conversation_revision
+            .is_some_and(|revision| current_conversation != revision)
+        {
+            return Ok(Reply::Attempt(None));
+        }
         let armed:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE j.operation=?1 AND j.armed=1 AND o.policy_revision=m.policy_revision)",[&head.operation],|row|row.get(0))?;
         if !armed {
             return Ok(Reply::Attempt(None));
@@ -697,6 +719,39 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     event(&tx, "delivery.intent", &attempt.id, 1, now)?;
     tx.commit()?;
     Ok(Reply::Attempt(Some(Box::new(attempt))))
+}
+
+pub(crate) fn bind_queue_generation(
+    tx: &Transaction<'_>,
+    unit: &str,
+    revision: u64,
+    replaced: bool,
+    now: u64,
+) -> Result<()> {
+    let mut saved = queue(tx, unit)?;
+    let mut changed = false;
+    for message in saved
+        .messages
+        .iter_mut()
+        .filter(|message| message.status != "delivered")
+    {
+        if message.conversation_revision.is_none() && revision == 0 {
+            message.conversation_revision = Some(revision);
+            changed = true;
+        }
+        if replaced && message.conversation_revision == Some(revision)
+            || revision > 0 && message.conversation_revision.is_none()
+        {
+            message.error = Some(
+                json!({"code":"busy","message":"Input belongs to the previous native conversation; it remains preserved and will not be sent to the replacement"}),
+            );
+            changed = true;
+        }
+    }
+    if changed {
+        save_queue(tx, &mut saved, now)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn bind_first_input(
@@ -1072,6 +1127,7 @@ mod tests {
             Action::Send {
                 unit: "unit".into(),
                 launch: None,
+                conversation_revision: None,
                 text: text.into(),
                 attachments: vec![],
                 draft: false,
@@ -1184,6 +1240,66 @@ mod tests {
             _ => Err(Error::NotFound),
         }
     }
+    #[test]
+    fn legacy_clear_keeps_unversioned_pending_input_unassigned() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "legacy ambiguous input")?;
+        db.execute("UPDATE delivery_queues SET payload=json_remove(payload,'$.messages[0].conversation_revision')", [])?;
+        db.execute(
+            "INSERT INTO unit_session_bindings VALUES('launch','session','\"ClearingHook\"')",
+            [],
+        )?;
+        db.execute_batch(crate::units::store::SCHEMA)?;
+        assert_eq!(crate::units::conversation::revision(&db, "unit")?, 1);
+        assert!(begin(&mut db, Some(id), "terminal")?.is_none());
+        assert!(attempts(&db, "unit")?.is_empty());
+        let saved = queue(&db, "unit")?;
+        assert_eq!(saved.messages[0].conversation_revision, None);
+        assert_eq!(saved.messages[0].status, "pending");
+        assert_eq!(
+            saved.messages[0].error.as_ref().map(|value| &value["code"]),
+            Some(&json!("busy"))
+        );
+        let tx = db.transaction()?;
+        bind_queue_generation(&tx, "unit", 1, false, 1001)?;
+        tx.commit()?;
+        assert_eq!(queue(&db, "unit")?.messages[0].conversation_revision, None);
+        Ok(())
+    }
+
+    #[test]
+    fn conversation_replacement_refuses_old_acceptance_and_old_pending_input() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "previous conversation input")?;
+        db.execute(
+            "INSERT INTO unit_conversation_generations VALUES('unit',1)",
+            [],
+        )?;
+        assert!(begin(&mut db, Some(id.clone()), "terminal")?.is_none());
+        assert!(attempts(&db, "unit")?.is_empty());
+        assert!(matches!(
+            mutate(
+                &mut db,
+                Action::Send {
+                    unit: "unit".into(),
+                    launch: Some("launch".into()),
+                    conversation_revision: Some(0),
+                    text: "captured prior draft".into(),
+                    attachments: vec![],
+                    draft: false
+                },
+                false
+            ),
+            Err(Error::DeliveryCode("busy"))
+        ));
+        let saved = queue(&db, "unit")?;
+        assert_eq!(saved.messages.len(), 1);
+        assert_eq!(saved.messages[0].id, id);
+        assert_eq!(saved.messages[0].status, "pending");
+        assert_eq!(saved.messages[0].conversation_revision, Some(0));
+        Ok(())
+    }
+
     #[test]
     fn cancelling_pending_input_updates_the_original_operation() -> Result<()> {
         let mut db = database()?;
@@ -1536,6 +1652,7 @@ mod tests {
             Action::Send {
                 unit: "unit".into(),
                 launch: None,
+                conversation_revision: None,
                 text: "plan".into(),
                 attachments: vec![],
                 draft: false,
@@ -1598,6 +1715,7 @@ mod tests {
             action: Action::Send {
                 unit: "unit".into(),
                 launch: None,
+                conversation_revision: None,
                 text: "once".into(),
                 attachments: vec![],
                 draft: false,
@@ -1641,6 +1759,7 @@ mod tests {
                 Action::Send {
                     unit: "unit".into(),
                     launch: None,
+                    conversation_revision: None,
                     text: format!("message {index}"),
                     attachments: vec![descriptor.clone()],
                     draft: false,
@@ -1684,6 +1803,7 @@ mod tests {
         let action = |launch: &str| Action::Send {
             unit: "unit".into(),
             launch: Some(launch.into()),
+            conversation_revision: None,
             text: "preserved draft".into(),
             attachments: vec![],
             draft: false,
@@ -1907,6 +2027,7 @@ mod tests {
             Action::Send {
                 unit: "unit".into(),
                 launch: None,
+                conversation_revision: None,
                 text: "draft".into(),
                 attachments: vec![],
                 draft: true,

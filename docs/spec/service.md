@@ -648,19 +648,38 @@ A fresh owned runtime may expose a ready composer before creating its native con
 Process launch, input readiness, assigned identity, native transcript binding, durable message
 acceptance, terminal attempt and native receipt are distinct facts. The service derives fresh
 eligibility from its original idle TUI launch job, excluding adoption, resume, runner execution,
-initial prompts and any recorded input or transcript binding. An unused launch without an ID
-may explicitly restart fresh; an uncertain input without an authentic ID cannot. These boundaries
+initial prompts and any recorded input or transcript binding. An unused launch may explicitly
+restart without native resume, preserving any assigned ID, only after the owned process stops
+and bounded adapter discovery proves no native session file exists. Ambiguous or incomplete
+discovery refuses. An uncertain input without an authentic ID cannot restart fresh. These boundaries
+also cover missing cached IDs: any native file modified since launch with matching or unverifiable
+workspace ownership blocks fresh restart, including input written while the service was offline.
+Absence of cached input or session facts is insufficient. These boundaries
 survive service restart. An assigned ID is an expectation, not transcript or delivery evidence.
 New launches persist their fresh boundary. Legacy launches require their original start job and
 retained launch-intent event; missing proof produces a visible diagnostic and preserves pending
 input without attempting it. Observed transcript existence and input consumption are separately
 latched before observation replacement so transcript loss and event retention cannot reopen a
 known conversation. An assigned but unbound ID cannot be passed to native resume on restart.
-Queue admission optionally compares the captured launch under the same writer transaction;
+Queue admission optionally compares the captured launch and conversation revision under the same writer transaction;
 immutable unit IDs prevent name reuse from redirecting acceptance. Delivered rows retain the
 verified native user event ID. Prompt hooks never synthesize an attempt proof from matching text.
 Close and source-move lease admission atomically refuse unresolved delivery state; concurrent
 acceptance cannot cross either fence. Stop retains the inspectable queue and unknown attempts.
+
+Initial native binding retains conversation revision zero. An authenticated same-launch clear
+increments the revision atomically with binding. Accepted input retains its original revision;
+old pending and unknown input never transfers to the replacement conversation. Legacy rows with
+no revision remain unassigned after retained clear evidence, with a visible refusal. Native
+attempts keep their original session and source fences. Automatic handoff clear refuses before
+input effects until it can preserve this boundary across its own control receipt and reinjection;
+existing handoff and queue state remain available. Compact within a conversation is unchanged.
+
+Explicit `send --queue` acknowledges durable acceptance with its original message and operation IDs,
+pending status and queue revision after arming the recoverable delivery job. It does not wait for
+native input, transcript creation or model output. The owned asynchronous job and periodic recovery
+use the same input claim and receipt rules. Queue state and operation inspection report later
+delivery or uncertainty; an accepted intent is never reported as a native receipt.
 
 Adapters supply first-input evidence after bounded process/session discovery: an empty live
 composer, no busy/startup discovery state or dialog, and no contradictory native identity or

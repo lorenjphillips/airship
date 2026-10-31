@@ -1,8 +1,16 @@
 use super::*;
 use std::collections::BTreeMap;
 
-fn emit(data: &Value, kind: &str, event: Value) -> Result<bool, ErrorRecord> {
+fn emit(data: &Value, kind: &str, mut event: Value) -> Result<bool, ErrorRecord> {
     let host = data["host"].as_str().unwrap_or_default();
+    for key in [
+        "unit_id",
+        "launch_id",
+        "conversation_revision",
+        "session_id",
+    ] {
+        event[key] = data[key].clone();
+    }
     let line = EventLine {
         schema: airship_protocol::SCHEMA.into(),
         command: "transcript".into(),
@@ -32,6 +40,17 @@ fn terminal_reason(data: &Value) -> bool {
     data["reason"]
         .as_str()
         .is_some_and(|reason| !matches!(reason, "session_unknown" | "transcript_missing"))
+}
+
+fn same_conversation(left: &Value, right: &Value) -> bool {
+    [
+        "unit_id",
+        "launch_id",
+        "conversation_revision",
+        "session_id",
+    ]
+    .iter()
+    .all(|key| left[key] == right[key])
 }
 
 pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value, ErrorRecord> {
@@ -114,7 +133,7 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
                 .and_then(|length| length.parse::<u64>().ok())
                 .unwrap_or(0)
         };
-        let reset = next["session_id"] != data["session_id"]
+        let reset = !same_conversation(&next, &data)
             || !scope(&data).is_empty()
                 && (scope(&next) != scope(&data) || length(&next) < length(&data));
         if reset {
@@ -144,7 +163,7 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
                 Left(_) => return Ok(Value::Null),
                 Right(result) => result?,
             };
-            if scope(&page) != scope(&next) {
+            if !same_conversation(&page, &next) || scope(&page) != scope(&next) {
                 break;
             }
             let mut previous = page["events"].as_array().cloned().unwrap_or_default();

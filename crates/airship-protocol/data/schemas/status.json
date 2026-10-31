@@ -280,12 +280,6 @@
             {
               "type": "object",
               "properties": {
-        "unit_id": {
-          "type": "string"
-        },
-        "launch_id": {
-          "type": "string"
-        },
                 "kind": {
                   "enum": [
                     "operator"
@@ -1112,6 +1106,16 @@
     "unit": {
       "type": "object",
       "properties": {
+        "unit_id": {
+          "type": "string"
+        },
+        "launch_id": {
+          "type": "string"
+        },
+        "conversation_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
         "id": {
           "type": "string"
         },
@@ -1423,8 +1427,12 @@
                   "created": {
                     "type": "number"
                   },
-                  "native_event_id": {
-                    "type": "string"
+                 "native_event_id": {
+                   "type": "string"
+                 },
+                  "conversation_revision": {
+                    "type": "integer",
+                    "minimum": 0
                   },
                   "delivered_at": {
                     "type": "number"

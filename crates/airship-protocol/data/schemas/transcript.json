@@ -10,6 +10,10 @@
         "unit_id": {
           "type": "string"
         },
+        "conversation_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
         "launch_id": {
           "type": "string"
         },
@@ -72,6 +76,19 @@
     "transcript_event": {
       "type": "object",
       "properties": {
+        "unit_id": {
+          "type": "string"
+        },
+        "launch_id": {
+          "type": "string"
+        },
+        "conversation_revision": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "session_id": {
+          "type": ["string", "null"]
+        },
         "id": {
           "type": "string"
         },

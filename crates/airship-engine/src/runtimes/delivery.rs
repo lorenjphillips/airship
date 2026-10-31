@@ -37,6 +37,87 @@ fn rendered_input(text: &str, marker: char, width: u32, indent: &str) -> Option<
 }
 
 impl ReadAdapter {
+    pub fn session_uncreated(
+        self,
+        config: &Path,
+        session: Option<&str>,
+        cwd: &Path,
+        started: u64,
+    ) -> crate::storage::Result<bool> {
+        let (valid, root) = match self {
+            Self::Claude => (
+                session.is_none_or(claude::session::valid_id),
+                config.join("projects"),
+            ),
+            Self::Codex => (
+                session.is_none_or(codex::session::valid_id),
+                config.join("sessions"),
+            ),
+        };
+        if !valid {
+            return Err(crate::storage::Error::DeliveryCode("invalid_value"));
+        }
+        let deadline = std::time::Instant::now() + Duration::from_millis(250);
+        let cwd = cwd.canonicalize()?;
+        let mut remaining = 50_000usize;
+        let mut directories = vec![root];
+        while let Some(directory) = directories.pop() {
+            match std::fs::symlink_metadata(&directory) {
+                Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {}
+                Ok(_) => return Ok(false),
+                Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(failure) => return Err(failure.into()),
+            }
+            for entry in std::fs::read_dir(directory)? {
+                if remaining == 0 || std::time::Instant::now() >= deadline {
+                    return Err(crate::storage::Error::StoreBusy);
+                }
+                remaining -= 1;
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_none_or(|name| session.is_some_and(|session| name.contains(session)))
+                {
+                    return Ok(false);
+                }
+                let kind = entry.file_type()?;
+                if kind.is_symlink() {
+                    return Ok(false);
+                }
+                if kind.is_dir() {
+                    directories.push(entry.path());
+                } else if session.is_none() {
+                    if !kind.is_file() {
+                        return Ok(false);
+                    }
+                    let modified = entry
+                        .metadata()?
+                        .modified()?
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_err(|_| crate::storage::Error::InvalidRequest("native_timestamp"))?
+                        .as_secs();
+                    if modified < started {
+                        continue;
+                    }
+                    let unrelated = match self {
+                        Self::Claude => false,
+                        Self::Codex => codex::session::metadata(&entry.path())
+                            .and_then(|metadata| {
+                                metadata["cwd"].as_str().map(std::path::PathBuf::from)
+                            })
+                            .and_then(|path| path.canonicalize().ok())
+                            .is_some_and(|path| path != cwd),
+                    };
+                    if !unrelated {
+                        return Ok(false);
+                    }
+                }
+            }
+        }
+        Ok(true)
+    }
+
     pub fn pasted_input_matches(self, frame: &str, text: &str, width: u32) -> bool {
         self.pasted_input_frame(frame, text, width).is_some()
     }
@@ -122,9 +203,11 @@ impl ReadAdapter {
                         .iter()
                         .find(|line| !line.trim().is_empty())
                         .is_some_and(|line| {
-                            line.trim()
-                                .chars()
-                                .all(|character| "─━═└┘╰╯│ ".contains(character))
+                            line.trim_start().starts_with("? for shortcuts")
+                                || line
+                                    .trim()
+                                    .chars()
+                                    .all(|character| "─━═└┘╰╯│ ".contains(character))
                         })
                 {
                     let mut remaining = lines[..start].join("\n");
@@ -484,6 +567,45 @@ mod receipt_tests {
     use std::io::Write;
 
     #[test]
+    fn unused_session_requires_absence_across_native_storage()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-unused-{}",
+            crate::operations::random_hex(8)?
+        ));
+        let session = "87654321-4321-4321-8321-123456789abc";
+        std::fs::create_dir(&root)?;
+        for (adapter, directory) in [
+            (ReadAdapter::Claude, "projects"),
+            (ReadAdapter::Codex, "sessions"),
+        ] {
+            assert!(adapter.session_uncreated(&root, Some(session), &root, 0)?);
+            assert!(
+                adapter
+                    .session_uncreated(&root, Some("../invalid"), &root, 0)
+                    .is_err()
+            );
+            let nested = root.join(directory).join("nested");
+            std::fs::create_dir_all(&nested)?;
+            assert!(adapter.session_uncreated(&root, Some(session), &root, 0)?);
+            assert!(adapter.session_uncreated(&root, None, &root, 0)?);
+            let native = nested.join(format!("native-{session}.jsonl"));
+            std::fs::write(&native, "incomplete native output")?;
+            assert!(!adapter.session_uncreated(&root, Some(session), &root, 0)?);
+            assert!(!adapter.session_uncreated(&root, None, &root, 0)?);
+            std::fs::remove_file(native)?;
+            let link = nested.join("unverifiable");
+            std::os::unix::fs::symlink(&root, &link)?;
+            assert!(!adapter.session_uncreated(&root, Some(session), &root, 0)?);
+            assert!(!adapter.session_uncreated(&root, None, &root, 0)?);
+            std::fs::remove_file(link)?;
+            assert!(adapter.session_uncreated(&root, Some(session), &root, 0)?);
+        }
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn pasted_composer_projection_preserves_native_rendering() {
         for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
             assert!(adapter.pasted_input_matches("❯ exact input\n", "exact input", 80));
@@ -494,6 +616,7 @@ mod receipt_tests {
             assert!(adapter.pasted_input_matches("❯   input\n", "  input  \n", 80));
             assert!(adapter.pasted_input_matches("❯       code\n", "\tcode", 80));
             assert!(adapter.pasted_input_matches("❯ \tcode\n", "\tcode", 80));
+            assert!(adapter.pasted_input_matches("› exact input\n\n  ? for shortcuts                                  94% context left\n", "exact input", 80));
             let collapsed = match adapter {
                 ReadAdapter::Claude => "❯ [Pasted text #1 +1 lines]\n",
                 ReadAdapter::Codex => "› [Pasted Content 12 chars]\n",

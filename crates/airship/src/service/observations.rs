@@ -590,6 +590,23 @@ fn defer_discovery(
     Ok(deferred(unit, state, adapter, frame))
 }
 
+pub(super) fn request_input_observation(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let mut files = context
+        .observers
+        .files
+        .lock()
+        .map_err(|_| error("internal", "file watcher state unavailable"))?;
+    files.dirty.insert(unit.launch_id.clone());
+    files.attention.insert(unit.launch_id.clone());
+    drop(files);
+    context.observers.changed.notify_one();
+    Ok(())
+}
+
 pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, ErrorRecord> {
     match observations::request(&service.writer, Request::Read(unit.id.clone()))
         .await
