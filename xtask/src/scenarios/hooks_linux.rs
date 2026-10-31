@@ -1,6 +1,5 @@
 #[cfg(target_os = "linux")]
-#[path = "tmux_boundary.rs"]
-mod boundary;
+use xtask::process_ownership as boundary;
 
 use std::{
     fs, io,

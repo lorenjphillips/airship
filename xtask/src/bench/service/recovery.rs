@@ -65,7 +65,7 @@ pub(super) fn run(bench: &mut Bench) -> io::Result<Value> {
     let arrived = bench.database(0)?;
     wait(
         || {
-            Ok(arrived.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND state='\"committed\"')", [remote_id], |row|row.get::<_,bool>(0)).map_err(io::Error::other)?)
+            arrived.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND state='\"committed\"')", [remote_id], |row|row.get::<_,bool>(0)).map_err(io::Error::other)
         },
         Duration::from_secs(30),
         "controller-routed remote move",
@@ -186,7 +186,7 @@ pub(super) fn run(bench: &mut Bench) -> io::Result<Value> {
         .ok_or_else(|| io::Error::other("retry move ID"))?;
     wait(
         || {
-            Ok(destination.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND state='\"committed\"')", [retry_id], |row|row.get::<_,bool>(0)).map_err(io::Error::other)?)
+            destination.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND state='\"committed\"')", [retry_id], |row|row.get::<_,bool>(0)).map_err(io::Error::other)
         },
         Duration::from_secs(40),
         "retry after rollback",
@@ -203,7 +203,7 @@ pub(super) fn run(bench: &mut Bench) -> io::Result<Value> {
         .ok_or_else(|| io::Error::other("return move ID"))?;
     wait(
         || {
-            Ok(source.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND state='\"committed\"')", [return_id], |row|row.get::<_,bool>(0)).map_err(io::Error::other)?)
+            source.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role='destination' AND state='\"committed\"')", [return_id], |row|row.get::<_,bool>(0)).map_err(io::Error::other)
         },
         Duration::from_secs(40),
         "return to a previous host",
@@ -362,7 +362,7 @@ fn native_move(bench: &mut Bench, runtime: &str, trust: bool) -> io::Result<Valu
                 "\"committed\""
             };
             let role = if trust { "source" } else { "destination" };
-            Ok(database.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role=?2 AND state=?3)", rusqlite::params![id,role,state], |row|row.get::<_,bool>(0)).map_err(io::Error::other)?)
+            database.query_row("SELECT EXISTS(SELECT 1 FROM move_records WHERE id=?1 AND role=?2 AND state=?3)", rusqlite::params![id,role,state], |row|row.get::<_,bool>(0)).map_err(io::Error::other)
         },
         Duration::from_secs(40),
         "native move terminal state",

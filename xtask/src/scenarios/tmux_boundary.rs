@@ -13,6 +13,7 @@ fn require(condition: bool, message: &str) -> io::Result<()> {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn verify_boundary() -> std::io::Result<()> {
     let mounts = std::fs::read_to_string("/proc/self/mountinfo")?;
     let root_readonly = mounts.lines().any(|line| {

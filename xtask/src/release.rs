@@ -573,24 +573,22 @@ mod tests {
 
     #[test]
     fn formula_uses_native_platforms() -> io::Result<()> {
-        let values = BTreeMap::from(
-            [
-                ("VERSION".into(), "1.0.0".into()),
-                ("HOMEPAGE".into(), "https://example.invalid".into()),
-                (
-                    "RELEASE_URL".into(),
-                    "https://example.invalid/v1.0.0".into(),
-                ),
-            ]
-            .into_iter()
-            .chain(PLATFORMS.iter().map(|(name, _)| {
-                (
-                    format!("SHA_{}", name.replace('-', "_").to_uppercase()),
-                    "a".repeat(64),
-                )
-            }))
-            .collect::<BTreeMap<_, _>>(),
-        );
+        let values = [
+            ("VERSION".into(), "1.0.0".into()),
+            ("HOMEPAGE".into(), "https://example.invalid".into()),
+            (
+                "RELEASE_URL".into(),
+                "https://example.invalid/v1.0.0".into(),
+            ),
+        ]
+        .into_iter()
+        .chain(PLATFORMS.iter().map(|(name, _)| {
+            (
+                format!("SHA_{}", name.replace('-', "_").to_uppercase()),
+                "a".repeat(64),
+            )
+        }))
+        .collect::<BTreeMap<_, _>>();
         let formula = render(
             include_str!("../../packaging/homebrew/agentairship.rb.in"),
             &values,

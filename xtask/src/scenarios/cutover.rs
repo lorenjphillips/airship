@@ -5,8 +5,6 @@ use xtask::safety::Fixture;
 mod linux_fixture;
 #[cfg(target_os = "linux")]
 use linux_fixture::Fixture;
-#[path = "tmux_boundary.rs"]
-mod ownership;
 use ownership::OwnedChild;
 use serde_json::{Value, json};
 use std::{
@@ -18,6 +16,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use xtask::process_ownership as ownership;
 
 const SESSION: &str = "87654321-4321-4321-8321-123456789abc";
 const UNIT: &str = "cutover-fixture";
@@ -77,8 +76,8 @@ pub fn run() -> io::Result<()> {
         fs::write(
             &wrapper,
             format!(
-                "#!/bin/sh\nexec {} -N \"$@\"\n",
-                format!("'{}'", tmux.display().to_string().replace('\'', "'\"'\"'"))
+                "#!/bin/sh\nexec '{}' -N \"$@\"\n",
+                tmux.display().to_string().replace('\'', "'\"'\"'")
             ),
         )?;
         fs::set_permissions(&wrapper, fs::Permissions::from_mode(0o700))?;

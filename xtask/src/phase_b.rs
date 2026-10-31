@@ -1,5 +1,3 @@
-#[path = "scenarios/tmux_boundary.rs"]
-mod ownership;
 use ownership::OwnedChild;
 use serde::Serialize;
 use serde_json::Value;
@@ -10,6 +8,7 @@ use std::{
     process::{Command, Stdio},
     time::{Duration, Instant},
 };
+use xtask::process_ownership as ownership;
 
 #[derive(Serialize)]
 struct Failure {
@@ -363,7 +362,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn records_skipped_linux_legs_separately_from_native_success() {
+    fn records_skipped_linux_legs_separately_from_native_success() -> Result<(), serde_json::Error>
+    {
         let legs = skipped_linux_legs(
             "native acceptance passed\nlinux leg skipped: hooks (set AIRSHIP_LINUX_LEGS=1 to enable)\n",
         );
@@ -374,9 +374,10 @@ mod tests {
                 status: "skipped".into()
             }]
         );
-        let value = serde_json::to_value(&legs).expect("serialize Linux leg");
+        let value = serde_json::to_value(&legs)?;
         assert_eq!(value[0]["status"], "skipped");
         assert!(skipped_linux_legs("native acceptance passed").is_empty());
+        Ok(())
     }
 
     #[test]

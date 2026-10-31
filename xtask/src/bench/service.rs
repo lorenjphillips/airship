@@ -1,7 +1,5 @@
 mod recovery;
 
-#[path = "../scenarios/tmux_boundary.rs"]
-mod ownership;
 use super::{Options, executable, percentile};
 use airship_engine::{
     decisions::DecisionLimits,
@@ -29,6 +27,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+use xtask::process_ownership as ownership;
 use xtask::safety::Fixture;
 
 fn require(condition: bool, message: impl std::fmt::Display) -> io::Result<()> {
