@@ -750,8 +750,12 @@ schema contract tests cover the additive commands. Live enrollment/periodic serv
 requires contained service fixtures; focused engine evidence alone does not prove cross-host
 transport or exact native session resume.
 
-`cargo xtask test-checkpoints --engine-tests PATH [--service-tests PATH]` runs the explicit
-candidate library-test executables through the native safety fixture. Build them first with
+`cargo xtask test-checkpoints` builds both candidate library-test executables with Cargo JSON
+artifact discovery, then runs the engine and service checks through the native safety fixture.
+Phase B uses this argument-free invocation. Discovery requires one library test artifact per crate
+and rejects missing or ambiguous executables. The explicit form,
+`cargo xtask test-checkpoints --engine-tests PATH [--service-tests PATH]`, runs supplied
+candidate library-test executables. Build them first with
 `cargo test -p airship-engine -p airship --lib --no-run`. Git subprocesses receive the inherited
 sandbox, disposable environment and deadlines. The runner rejects zero or incomplete test counts,
 executes the containment-marked tests explicitly, and retains evidence on failure. The optional
