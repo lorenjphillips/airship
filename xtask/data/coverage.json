@@ -32296,6 +32296,710 @@
           "expected": "Expose the registered native migration schema through offline schema discovery."
         }
       ]
+    },
+    {
+      "id": "command:checkpoint capture",
+      "kind": "command",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "command-checkpoint-capture-01",
+      "expected": "Capture bounded work-only Git state for a local unit without quiescing or starting a runtime. Engine and catalog checks are recorded; full public service success, refusal and effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "8a3cd8b",
+          "check": "cargo test -p airship-engine --lib retained_peer_restores_unpushed_history_and_index_with_source_offline"
+        },
+        {
+          "commit": "8a3cd8b",
+          "check": "cargo test -p airship-engine --lib symlinks_and_tracked_protected_history_are_refused"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts checkpoint_catalog_preserves_operator_and_chunk_argument_contracts"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "command-checkpoint-capture-01",
+          "action": "On a disposable contained Git fixture, capture worker with staged, unstaged and untracked work.",
+          "expected": "A retained receipt preserves eligible work and unpushed history."
+        },
+        {
+          "id": "command-checkpoint-capture-02",
+          "action": "Capture a fixture containing symlinks or protected tracked history.",
+          "expected": "Capture refuses unsafe contents without publishing a completed checkpoint."
+        },
+        {
+          "id": "command-checkpoint-capture-03",
+          "action": "Capture with a private runtime home inside the workspace and compare source Git state before and after.",
+          "expected": "Runtime data and credentials are excluded; the source remains running and its index and work are unchanged."
+        }
+      ]
+    },
+    {
+      "id": "command:checkpoint ls",
+      "kind": "command",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "command-checkpoint-ls-01",
+      "expected": "List bounded retained checkpoint summaries without creating checkpoint storage or exposing workspace contents. Engine and catalog checks are recorded; full public service success, refusal and effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "8a3cd8b",
+          "check": "cargo test -p airship-engine --lib resumed_chunk_copy_preserves_other_branch_history_and_rejects_corruption"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts checkpoint_catalog_preserves_operator_and_chunk_argument_contracts"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "command-checkpoint-ls-01",
+          "action": "List retained fixture receipts at a fixed clock.",
+          "expected": "Summaries include source identity, age and work_only, without artifact bytes."
+        },
+        {
+          "id": "command-checkpoint-ls-02",
+          "action": "List an absent fixture checkpoint root.",
+          "expected": "The result is empty and no checkpoint directory is created."
+        },
+        {
+          "id": "command-checkpoint-ls-03",
+          "action": "List a corrupt retained artifact and compare all retained bytes.",
+          "expected": "Discovery is read-only; integrity failures are deferred to export or restore."
+        }
+      ]
+    },
+    {
+      "id": "command:checkpoint sync",
+      "kind": "command",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "command-checkpoint-sync-01",
+      "expected": "Pull and verify retained checkpoints from an enrolled peer through the authenticated bridge. Engine and catalog checks are recorded; full public service success, refusal and effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "8a3cd8b",
+          "check": "cargo test -p airship-engine --lib resumed_chunk_copy_preserves_other_branch_history_and_rejects_corruption"
+        },
+        {
+          "commit": "8a3cd8b",
+          "check": "cargo test -p airship-engine --lib malformed_receipts_and_path_traversal_cannot_publish"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts checkpoint_catalog_preserves_operator_and_chunk_argument_contracts"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "command-checkpoint-sync-01",
+          "action": "Sync from an enrolled synthetic peer with chunked artifacts.",
+          "expected": "Verified copies become locally retained and can restore with the source offline."
+        },
+        {
+          "id": "command-checkpoint-sync-02",
+          "action": "Supply a peer receipt or chunk with mismatched identity or digest.",
+          "expected": "The invalid transfer never publishes a completed checkpoint."
+        },
+        {
+          "id": "command-checkpoint-sync-03",
+          "action": "Interrupt and explicitly repeat a fixture transfer at a retained offset.",
+          "expected": "Verified chunks resume safely; no runtime or session is started."
+        }
+      ]
+    },
+    {
+      "id": "command:checkpoint restore",
+      "kind": "command",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "command-checkpoint-restore-01",
+      "expected": "Restore verified work into a fresh absolute directory without overwriting work or starting a runtime. Engine and catalog checks are recorded; full public service success, refusal and effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "8a3cd8b",
+          "check": "cargo test -p airship-engine --lib retained_peer_restores_unpushed_history_and_index_with_source_offline"
+        },
+        {
+          "commit": "8a3cd8b",
+          "check": "cargo test -p airship-engine --lib restore_never_overwrites_existing_work_or_follows_destination_symlink"
+        },
+        {
+          "commit": "8a3cd8b",
+          "check": "cargo test -p airship-engine --lib corrupt_artifact_refuses_restore_and_gc_preserves_it"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts checkpoint_catalog_preserves_operator_and_chunk_argument_contracts"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "command-checkpoint-restore-01",
+          "action": "Restore a retained peer checkpoint after deleting the synthetic source.",
+          "expected": "Unpushed history, staged, unstaged and untracked work are recovered."
+        },
+        {
+          "id": "command-checkpoint-restore-02",
+          "action": "Restore into an existing directory or through a destination symlink.",
+          "expected": "Existing work is preserved and restore refuses."
+        },
+        {
+          "id": "command-checkpoint-restore-03",
+          "action": "Corrupt an artifact before restore and compare destination and retained bytes.",
+          "expected": "Integrity verification refuses restoration and preserves the retained evidence."
+        }
+      ]
+    },
+    {
+      "id": "command:_checkpoint export",
+      "kind": "command",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "command--checkpoint-export-01",
+      "expected": "Export a verified receipt or a bounded artifact chunk under authenticated operator authority. Engine and catalog checks are recorded; full public service success, refusal and effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "8a3cd8b",
+          "check": "cargo test -p airship-engine --lib resumed_chunk_copy_preserves_other_branch_history_and_rejects_corruption"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts checkpoint_catalog_preserves_operator_and_chunk_argument_contracts"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "command--checkpoint-export-01",
+          "action": "Export a retained fixture receipt and each artifact in chunks.",
+          "expected": "Receipt identity is preserved and each chunk contains at most 32 KiB."
+        },
+        {
+          "id": "command--checkpoint-export-02",
+          "action": "Export a fixture with corrupt retained artifact bytes.",
+          "expected": "Verification refuses corrupted material."
+        },
+        {
+          "id": "command--checkpoint-export-03",
+          "action": "Request successive chunk offsets and compare retained state.",
+          "expected": "Offsets return the selected immutable byte ranges without changing retained state or starting a session."
+        }
+      ]
+    },
+    {
+      "id": "argument:_checkpoint export:id",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument--checkpoint-export-id-01",
+      "expected": "_checkpoint export accepts the retained checkpoint receipt identity; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument--checkpoint-export-id-01",
+          "action": "Parse _checkpoint export with required arguments and id set to cp-synthetic.",
+          "expected": "The typed invocation preserves the exact id value."
+        },
+        {
+          "id": "argument--checkpoint-export-id-02",
+          "action": "Parse _checkpoint export with id missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument--checkpoint-export-id-03",
+          "action": "Execute _checkpoint export against a contained disposable fixture using the retained checkpoint receipt identity; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "argument:_checkpoint export:file",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument--checkpoint-export-file-01",
+      "expected": "_checkpoint export accepts a nonnegative artifact index; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument--checkpoint-export-file-01",
+          "action": "Parse _checkpoint export with required arguments and file set to 2.",
+          "expected": "The typed invocation preserves the exact file value."
+        },
+        {
+          "id": "argument--checkpoint-export-file-02",
+          "action": "Parse _checkpoint export with file missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument--checkpoint-export-file-03",
+          "action": "Execute _checkpoint export against a contained disposable fixture using a nonnegative artifact index; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "argument:_checkpoint export:offset",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument--checkpoint-export-offset-01",
+      "expected": "_checkpoint export accepts a nonnegative artifact byte offset; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument--checkpoint-export-offset-01",
+          "action": "Parse _checkpoint export with required arguments and offset set to 32768.",
+          "expected": "The typed invocation preserves the exact offset value."
+        },
+        {
+          "id": "argument--checkpoint-export-offset-02",
+          "action": "Parse _checkpoint export with offset missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument--checkpoint-export-offset-03",
+          "action": "Execute _checkpoint export against a contained disposable fixture using a nonnegative artifact byte offset; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "argument:checkpoint capture:target",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-checkpoint-capture-target-01",
+      "expected": "checkpoint capture accepts a local unit name or immutable unit ID; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-checkpoint-capture-target-01",
+          "action": "Parse checkpoint capture with required arguments and target set to worker.",
+          "expected": "The typed invocation preserves the exact target value."
+        },
+        {
+          "id": "argument-checkpoint-capture-target-02",
+          "action": "Parse checkpoint capture with target missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument-checkpoint-capture-target-03",
+          "action": "Execute checkpoint capture against a contained disposable fixture using a local unit name or immutable unit ID; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "argument:checkpoint capture:operator",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-checkpoint-capture-operator-01",
+      "expected": "checkpoint capture requires --operator and verified operator authority before effects. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts checkpoint_catalog_preserves_operator_and_chunk_argument_contracts"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-checkpoint-capture-operator-01",
+          "action": "Parse checkpoint capture with its required positionals and --operator.",
+          "expected": "The explicit operator flag is true and the catalog retains operator-only metadata."
+        },
+        {
+          "id": "argument-checkpoint-capture-operator-02",
+          "action": "Invoke checkpoint capture from a contained verified external fixture without --operator.",
+          "expected": "Exit 2 with operator_flag_required; no mutation occurs."
+        },
+        {
+          "id": "argument-checkpoint-capture-operator-03",
+          "action": "Invoke checkpoint capture from a contained restricted or managed caller with --operator.",
+          "expected": "Verified identity still refuses the request before any checkpoint or runtime effect."
+        }
+      ]
+    },
+    {
+      "id": "argument:checkpoint ls:operator",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-checkpoint-ls-operator-01",
+      "expected": "checkpoint ls requires --operator and verified operator authority before effects. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts checkpoint_catalog_preserves_operator_and_chunk_argument_contracts"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-checkpoint-ls-operator-01",
+          "action": "Parse checkpoint ls with its required positionals and --operator.",
+          "expected": "The explicit operator flag is true and the catalog retains operator-only metadata."
+        },
+        {
+          "id": "argument-checkpoint-ls-operator-02",
+          "action": "Invoke checkpoint ls from a contained verified external fixture without --operator.",
+          "expected": "Exit 2 with operator_flag_required; no mutation occurs."
+        },
+        {
+          "id": "argument-checkpoint-ls-operator-03",
+          "action": "Invoke checkpoint ls from a contained restricted or managed caller with --operator.",
+          "expected": "Verified identity still refuses the request before any checkpoint or runtime effect."
+        }
+      ]
+    },
+    {
+      "id": "argument:checkpoint restore:id",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-checkpoint-restore-id-01",
+      "expected": "checkpoint restore accepts the retained checkpoint identity; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-checkpoint-restore-id-01",
+          "action": "Parse checkpoint restore with required arguments and id set to cp-synthetic.",
+          "expected": "The typed invocation preserves the exact id value."
+        },
+        {
+          "id": "argument-checkpoint-restore-id-02",
+          "action": "Parse checkpoint restore with id missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument-checkpoint-restore-id-03",
+          "action": "Execute checkpoint restore against a contained disposable fixture using the retained checkpoint identity; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "argument:checkpoint restore:destination",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-checkpoint-restore-destination-01",
+      "expected": "checkpoint restore accepts an absolute fresh directory; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-checkpoint-restore-destination-01",
+          "action": "Parse checkpoint restore with required arguments and destination set to /tmp/fresh work.",
+          "expected": "The typed invocation preserves the exact destination value."
+        },
+        {
+          "id": "argument-checkpoint-restore-destination-02",
+          "action": "Parse checkpoint restore with destination missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument-checkpoint-restore-destination-03",
+          "action": "Execute checkpoint restore against a contained disposable fixture using an absolute fresh directory; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "argument:checkpoint restore:operator",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-checkpoint-restore-operator-01",
+      "expected": "checkpoint restore requires --operator and verified operator authority before effects. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts checkpoint_catalog_preserves_operator_and_chunk_argument_contracts"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-checkpoint-restore-operator-01",
+          "action": "Parse checkpoint restore with its required positionals and --operator.",
+          "expected": "The explicit operator flag is true and the catalog retains operator-only metadata."
+        },
+        {
+          "id": "argument-checkpoint-restore-operator-02",
+          "action": "Invoke checkpoint restore from a contained verified external fixture without --operator.",
+          "expected": "Exit 2 with operator_flag_required; no mutation occurs."
+        },
+        {
+          "id": "argument-checkpoint-restore-operator-03",
+          "action": "Invoke checkpoint restore from a contained restricted or managed caller with --operator.",
+          "expected": "Verified identity still refuses the request before any checkpoint or runtime effect."
+        }
+      ]
+    },
+    {
+      "id": "argument:checkpoint sync:source",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-checkpoint-sync-source-01",
+      "expected": "checkpoint sync accepts another enrolled source host; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-checkpoint-sync-source-01",
+          "action": "Parse checkpoint sync with required arguments and source set to box-a.",
+          "expected": "The typed invocation preserves the exact source value."
+        },
+        {
+          "id": "argument-checkpoint-sync-source-02",
+          "action": "Parse checkpoint sync with source missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument-checkpoint-sync-source-03",
+          "action": "Execute checkpoint sync against a contained disposable fixture using another enrolled source host; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "argument:checkpoint sync:operator",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-checkpoint-sync-operator-01",
+      "expected": "checkpoint sync requires --operator and verified operator authority before effects. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts checkpoint_catalog_preserves_operator_and_chunk_argument_contracts"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-checkpoint-sync-operator-01",
+          "action": "Parse checkpoint sync with its required positionals and --operator.",
+          "expected": "The explicit operator flag is true and the catalog retains operator-only metadata."
+        },
+        {
+          "id": "argument-checkpoint-sync-operator-02",
+          "action": "Invoke checkpoint sync from a contained verified external fixture without --operator.",
+          "expected": "Exit 2 with operator_flag_required; no mutation occurs."
+        },
+        {
+          "id": "argument-checkpoint-sync-operator-03",
+          "action": "Invoke checkpoint sync from a contained restricted or managed caller with --operator.",
+          "expected": "Verified identity still refuses the request before any checkpoint or runtime effect."
+        }
+      ]
+    },
+    {
+      "id": "argument:adopt:runtime_home",
+      "kind": "argument",
+      "owner": "units-delivery",
+      "wave": 2,
+      "scenario": "argument-adopt-runtime-home-01",
+      "expected": "adopt accepts a private runtime configuration home owned by the pane user; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts recovery_arguments_preserve_values_and_reject_missing_inputs"
+        },
+        {
+          "commit": "11219de",
+          "check": "cargo test -p airship-engine --lib explicit_home_is_owned_and_adapter_specific"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-adopt-runtime-home-01",
+          "action": "Parse adopt with required arguments and runtime_home set to /tmp/private runtime.",
+          "expected": "The typed invocation preserves the exact runtime_home value."
+        },
+        {
+          "id": "argument-adopt-runtime-home-02",
+          "action": "Parse adopt with runtime_home missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument-adopt-runtime-home-03",
+          "action": "Execute adopt against a contained disposable fixture using a private runtime configuration home owned by the pane user; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "argument:move:workspace",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-move-workspace-01",
+      "expected": "move accepts a literal destination workspace path; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b085fd9",
+          "check": "cargo test -p airship --test contracts move_workspace_is_a_literal_destination_path_for_check_and_move"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-move-workspace-01",
+          "action": "Parse move with required arguments and workspace set to /tmp/fresh work.",
+          "expected": "The typed invocation preserves the exact workspace value."
+        },
+        {
+          "id": "argument-move-workspace-02",
+          "action": "Parse move with workspace missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument-move-workspace-03",
+          "action": "Execute move against a contained disposable fixture using a literal destination workspace path; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "argument:move check:workspace",
+      "kind": "argument",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "argument-move-check-workspace-01",
+      "expected": "move check accepts a literal destination workspace path; values are preserved without shell expansion. Parser checks are recorded; full service effect coverage remains pending.",
+      "status": "implemented",
+      "evidence": [
+        {
+          "commit": "b085fd9",
+          "check": "cargo test -p airship --test contracts move_workspace_is_a_literal_destination_path_for_check_and_move"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "argument-move-check-workspace-01",
+          "action": "Parse move check with required arguments and workspace set to /tmp/fresh work.",
+          "expected": "The typed invocation preserves the exact workspace value."
+        },
+        {
+          "id": "argument-move-check-workspace-02",
+          "action": "Parse move check with workspace missing its required value.",
+          "expected": "Parsing fails before service dispatch or external effects."
+        },
+        {
+          "id": "argument-move-check-workspace-03",
+          "action": "Execute move check against a contained disposable fixture using a literal destination workspace path; compare durable state and effect receipts.",
+          "expected": "Only the declared operation occurs; invalid semantic values refuse before destructive effects and no shell expansion occurs."
+        }
+      ]
+    },
+    {
+      "id": "schema:checkpoint",
+      "kind": "schema",
+      "owner": "moves-repositories",
+      "wave": 3,
+      "scenario": "schema-checkpoint-01",
+      "expected": "Publish the checkpoint result schema through offline schema discovery.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts native_offline_catalog_contracts"
+        },
+        {
+          "commit": "fc7e0dd",
+          "check": "cargo test -p airship --test contracts schema_bytes_match_reference"
+        },
+        {
+          "commit": "b618d96",
+          "check": "cargo test -p airship --test contracts checkpoint_schema_discovery_is_offline_and_rejects_unknown_flags"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "schema-checkpoint-01",
+          "action": "Execute airship schema checkpoint --json against an absent disposable home.",
+          "expected": "The reply equals the registered checkpoint JSON schema."
+        },
+        {
+          "id": "schema-checkpoint-02",
+          "action": "Execute airship schema checkpoint --undeclared --json against an absent disposable home.",
+          "expected": "Exit 2 with bad_args; no home directory or mutable state is created."
+        },
+        {
+          "id": "schema-checkpoint-03",
+          "action": "Execute schema discovery with no service or runtime fixture available.",
+          "expected": "Successful and failed schema discovery leave the disposable home absent and start no service or runtime."
+        }
+      ]
     }
   ]
 }
