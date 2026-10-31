@@ -57,7 +57,7 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: checkpoi
 |---|---|---|
 | `--operator` | false | explicit operator authority |
 | `id` | true | Retained checkpoint identity |
-| `destination` | true | Fresh workspace destination; never overwritten |
+| `destination` | true | Absolute fresh workspace destination; never overwritten |
 
 ## _checkpoint export
 

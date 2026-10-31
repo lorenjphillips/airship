@@ -323,7 +323,7 @@ pub static COMMANDS: &[CommandSpec] = &[
                 repeatable: false,
                 choices: None,
                 dynamic_choices: None,
-                help: "Fresh workspace destination; never overwritten",
+                help: "Absolute fresh workspace destination; never overwritten",
                 default: DefaultValue::None,
                 metavar: None,
                 nargs: None,
@@ -989,6 +989,7 @@ pub static COMMANDS: &[CommandSpec] = &[
                 required: false,
                 repeatable: false,
                 choices: Some(&[
+                    "checkpoint",
                     "envelope",
                     "event",
                     "error-codes",

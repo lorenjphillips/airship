@@ -42,6 +42,7 @@ async fn exclusions(service: &Service) -> Result<Vec<PathBuf>, ErrorRecord> {
             }
             for adapter in context.read_adapters.values() {
                 let path = adapter.config_home(&env);
+                if !path.is_absolute() {return Err(error("invalid_value","checkpoint runtime homes must use absolute paths"));}
                 paths.push(path.canonicalize().unwrap_or(path));
             }
         }

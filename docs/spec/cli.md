@@ -1693,7 +1693,7 @@ command which requires the same verified authority through the authenticated bri
 | `checkpoint ls` | optional `--host HOST` | Local retained receipt summaries in `checkpoints[]` |
 | `checkpoint capture TARGET` | local unit name or immutable unit ID | Captured work-only checkpoint summary |
 | `checkpoint sync SOURCE` | another enrolled source host | Newly verified peer copies in `checkpoints[]` |
-| `checkpoint restore ID DESTINATION` | retained ID and fresh destination | Summary and destination, without starting a runtime |
+| `checkpoint restore ID DESTINATION` | retained ID and absolute fresh destination | Summary and destination, without starting a runtime |
 
 Each summary contains `id`, `source`, `unit`, `unit_id`, `launch_id`, `session_id`, `runtime`,
 `captured_at` (Unix seconds), `age_seconds`, `bytes`, `work_only: true` and `limitation`.

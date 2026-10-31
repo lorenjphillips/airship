@@ -108,6 +108,17 @@ fn sync(path: &Path) -> Result<()> {
         .and_then(|file| file.sync_all())
         .map_err(fail)
 }
+fn sync_tree(root: &Path) -> Result<()> {
+    let mut directories=BTreeSet::new();
+    for path in transfer::files(root)? {
+        sync(&root.join(&path))?;
+        for parent in path.ancestors().skip(1).filter(|p|!p.as_os_str().is_empty()) { directories.insert(root.join(parent)); }
+    }
+    let mut directories=directories.into_iter().collect::<Vec<_>>();
+    directories.sort_by_key(|path|std::cmp::Reverse(path.components().count()));
+    for directory in directories { sync(&directory)?; }
+    sync(root)
+}
 fn private(path: &Path) -> Result<()> {
     let metadata = fs::symlink_metadata(path).map_err(fail)?;
     if !metadata.is_dir()
@@ -377,6 +388,7 @@ pub fn capture(
     {
         return Err(fail("checkpoint requires a repository root"));
     }
+    let refs = git(&source,&words(&["show-ref","--head"]))?;
     let history = git(
         &source,
         &words(&["log", "--format=", "--name-only", "-z", "--all", "HEAD"]),
@@ -534,6 +546,11 @@ pub fn capture(
         {
             return Err(fail("Git state changed during checkpoint"));
         }
+        if git(&source,&words(&["show-ref","--head"]))? != refs { return Err(fail("Git references changed during checkpoint")); }
+        for path in paths(&git(&source,&words(&["diff","--cached","--name-only","-z","HEAD"]))?) {
+            permitted(&path)?;
+            if excluded.iter().any(|p|source.join(&path).starts_with(p)) {return Err(fail("staged paths overlap a protected runtime home"));}
+        }
         session::put(
             &temp,
             Path::new("workspace.json"),
@@ -570,10 +587,7 @@ fn publish(root: &Path, temp: &Path, receipt: &Receipt) -> Result<Summary> {
     let id = format!("cp-{}", operations::hash(&bytes));
     session::put(temp, Path::new("checkpoint.json"), &bytes)?;
     verify_directory(temp, receipt)?;
-    for path in transfer::files(temp)? {
-        sync(&temp.join(path))?;
-    }
-    sync(temp)?;
+    sync_tree(temp)?;
     let target = location(root, &id)?;
     if fs::symlink_metadata(&target).is_ok() {
         return Err(fail("checkpoint already exists"));
@@ -693,10 +707,7 @@ pub fn restore(root: &Path, id: &str, destination: &Path, excluded: &[PathBuf]) 
         ],
     )?;
     git(&destination, &words(&["fsck", "--full", "--strict"]))?;
-    for path in transfer::files(&destination)? {
-        sync(&destination.join(path))?;
-    }
-    sync(&destination)?;
+    sync_tree(&destination)?;
     sync(&parent)?;
     Ok(summary(id.into(), &receipt, receipt.metadata.captured_at))
 }
