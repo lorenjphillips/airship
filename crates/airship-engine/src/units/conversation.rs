@@ -24,7 +24,7 @@ pub(crate) fn read(db: &Connection, unit: &str, launch: &str) -> Result<State> {
         params![unit, launch], |row| row.get(0),
     )?;
     let transcript_bound = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM unit_conversation_transcripts WHERE launch=?1) OR EXISTS(SELECT 1 FROM runtime_observations WHERE launch=?1 AND json_extract(data,'$.complete')=1) OR EXISTS(SELECT 1 FROM unit_session_bindings WHERE launch=?1) OR EXISTS(SELECT 1 FROM events WHERE entity_id=?2 AND kind='runtime.observed' AND json_extract(payload,'$.launch')=?1 AND (json_extract(payload,'$.complete')=1 OR json_extract(payload,'$.events')>0))",
+        "SELECT CASE WHEN EXISTS(SELECT 1 FROM unit_conversation_transcripts WHERE launch=?1) OR EXISTS(SELECT 1 FROM runtime_observations WHERE launch=?1 AND json_extract(data,'$.complete')=1) OR EXISTS(SELECT 1 FROM unit_session_bindings WHERE launch=?1) THEN 1 ELSE EXISTS(SELECT 1 FROM events WHERE entity_id=?2 AND kind='runtime.observed' AND json_extract(payload,'$.launch')=?1 AND (json_extract(payload,'$.complete')=1 OR json_extract(payload,'$.events')>0)) END",
         params![launch,unit],
         |row| row.get(0),
     )?;

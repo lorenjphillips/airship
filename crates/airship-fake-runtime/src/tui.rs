@@ -535,7 +535,12 @@ impl Tui {
                 let summary = if self.emulation == Emulation::Codex {
                     format!("[Pasted Content {} chars]", draft.chars().count())
                 } else {
-                    format!("[Pasted text #1 +{} lines]", draft.lines().count())
+                    let breaks = draft.bytes().filter(|byte| *byte == b'\n').count();
+                    if breaks == 0 {
+                        "[Pasted text #1]".into()
+                    } else {
+                        format!("[Pasted text #1 +{breaks} lines]")
+                    }
                 };
                 write!(output, "{marker} {summary}\r\n")?;
             } else if draft.is_empty() {

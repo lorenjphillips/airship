@@ -324,7 +324,11 @@ mod tests {
     #[test]
     fn observed_conversation_survives_transcript_reset_and_event_retention() -> Result<()> {
         let mut connection = database()?;
-        apply(&mut connection, commit(0, "manual user input"), 1000)?;
+        let mut observed = commit(0, "manual user input");
+        if let Request::Commit { events, .. } = &mut observed {
+            events[0].kind = "user".into();
+        }
+        apply(&mut connection, observed, 1000)?;
         connection.execute("DELETE FROM events", [])?;
         let mut missing = commit(1, "unused");
         if let Request::Commit {

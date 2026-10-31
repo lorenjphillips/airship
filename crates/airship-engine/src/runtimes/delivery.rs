@@ -9,16 +9,28 @@ use std::{
     time::Duration,
 };
 
-fn rendered_input(text: &str, marker: char, width: u32, indent: &str) -> Option<Vec<String>> {
+fn rendered_rows(text: &str, width: u32) -> Option<Vec<String>> {
     let width = u16::try_from(width)
         .ok()
         .filter(|width| (3..=4096).contains(width))?;
     let mut parser = vt100::Parser::new(120, width, 0);
-    parser.process(format!("{marker} {}", text.replace('\n', &format!("\r\n{indent}"))).as_bytes());
-    let mut rows: Vec<_> = parser.screen().rows(0, width).collect();
+    parser.process(text.as_bytes());
+    let mut rows: Vec<_> = parser
+        .screen()
+        .rows(0, width)
+        .map(|row| row.trim_end_matches(' ').to_owned())
+        .collect();
     while rows.last().is_some_and(String::is_empty) {
         rows.pop();
     }
+    Some(rows)
+}
+
+fn rendered_input(text: &str, marker: char, width: u32, indent: &str) -> Option<Vec<String>> {
+    let rows = rendered_rows(
+        &format!("{marker} {}", text.replace('\n', &format!("\r\n{indent}"))),
+        width,
+    )?;
     rows.first()
         .is_some_and(|row| row.starts_with(marker))
         .then_some(rows)
@@ -26,11 +38,18 @@ fn rendered_input(text: &str, marker: char, width: u32, indent: &str) -> Option<
 
 impl ReadAdapter {
     pub fn pasted_input_matches(self, frame: &str, text: &str, width: u32) -> bool {
+        self.pasted_input_frame(frame, text, width).is_some()
+    }
+
+    pub fn pasted_input_frame(self, frame: &str, text: &str, width: u32) -> Option<String> {
         let visible = match self {
             Self::Claude => claude::screen::visible(frame, true),
             Self::Codex => codex::screen::visible(frame, true),
         };
-        let lines: Vec<_> = visible.lines().collect();
+        let Some(rows) = rendered_rows(&visible.replace('\n', "\r\n"), width) else {
+            return None;
+        };
+        let lines: Vec<_> = rows.iter().map(String::as_str).collect();
         for start in (0..lines.len()).rev().filter(|index| {
             lines[*index]
                 .trim_start_matches([' ', '│'])
@@ -38,7 +57,7 @@ impl ReadAdapter {
         }) {
             let line = lines[start].trim_start_matches([' ', '│']);
             let Some(marker) = line.chars().next() else {
-                return false;
+                return None;
             };
             for indent in ["  ", ""] {
                 let displayed = line
@@ -48,14 +67,23 @@ impl ReadAdapter {
                 let collapsed = match self {
                     Self::Claude => displayed
                         .strip_prefix("[Pasted text #")
-                        .and_then(|value| value.strip_suffix(" lines]"))
-                        .and_then(|value| value.split_once(" +"))
-                        .is_some_and(|(id, count)| {
+                        .and_then(|value| value.strip_suffix(']'))
+                        .is_some_and(|value| {
+                            let (id, count) = value
+                                .split_once(" +")
+                                .map_or((value, None), |(id, count)| (id, Some(count)));
                             id.parse::<u32>().is_ok_and(|id| id > 0)
-                                && count.parse::<usize>().is_ok_and(|count| {
-                                    count == text.lines().count()
-                                        || count == text.split('\n').count()
-                                })
+                                && match count {
+                                    Some(count) => {
+                                        count
+                                            .strip_suffix(" lines")
+                                            .and_then(|count| count.parse::<usize>().ok())
+                                            == Some(
+                                                text.bytes().filter(|byte| *byte == b'\n').count(),
+                                            )
+                                    }
+                                    None => !text.contains('\n'),
+                                }
                         }),
                     Self::Codex => displayed
                         .strip_prefix("[Pasted Content ")
@@ -99,11 +127,18 @@ impl ReadAdapter {
                                 .all(|character| "─━═└┘╰╯│ ".contains(character))
                         })
                 {
-                    return true;
+                    let mut remaining = lines[..start].join("\n");
+                    if !remaining.is_empty() {
+                        remaining.push('\n');
+                    }
+                    remaining.push(marker);
+                    remaining.push_str(" \n");
+                    remaining.push_str(&lines[end..].join("\n"));
+                    return Some(remaining);
                 }
             }
         }
-        false
+        None
     }
 
     pub fn first_input_ready(self, frame: &str, observation: &Observation) -> bool {
@@ -449,7 +484,7 @@ mod receipt_tests {
     use std::io::Write;
 
     #[test]
-    fn pasted_composer_proof_requires_the_entire_unchanged_input() {
+    fn pasted_composer_projection_preserves_native_rendering() {
         for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
             assert!(adapter.pasted_input_matches("❯ exact input\n", "exact input", 80));
             assert!(adapter.pasted_input_matches("❯ first\n  second\n", "first\nsecond", 80));
@@ -458,11 +493,24 @@ mod receipt_tests {
             assert!(adapter.pasted_input_matches("❯ 界界界\n界界界界\n", "界界界界界界界", 8));
             assert!(adapter.pasted_input_matches("❯   input\n", "  input  \n", 80));
             assert!(adapter.pasted_input_matches("❯       code\n", "\tcode", 80));
+            assert!(adapter.pasted_input_matches("❯ \tcode\n", "\tcode", 80));
             let collapsed = match adapter {
-                ReadAdapter::Claude => "❯ [Pasted text #1 +2 lines]\n",
+                ReadAdapter::Claude => "❯ [Pasted text #1 +1 lines]\n",
                 ReadAdapter::Codex => "› [Pasted Content 12 chars]\n",
             };
             assert!(adapter.pasted_input_matches(collapsed, "first\nsecond", 80));
+            if matches!(adapter, ReadAdapter::Claude) {
+                assert!(adapter.pasted_input_matches(
+                    "❯ [Pasted text #2]\n",
+                    "long single line",
+                    80
+                ));
+                assert!(!adapter.pasted_input_matches(
+                    "❯ [Pasted text #1 +2 lines]\n",
+                    "first\nsecond",
+                    80
+                ));
+            }
             for frame in [
                 "❯ changed input\n",
                 "❯ \n",
@@ -476,6 +524,12 @@ mod receipt_tests {
             }
             assert!(!adapter.pasted_input_matches("❯ first\n  altered\n", "first\nsecond", 80));
             assert!(!adapter.pasted_input_matches("❯ [Pasted text]\n", "first\nsecond", 80));
+            let long = "alpha\nbeta\ngamma\ndelta\nepsilon\nzeta\neta";
+            let frame = "❯ alpha\n  beta\n  gamma\n  delta\n  epsilon\n  zeta\n  eta\n";
+            assert_eq!(
+                adapter.pasted_input_frame(frame, long, 80).as_deref(),
+                Some("❯ \n")
+            );
         }
     }
     #[test]

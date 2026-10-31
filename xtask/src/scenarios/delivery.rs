@@ -12,7 +12,7 @@ use std::{
     ffi::OsString,
     fs,
     io::{self, Read},
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{MetadataExt, PermissionsExt},
     path::{Path, PathBuf},
     process::{Command, Stdio},
     thread,
@@ -55,7 +55,7 @@ fn envelope(executable: &Path, args: &[&str]) -> io::Result<Value> {
         .stdin(Stdio::null())
         .stdout(fs::File::create(&output)?)
         .stderr(fs::File::create(&errors)?);
-    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(20))?;
+    let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(40))?;
     let values = serde_json::Deserializer::from_slice(&fs::read(output)?)
         .into_iter::<Value>()
         .collect::<Result<Vec<_>, _>>()?;
@@ -100,8 +100,13 @@ pub fn run_suite() -> io::Result<()> {
     let bin = exe
         .parent()
         .ok_or_else(|| io::Error::other("missing executable parent"))?;
-    let airship = bin.join("airship");
-    let fake = bin.join("airship-fake-runtime");
+    let airship = std::env::var_os("AIRSHIP_DELIVERY_CANDIDATE")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| bin.join("airship"));
+    let fake = airship
+        .parent()
+        .ok_or_else(|| io::Error::other("candidate directory"))?
+        .join("airship-fake-runtime");
     #[cfg(target_os = "macos")]
     let tmux = PathBuf::from("/opt/homebrew/bin/tmux");
     #[cfg(target_os = "linux")]
@@ -110,7 +115,8 @@ pub fn run_suite() -> io::Result<()> {
         airship.is_file() && fake.is_file() && tmux.is_file(),
         "build delivery fixture binaries before test-delivery",
     )?;
-    let executables = vec![
+    let baseline = std::env::var_os("AIRSHIP_DELIVERY_BASELINE").map(PathBuf::from);
+    let mut executables = vec![
         airship.clone(),
         fake.clone(),
         tmux.clone(),
@@ -120,6 +126,9 @@ pub fn run_suite() -> io::Result<()> {
         "/bin/cat".into(),
         "/bin/sleep".into(),
     ];
+    if let Some(baseline) = &baseline {
+        executables.push(baseline.clone());
+    }
     #[cfg(target_os = "macos")]
     let executables = executables
         .into_iter()
@@ -192,7 +201,10 @@ pub fn run_suite() -> io::Result<()> {
             .stdin(Stdio::null())
             .stdout(fs::File::create(&output)?)
             .stderr(fs::File::create(&errors)?);
-        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(180))?;
+        if let Some(baseline) = &baseline {
+            command.arg(baseline);
+        }
+        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(360))?;
         require(
             status.success(),
             format!(
@@ -202,6 +214,10 @@ pub fn run_suite() -> io::Result<()> {
                 fixture.root().display()
             ),
         )?;
+        print!(
+            "{}",
+            fs::read_to_string(fixture.root().join("delivery.stdout"))?
+        );
     }
     #[cfg(target_os = "linux")]
     fixture.run(
@@ -209,15 +225,16 @@ pub fn run_suite() -> io::Result<()> {
         &[
             "-c".into(),
             format!(
-                "PATH={}/bin:/opt/offline/usr/bin:/usr/bin:/bin exec {} delivery-scenario {} {}",
+                "PATH={}/bin:/opt/offline/usr/bin:/usr/bin:/bin exec {} delivery-scenario {} {} {}",
                 quote(fixture.root()),
                 quote(&exe),
                 quote(&airship),
-                quote(&tmux)
+                quote(&tmux),
+                baseline.as_deref().map(quote).unwrap_or_default()
             )
             .into(),
         ],
-        Duration::from_secs(180),
+        Duration::from_secs(360),
         "delivery",
     )?;
     fixture.cleanup()?;
@@ -402,7 +419,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         )?;
         return Ok(());
     }
-    require(args.len() == 2, "invalid delivery scenario arguments")?;
+    require(
+        matches!(args.len(), 2 | 3),
+        "invalid delivery scenario arguments",
+    )?;
     let home =
         PathBuf::from(std::env::var_os("HOME").ok_or_else(|| io::Error::other("missing HOME"))?)
             .canonicalize()?;
@@ -466,15 +486,32 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     let server = Client::new(tmux.to_owned(), Socket::Path(socket), environment)
         .map_err(io::Error::other)?
         .managed(Hosting::Unregistered);
-    let mut command = Command::new(executable);
+    let baseline = args.get(2).map(Path::new);
+    let mut command = Command::new(baseline.unwrap_or(executable));
     command
         .args(["service", "run"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(fs::File::create(root.join("service.stderr"))?);
-    let _daemon = OwnedChild::spawn(&mut command)?;
+    let mut daemon = Some(OwnedChild::spawn(&mut command)?);
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
-    first_message_scenario(root, executable, tmux)?;
+    if let Some(baseline) = baseline {
+        upgrade_first_message(root, executable, baseline, &mut daemon)?;
+    }
+    for (runtime, mode) in [
+        ("claude", "enabled"),
+        ("claude", "disabled"),
+        ("claude", "delayed"),
+        ("codex", "disabled"),
+        ("claude", "crash"),
+        ("codex", "crash"),
+        ("claude", "edit"),
+        ("codex", "edit"),
+        ("claude", "collapsed"),
+        ("codex", "collapsed"),
+    ] {
+        first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+    }
     let session = "12345678-1234-4234-8234-123456789abc";
     let project = airship_engine::runtimes::claude::session::project_key(root)
         .ok_or_else(|| io::Error::other("project key"))?;
@@ -1084,7 +1121,7 @@ fn startup_trust_scenario(root: &Path, executable: &Path) -> io::Result<()> {
         fs::write(
             &shim,
             format!(
-                "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --startup-trust \"$@\"\n",
+                "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --startup-trust --session-on-input \"$@\"\n",
                 quote(&directory),
                 quote(&fake)
             ),
@@ -1192,57 +1229,178 @@ fn startup_trust_scenario(root: &Path, executable: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn first_message_scenario(root: &Path, executable: &Path, tmux: &Path) -> io::Result<()> {
+fn restart_fixture_service(
+    root: &Path,
+    executable: &Path,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    drop(daemon.take());
+    let mut command = Command::new(executable);
+    command
+        .args(["service", "run"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(fs::File::create(root.join("service-restarted.stderr"))?);
+    *daemon = Some(OwnedChild::spawn(&mut command)?);
+    wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))
+}
+
+fn first_message_scenario(
+    root: &Path,
+    executable: &Path,
+    tmux: &Path,
+    runtime: &str,
+    mode: &str,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    let name = format!("first-message-{runtime}-{mode}");
     let fake = executable
         .parent()
         .ok_or_else(|| io::Error::other("binary directory"))?
         .join("airship-fake-runtime");
     let directory = root.join("first-message");
+    let workspace = root.join("first-workspace");
+    fs::create_dir_all(&workspace)?;
+    let shim = root.join(format!("bin/{runtime}"));
+    let previous_shim = fs::read(&shim)?;
+    let options = match mode {
+        "disabled" => "--hooks-disabled",
+        "delayed" => "--startup-hook-delayed",
+        "crash" => "--crash-on-input",
+        "edit" => "--edit-on-paste",
+        "collapsed" => "--collapse-paste",
+        _ => "",
+    };
     fs::write(
-        root.join("bin/codex"),
+        &shim,
         format!(
-            "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate codex --session-on-input \"$@\"\n",
+            "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --session-on-input {options} \"$@\"\n",
             quote(&directory),
             quote(&fake)
         ),
     )?;
+    let session_directory = root.join("home/.codex/sessions");
+    let rollout_files = || -> io::Result<Vec<PathBuf>> {
+        let mut paths = match fs::read_dir(&session_directory) {
+            Ok(entries) => entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect::<io::Result<Vec<_>>>()?,
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => Vec::new(),
+            Err(failure) => return Err(failure),
+        };
+        paths.sort();
+        Ok(paths)
+    };
+    let before_files = rollout_files()?;
     let started = cli(
         executable,
         &[
             "start",
-            "first-message",
+            &name,
             "--runtime",
-            "codex",
+            runtime,
             "--idle",
             "--cwd",
-            root.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+            workspace.to_str().ok_or_else(|| io::Error::other("cwd"))?,
         ],
     )?;
     require(
-        started["unit"]["session_id"].is_null(),
+        started["unit"]["session_id"].is_null() == (runtime == "codex"),
         "fresh start invented a session",
     )?;
+    let absent_before_input = || -> io::Result<()> {
+        if runtime == "claude" {
+            let session = started["unit"]["session_id"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("assigned session"))?;
+            let project = airship_engine::runtimes::claude::session::project_key(&workspace)
+                .ok_or_else(|| io::Error::other("project key"))?;
+            require(
+                !root
+                    .join("home/.claude/projects")
+                    .join(project)
+                    .join(format!("{session}.jsonl"))
+                    .exists(),
+                "preallocated transcript created before input",
+            )
+        } else {
+            require(
+                rollout_files()? == before_files,
+                "rollout created before input",
+            )
+        }
+    };
+    absent_before_input()?;
     cli(
         executable,
-        &[
-            "wait",
-            "first-message",
-            "--until",
-            "ready",
-            "--timeout",
-            "5",
-        ],
+        &["wait", &name, "--until", "ready", "--timeout", "5"],
     )?;
-    let shown = cli(executable, &["show", "first-message"])?;
+    absent_before_input()?;
+    let mut shown = cli(executable, &["show", &name])?;
+    if runtime == "codex" && mode == "disabled" {
+        let refused = envelope(executable, &["move", "check", &name, "--to", "local"])?;
+        require(
+            refused
+                .to_string()
+                .contains("native conversation is not established"),
+            "unused no-ID move did not explain its refusal",
+        )?;
+        require(
+            cli(executable, &["show", &name])?["unit"]["launch_id"] == shown["unit"]["launch_id"],
+            "move preflight changed unused launch",
+        )?;
+    }
     require(
-        shown["unit"]["session_id"].is_null() && shown["unit"]["observation_complete"] == false,
+        shown["unit"]["session_id"] == started["unit"]["session_id"]
+            && shown["unit"]["observation_complete"] == false,
         "ready invented a session or complete transcript",
     )?;
-    let runtime_home = root.join("home/.codex/sessions");
     require(
-        fs::read_dir(&runtime_home)?.next().is_none(),
-        "runtime created a rollout before input",
+        !directory.join("stub-received.jsonl").exists(),
+        "runtime received input before send",
     )?;
+    let absent = cli(executable, &["transcript", &name])?;
+    require(
+        absent["events"].as_array().is_some_and(Vec::is_empty)
+            && matches!(
+                absent["reason"].as_str(),
+                Some("session_unknown" | "transcript_missing")
+            ),
+        "first transcript exists before input",
+    )?;
+    restart_fixture_service(root, executable, daemon)?;
+    if runtime == "claude" {
+        let refused = envelope(executable, &["restart", &name])?;
+        require(
+            refused["error"]["code"] == "busy",
+            "unused assigned ID resumed without native proof",
+        )?;
+        require(
+            cli(executable, &["show", &name])?["unit"]["launch_id"] == shown["unit"]["launch_id"],
+            "refused restart replaced the launch",
+        )?;
+    } else {
+        cli(executable, &["restart", &name])?;
+        shown = cli(executable, &["show", &name])?;
+        require(
+            shown["unit"]["session_id"].is_null(),
+            "unused restart invented a session",
+        )?;
+    }
+    cli(
+        executable,
+        &["wait", &name, "--until", "ready", "--timeout", "5"],
+    )?;
+    let (input, follow_input) = std::io::pipe()?;
+    let follow_output = root.join("first-follow.jsonl");
+    let mut command = Command::new(executable);
+    command
+        .args(["transcript", &name, "--follow", "--json"])
+        .stdin(Stdio::from(input))
+        .stdout(fs::File::create(&follow_output)?)
+        .stderr(fs::File::create(root.join("first-follow.stderr"))?);
+    let mut follower = OwnedChild::spawn(&mut command)?;
+    thread::sleep(Duration::from_millis(700));
     let pane = shown["unit"]["pane"]
         .as_str()
         .ok_or_else(|| io::Error::other("missing pane"))?;
@@ -1266,23 +1424,151 @@ fn first_message_scenario(root: &Path, executable: &Path, tmux: &Path) -> io::Re
         )
     };
     stamp("stale-launch")?;
-    let stale = envelope(
-        executable,
-        &["send", "first-message", "--text", "must not deliver"],
-    )?;
+    let stale = envelope(executable, &["send", &name, "--text", "must not deliver"])?;
     require(
         stale["ok"] == false && !directory.join("stub-received.jsonl").exists(),
         "stale launch delivered input",
     )?;
     stamp(launch)?;
-    let text = "@reply first native reply";
-    let sent = cli(
-        executable,
-        &["send", "first-message", "--text", text, "--queue"],
+    let immutable = shown["unit"]["unit_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("immutable unit target"))?;
+    require(
+        envelope(
+            executable,
+            &[
+                "send",
+                immutable,
+                "--launch-id",
+                "stale-launch",
+                "--text",
+                "must not accept",
+                "--queue",
+            ],
+        )?["ok"]
+            == false,
+        "stale launch accepted queued input",
     )?;
+    require(
+        cli(executable, &["queue", "ls", immutable])?["messages"]
+            .as_array()
+            .is_some_and(Vec::is_empty),
+        "stale launch changed the queue",
+    )?;
+    let text = "  leading and trailing  \n\tfn code() {\n\t  value\n}\n@reply first native reply\n@tokens 7\nUnicode input: λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café\n> quoted input  \nalpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n";
+    let sent = envelope(
+        executable,
+        &[
+            "send",
+            immutable,
+            "--launch-id",
+            launch,
+            "--text",
+            text,
+            "--queue",
+        ],
+    )?;
+    if sent["ok"] != true {
+        fs::write(
+            root.join("first-paste-screen.json"),
+            serde_json::to_vec(&envelope(executable, &["peek", &name])?)?,
+        )?;
+    }
+    require(sent["ok"] == true, format!("first send failed: {sent}"))?;
+    let sent = sent["data"].clone();
     let message = sent["message_id"].clone();
+    if mode == "edit" {
+        let expected_draft = if mode == "edit" {
+            "user edited draft"
+        } else {
+            text
+        };
+        wait(|| {
+            let state: Value =
+                serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+            Ok((state["draft"] == expected_draft).then_some(()))
+        })?;
+        thread::sleep(Duration::from_secs(1));
+        require(
+            !directory.join("stub-received.jsonl").exists(),
+            "changed user draft was submitted",
+        )?;
+        drop(follow_input);
+        follower.wait(Duration::from_secs(5))?;
+        restart_fixture_service(root, executable, daemon)?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        let queue = cli(executable, &["queue", "ls", &name])?;
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        require(
+            queue["messages"][0]["id"] == message
+                && queue["messages"][0]["status"] == "delivery_unknown"
+                && state["draft"] == expected_draft
+                && state["received"] == 0
+                && !directory.join("stub-received.jsonl").exists(),
+            "edited draft or unknown attempt lost across restart",
+        )?;
+        require(
+            envelope(executable, &["close", &name])?["error"]["code"] == "busy",
+            "close hid edited input",
+        )?;
+        cli(executable, &["stop", &name])?;
+        fs::write(&shim, previous_shim)?;
+        fs::remove_dir_all(&directory)?;
+        println!(
+            "first message {runtime} {mode}: 0 native inputs, 1 preserved edited draft, 1 unknown attempt, 0 Enter/replays across service restart"
+        );
+        return Ok(());
+    }
+    if mode == "crash" {
+        wait(|| Ok(directory.join("stub-received.jsonl").exists().then_some(())))?;
+        drop(follow_input);
+        follower.wait(Duration::from_secs(5))?;
+        restart_fixture_service(root, executable, daemon)?;
+        cli(executable, &["send", &name, "--text", text, "--queue"])?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        let queue = cli(executable, &["queue", "ls", &name])?;
+        require(
+            queue["messages"].as_array().is_some_and(|rows| {
+                rows.len() == 2
+                    && rows[0]["status"] == "delivery_unknown"
+                    && rows[1]["status"] == "pending"
+            }),
+            format!("uncertainty lost: {queue}"),
+        )?;
+        require(
+            fs::read_to_string(directory.join("stub-received.jsonl"))?
+                .lines()
+                .count()
+                == 1,
+            "uncertain input replayed",
+        )?;
+        let transcript = cli(executable, &["transcript", &name])?;
+        require(
+            transcript["events"].as_array().is_some_and(Vec::is_empty),
+            "unknown input invented transcript",
+        )?;
+        require(
+            envelope(executable, &["restart", &name])?["ok"] == false,
+            "unknown first input restarted without an authentic resume target",
+        )?;
+        require(
+            envelope(executable, &["close", &name])?["ok"] == false,
+            "close hid unresolved delivery",
+        )?;
+        cli(executable, &["stop", &name])?;
+        fs::write(&shim, previous_shim)?;
+        fs::remove_dir_all(&directory)?;
+        println!(
+            "first message {runtime} {mode}: 1 native input, 0 receipts, 1 pending retry, 0 replays after service restart"
+        );
+        return Ok(());
+    }
     let shown = wait(|| {
-        let shown = cli(executable, &["show", "first-message"])?;
+        let shown = cli(executable, &["show", &name])?;
         Ok((shown["unit"]["session_id"].is_string()
             && shown["unit"]["observation_complete"] == true)
             .then_some(shown))
@@ -1294,7 +1580,7 @@ fn first_message_scenario(root: &Path, executable: &Path, tmux: &Path) -> io::Re
         "native session binding was not persisted exactly",
     )?;
     wait(|| {
-        let transcript = cli(executable, &["transcript", "first-message"])?;
+        let transcript = cli(executable, &["transcript", &name])?;
         let events = transcript["events"]
             .as_array()
             .ok_or_else(|| io::Error::other("transcript events"))?;
@@ -1317,7 +1603,7 @@ fn first_message_scenario(root: &Path, executable: &Path, tmux: &Path) -> io::Re
     for _ in 0..3 {
         cli(executable, &["tick", "--fast"])?;
     }
-    let queue = cli(executable, &["queue", "ls", "first-message"])?;
+    let queue = cli(executable, &["queue", "ls", &name])?;
     require(
         queue["messages"].as_array().is_some_and(|rows| {
             rows.iter().any(|row| {
@@ -1328,11 +1614,108 @@ fn first_message_scenario(root: &Path, executable: &Path, tmux: &Path) -> io::Re
         }),
         format!("first delivery not confirmed: {queue}"),
     )?;
+    let transcript = cli(executable, &["transcript", immutable])?;
+    let receipt = &queue["messages"][0]["native_event_id"];
+    require(
+        receipt.is_string()
+            && transcript["events"].as_array().is_some_and(|events| {
+                events.iter().any(|event| {
+                    event["id"] == *receipt && event["kind"] == "user" && event["text"] == text
+                })
+            }),
+        "queue receipt did not name the exact native user event",
+    )?;
     let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
     require(received.lines().count() == 1, "first message replayed")?;
-    cli(executable, &["stop", "first-message"])?;
+    wait(|| {
+        let lines = fs::read_to_string(&follow_output)?;
+        let events: Vec<Value> = lines
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        Ok((events
+            .iter()
+            .any(|event| event["event"]["data"]["text"] == "first native reply")
+            && events
+                .iter()
+                .any(|event| event["event"]["data"]["text"] == text))
+        .then_some(()))
+    })?;
+    drop(follow_input);
+    require(
+        follower.wait(Duration::from_secs(5))?.success(),
+        "first follower did not stop on EOF",
+    )?;
+    restart_fixture_service(root, executable, daemon)?;
+    cli(executable, &["restart", &name])?;
+    cli(
+        executable,
+        &["wait", &name, "--until", "ready", "--timeout", "25"],
+    )?;
+    let resumed = cli(executable, &["show", &name])?;
+    require(
+        resumed["unit"]["session_id"] == state["session_id"],
+        "restart changed native identity",
+    )?;
+    let argv: Vec<String> = serde_json::from_slice(&fs::read(directory.join("stub-argv.json"))?)?;
+    require(
+        argv.windows(2).any(|args| {
+            matches!(args[0].as_str(), "--resume" | "resume")
+                && args[1] == state["session_id"].as_str().unwrap_or_default()
+        }),
+        "restart omitted exact resume identity",
+    )?;
+    let continued_text = "@reply continued native reply";
+    let continued = cli(
+        executable,
+        &["send", &name, "--text", continued_text, "--queue"],
+    )?;
+    wait(|| {
+        let queue = cli(executable, &["queue", "ls", &name])?;
+        let transcript = cli(executable, &["transcript", &name])?;
+        Ok((queue["messages"].as_array().is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row["id"] == continued["message_id"]
+                    && row["status"] == "delivered"
+                    && row["session_id"] == state["session_id"]
+            })
+        }) && transcript["events"].as_array().is_some_and(|rows| {
+            [
+                ("user", text),
+                ("assistant", "first native reply"),
+                ("user", continued_text),
+                ("assistant", "continued native reply"),
+            ]
+            .iter()
+            .all(|(kind, text)| {
+                rows.iter()
+                    .filter(|event| event["kind"] == *kind && event["text"] == *text)
+                    .count()
+                    == 1
+            })
+        }))
+        .then_some(()))
+    })?;
+    let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
+    let rows: Vec<Value> = received
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    require(
+        rows.len() == 2
+            && rows.iter().filter(|row| row["text"] == text).count() == 1
+            && rows
+                .iter()
+                .filter(|row| row["text"] == continued_text)
+                .count()
+                == 1,
+        "continued native input duplicated",
+    )?;
+    cli(executable, &["close", &name])?;
+    fs::write(&shim, previous_shim)?;
+    fs::remove_dir_all(&directory)?;
     println!(
-        "first message: ready without session, one input, native reply, exact persisted session"
+        "first message {runtime} {mode}: 2 native inputs, 2 receipts, 2 replies, 0 duplicates, exact resume, service restart, continuous first follower"
     );
     Ok(())
 }
@@ -1422,5 +1805,266 @@ fn startup_screen_scenario(root: &Path, executable: &Path) -> io::Result<()> {
         cli(executable, &["stop", &name])?;
     }
     println!("startup screens: 4 login/picker screens blocked without transcripts");
+    Ok(())
+}
+
+fn upgrade_first_message(
+    root: &Path,
+    executable: &Path,
+    baseline: &Path,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    let directory = root.join("upgrade-first");
+    let shim = root.join("bin/claude");
+    let saved_shim = fs::read(&shim)?;
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("candidate parent"))?
+        .join("airship-fake-runtime");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate claude --session-on-input --hooks-disabled \"$@\"\n",
+            quote(&directory),
+            quote(&fake)
+        ),
+    )?;
+    let started = cli(
+        baseline,
+        &[
+            "start",
+            "upgrade-first",
+            "--runtime",
+            "claude",
+            "--idle",
+            "--cwd",
+            root.to_str().ok_or_else(|| io::Error::other("root"))?,
+        ],
+    )?;
+    let session = started["unit"]["session_id"].clone();
+    let shown = cli(baseline, &["show", "upgrade-first"])?;
+    let launch = shown["unit"]["launch_id"].clone();
+    let pane = shown["unit"]["pane"].clone();
+    let text = "@reply upgraded native reply";
+    let accepted = cli(
+        baseline,
+        &["send", "upgrade-first", "--text", text, "--queue"],
+    )?;
+    let before = cli(baseline, &["queue", "ls", "upgrade-first"])?;
+    require(
+        before["messages"].as_array().is_some_and(|rows| {
+            rows.len() == 1
+                && rows[0]["status"] == "pending"
+                && rows[0]["id"] == accepted["message_id"]
+        }),
+        "old service did not preserve pending input",
+    )?;
+    let transcript = cli(baseline, &["transcript", "upgrade-first"])?;
+    require(
+        transcript["reason"] == "transcript_missing"
+            && !directory.join("stub-received.jsonl").exists(),
+        "baseline delivered first input",
+    )?;
+    let mut preserved = Vec::new();
+    for name in ["upgrade-pruned", "upgrade-closed"] {
+        fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate claude --session-on-input --hooks-disabled \"$@\"\n",
+                quote(&root.join(name)),
+                quote(&fake)
+            ),
+        )?;
+        cli(
+            baseline,
+            &[
+                "start",
+                name,
+                "--runtime",
+                "claude",
+                "--idle",
+                "--cwd",
+                root.to_str().ok_or_else(|| io::Error::other("root"))?,
+            ],
+        )?;
+        let queued = cli(
+            baseline,
+            &["send", name, "--text", "retained legacy input", "--queue"],
+        )?;
+        preserved.push(queued["message_id"].clone());
+    }
+    cli(baseline, &["close", "upgrade-closed"])?;
+    let history = cli(baseline, &["history", "ls", "--name", "upgrade-closed"])?;
+    let history_id = history["records"][0]["id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("closed history"))?
+        .to_owned();
+    let database = root.join("home/.airship/state/control.sqlite3");
+    {
+        let connection = rusqlite::Connection::open_with_flags(
+            &database,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(io::Error::other)?;
+        let exists: bool = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='unit_fresh_launches')",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(io::Error::other)?;
+        require(
+            !exists,
+            "upgrade fixture was already initialized by the candidate",
+        )?;
+    }
+    drop(daemon.take());
+    let closed_unit;
+    {
+        let home = root.join("home/.airship");
+        let paths = airship_engine::paths::Paths::resolve(&home, fs::metadata(&home)?.uid())
+            .map_err(io::Error::other)?;
+        let _owner = paths.acquire_owner().map_err(io::Error::other)?;
+        let connection = rusqlite::Connection::open(&database).map_err(io::Error::other)?;
+        connection.execute("DELETE FROM events WHERE entity_id=(SELECT id FROM units WHERE name='upgrade-pruned')", []).map_err(io::Error::other)?;
+        closed_unit = connection
+            .query_row(
+                "SELECT id FROM units WHERE name='upgrade-closed'",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(io::Error::other)?;
+    }
+    restart_fixture_service(root, executable, daemon)?;
+    wait(|| {
+        let queue = cli(executable, &["queue", "ls", "upgrade-first"])?;
+        let transcript = cli(executable, &["transcript", "upgrade-first"])?;
+        Ok((queue["messages"][0]["id"] == accepted["message_id"]
+            && queue["messages"][0]["status"] == "delivered"
+            && queue["messages"][0]["session_id"] == session
+            && transcript["events"].as_array().is_some_and(|events| {
+                events.iter().any(|event| {
+                    event["kind"] == "assistant" && event["text"] == "upgraded native reply"
+                })
+            }))
+        .then_some(()))
+    })?;
+    let after = cli(executable, &["show", "upgrade-first"])?;
+    require(
+        after["unit"]["session_id"] == session
+            && after["unit"]["launch_id"] == launch
+            && after["unit"]["pane"] == pane,
+        "upgrade replaced the owned conversation",
+    )?;
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    require(
+        state["session_id"] == session
+            && state["received"] == 1
+            && fs::read_to_string(directory.join("stub-received.jsonl"))?
+                .lines()
+                .count()
+                == 1,
+        "upgrade duplicated input or bound an invented ID",
+    )?;
+    let transcript = cli(executable, &["transcript", "upgrade-first"])?;
+    let events = transcript["events"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("upgrade transcript"))?;
+    require(
+        events
+            .iter()
+            .filter(|event| event["kind"] == "user" && event["text"] == text)
+            .count()
+            == 1,
+        "upgrade input receipt missing or duplicated",
+    )?;
+    let refused = wait(|| {
+        let shown = cli(executable, &["show", "upgrade-pruned"])?;
+        Ok((shown["unit"]["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("Unused launch proof")))
+        .then_some(shown))
+    })?;
+    require(
+        refused["unit"]["activity"] == "unknown",
+        "pruned legacy launch advertised readiness",
+    )?;
+    let pruned = cli(executable, &["queue", "ls", "upgrade-pruned"])?;
+    require(
+        pruned["messages"][0]["id"] == preserved[0]
+            && pruned["messages"][0]["status"] == "pending"
+            && !root.join("upgrade-pruned/stub-received.jsonl").exists(),
+        "pruned launch lost or attempted input",
+    )?;
+    let archived = cli(executable, &["queue", "ls", &closed_unit])?;
+    require(
+        archived["messages"][0]["id"] == preserved[1]
+            && archived["messages"][0]["status"] == "pending",
+        "closed legacy input is not inspectable",
+    )?;
+    require(
+        envelope(
+            executable,
+            &["history", "resume", &history_id, "--as", "must-not-resume"],
+        )?["error"]["code"]
+            == "busy",
+        "history resume bypassed archived input",
+    )?;
+    let cancelled = cli(
+        executable,
+        &[
+            "send",
+            "upgrade-pruned",
+            "--text",
+            "cancelled original input",
+            "--queue",
+        ],
+    )?;
+    let queued = cli(executable, &["queue", "ls", "upgrade-pruned"])?;
+    let row = queued["messages"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == cancelled["message_id"]))
+        .ok_or_else(|| io::Error::other("cancelled queue row"))?;
+    let operation = row["operation"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("cancelled operation"))?
+        .to_owned();
+    require(
+        cancelled["operation_id"] == operation,
+        "successful acceptance omitted the original send operation",
+    )?;
+    cli(
+        executable,
+        &[
+            "queue",
+            "cancel",
+            "upgrade-pruned",
+            cancelled["message_id"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("cancelled message"))?,
+            "--revision",
+            &queued["revision"].to_string(),
+        ],
+    )?;
+    restart_fixture_service(root, executable, daemon)?;
+    let inspected = cli(executable, &["operation", "show", &operation])?;
+    require(
+        inspected["operation"]["phase"] == "cancelled"
+            && inspected["operation"]["result"]["status"] == "cancelled"
+            && inspected["operation"]["result"]["message_id"] == cancelled["message_id"],
+        "original send lost authoritative cancellation across restart",
+    )?;
+    println!(
+        "queue cancellation: 1 original send operation durably cancelled, 0 native input, same outcome after service restart"
+    );
+    cli(executable, &["stop", "upgrade-pruned"])?;
+    println!(
+        "legacy refusal: 1 pruned launch visibly unknown, 1 closed queue inspectable, 2 original pending rows retained, 0 native inputs, 0 history resume effects"
+    );
+    cli(executable, &["close", "upgrade-first"])?;
+    fs::write(shim, saved_shim)?;
+    println!(
+        "installed-service upgrade: 1 preserved pending row, 1 native input, 1 receipt, 1 reply, same launch/pane/session, 0 duplicates"
+    );
     Ok(())
 }

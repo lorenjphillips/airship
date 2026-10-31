@@ -1359,12 +1359,14 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             if proof.source.is_none() && latest.data["complete"] != true && admitted_projection.data["first_input_ready"] == true {
                 latest = admitted_projection.clone();
             }
-            let frame = server.read().capture_screen(&proof.pane, true)?;
+            let mut frame = server.read().capture_screen(&proof.pane, true)?;
             let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone()).map_err(|_| GateClosed)?;
-            adapter.delivery_screen(&frame, &mut observed, now() as i64);
             if pasted {
                 let pane = server.read().panes()?.into_iter().find(|pane| pane.id == proof.pane && pane.launch == proof.fence.launch).ok_or(GateClosed)?;
-                if !adapter.pasted_input_matches(&frame, &proof.text, pane.width) { return Err(GateClosed); }
+                frame = adapter.pasted_input_frame(&frame, &proof.text, pane.width).ok_or(GateClosed)?;
+            }
+            adapter.delivery_screen(&frame, &mut observed, now() as i64);
+            if pasted {
                 observed.draft.clear();
             }
             if input_gate(adapter, &saved, &latest, &observed, &frame, true).is_empty() { Ok(()) }

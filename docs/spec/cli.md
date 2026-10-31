@@ -934,6 +934,7 @@ Rendered equivalence is not a receipt; delivery requires the exact native user e
 pending or unknown input instead of starting another unit with detached delivery state.
 Cancellation retains `result:cancelled`, `status:cancelled` and the original `message_id` on the
 original send operation, so operation inspection can recover a lost cancellation response.
+Successful send responses expose `operation_id` alongside `message_id`; clients retain both.
 
 **`history ls`** — `data`: `{records:[history]}`, newest first, `--limit` default 60.
 

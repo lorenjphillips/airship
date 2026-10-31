@@ -105,7 +105,7 @@ fn require_unit(db: &Connection, unit: &str) -> Result<()> {
         return Err(code("unit_not_found"));
     }
     if db.query_row(
-        "SELECT phase='close_intent' FROM units WHERE id=?1",
+        "SELECT EXISTS(SELECT 1 FROM units u JOIN unit_jobs j ON j.operation=u.operation_id WHERE u.id=?1 AND j.command='close' AND j.phase NOT IN ('finished','cancelled'))",
         [unit],
         |row| row.get::<_, bool>(0),
     )? {
@@ -232,7 +232,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                 draft: *draft,
             });
             save_queue(&tx, &mut queue, now)?;
-            json!({"unit":unit,"result":"queued","message_id":id,"status":"pending","revision":queue.revision,"attachments":attachments})
+            json!({"unit":unit,"result":"queued","operation_id":operation,"message_id":id,"status":"pending","revision":queue.revision,"attachments":attachments})
         }
         Action::Edit { unit, revision, .. }
         | Action::Cancel { unit, revision, .. }
@@ -267,7 +267,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                     if message.status != "pending" {
                         return Err(code("queue_delivering"));
                     }
-                    tx.execute("UPDATE operations SET phase='cancelled',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3", params![integer(now)?,json!({"unit":unit,"result":"cancelled","message_id":id,"status":"cancelled"}).to_string(),message.operation])?;
+                    tx.execute("UPDATE operations SET phase='cancelled',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3", params![integer(now)?,json!({"unit":unit,"result":"cancelled","operation_id":message.operation,"message_id":id,"status":"cancelled"}).to_string(),message.operation])?;
                     queue.messages.retain(|message| message.id != *id);
                 }
                 Action::Reorder { ids, .. } => {
@@ -820,7 +820,7 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
             message.delivered_at = Some(now);
             message.session_id = attempt.fence.session.clone();
             message.native_event_id = Some(evidence.native_id.clone());
-            tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":attempt.fence.unit,"result":"sent","message_id":id,"status":"delivered"}).to_string(),message.operation])?;
+            tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":attempt.fence.unit,"result":"sent","operation_id":message.operation,"message_id":id,"status":"delivered"}).to_string(),message.operation])?;
             save_queue(&tx, &mut queue, now)?;
         }
     }
@@ -927,7 +927,7 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             message.status = "delivered".into();
             message.delivered_at = Some(now);
             message.session_id = fence.session.clone();
-            let result = json!({"unit":fence.unit,"result":"drafted","message_id":message.id,"status":"delivered"});
+            let result = json!({"unit":fence.unit,"result":"drafted","operation_id":message.operation,"message_id":message.id,"status":"delivered"});
             tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',result=?1,revision=revision+1,updated_at=?2 WHERE id=?3", params![result.to_string(),integer(now)?,message.operation])?;
             save_queue(&tx, &mut queue, now)?;
             event(&tx, "delivery.drafted", &attempt, 2, now)?;
@@ -1693,13 +1693,17 @@ mod tests {
             Err(Error::DeliveryCode("busy"))
         ));
         assert!(queue(&db, "unit")?.messages.is_empty());
-        db.execute("UPDATE units SET phase='close_intent'", [])?;
+        db.execute("UPDATE units SET phase='stop_intent'", [])?;
+        db.execute(
+            "INSERT INTO unit_jobs VALUES('start','unit','close','launch','{}','accepted')",
+            [],
+        )?;
         assert!(matches!(
             mutate(&mut db, action("launch"), false),
             Err(Error::DeliveryCode("busy"))
         ));
         assert!(queue(&db, "unit")?.messages.is_empty());
-        db.execute("UPDATE units SET phase='live'", [])?;
+        db.execute("UPDATE unit_jobs SET command='stop'", [])?;
         assert!(matches!(
             mutate(&mut db, action("launch"), false)?,
             Reply::Accepted { .. }
