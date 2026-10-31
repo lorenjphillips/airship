@@ -626,7 +626,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         std::env::var_os("AIRSHIP_HOME").ok_or_else(|| error("missing AIRSHIP_HOME"))?,
     );
     fs::set_permissions(&airship_home, fs::Permissions::from_mode(0o700))?;
-    fs::write(airship_home.join("config.json"),json!({"self":"local","framework":"callbacks","hosts":{"local":{"slots":8,"heavy_slots":4}},"tmux":{"watch":[]}}).to_string())?;
+    fs::write(airship_home.join("config.json"),json!({"self":"local","framework":"callbacks","hosts":{"local":{"slots":8,"heavy_slots":4}},"models":{"claude":{"windows":{"fixture-next":200000}}},"tmux":{"watch":[]}}).to_string())?;
     let session = "12345678-1234-4234-8234-123456789abc";
     fs::write(root.join("runtime.json"),json!({"fixture_root":root,"runtime":"claude","session_id":session,"receipt":"runtime-receipt.json","transcript":"sessions/unit.jsonl","clock":["2026-01-01T00:00:00.000Z"],"deadline_ms":60000,"hooks":{"SessionStart":[airship,"whoami","--json"]},"steps":[{"action":"hook","event":"SessionStart"},{"action":"screen","screen":{"kind":"ready"}},{"action":"hang"}]}).to_string())?;
     let config = root.join("tmux.conf");
