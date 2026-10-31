@@ -947,6 +947,9 @@ Fallback process-tree, descriptor and transcript identity checks remain unchange
 observation commits do not rewrite retained-session metadata or invalidate reader snapshots.
 Acceptance expiry is requested only while accepted lifecycle jobs exist; stable audits do
 not advance the database clock floor through an empty expiry transaction.
+Empty move, delivery and controller-tag work sets are reused only while the writer revision
+is unchanged. Nonempty work retains its existing polling cadence, including timed retries and
+retention. New committed work invalidates the empty result on the next 250-millisecond pass.
 
 Authenticated bridge Hello exchanges supported private protocol minors and capability names.
 Peers select the highest common minor and intersect capabilities; delegation-v1 is required.

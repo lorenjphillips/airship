@@ -330,6 +330,7 @@ pub(super) async fn run_inner(
         let mut last_full = last_health;
         let mut health_interval = Duration::from_secs(60);
         let mut full_interval = Duration::from_secs(600);
+        let mut background = audit::Background::default();
         loop {
             match race(
                 periodic_stop.changed(),
@@ -351,11 +352,11 @@ pub(super) async fn run_inner(
                         }
                         continue;
                     }
-                    let _ = moves::poll(&periodic_service).await;
+                    let _ = background.moves(&periodic_service).await;
                     let _ = units::reconcile(&periodic_service).await;
-                    let _ = delivery::poll(&periodic_service).await;
+                    let _ = background.delivery(&periodic_service).await;
                     let _ = config::notify(&periodic_service).await;
-                    let _ = config::tags(&periodic_service).await;
+                    let _ = background.tags(&periodic_service).await;
                     if !periodic_service
                         .config_retry
                         .swap(true, std::sync::atomic::Ordering::AcqRel)

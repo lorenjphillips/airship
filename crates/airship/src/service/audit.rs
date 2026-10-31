@@ -6,6 +6,90 @@ use airship_engine::{
 use std::collections::BTreeMap;
 
 #[derive(Default)]
+pub(super) struct Background {
+    moves: Option<(u64, bool)>,
+    delivery: Option<(u64, bool)>,
+    tags: Option<(u64, bool)>,
+}
+
+async fn pending(
+    service: &Service,
+    cached: &mut Option<(u64, bool)>,
+    request: DbRequest,
+) -> Result<bool, ErrorRecord> {
+    let DbReply::UnitsRevision(revision) = service
+        .writer
+        .submit(DbRequest::UnitsRevision)
+        .await
+        .map_err(storage_error)?
+    else {
+        return Err(error("internal", "background revision unavailable"));
+    };
+    if let Some((_, pending)) = cached.as_ref().filter(|(saved, _)| *saved == revision) {
+        return Ok(*pending);
+    }
+    let pending = match service
+        .writer
+        .submit(request)
+        .await
+        .map_err(storage_error)?
+    {
+        DbReply::Moves(airship_engine::moves::Reply::Records(records)) => !records.is_empty(),
+        DbReply::Delivery(airship_engine::delivery::Reply::PendingUnits(units)) => {
+            !units.is_empty()
+        }
+        DbReply::ConfigControlled(value) => !value
+            .as_array()
+            .ok_or_else(|| error("internal", "background tag rows unavailable"))?
+            .is_empty(),
+        _ => return Err(error("internal", "background work unavailable")),
+    };
+    *cached = Some((revision, pending));
+    Ok(pending)
+}
+
+impl Background {
+    pub(super) async fn moves(&mut self, service: &Service) -> Result<(), ErrorRecord> {
+        if pending(
+            service,
+            &mut self.moves,
+            DbRequest::Moves(airship_engine::moves::Request::List { active_only: false }),
+        )
+        .await?
+        {
+            super::moves::poll(service).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn delivery(&mut self, service: &Service) -> Result<(), ErrorRecord> {
+        if pending(
+            service,
+            &mut self.delivery,
+            DbRequest::Delivery(airship_engine::delivery::Request::WorkUnits),
+        )
+        .await?
+        {
+            super::delivery::poll(service).await?;
+        }
+        Ok(())
+    }
+
+    pub(super) async fn tags(&mut self, service: &Service) -> Result<(), ErrorRecord> {
+        if pending(
+            service,
+            &mut self.tags,
+            DbRequest::ConfigControl(airship_engine::config::control::Request::PendingTags),
+        )
+        .await?
+        {
+            super::config::tags(service).await?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Default)]
 pub(super) struct Stable {
     eligible: Option<(u64, Option<Snapshot>)>,
     roots_revision: Option<u64>,
@@ -170,6 +254,80 @@ mod tests {
         host::tmux::{Client, Hosting, Socket},
         units::{Begin, Spec},
     };
+
+    #[test]
+    fn background_cache_reuses_empty_work_and_retains_positive_work()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(units::new_launch_id()?);
+        std::fs::create_dir(&root)?;
+        let outcome = background_fixture(&root);
+        std::fs::remove_dir_all(root)?;
+        outcome
+    }
+
+    fn background_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let uid = std::fs::metadata(root)?.uid();
+        let paths = Paths::resolve(&root.join("home"), uid)?;
+        let writer = Arc::new(Writer::open(
+            paths,
+            "fixture".into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )?);
+        let (stop, _) = watch::channel(false);
+        let service = Service {
+            writer,
+            home: root.join("home"),
+            host: "fixture".into(),
+            uid,
+            roots: Default::default(),
+            units: None,
+            generation: String::new(),
+            stop,
+            ingress: Arc::new(Semaphore::new(1024)),
+            jobs: Default::default(),
+            tick_gate: Default::default(),
+            maintenance: false.into(),
+            maintenance_owner: false,
+            identity_maintenance: false.into(),
+            upgrade_maintenance: false.into(),
+            config_retry: false.into(),
+            uninstall: Default::default(),
+        };
+        let runtime =
+            crate::client::runtime().map_err(|failure| io::Error::other(failure.message))?;
+        runtime.block_on(async {
+            let mut cached = None;
+            let read =
+                || DbRequest::Moves(airship_engine::moves::Request::List { active_only: false });
+            assert!(
+                !pending(&service, &mut cached, read())
+                    .await
+                    .map_err(|failure| io::Error::other(failure.message))?
+            );
+            let before = cached;
+            assert!(
+                !pending(&service, &mut cached, DbRequest::ReadStatus)
+                    .await
+                    .map_err(|failure| io::Error::other(failure.message))?
+            );
+            service.writer.submit(DbRequest::Maintain).await?;
+            assert!(
+                !pending(&service, &mut cached, read())
+                    .await
+                    .map_err(|failure| io::Error::other(failure.message))?
+            );
+            assert_ne!(before, cached);
+            let (revision, _) = cached.ok_or("missing cached revision")?;
+            cached = Some((revision, true));
+            assert!(
+                pending(&service, &mut cached, DbRequest::ReadStatus)
+                    .await
+                    .map_err(|failure| io::Error::other(failure.message))?
+            );
+            Ok(())
+        })
+    }
 
     #[test]
     fn writer_changes_invalidate_stable_eligibility_and_changed_panes_refuse()
