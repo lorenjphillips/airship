@@ -5,11 +5,7 @@ struct UnitWorkspace: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
     private var terminalMode: Bool { term.isPane || store.terminalModes[term.id] == true }
-    private var unit: Unit? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1 }
-    private var awaitingIdentity: String {
-        guard store.sessions[term.id]?.awaitingSince != nil else { return "" }
-        return "|\(unit?.activity ?? "")|\(unit?.session_id ?? "")"
-    }
+    private var unit: Unit? { store.unitForDisplay(term) }
     var body: some View {
         Group {
             if terminalMode { TerminalPane(term: term) }
@@ -17,18 +13,17 @@ struct UnitWorkspace: View {
                 LaneDetail(term: term, unit: unit)
             } else { ChatPane(term: term, chat: store.chat) }
         }
-        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)\(awaitingIdentity)") {
+        .task(id: "\(term.id)|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)|\(store.chat.sessionIdentity(term, store: store))") {
             guard !Task.isCancelled, store.terminal?.id == term.id else { return }
-            store.chat.close()
-            guard store.chatVisible else { return }
+            guard store.chatVisible, !terminalMode else { store.chat.close(); return }
             if let hit = store.historyHit, hit.host == term.host, hit.unit == term.target, !terminalMode {
                 await store.chat.showHit(hit, target: term, store: store)
                 return
             }
             ensureSession()
             guard !Task.isCancelled, store.terminal?.id == term.id, !terminalMode, store.chatVisible else { return }
-            guard unit?.isCommand != true else { return }
-            await store.chat.open(term, store: store)
+            guard unit?.isCommand != true else { store.chat.close(); return }
+            await store.chat.open(term, store: store, restarting: false)
             await store.chat.readDialog(term, blocked: unit?.blocked, store: store)
         }
         .task(id: unit?.blocked?.fingerprint) {
@@ -69,7 +64,7 @@ struct ChatPane: View {
         return row.argument_hint
     }
     private var proposals: [(String, Decision)] { store.decisions.filter { ($0.1.action?.kind == "host.add" || $0.1.isDeliveryUnknown) && $0.1.asker?.unit == term.target && $0.0 == term.host } }
-    private var unit: Unit? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1 }
+    private var unit: Unit? { store.unitForDisplay(term) }
     private var liveUnit: Bool { store.units.contains { $0.0 == term.host && $0.1.displayName == term.target } }
     private var activity: String? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1.activity }
 
@@ -250,7 +245,10 @@ struct ChatPane: View {
             ErrorBlock(message: failure.error?.message ?? "Could not change queue", hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: term.host)))
         }
         if let failure = chat.sendFailure {
-            ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: "airship " + Shell.join(CLIArgs.full(chat.failedSendCommand, host: term.host)))
+            ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: chat.sendUncertain ? failure.error?.details?["inspect"]?.string ?? "airship " + Shell.join(CLIArgs.full(["queue", "ls", term.target], host: term.host)) : "airship " + Shell.join(CLIArgs.full(chat.failedSendCommand, host: term.host)))
+            if chat.sendUncertain {
+                AButton("Check Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
+            }
         }
         if let failure = chat.attachmentFailure {
             ErrorBlock(message: failure.error?.message ?? "Attachment failed", hint: failure.error?.hint,
@@ -345,7 +343,7 @@ struct ChatPane: View {
                             .padding(.bottom, 10)
                     }
                     AIconButton("arrow.up", size: .md, active: !chat.draft.isEmpty || !chat.draftAttachments.isEmpty, help: Shortcuts.help(working ? "Queue message; Return (Shift Return for a newline)" : "Send; Return (Shift Return for a newline)", .chatSend)) { chat.send(term, store: store) }
-                        .disabled(chat.loading || chat.sending || (chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.draftAttachments.isEmpty) || store.sessions[term.id]?.busy == true || (slashRequested && !commands.ready))
+                        .disabled(chat.loading || chat.sending || !store.canSend(term) || chat.sendUncertain || (chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && chat.draftAttachments.isEmpty) || store.sessions[term.id]?.busy == true || (slashRequested && !commands.ready))
                         .padding(.trailing, 10).padding(.bottom, 10)
                 }
             }

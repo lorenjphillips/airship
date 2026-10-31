@@ -54,6 +54,74 @@ extension NativeChecks {
         print("Native menu, keyboard, setup, tour and conversation preview checks passed")
     }
 
+    func reliabilityPreviews() throws {
+        let fixture = work.appendingPathComponent("reliability-transcript-" + work.pathExtension)
+        try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/ReliabilityTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
+        for size in ["small", "large"] {
+            for contrast in ["normal", "high"] {
+                for outcome in ["reply", "failure", "retry"] {
+                    let transcriptTrace = work.appendingPathComponent(UUID().uuidString + ".transcript")
+                    try FileManager.default.createDirectory(at: transcriptTrace, withIntermediateDirectories: true)
+                    let result = try preview("session-reliability-" + outcome, extra: ["AIRSHIP_SIZE": size,
+                        "AIRSHIP_PREVIEW_CONTRAST": contrast, "AIRSHIP_RELIABILITY_CLI": fixture.path,
+                        "AIRSHIP_RELIABILITY_ROOT": work.path,
+                        "AIRSHIP_RELIABILITY_TRACE_DIR": transcriptTrace.path,
+                        "AIRSHIP_RELIABILITY_REPLY": work.appendingPathComponent(UUID().uuidString + ".reply").path])
+                    let stages = result.trace["reliabilityStages"] as? [[String: Any]] ?? []
+                    let label = outcome + " " + size + " " + contrast
+                    try equal(result.actions(["start"]).count, outcome == "retry" ? 2 : 1, label + " start attempts")
+                    try equal(result.actions(["send"]).count, outcome == "failure" ? 0 : 1, label + " single send")
+                    try equal(result.actions(["wait"]).count, outcome == "failure" ? 0 : 1, label + " ready gate")
+                    try equal(stages.first?["shownKey"] as? String, "draft", label + " New selects draft")
+                    try equal(stages.first?["pendingText"] as? String, "Keep this exact first message.", label + " initial text")
+                    try equal(stages.first?["startCount"] as? Int, 0, label + " New never starts")
+                    try equal(stages.first?["sendCount"] as? Int, 0, label + " New never sends")
+                    if outcome == "failure" || outcome == "retry" {
+                        let failure = stages.first { $0["stage"] as? String == "failure" }
+                        try equal(failure?["shownKey"] as? String, "draft", label + " failed selection")
+                        try equal(failure?["pendingText"] as? String, "Keep this exact first message.", label + " retained text")
+                        try equal(failure?["failure"] as? String, "no_capacity", label + " visible cause")
+                    }
+                    if outcome == "failure" {
+                        try equal(result.value("shownKey"), "draft", label + " final draft selection")
+                        try equal(result.value("launchFailure"), "no_capacity", label + " inline failure")
+                        try equal(result.value("pendingText"), "Keep this exact first message.", label + " final text")
+                        try equal((result.trace["transcriptInvocations"] as? [[String]] ?? []).count, 0, label + " failed launch starts no follower")
+                    } else {
+                        let send = result.actions(["send"]).first ?? []
+                        try equal(option(send, "--text"), "Keep this exact first message.", label + " exact sent text")
+                        try equal(option(send, "--host"), "box-b", label + " selected remote host")
+                        try require(send.contains("--queue"), label + " queue gate")
+                        try equal(result.value("shownKey"), "unit:box-b:fresh-session", label + " selected launched unit")
+                        for stage in stages where ["launched", "frame-without-unit", "frame-recovered", "reply"].contains(stage["stage"] as? String ?? "") {
+                            try equal(stage["shownKey"] as? String, "unit:box-b:fresh-session", label + " detail selection remains stable")
+                        }
+                        let omitted = stages.first { $0["stage"] as? String == "frame-without-unit" }
+                        try equal(omitted?["canCompose"] as? Bool, true, label + " omitted row preserves draft editing")
+                        try equal(omitted?["canSend"] as? Bool, false, label + " omitted row fences sends")
+                        try equal(omitted?["composerVisible"] as? Bool, true, label + " omitted row preserves composer")
+                        try equal(result.trace["replyTexts"] as? [String], ["Synthetic reply preserved."], label + " first reply")
+                        try equal(result.value("chatFailure"), "", label + " transcript success")
+                        try equal(result.value("draft"), "", label + " submitted text clears")
+                        let followers = result.trace["transcriptInvocations"] as? [[String]] ?? []
+                        try equal(followers.filter { !$0.contains("--follow") }.count, 1, label + " one initial transcript tail")
+                        try equal(followers.filter { $0.contains("--follow") }.count, 1, label + " one transcript follower")
+                    }
+                    let views = result.trace["views"] as? [[String: Any]] ?? []
+                    let composers = views.filter { ($0["type"] as? String ?? "").contains("PromptTextView") }
+                    try require(!composers.isEmpty, label + " composer exists")
+                    let height = size == "small" ? 540.0 : 1000.0
+                    for composer in composers {
+                        let y = composer["y"] as? Double ?? -1, h = composer["height"] as? Double ?? 0
+                        try require(y >= -1 && h > 0 && y + h <= height + 1, label + " composer stays inside viewport")
+                    }
+                    try require(result.actions(["stop", "restart", "answer", "attach"]).isEmpty, label + " no unrelated mutation")
+                    print("Session reliability preview passed: " + label)
+                }
+            }
+        }
+    }
+
     func menu() throws {
         guard let binary = ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_BINARY"] else { throw CheckFailure(description: "PENDING: preview binary unavailable") }
         let result = try run([binary], environment: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_DUMP_MENU": "1"], timeout: 60)

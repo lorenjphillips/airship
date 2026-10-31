@@ -33,9 +33,12 @@ the card from Needs You and Chat. Synthetic previews: `decision-confirming`, `de
 The app uses the first of these that exists and is executable:
 1. `AIRSHIP_CLI` env;
 2. Settings → General → "CLI path" override;
-3. `$AIRSHIP_HOME/bin/airship`, where `AIRSHIP_HOME` is taken from the env, falling back to `~/.airship`.
+3. The native CLI shipped inside the app bundle;
+4. `$AIRSHIP_HOME/bin/airship`, where `AIRSHIP_HOME` is taken from the env, falling back to `~/.airship`;
+5. Absolute directories in the app's normalized executable search path.
 
-It never looks up `PATH`, because GUI apps don't inherit the login shell's PATH. The wrapper at `~/.airship/bin/airship` already pins an absolute Python 3.12+.
+An update must stage the app's bundled CLI as well as the installed CLI. A healthy installed
+service does not prove that a different bundled client completed its handshake.
 
 At launch, and when the CLI path changes, the app runs `airship version --json`. If `data.schema != "airship/v1"` or `data.version` is below the app's `MIN_CLI` constant, the app shows the "Update the CLI" state (§4).
 
@@ -55,6 +58,30 @@ airship status --host all --watch --interval 5 --json
 - **Restarts.** If the feed exits, the app restarts it with backoff 1, 2, 5, 10, 10… s. While it is down, the header shows "Reconnecting…", and every row keeps its last state drawn as stale (§6.2).
 - **Interval.** The interval is 5 s while the window is visible, and 15 s when it is hidden, or the screen is locked. The feed is restarted with the new interval when this changes, at most once per 30 s.
 - **Decoding.** Frames are decoded off the main actor. A frame is applied only if its hash differs from that host's last frame.
+
+The app starts in Starting, then Connecting after the executable version is checked. Setup is
+shown only after a missing executable, incompatible version or installation prerequisite is
+established. `service status` must report `ready:true` before dependent doctor, inventory and
+framework reads. Otherwise the app invokes `service ensure --operator` once with a ninety-second
+client deadline. This operation can recover an already recorded owned service; it never installs
+one. Missing registration opens setup; changed ownership, authentication and handshake failures
+retain their exact diagnostic stage and recovery command. The feed starts before optional
+startup reads and has an independent lifetime.
+
+Feed loss changes the app to Reconnecting while retaining cached rows, selected session, composer
+and attachments. Four failed reconnections show Offline; explicit nontransient startup refusal
+shows Failed. A fresh feed observation establishes Connected. Local connection status and the
+selected host's status appear inline, with Reconnect for this Mac or Recheck for another machine.
+Unavailable hosts disable message submission. Other hosts remain usable when one remote host is
+unreachable. Shutdown and replacement invalidate both queued callbacks and outstanding startup
+reads; old results cannot reopen the feed or overwrite newer inventory.
+
+Only a fresh full frame from the affected host clears a corresponding safe-read connection
+warning. A heartbeat, another host, or an unsuccessful frame is insufficient. Failed and uncertain
+actions retain their own recovery; background read failures cannot replace an uncertain action's
+warning. Reconnection never replays starts, messages, answers or other mutations. Native safe-read
+retry bounds belong to the service contract. Failed model reads are not cached as successful empty
+rosters.
 
 ### 2.3 Cost budget
 These budgets are asserted in `testing.md` (the app leg plus the e2e harness with 3 fake hosts and 20 units):
@@ -85,7 +112,7 @@ These budgets are asserted in `testing.md` (the app leg plus the e2e harness wit
 Moves, evacuations and adopts that wait (`adopt --wait`) run detached. The app passes `--detach` where the command has it. For `adopt --wait` it spawns the process with output to `$AIRSHIP_HOME/jobs/adopt-<ts>.log`, never a pipe, so quitting the app never kills the job. Progress always comes from the feed: `unit.move{}`, `host.moves[]`, and the adopting state of an `other` row.
 
 ### 2.6 Wake and sleep
-- **On `NSWorkspace.didWakeNotification`:** restart the feed, then run `airship tick --json`. This lets a move driver whose host slept resume, per `moves.md` §15.2.
+- **On `NSWorkspace.didWakeNotification`:** invalidate the old feed generation and reconnect. The service owns resumed observation and move work; waking the app does not replay a mutation.
 - **Idle-sleep assertion:** held while any move whose driver is the app's host is in `freeze`, `snapshot` or `transfer`.
 - **No double notifications:** because every spawn carries `AIRSHIP_CLIENT=app`, each host the feed reads records `state/app_seen.json`, and that host's `notify.desktop: "auto"` channel stays quiet while an app has read it in the last 60 s (`tmux-and-decisions.md` §5.2). The app needs no heartbeat file of its own.
 
@@ -439,11 +466,19 @@ First Send freezes the chosen settings and runs unnamed `start --role K --idle -
 
 ⇧⌘J or the toolbar's Terminal segment on a draft means Start in Terminal: start using the current choices, attach explicitly, and keep any typed text in that unit's Chat draft without pasting it. Only a launched, unsubmitted session uses the existing stop-then-replace rules. Native sends and observed terminal submit/paste lock placement; startup activity and screen-tail text never mark submission. Existing/relaunched sessions remain immutable except model/effort/context through `set`. Programmatic read-only Chat and explicit Take over remain unchanged.
 
-An empty first transcript page retains the fresh composer. After first Send, an awaiting session with no events suppresses unavailable/disconnected notices for up to 120 seconds; activity/session identity changes reopen its follower. The first native event removes the optimistic bubble. After that grace, normal Chat unavailable with Retry / Open Terminal applies; Chat never switches to Terminal silently.
+An empty first transcript page retains the fresh composer. After first Send, an awaiting session with no events suppresses unavailable/disconnected notices for up to 120 seconds; a fresh host frame can reopen an ended follower. A changed conversation identity reopens its follower, while activity changes and the first reply preserve an existing follower. The first native event removes the optimistic bubble. After that grace, normal Chat unavailable with Retry / Open Terminal applies; Chat never switches to Terminal silently.
 
 New's menu and kind chip offer Orchestrator, Agent and Lane. Every kind, including Lane, opens the same composer and chips; first Send creates a plain idle session of that kind. Lane also retains inline framework role/reference validation and the separate explicit Start lane action, which dispatches `lane ROLE [REF] --host H` using framework workspace policy. Nothing launches on New or chip edits. Frameworks with no lane roles explain this inline. Explorer's New Agent Here opens a prefilled local agent draft.
 
 Failures keep the CLI message, hint and copyable attempted command inline. Retry and alternate host/runtime choices preserve the text. A `no_capacity` failure also offers Raise Limit…, which opens Settings → Hosts; the alternate-host choice only names a host that accepts the session kind and reports a free slot. Progress and failures remain bounded within the detail viewport. Attachments are available after creation.
+
+The pending draft has its own selection identity. A launched unit keeps its unit identity even
+when an older full frame temporarily omits its row; it never becomes a pane or loses Chat because
+of feed timing. Its last observed composition permissions preserve the composer during that gap,
+but another Send requires a fresh live unit row. The pending composer uses the finite detail viewport, with a separately bounded
+scrolling chip/error area. A late first-send failure records recovery on the original unit while
+preserving newer text typed there or in another selected session. An unknown first-send outcome
+blocks resubmission until resolved; fresh frames cannot turn it into a successful send.
 
 ---
 

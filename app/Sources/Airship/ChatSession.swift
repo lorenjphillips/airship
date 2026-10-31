@@ -61,7 +61,7 @@ import Observation
     func selectDraft(_ target: TermTarget, store: AirshipStore) {
         drafts.configure(durable: !store.mock && durableDrafts)
         guard draftTarget != target.id else {
-            draftSession = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1.session_id
+            draftSession = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1.session_id ?? draftSession
             persistDraft(); return
         }
         persistDraft(); restoringDraft = true
@@ -81,6 +81,7 @@ import Observation
     let composerCommands = ComposerCommands()
     var sending = false
     var sendFailure: Envelope? { didSet { persistDraft() } }
+    var sendUncertain: Bool { ["operation_outcome_unknown", "terminal_delivery_unknown", "decision_delivery_unknown"].contains(sendFailure?.code ?? "") }
     var failedSendCommand: [String] = []
     var dialogOutput: String?
     var failedSendTargetID: String?
@@ -91,17 +92,32 @@ import Observation
     private var loadingTail = false
     private var dialogToken = UUID()
     private var currentTarget: String?
+    private var followingIdentity: String?
     private var deferred: [TranscriptLine] = []
 
-    func close() { persistDraft(); token = UUID(); dialogToken = UUID(); stream?.stop(); stream = nil; loading = false; loadingTail = false; paging = false; deferred = [] }
-    func open(_ target: TermTarget, store: AirshipStore) async {
-        guard store.terminal?.id == target.id, !target.isPane, store.terminalModes[target.id] != true else { return }
+    func resumeFirstReply(_ target: TermTarget, store: AirshipStore) {
+        guard store.active, stream == nil, !loading, store.terminal?.id == target.id, store.chatVisible,
+              store.terminalModes[target.id] != true, awaitingFirst(target, store: store) else { return }
+        Task { await open(target, store: store, restarting: false) }
+    }
+
+    func sessionIdentity(_ target: TermTarget, store: AirshipStore) -> String {
+        store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1.session_id
+            ?? (draftTarget == target.id ? draftSession : nil) ?? ""
+    }
+
+    func close() { persistDraft(); token = UUID(); dialogToken = UUID(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; loadingTail = false; paging = false; deferred = [] }
+    func open(_ target: TermTarget, store: AirshipStore, restarting: Bool = true) async {
+        guard store.active, store.terminal?.id == target.id, !target.isPane, store.terminalModes[target.id] != true else { return }
         selectDraft(target, store: store)
+        let identity = target.id + "|" + sessionIdentity(target, store: store) + "|" + String(store.termGeneration)
+        if !restarting, followingIdentity == identity, stream != nil, store.chatVisible { return }
         close()
         if currentTarget != target.id { history.reset(); find.close(); contextSession = nil; contextAnchor = nil; currentTarget = target.id; dialog = nil; dialogOutput = nil; dialogFailure = nil }
         guard store.chatVisible else { return }
         contextSession = nil; contextAnchor = nil
         let active = token
+        followingIdentity = identity
         loading = true; ended = false; failure = nil; unavailable = nil
         command = ["transcript", target.target, "--tail", "200"]
         if store.mock {
@@ -246,7 +262,7 @@ import Observation
     }
 
     func sendFirst(_ target: TermTarget, text: String, store: AirshipStore) async {
-        guard !store.mock else { return }
+        guard !store.mock, !sending else { return }
         store.sessions[target.id]?.markSubmitted()
         sending = true
         _ = await store.cli.run(["wait", target.target, "--until", "ready", "--timeout", "45"], host: target.host, timeout: 50)
@@ -257,7 +273,10 @@ import Observation
         if result.succeeded {
             if saved.text == text { saved.text = "" }
             saved.failure = nil; saved.command = []
-        } else { saved.text = text; saved.failure = result; saved.command = args; store.sessions[target.id]?.pendingText = "" }
+        } else {
+            saved.failure = result; saved.command = args
+            store.sessions[target.id]?.pendingText = ""; store.sessions[target.id]?.awaitingSince = nil
+        }
         drafts.put(saved, key: target.id)
         guard draftTarget == target.id else { return }
         if result.succeeded {
@@ -267,12 +286,12 @@ import Observation
                 let listed = await store.cli.run(["queue", "ls", target.target], host: target.host)
                 if draftTarget == target.id, listed.succeeded { queueOverride = listed.data(as: MessageQueue.self) }
             }
-            if stream == nil, store.terminal?.id == target.id, store.chatVisible { await open(target, store: store) }
+            if stream == nil, store.terminal?.id == target.id, store.chatVisible { await open(target, store: store, restarting: false) }
         } else { failedSendCommand = args; failedSendTargetID = target.id; sendFailure = result }
     }
 
     func send(_ target: TermTarget, store: AirshipStore) {
-        guard store.canCompose(target), store.historyHit == nil, contextSession == nil, draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty) else { return }
+        guard store.canCompose(target), store.canSend(target), !sendUncertain, store.historyHit == nil, contextSession == nil, draftTarget == target.id, !loading, !sending, store.sessions[target.id]?.busy != true, store.chatVisible, store.terminal?.id == target.id, (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty) else { return }
         guard !draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)) else { return }
         let original = draft, originalAttachments = draftAttachments, activeTarget = target.id
         let command = ComposerMatch.command(draft, in: composerCommands.rows)

@@ -194,10 +194,10 @@ final class NativeChecks {
         let launcher = sources.appendingPathComponent("AirshipApp.swift")
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
-        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness"] {
+        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness"] {
             try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
         }
-        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
+        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         let package = try text("Package.swift")
         guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
         try (String(package[..<end.lowerBound]) + "    ]\n)\n").write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -224,6 +224,7 @@ struct NativeChecksMain {
         case "moves": try checks.moves()
         case "full": try checks.fullHarness()
         case "gui": try checks.previews()
+        case "reliability-gui": try checks.reliabilityPreviews()
         case "dist": try checks.distribution()
         default: throw CheckFailure(description: "Unknown check group")
         }

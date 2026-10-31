@@ -62,6 +62,8 @@ import Foundation
         let blockedInput = await Shell.run("/bin/sleep", ["2"], timeout: 0.1, input: String(repeating: "x", count: 262144))
         precondition(blockedInput.timedOut, "The deadline must include a child that never reads stdin")
         try await checkFeed()
+        try await checkFeedExit()
+        try await checkStoppedFeedDelivery()
         try await checkClosedFeedInput()
         try await checkSaturatedFeedInput()
         print("Swift protocol and process regressions passed")
@@ -92,6 +94,45 @@ import Foundation
         precondition(invocations.count == 1)
         feed.stop()
         try await Task.sleep(nanoseconds: 50_000_000)
+    }
+
+    @MainActor static func checkFeedExit() async throws {
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("feed-exit-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship")
+        let final = #"{"schema":"airship/v1","ok":false,"host":"box-a","error":{"code":"service_unavailable","message":"Handshake interrupted"}}"#
+        try ("#!/bin/sh\nprintf '%s\\n' " + Shell.q(final) + "\n").write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        for _ in 0..<20 {
+            var failures = 0
+            let feed = Feed(path: script.path, fixtures: nil, onLine: {
+                if case .final(let envelope) = $0, envelope.code == "service_unavailable" { failures += 1 }
+            }, onState: { _ in })
+            feed.start(interval: 5)
+            for _ in 0..<50 where failures == 0 { try await Task.sleep(nanoseconds: 10_000_000) }
+            feed.stop()
+            precondition(failures == 1, "An exiting feed must deliver its exact final diagnostic once")
+            try await Task.sleep(nanoseconds: 20_000_000)
+            precondition(failures == 1, "A stopped feed must not deliver another generation")
+        }
+    }
+
+    @MainActor static func checkStoppedFeedDelivery() async throws {
+        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("feed-stop-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship")
+        try "#!/bin/sh\nprintf '%s\\n' '{\"event\":{\"type\":\"host\",\"host\":\"box-a\",\"data\":{\"id\":\"box-a\"}}}'\nwhile IFS= read -r line; do :; done\n".write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        var delivered = 0
+        let feed = Feed(path: script.path, fixtures: nil, onLine: { _ in delivered += 1 }, onState: { _ in })
+        feed.start(interval: 5)
+        func holdMainActor() { Thread.sleep(forTimeInterval: 0.3) }
+        holdMainActor()
+        feed.stop()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        precondition(delivered == 0, "Callbacks queued before stop must not reach the closed app generation")
     }
 
     @MainActor static func checkClosedFeedInput() async throws {

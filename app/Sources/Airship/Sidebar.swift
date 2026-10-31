@@ -31,7 +31,7 @@ struct SidebarView: View {
                     pageRow(.history, count: store.frames.values.reduce(0) { $0 + ($1.history?.count ?? 0) })
                 }
                 if store.hosts.isEmpty {
-                    Text("No machines yet").font(.appSystem(size: 11)).foregroundStyle(P.text2)
+                    Text(store.connection == .connected ? "No machines yet" : store.connection.title).font(.appSystem(size: 11)).foregroundStyle(P.text2)
                         .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0))
                 }
                 ForEach(hosts, id: \.self) { SidebarHostSection(host: $0) }
@@ -81,7 +81,7 @@ struct SidebarView: View {
     private var reconnecting: some View {
         HStack(spacing: 6) {
             ProgressView().controlSize(.small)
-            Text("Reconnecting…").font(AType.small.font).foregroundStyle(P.text2).lineLimit(1)
+            Text(store.connection.title).font(AType.small.font).foregroundStyle(P.text2).lineLimit(1)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -209,8 +209,10 @@ struct SidebarHostSection: View {
             }
             .help("No frame from \(store.label(host)) for two intervals · rows show their last state")
         }
-        if let error = status?.error, status?.reachable == false {
+        if let error = status?.error {
             Text(error.message ?? "Host error").font(AType.small.font).foregroundStyle(P.text2).lineLimit(2)
+            AButton("Recheck " + store.label(host), kind: .quiet, size: .sm) { store.recoverConnection(host) }
+                .contextMenu { Button("Copy diagnostics command") { copyText("airship " + Shell.join(CLIArgs.full(["status"], host: host))) } }
         }
         if let f = status?.framework, let code = ["framework_missing", "framework_incompatible"].first(where: { f.warningCodes.contains($0) }) {
             Label("Framework unavailable", systemImage: "puzzlepiece.extension")

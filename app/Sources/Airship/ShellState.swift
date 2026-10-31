@@ -107,10 +107,10 @@ enum RowID: Hashable {
 
     /// The sidebar row the detail is showing: the open terminal's unit or pane, else the current page.
     func shownKey(_ s: AirshipStore) -> String {
+        if s.pendingSession != nil { return "draft" }
         guard let t = s.terminal else { return RowID.page(page).key }
-        let isUnit = s.frames[t.host]?.units?.contains { $0.displayName == t.target } ?? false
-        if !isUnit, s.historyHit?.host == t.host, s.historyHit?.unit == t.target { return RowID.page(.history).key }
-        return (isUnit ? RowID.unit(host: t.host, name: t.target) : RowID.pane(host: t.host, ref: t.target)).key
+        if s.historyHit?.host == t.host, s.historyHit?.unit == t.target { return RowID.page(.history).key }
+        return (t.isPane ? RowID.pane(host: t.host, ref: t.target) : RowID.unit(host: t.host, name: t.target)).key
     }
 
     /// Selects `key` and shows it: a unit or pane opens its terminal, a page or decision shows that page.

@@ -48,6 +48,21 @@ struct Toast {
     var undo: (() -> Void)?
     var undoLabel = "Undo"
     var undoTakesFocus = false
+    var connectionHost: String?
+}
+
+enum ConnectionPhase: String {
+    case starting, connecting, connected, reconnecting, offline, failed
+    var title: String {
+        switch self {
+        case .starting: "Starting Airship…"
+        case .connecting: "Connecting…"
+        case .connected: "Connected"
+        case .reconnecting: "Reconnecting…"
+        case .offline: "Connection unavailable"
+        case .failed: "Connection failed"
+        }
+    }
 }
 
 @MainActor @Observable final class AirshipStore {
@@ -55,9 +70,17 @@ struct Toast {
     var frames: [String: HostStatus] = [:]
     var lastSeen: [String: Date] = [:]
     var feedUp = false
+    private(set) var active = true
     var healthTime = Date()
     private(set) var feedInterval = 5
-    var onboarding: Int? = 1
+    var onboarding: Int?
+    var connection: ConnectionPhase = .starting
+    var connectionFailure: Envelope?
+    var connectionCommand: [String] = ["service", "status"]
+    var localHost: String?
+    private var recovering = false
+    private var feedFailures = 0
+    private let feedsEnabled: Bool
     var cliVersion = ""
     var doctorChecks: [Check] = []
     var writtenFiles: [String] = []
@@ -76,13 +99,21 @@ struct Toast {
     }
     // ASSUMED(Take over lasts only for this app process and this unit session identity.)
     var takenOver: Set<String> = []
+    private var selectedUnit: (String, Unit)?
+    func unitForDisplay(_ target: TermTarget) -> Unit? {
+        units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
+            ?? (selectedUnit?.0 == target.id ? selectedUnit?.1 : nil)
+    }
     func takeoverKey(_ target: TermTarget) -> String {
-        let unit = units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
+        let unit = unitForDisplay(target)
         return target.id + "|" + (unit?.takeoverIdentity ?? "unknown")
     }
     func canCompose(_ target: TermTarget) -> Bool {
-        guard let unit = units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 else { return historyHit == nil && sessions[target.id]?.submitted == false }
+        guard let unit = unitForDisplay(target) else { return historyHit == nil && sessions[target.id]?.submitted == false }
         return unit.allowsComposition(takenOver: takenOver.contains(takeoverKey(target)))
+    }
+    func canSend(_ target: TermTarget) -> Bool {
+        canMutate(target.host) && units.contains { $0.0 == target.host && $0.1.displayName == target.target }
     }
     var chatVisible = true
     let historySearch = HistorySearch()
@@ -129,11 +160,13 @@ struct Toast {
     private var retrying: Set<String> = []
     private var moveDetailCache: [String: (Date, MoveShow)] = [:]
     private var rosterCache: [String: (Date, ModelsList, ModelsDefaults)] = [:]
+    private var readGenerations: [String: UUID] = [:]
     private var frameworkIdentity: [String: String] = [:]
     private var toastGeneration = 0
 
     init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard) {
         sessionPreferences = preferences
+        feedsEnabled = runner == nil
         chat = ChatSession(draftPreferences: preferences, durableDrafts: runner == nil)
         mock = env["AIRSHIP_MOCK"] == "1"
         explorerOpen = env["AIRSHIP_EXPLORER"] == "1" || (!mock && UserDefaults.standard.bool(forKey: "explorerOpen"))
@@ -149,7 +182,7 @@ struct Toast {
     }
     func label(_ host: String) -> String { frames[host]?.label ?? inventory.first { $0.id == host }?.label ?? host }
     func permissions(_ host: String) -> HostPermissions? { frames[host]?.permissions ?? inventory.first { $0.id == host }?.permissions }
-    func isStale(_ host: String, now: Date? = nil) -> Bool { !feedUp || frames[host]?.reachable == false || (now ?? healthTime).timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2) }
+    func isStale(_ host: String, now: Date? = nil) -> Bool { !feedUp || frames[host] == nil || frames[host]?.reachable == false || frames[host]?.error != nil || (now ?? healthTime).timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2) }
     var units: [(String, Unit)] { hosts.flatMap { h in (frames[h]?.units ?? []).map { (h, $0) } } }
     var decisions: [(String, Decision)] { hosts.flatMap { h in (frames[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving || $0.isDeliveryUnknown }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) } }
     var unattendedCount: Int { hosts.filter { permissions($0)?.mode == "unattended" }.count }
@@ -157,20 +190,46 @@ struct Toast {
     var allHostsEmpty: Bool { !hosts.isEmpty && units.isEmpty && hosts.allSatisfy { frames[$0] != nil } }
 
     func launch() async {
+        active = true
         let id = UUID(); launchID = id
         feed?.stop()
+        feed = nil
         feedUp = false
+        connection = frames.isEmpty ? .starting : .reconnecting
+        connectionFailure = nil
+        onboarding = nil
+        feedFailures = 0
         rosterCache.removeAll()
+        readGenerations.removeAll()
         if let requested = ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"].flatMap(Int.init), (1...4).contains(requested) { onboarding = requested; return }
         guard cli.path != nil else { onboarding = 1; return }
         let version = await cli.run(["version"])
         guard launchID == id else { return }
-        guard version.succeeded else { show(version, args: ["version"]); onboarding = 2; return }
+        guard version.succeeded else { failConnection(version, args: ["version"]); return }
         let v = version.data(as: VersionInfo.self)
         cliVersion = v?.version ?? "unknown"
         guard v?.schema == Schema.id, Schema.version(cliVersion, atLeast: Schema.minCLI) else { onboarding = 2; return }
+        connection = frames.isEmpty ? .connecting : .reconnecting
+        if !mock {
+            let status = await cli.run(["service", "status"])
+            guard launchID == id, !Task.isCancelled else { return }
+            localHost = status.data?["host"]?.string ?? localHost
+            if !status.succeeded || status.data?["ready"]?.bool != true {
+                connection = .starting
+                let ready = await cli.run(["service", "ensure", "--operator"])
+                guard launchID == id, !Task.isCancelled else { return }
+                guard ready.succeeded else {
+                    if ready.error?.details?["reason"]?.string == "not_registered" { onboarding = 4 }
+                    failConnection(ready, args: ["service", "ensure", "--operator"])
+                    return
+                }
+                localHost = ready.data?["host"]?.string ?? localHost
+            }
+        }
+        connection = .connecting
+        startFeed(id)
         let doctor = await cli.run(["doctor"])
-        guard launchID == id else { return }
+        guard launchID == id, !Task.isCancelled else { return }
         doctorChecks = doctor.data(as: CheckReport.self)?.checks ?? []
         if doctorChecks.contains(where: { $0.grade == "fail" && ["tmux.missing", "tmux.version"].contains($0.id ?? "") }) { onboarding = 3; return }
         if doctorChecks.contains(where: { $0.grade == "fail" && $0.id == "init.missing" }) { onboarding = 4; return }
@@ -179,11 +238,14 @@ struct Toast {
         await reloadInventory()
         guard launchID == id else { return }
         await reloadFramework()
-        guard launchID == id else { return }
+    }
+
+    private func startFeed(_ id: UUID) {
+        guard feedsEnabled else { return }
         let f = Feed(path: mock ? nil : cli.path, fixtures: fixtures, onLine: { [weak self] line in
             guard let self, self.launchID == id else { return }; self.apply(line)
         }, onState: { [weak self] up in
-            guard let self, self.launchID == id else { return }; self.feedUp = up
+            guard let self, self.launchID == id else { return }; self.feedState(up)
         }, onInterval: { [weak self] interval in
             guard let self, self.launchID == id else { return }; self.feedInterval = interval
         })
@@ -191,30 +253,87 @@ struct Toast {
         f.start(interval: 5)
     }
 
+    func feedState(_ up: Bool) {
+        feedUp = up
+        if up { feedFailures = 0; connection = .connected }
+        else {
+            feedFailures += 1
+            if let connectionFailure, !CLIArgs.connectionFailure(connectionFailure) || connectionFailure.error?.details?["retryable"]?.bool == false { connection = .failed }
+            else { connection = feedFailures >= 4 ? .offline : frames.isEmpty ? .connecting : .reconnecting }
+        }
+    }
+
+    private func failConnection(_ result: Envelope, args: [String]) {
+        connectionFailure = result; connectionCommand = args
+        connection = CLIArgs.connectionFailure(result) && result.error?.details?["retryable"]?.bool != false ? .offline : .failed
+    }
+
+    var localConnectionHost: String { localHost ?? inventory.first(where: \.isLocal)?.id ?? "local" }
+
+    func recoverConnection(_ host: String? = nil) {
+        guard !recovering else { return }
+        recovering = true
+        let id = launchID
+        Task {
+            defer { recovering = false }
+            guard launchID == id else { return }
+            if let host, host != localConnectionHost {
+                let result = await cli.run(["status"], host: host)
+                guard launchID == id else { return }
+                if result.succeeded, let snapshot = result.data(as: StatusData.self) {
+                    for status in snapshot.hosts ?? [] where status.id == host { apply(.host(id: host, status: status, ts: snapshot.ts)) }
+                } else if !result.succeeded { show(result, args: ["status"], host: host) }
+                refresh()
+            } else { await launch() }
+        }
+    }
+
+    func connectionRecovered(_ host: String) {
+        guard frames[host]?.reachable != false, frames[host]?.error == nil else { return }
+        if toast?.connectionHost == host { toast = nil; toastGeneration += 1 }
+        if host == localConnectionHost { connectionFailure = nil }
+    }
+
+    func canMutate(_ host: String) -> Bool {
+        let host = host == "local" ? localConnectionHost : host
+        if mock || !feedsEnabled { return frames[host]?.reachable != false }
+        return connection == .connected && !isStale(host)
+    }
+
     func reloadInventory() async {
+        let id = launchID
+        let reading = UUID(); readGenerations["inventory"] = reading
         let e = await cli.run(["host", "ls"])
+        guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
             for id in removed { frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id) }
             let changed = Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             inventory = hosts
+            localHost = hosts.first(where: \.isLocal)?.id ?? localHost
             if changed { feed?.restart() }
             for id in hosts.compactMap(\.id) where lastSeen[id] == nil { lastSeen[id] = Date() }
         } else if !e.succeeded { show(e, args: ["host", "ls"]) }
     }
     func reloadFramework() async {
+        let id = launchID
+        let reading = UUID(); readGenerations["framework"] = reading
         let e = await cli.run(["framework", "describe"])
+        guard launchID == id, readGenerations["framework"] == reading, !Task.isCancelled else { return }
         if e.succeeded { framework = e.data(as: FrameworkDescribe.self) ?? FrameworkDescribe() } else { show(e, args: ["framework", "describe"]) }
     }
     func roster(_ host: String, fresh: Bool = false) async -> (ModelsList, ModelsDefaults) {
+        let id = launchID
         if !fresh, let (at, models, defaults) = rosterCache[host], Date().timeIntervalSince(at) < 60 { return (models, defaults) }
+        let reading = UUID(); readGenerations["roster|" + host] = reading
         async let modelRead = cli.run(["models", "ls", "--all"], host: host)
         async let defaultRead = cli.run(["models", "defaults"], host: host)
         let (models, defaults) = await (modelRead, defaultRead)
+        guard launchID == id, readGenerations["roster|" + host] == reading, !Task.isCancelled else { return (ModelsList(), ModelsDefaults()) }
         if !models.succeeded { show(models, args: ["models", "ls"], host: host) }
         if !defaults.succeeded { show(defaults, args: ["models", "defaults"], host: host) }
         let pair = (models.data(as: ModelsList.self) ?? ModelsList(), defaults.data(as: ModelsDefaults.self) ?? ModelsDefaults())
-        rosterCache[host] = (Date(), pair.0, pair.1)
+        if models.succeeded && defaults.succeeded { rosterCache[host] = (Date(), pair.0, pair.1) }
         return pair
     }
     func moveDetail(_ id: String) async -> MoveShow {
@@ -254,11 +373,19 @@ struct Toast {
                     refresh()
                 } else { clearedDialogs.removeValue(forKey: key) }
             }
+            if let target = terminal, target.host == id {
+                if let unit = visible.units?.first(where: { $0.displayName == target.target }) ?? unitForDisplay(target) {
+                    selectedUnit = (target.id, unit)
+                }
+            }
             frames[id] = visible; lastSeen[id] = Date()
+            feedState(true)
+            if visible.reachable != false { connectionRecovered(id) }
             if let target = terminal, target.host == id,
                visible.units?.first(where: { $0.displayName == target.target })?.blocked == nil {
                 chat.clearDialog()
             }
+            if let target = terminal, target.host == id, visible.reachable != false { chat.resumeFirstReply(target, store: self) }
             notifier.consume(host: id, frame: status, focus: { [weak self] unit in self?.focus(host: id, unit: unit) }, decisionFocus: { [weak self] in self?.revealDecision($0) })
             if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
                 frameworkIdentity[id] = identity
@@ -267,7 +394,6 @@ struct Toast {
             Task { await retryAnswers() }
         case .beat(let id, _):
             lastSeen[id] = Date()
-            if frames[id]?.reachable == false { frames[id]?.reachable = true; frames[id]?.error = nil }
             Task { await retryAnswers() }
         case .hostError(let id, let error, _):
             if frames[id] == nil { frames[id] = HostStatus(id: id) }
@@ -281,7 +407,10 @@ struct Toast {
                     if let id = status.id { apply(.host(id: id, status: status, ts: snapshot.ts)) }
                 }
             }
-            if !e.succeeded { show(e, args: ["status"]) }
+            if !e.succeeded {
+                failConnection(e, args: ["status", "--host", "all", "--watch"])
+                show(e, args: ["status"])
+            }
         case .invalid: break
         }
         updateHealth()
@@ -318,7 +447,10 @@ struct Toast {
         let hint = e.error?.hint ?? e.error?.details?["inspect"]?.string
         let command = "airship " + Shell.join(CLIArgs.full(args, host: host))
         let msg = message(of: e)
-        setToast(Toast(message: !msg.isEmpty ? msg : e.succeeded ? "Done" : "Command failed", hint: hint, command: e.succeeded ? nil : command, error: !e.succeeded))
+        let connectionHost = CLIArgs.connectionRead(args) && CLIArgs.connectionFailure(e) ? host ?? e.host ?? localConnectionHost : nil
+        if let connectionHost { feed?.verify(connectionHost) }
+        if connectionHost != nil, toast?.error == true, toast?.connectionHost == nil { return }
+        setToast(Toast(message: !msg.isEmpty ? msg : e.succeeded ? "Done" : "Command failed", hint: hint, command: e.succeeded ? nil : command, error: !e.succeeded, connectionHost: connectionHost))
     }
     func setToast(_ value: Toast, duration: TimeInterval = 6) {
         toast = value; toastGeneration += 1
@@ -347,6 +479,8 @@ struct Toast {
         if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }
         if terminal?.id != id { chat.close() }
         let destination = TermTarget(host: host, target: target, title: title ?? target)
+        if terminal?.id != id { selectedUnit = nil }
+        if let unit = units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 { selectedUnit = (id, unit) }
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
         saveNewDraft(pendingSession)
@@ -465,7 +599,10 @@ struct Toast {
         show(e, args: args, host: host); feed?.refresh()
         return e
     }
-    func wake() { feed?.restart(); perform(["tick"]) }
+    func wake() {
+        feedUp = false; connection = frames.isEmpty ? .connecting : .reconnecting
+        if feed == nil { recoverConnection() } else { feed?.restart() }
+    }
     func visibility(_ visible: Bool, locked: Bool = false) {
         chatVisible = visible && !locked
         if !chatVisible { chat.close() }
@@ -473,5 +610,5 @@ struct Toast {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { chat.close(); launchID = UUID(); feed?.stop(); notifier.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { active = false; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); PowerWatch.releaseAssertion() }
 }

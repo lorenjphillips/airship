@@ -156,9 +156,21 @@ enum CLILocator {
 
 /// Argument and timeout rules shared by the real and mock runners.
 enum CLIArgs {
+    static func connectionRead(_ args: [String]) -> Bool {
+        if args.contains(where: { ["--repair", "--canary", "--live"].contains($0.split(separator: "=", maxSplits: 1).first.map(String.init) ?? "") }) { return false }
+        let head = args.prefix(2).joined(separator: " ")
+        if ["status", "doctor", "version"].contains(args.first ?? "") { return true }
+        return ["host ls", "framework describe", "framework ls", "models ls", "models defaults", "config get", "service status"].contains(head)
+    }
+
+    static func connectionFailure(_ envelope: Envelope) -> Bool {
+        !envelope.succeeded && ["service_unavailable", "unreachable", "timeout"].contains(envelope.code ?? "")
+    }
+
     /// Commands that start sessions get the long timeout (§2.3).
     static func timeout(for args: [String]) -> TimeInterval {
         let head = args.prefix(2).joined(separator: " ")
+        if head == "service ensure" { return 90 }
         if head == "host approve" { return 600 }
         if ["start", "adopt", "init", "tour"].contains(args.first ?? "") || ["host add", "host propose", "host check", "history resume", "host deploy"].contains(head) {
             return 120

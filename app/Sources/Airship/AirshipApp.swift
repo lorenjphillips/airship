@@ -327,6 +327,9 @@ struct RootView: View {
                         .frame(minWidth: 0, maxWidth: .infinity)
                         .navigationTitle(title)
                         .toolbar { ShellToolbar() }
+                        .safeAreaInset(edge: .top, spacing: 0) {
+                            ConnectionStatus(host: store.feedUp ? store.terminal?.host : nil)
+                        }
                         .overlay(alignment: .bottom) { toast }
                 }
                 .modifier(ExplorerPresentation(fullHeight: true))
@@ -351,8 +354,8 @@ struct RootView: View {
         .onChange(of: store.terminal) { _, term in
             if let term { shell.lastTerminal = term }
             // Closing the terminal (⌘W) shows the page again; the selection follows so ⌘⏎ answers there.
-            else if case .unit? = shell.selection { shell.panel.id = RowID.page(shell.page).key }
-            else if case .pane? = shell.selection { shell.panel.id = RowID.page(shell.page).key }
+            else if store.pendingSession == nil, case .unit? = shell.selection { shell.panel.id = RowID.page(shell.page).key }
+            else if store.pendingSession == nil, case .pane? = shell.selection { shell.panel.id = RowID.page(shell.page).key }
         }
         .onChange(of: store.settingsOpen) { _, open in ShellSettingsWindow.shared.set(open: open, store: store) }
         .onChange(of: searchFocused) { _, value in shell.filterFocused = value }

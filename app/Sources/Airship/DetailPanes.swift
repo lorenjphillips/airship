@@ -101,7 +101,7 @@ struct EmptyPane: View {
 
     var body: some View {
         EmptyState {
-            Text(store.hosts.isEmpty ? "Set up this Mac to get started." : store.allHostsEmpty ? "Ready for your first agent." : "You’re all caught up.")
+            Text(store.hosts.isEmpty && store.connection != .connected ? store.connection.title : store.hosts.isEmpty ? "Set up this Mac to get started." : store.allHostsEmpty ? "Ready for your first agent." : "You’re all caught up.")
                 .textStyle(.body).foregroundStyle(P.text2)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: Space.controlGap) { actions }
@@ -111,7 +111,9 @@ struct EmptyPane: View {
     }
 
     @ViewBuilder private var actions: some View {
-        if store.hosts.isEmpty {
+        if store.hosts.isEmpty && store.connection != .connected {
+            AButton("Reconnect", kind: .secondary) { store.recoverConnection() }
+        } else if store.hosts.isEmpty {
             AButton("Set up this Mac", kind: .primary) { store.onboarding = 1 }
         } else {
             AButton("New", kind: .primary, help: Shortcuts.help("New orchestrator", .new)) { store.beginNew() }

@@ -93,6 +93,14 @@ struct FrameDiff {
     mutating func forget(_ host: String) { last.removeValue(forKey: host) }
 }
 
+final class FeedDelivery: @unchecked Sendable {
+    private let lock = NSLock()
+    private var generation = 0
+    func advance() { lock.withLock { generation += 1 } }
+    func capture() -> Int { lock.withLock { generation } }
+    func accepts(_ value: Int) -> Bool { lock.withLock { generation == value } }
+}
+
 final class Feed: @unchecked Sendable {
     typealias Handler = @MainActor (FeedLine) -> Void
     typealias StateHandler = @MainActor (_ up: Bool) -> Void
@@ -103,6 +111,7 @@ final class Feed: @unchecked Sendable {
     private let onState: StateHandler
     private let onInterval: @MainActor (Int) -> Void
     private let queue = DispatchQueue(label: "airship.feed")
+    private let delivery = FeedDelivery()
     private var process: Process?
     private var stdin: FileHandle?
     private var stdout: FileHandle?
@@ -136,8 +145,10 @@ final class Feed: @unchecked Sendable {
     }
 
     func stop() {
+        delivery.advance()
         queue.async {
             self.stopped = true
+            self.delivery.advance()
             self.generation += 1
             self.pendingSwitch?.cancel()
             self.mockTimer?.cancel()
@@ -147,6 +158,7 @@ final class Feed: @unchecked Sendable {
 
     /// Restart now (after wake): a fresh process, no backoff.
     func restart() {
+        delivery.advance()
         queue.async {
             guard !self.stopped else { return }
             self.attempt = 0
@@ -169,6 +181,14 @@ final class Feed: @unchecked Sendable {
         }
     }
 
+    func verify(_ host: String) {
+        queue.async {
+            guard !self.stopped else { return }
+            self.diff.forget(host)
+        }
+        refresh()
+    }
+
     func setInterval(_ desired: Int) {
         queue.async { [self] in
             self.pendingSwitch?.cancel()
@@ -187,7 +207,9 @@ final class Feed: @unchecked Sendable {
     // MARK: Process (on `queue`)
 
     private func relaunch() {
+        delivery.advance()
         generation += 1
+        deliverState(false)
         teardown()
         mockTimer?.cancel()
         launch()
@@ -208,7 +230,8 @@ final class Feed: @unchecked Sendable {
 
     private func launch() {
         let activeInterval = interval, handler = onInterval
-        DispatchQueue.main.async { MainActor.assumeIsolated { handler(activeInterval) } }
+        let delivery = delivery, epoch = delivery.capture()
+        DispatchQueue.main.async { MainActor.assumeIsolated { if delivery.accepts(epoch) { handler(activeInterval) } } }
         lastRestart = Date()
         if let fixtures { return playMock(fixtures) }
         guard let path else { return deliverState(false) }
@@ -266,6 +289,7 @@ final class Feed: @unchecked Sendable {
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, gen == self.generation, !self.stopped else { return }
             self.generation += 1
+            self.delivery.advance()
             self.launch()
         }
     }
@@ -314,6 +338,7 @@ final class Feed: @unchecked Sendable {
     }
 
     private func resynchronize() {
+        delivery.advance()
         generation += 1
         diff = FrameDiff()
         deliver(.resync)
@@ -322,13 +347,13 @@ final class Feed: @unchecked Sendable {
     }
 
     private func deliver(_ line: FeedLine) {
-        let h = onLine
-        DispatchQueue.main.async { MainActor.assumeIsolated { h(line) } }
+        let h = onLine, delivery = delivery, epoch = delivery.capture()
+        DispatchQueue.main.async { MainActor.assumeIsolated { if delivery.accepts(epoch) { h(line) } } }
     }
 
     private func deliverState(_ up: Bool) {
-        let h = onState
-        DispatchQueue.main.async { MainActor.assumeIsolated { h(up) } }
+        let h = onState, delivery = delivery, epoch = delivery.capture()
+        DispatchQueue.main.async { MainActor.assumeIsolated { if delivery.accepts(epoch) { h(up) } } }
     }
 
     // MARK: Mock playback

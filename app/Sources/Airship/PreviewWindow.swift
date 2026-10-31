@@ -13,6 +13,7 @@ import AppKit
     static var window: NSWindow?
     static var ownsScopedKeys = false
     private static var pageContentSize: CGSize?
+    static var reliabilityStages: [[String: Any]] = []
 
     enum Kind { case window, sheet(ASheetWidth), settings, page }
     enum Size: String { case small, standard = "default", large }
@@ -388,6 +389,9 @@ import AppKit
             Screen(name: "permissions-unattended", kind: .sheet(.standard), note: "Permissions for a Full Access host") { s in let h = s.hosts.first { s.permissions($0)?.mode == "unattended" } ?? firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
             Screen(name: "models-unit", kind: .sheet(.narrow), note: "Model & context for one unit") { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(ModelPickers(host: h, unit: u).environment(s)) },
             Screen(name: "session-fresh", kind: .window, note: "Fresh orchestrator, expanded chips and native prompt", settle: 3.5, prepare: { s in await newDraft(s) }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-reliability-reply", kind: .window, note: "Synthetic first Send through native transcript", settle: 6) { s in AnyView(SessionReliabilityPreview(outcome: "reply").environment(s)) },
+            Screen(name: "session-reliability-failure", kind: .window, note: "Synthetic failed first launch preserves the composer", settle: 6) { s in AnyView(SessionReliabilityPreview(outcome: "failure").environment(s)) },
+            Screen(name: "session-reliability-retry", kind: .window, note: "Synthetic explicit launch retry reaches one reply", settle: 6) { s in AnyView(SessionReliabilityPreview(outcome: "retry").environment(s)) },
             Screen(name: "session-popover", kind: .window, note: "Fresh session with runtime chooser open", settle: 3.5, prepare: { s in
                 await newDraft(s); s.pendingSession?.previewPopover = true
             }) { s in AnyView(RootView().environment(s)) },
@@ -645,9 +649,33 @@ import AppKit
         }
         Task { @MainActor in
             try? await Task.sleep(for: .seconds(0.3))
-            applyLegacy(env: env, store: store)
-            await screen.prepare(store)
-            render(screen, store: store, env: env)
+            let renderedStore: AirshipStore
+            if name.hasPrefix("session-reliability-") {
+                func contained(_ path: String, root: String) -> Bool {
+                    let url = URL(fileURLWithPath: path)
+                    let resolved = url.deletingLastPathComponent().resolvingSymlinksInPath()
+                        .appendingPathComponent(url.lastPathComponent).resolvingSymlinksInPath()
+                    return resolved.path.hasPrefix(URL(fileURLWithPath: root).resolvingSymlinksInPath().path + "/")
+                }
+                guard env["AIRSHIP_MOCK"] == "1", env["AIRSHIP_TEST_CONTAINED"] == "1", env["AIRSHIP_TEST_NO_SERVICES"] == "1",
+                      let fixture = env["AIRSHIP_RELIABILITY_CLI"], let reply = env["AIRSHIP_RELIABILITY_REPLY"], let trace = env["AIRSHIP_RELIABILITY_TRACE_DIR"],
+                      let root = env["AIRSHIP_RELIABILITY_ROOT"],
+                      contained(fixture, root: root), contained(reply, root: root), contained(trace, root: root),
+                      FileManager.default.isExecutableFile(atPath: fixture) else {
+                    NSLog("Airship preview: contained synthetic session fixture required"); exit(2)
+                }
+                let runner = SessionReliabilityRunner(path: fixture, reply: reply, fixtures: store.fixtures)
+                guard let preferences = UserDefaults(suiteName: "session-reliability-" + UUID().uuidString) else {
+                    NSLog("Airship preview: disposable preferences unavailable"); exit(2)
+                }
+                renderedStore = AirshipStore(env: [:], runner: runner, preferences: preferences)
+                renderedStore.onboarding = nil
+                renderedStore.feedUp = true
+                renderedStore.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, units: []), ts: nil))
+            } else { renderedStore = store }
+            applyLegacy(env: env, store: renderedStore)
+            await screen.prepare(renderedStore)
+            render(screen, store: renderedStore, env: env)
         }
     }
 
@@ -728,7 +756,7 @@ import AppKit
                 if env["AIRSHIP_PREVIEW_TRACE"] == "1" {
                     var views: [[String: Any]] = []
                     @MainActor func walk(_ view: NSView) {
-                        if view is NSSearchField || view is NSTableView {
+                        if view is NSSearchField || view is NSTableView || view is PromptTextView {
                             let r = view.convert(view.bounds, to: host)
                             views.append(["type": String(describing: type(of: view)), "x": r.minX, "y": r.minY, "width": r.width, "height": r.height, "scrollX": (view as? NSTableView)?.enclosingScrollView?.contentView.bounds.minX ?? 0])
                             if screen.name == "sidebar-narrow", let table = view as? NSTableView,
@@ -762,7 +790,12 @@ import AppKit
                         "responder": String(describing: type(of: w.firstResponder as Any)),
                         "explorerOpen": store.explorerOpen,
                         "composerFocused": w.firstResponder is PromptTextView, "draft": store.chat.draft,
-                        "mockCalls": (store.cli as? MockCLI)?.calls ?? []]
+                        "mockCalls": (store.cli as? MockCLI)?.calls ?? (store.cli as? SessionReliabilityRunner)?.calls ?? [],
+                        "shownKey": ShellState.shared.shownKey(store), "pendingText": store.pendingSession?.text ?? "",
+                        "launchFailure": store.pendingSession?.failure?.code ?? "", "chatFailure": store.chat.failure?.code ?? "",
+                        "replyTexts": store.chat.history.items.compactMap { $0.event.kind == "assistant" ? $0.event.text : nil },
+                        "reliabilityStages": reliabilityStages,
+                        "transcriptInvocations": (store.cli as? SessionReliabilityRunner)?.transcriptInvocations ?? []]
                     if let data = try? JSONSerialization.data(withJSONObject: trace, options: [.prettyPrinted, .sortedKeys]) {
                         try? data.write(to: URL(fileURLWithPath: out).deletingPathExtension().appendingPathExtension("json"))
                     }
@@ -828,6 +861,111 @@ private struct ChatBrowsingPreview: View {
         RootView().onChange(of: store.chat.history.revision) { _, _ in
             store.chat.history.browsing = true; store.chat.history.pending = 3
         }
+    }
+}
+
+@MainActor private final class SessionReliabilityRunner: CLIRunner {
+    nonisolated let path: String?
+    let reply: String
+    let fallback: MockCLI
+    var calls: [[String]] = []
+    var failStart = false
+    var transcriptInvocations: [[String]] {
+        guard let path = ProcessInfo.processInfo.environment["AIRSHIP_RELIABILITY_TRACE_DIR"],
+              let files = try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: path), includingPropertiesForKeys: nil) else { return [] }
+        return files.compactMap { file in
+            guard let data = try? Data(contentsOf: file) else { return nil }
+            return try? JSONDecoder().decode([String].self, from: data)
+        }
+    }
+
+    init(path: String, reply: String, fixtures: URL?) {
+        self.path = path; self.reply = reply; fallback = MockCLI(fixtures: fixtures)
+    }
+
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        calls.append(CLIArgs.full(args, host: host))
+        switch args.first {
+        case "config":
+            return .success(.object(["config": .object(["defaults": .object(["orchestrator_runtime": .string("claude")])])]))
+        case "start":
+            try? await Task.sleep(for: .milliseconds(150))
+            if failStart {
+                return .local("no_capacity", "box-b: no capacity. " + String(repeating: "The existing session and queued work remain available. ", count: 18), hint: "Stop an idle session or select another machine, then retry.")
+            }
+            return .success(.object(["unit": .object(["host": .string("box-b"), "name": .string("fresh-session"), "role": .string("orchestrator"), "runtime": .string("claude"), "dir": .string("/workspace/project"), "activity": .string("idle")])]))
+        case "wait": return .success()
+        case "send":
+            do {
+                try Data("reply".utf8).write(to: URL(fileURLWithPath: reply))
+                return .success(.object(["result": .string("sent")]))
+            } catch { return .local("fixture_write", "Synthetic reply could not be staged") }
+        default: return await fallback.run(args, host: host, timeout: timeout)
+        }
+    }
+
+    nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope {
+        .local("fixture_detached", "Synthetic session cannot start detached work")
+    }
+}
+
+private struct SessionReliabilityPreview: View {
+    @Environment(AirshipStore.self) private var store
+    let outcome: String
+    @State private var started = false
+
+    var body: some View {
+        RootView().task {
+            guard !started, let runner = store.cli as? SessionReliabilityRunner else { return }
+            started = true
+            store.beginNew("orchestrator", host: "box-b", folder: "/workspace/project")
+            guard let draft = store.pendingSession else { return }
+            draft.text = "Keep this exact first message."
+            await draft.resolution?.value
+            record("draft")
+            try? await Task.sleep(for: .milliseconds(250))
+            runner.failStart = outcome != "reply"
+            let launch = Task { await store.launchDraft(draft) }
+            await Task.yield()
+            await store.launchDraft(draft)
+            await launch.value
+            if draft.target == nil {
+                record("failure")
+                guard outcome == "retry" else { return }
+                try? await Task.sleep(for: .milliseconds(250))
+                runner.failStart = false
+                await store.launchDraft(draft)
+            }
+            record("launched")
+            let launched = store.frames["box-b"]
+            store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, units: []), ts: nil))
+            try? await Task.sleep(for: .milliseconds(150))
+            record("frame-without-unit")
+            if let launched { store.apply(.host(id: "box-b", status: launched, ts: nil)) }
+            record("frame-recovered")
+            for _ in 0..<60 {
+                if store.chat.history.items.contains(where: { $0.event.kind == "assistant" }) { break }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            record("reply")
+        }
+    }
+
+    private func record(_ stage: String) {
+        func composerVisible(_ view: NSView) -> Bool {
+            if view is PromptTextView && !view.isHiddenOrHasHiddenAncestor { return true }
+            return view.subviews.contains(where: composerVisible)
+        }
+        PreviewWindow.window?.contentView?.layoutSubtreeIfNeeded()
+        PreviewWindow.reliabilityStages.append(["stage": stage, "shownKey": ShellState.shared.shownKey(store),
+            "pendingText": store.pendingSession?.text ?? "", "chatDraft": store.chat.draft,
+            "failure": store.pendingSession?.failure?.code ?? "", "terminal": store.terminal?.target ?? "",
+            "startCount": (store.cli as? SessionReliabilityRunner)?.calls.filter { $0.first == "start" }.count ?? 0,
+            "sendCount": (store.cli as? SessionReliabilityRunner)?.calls.filter { $0.first == "send" }.count ?? 0,
+            "canCompose": store.terminal.map { store.canCompose($0) } ?? false,
+            "canSend": store.terminal.map { store.canSend($0) } ?? false,
+            "composerVisible": PreviewWindow.window?.contentView.map(composerVisible) ?? false,
+            "replyCount": store.chat.history.items.filter { $0.event.kind == "assistant" }.count])
     }
 }
 
