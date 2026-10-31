@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Stable {
     eligible: Option<(u64, Option<Snapshot>)>,
+    roots_revision: Option<u64>,
 }
 
 fn request(launcher: &Launcher, request: Request) -> storage::Result<Reply> {
@@ -155,7 +156,10 @@ impl Stable {
                 }
             }
         }
-        launcher.verification_roots()?;
+        if self.roots_revision != Some(revision) {
+            launcher.verification_roots()?;
+            self.roots_revision = Some(revision);
+        }
         Ok(true)
     }
 }

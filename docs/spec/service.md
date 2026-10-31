@@ -57,7 +57,7 @@ The first vertical slice is: offline version/help/catalog/schema; explicitly sta
 
 ## 3. Local identity and the account boundary
 
-At accept, obtain OS peer credentials from the socket itself, require owner UID, require PID, and inspect that PID's native start identity. Linux uses `SO_PEERCRED`, `/proc/<pid>/stat` start ticks plus kernel boot identity, UID and PPID. macOS needs both UID/GID and peer PID (`LOCAL_PEERPID`); UID-only `getpeereid` is insufficient. Tokio's documented `peer_cred`/`UCred::pid` support macOS and Linux; check `None`/errors and refuse privileged work rather than substituting JSON PID. macOS process info uses safe libproc BSD process metadata including native start seconds/microseconds, parent and UID; host boot identity is kern.bootsessionuuid from a bounded read-only native sysctl query, never a client field. Do not infer identity from whitespace-split `ps` argv, command basename or timestamp rounded to seconds. No first-party FFI unsafe is authorized.
+At accept, obtain OS peer credentials from the socket itself, require owner UID, require PID, and inspect that PID's native start identity. Linux uses `SO_PEERCRED`, `/proc/<pid>/stat` start ticks plus kernel boot identity, UID and PPID. macOS needs both UID/GID and peer PID (`LOCAL_PEERPID`); UID-only `getpeereid` is insufficient. Tokio's documented `peer_cred`/`UCred::pid` support macOS and Linux; check `None`/errors and refuse privileged work rather than substituting JSON PID. macOS process info uses safe libproc BSD process metadata including native start seconds/microseconds, parent and UID; host boot identity is kern.bootsessionuuid from a bounded read-only native sysctl query, never a client field. The verified boot UUID may be cached for the inspecting process lifetime; PID, native start, UID and executable metadata remain fresh. Do not infer identity from whitespace-split `ps` argv, command basename or timestamp rounded to seconds. No first-party FFI unsafe is authorized.
 
 Sample the peer and each ancestry link, then re-read them before admission; a PID/start/PPID mismatch or inaccessible/missing link invalidates the proof. Include peer itself when comparing managed roots. Managed roots are launch-generation records associated with verified tmux pane root identities, including adopted watched panes; pane tags/hints alone cannot establish a different unit or external authority. Match to the deepest verified root; intersect all applicable restrictions. A oneshot restriction cannot be removed by an inbox cap. Parent identity comes from this proof, and survives remote delegation.
 
@@ -383,6 +383,9 @@ before and after reading unit, adoption and runner state. Every audit still read
 panes and authoritative birth receipts together, verifies PID/start identities, checks active
 move ownership and refreshes authority roots. Changed or incomplete evidence runs full launch
 reconciliation under the same lifecycle gate and five-second deadline.
+Stored authority roots may be reused only at an unchanged writer revision, checked before
+and after loading the roots. Native caller ancestry and PID/start identity are revalidated
+independently on every admission; cached storage rows never substitute for that native proof.
 On macOS, runtime file discovery reads bounded native vnode descriptors through the safe process
 inspection binding. Both descriptor reads and path metadata must agree on device and inode;
 process start identity remains verified before and after discovery. No polling helper is spawned.
@@ -919,13 +922,16 @@ The dirty-path set is bounded to 1024 paths; watcher errors and rescan hints inv
 observation timing and request reconciliation. Watched transcripts reconcile every 30 seconds;
 unavailable watchers and unresolved transcript paths fall back to one-second observation.
 Notifications never establish session ownership or replace native process/file evidence.
-Fallback observation sweeps share pane listings for at most one second on the same native
-socket. Screen captures may be reused only with identical native pane, launch, command,
+Fallback observation sweeps share pane listings for at most five seconds on the same native
+socket, anchoring the next fallback deadline to the native snapshot time rather than its reuse.
+Screen captures may be reused only with identical native pane, launch, command,
 geometry and verified process start identity, and an unchanged activity timestamp strictly
 older than the capture second. Same-second activity and clock regression require recapture.
 Transcript changes, pending discovery and attention states require fresh terminal evidence.
 Fallback process-tree, descriptor and transcript identity checks remain unchanged. Unchanged
 observation commits do not rewrite retained-session metadata or invalidate reader snapshots.
+Acceptance expiry is requested only while accepted lifecycle jobs exist; stable audits do
+not advance the database clock floor through an empty expiry transaction.
 
 Authenticated bridge Hello exchanges supported private protocol minors and capability names.
 Peers select the highest common minor and intersect capabilities; delegation-v1 is required.

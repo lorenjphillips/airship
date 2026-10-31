@@ -1183,11 +1183,35 @@ async fn finish(
 impl Service {
     async fn current_roots(&self) -> Result<Vec<ManagedRoot>, ErrorRecord> {
         if let Some(context) = &self.units {
+            let mut authority = context.authority.lock().await;
+            let DbReply::UnitsRevision(revision) = self
+                .writer
+                .submit(DbRequest::UnitsRevision)
+                .await
+                .map_err(storage_error)?
+            else {
+                return Err(error("internal", "unexpected authority revision"));
+            };
+            if let Some((_, roots)) = authority.as_ref().filter(|(saved, _)| *saved == revision) {
+                return Ok(roots.clone());
+            }
             let launcher = context.launcher.clone();
-            tokio::task::spawn_blocking(move || launcher.verification_roots())
+            let roots = tokio::task::spawn_blocking(move || launcher.verification_roots())
                 .await
                 .map_err(|failure| error("internal", failure.to_string()))?
-                .map_err(storage_error)
+                .map_err(storage_error)?;
+            let DbReply::UnitsRevision(after) = self
+                .writer
+                .submit(DbRequest::UnitsRevision)
+                .await
+                .map_err(storage_error)?
+            else {
+                return Err(error("internal", "unexpected authority revision"));
+            };
+            if revision == after {
+                *authority = Some((revision, roots.clone()));
+            }
+            Ok(roots)
         } else {
             self.roots
                 .read()

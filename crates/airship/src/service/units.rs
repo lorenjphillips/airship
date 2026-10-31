@@ -23,6 +23,7 @@ pub struct Context {
     pub gate: tokio::sync::Mutex<()>,
     reconciled: std::sync::Mutex<Option<std::time::Instant>>,
     audit: Arc<std::sync::Mutex<super::audit::Stable>>,
+    pub(super) authority: tokio::sync::Mutex<Option<(u64, Vec<ManagedRoot>)>>,
     snapshot: tokio::sync::Mutex<Option<(u64, Arc<Snapshot>)>>,
     pub runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>>,
     pub read_adapters: BTreeMap<String, airship_engine::runtimes::ReadAdapter>,
@@ -210,6 +211,7 @@ pub fn initialize(
         gate: tokio::sync::Mutex::new(()),
         reconciled: Default::default(),
         audit: Default::default(),
+        authority: Default::default(),
         snapshot: Default::default(),
         runtimes,
         read_adapters: BTreeMap::from([
@@ -1717,9 +1719,11 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
             return Ok(());
         }
     }
-    units::request(&service.writer, Request::ExpireAccepted)
-        .await
-        .map_err(unit_error)?;
+    if current.jobs.iter().any(|job| job.phase == "accepted") {
+        units::request(&service.writer, Request::ExpireAccepted)
+            .await
+            .map_err(unit_error)?;
+    }
     let launcher = context.launcher.clone();
     let audit = context.audit.clone();
     tokio::task::spawn_blocking(move || {
@@ -1738,8 +1742,9 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
     .await
     .map_err(|failure| error("internal", failure.to_string()))?
     .map_err(unit_error)?;
-    let jobs = snapshot(service).await?.jobs;
+    let jobs = shared_snapshot(service).await?;
     for job in jobs
+        .jobs
         .iter()
         .filter(|job| !["accepted", "finished", "cancelled"].contains(&job.phase.as_str()))
     {
@@ -1837,6 +1842,107 @@ pub(super) async fn validate_policy(
 #[cfg(test)]
 mod reconciliation_tests {
     use super::*;
+
+    #[test]
+    fn stable_audits_preserve_storage_and_authority_cache_tracks_launch_revocation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(units::new_launch_id()?);
+        std::fs::create_dir(&root)?;
+        let outcome = authority_fixture(&root);
+        std::fs::remove_dir_all(root)?;
+        outcome
+    }
+
+    fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+        let uid = std::fs::metadata(root)?.uid();
+        let paths = Paths::resolve(&root.join("home"), uid)?;
+        let writer = Arc::new(Writer::open(
+            paths.clone(),
+            "fixture".into(),
+            Arc::new(SystemClock),
+            DecisionLimits::default(),
+        )?);
+        let roots = Arc::new(RwLock::new(Vec::new()));
+        let launcher = Launcher {
+            writer: writer.clone(),
+            paths,
+            roots: roots.clone(),
+            server: Client::new(
+                "/fixture/tmux".into(),
+                Socket::Name("fixture".into()),
+                Default::default(),
+            )?
+            .managed(Hosting::Unregistered),
+        };
+        let context = Context {
+            launcher,
+            observers: Default::default(),
+            framework: "none".into(),
+            gate: Default::default(),
+            reconciled: Default::default(),
+            audit: Default::default(),
+            authority: Default::default(),
+            snapshot: Default::default(),
+            runtimes: Default::default(),
+            read_adapters: Default::default(),
+        };
+        let (stop, _) = watch::channel(false);
+        let service = Service {
+            writer,
+            home: root.join("home"),
+            host: "fixture".into(),
+            uid,
+            roots,
+            units: Some(context),
+            generation: String::new(),
+            stop,
+            ingress: Arc::new(Semaphore::new(1024)),
+            jobs: Default::default(),
+            tick_gate: Default::default(),
+            maintenance: false.into(),
+            maintenance_owner: false,
+            identity_maintenance: false.into(),
+            upgrade_maintenance: false.into(),
+            config_retry: false.into(),
+            uninstall: Default::default(),
+        };
+        let runtime =
+            crate::client::runtime().map_err(|failure| io::Error::other(failure.message))?;
+        runtime.block_on(async {
+            let DbReply::UnitsRevision(before) = service.writer.submit(DbRequest::UnitsRevision).await? else { return Err("revision missing".into()); };
+            reconcile(&service).await.map_err(|failure| io::Error::other(failure.message))?;
+            let DbReply::UnitsRevision(after) = service.writer.submit(DbRequest::UnitsRevision).await? else { return Err("revision missing".into()); };
+            assert_eq!(before, after);
+            assert!(service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?.is_empty());
+            assert!(service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?.is_empty());
+            let caller = identity::verify_local(PeerCredentials { uid, gid: uid, pid: Some(42) }, &super::super::status_tests::Inspector(uid), &scope("fixture", uid, &[]))?;
+            let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
+            let generation = service.status().await.map_err(|failure| io::Error::other(failure.message))?.cursor.generation;
+            let spec: Spec = serde_json::from_value(json!({
+                "role":"fixture","runtime":"stub","cwd":root,"tier":null,"weight":null,
+                "model":null,"effort":null,"permissions":"ask","framework":"none","parent":null,"tags":{},"capabilities":[],"oneshot":false,
+                "launch":{"unit":"fixture","cwd":root,"unit_dir":root,"mode":"tui","model":null,"effort":null,"permission":"ask",
+                    "allow":[],"brief":null,"prompt":null,"session_id":null,"resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}}
+            }))?;
+            let Reply::Accepted { unit, .. } = units::request(&service.writer, Request::Begin(Box::new(Begin {
+                authorization, generation, key: RequestKey::generate(now())?, command: "start".into(), payload: json!({"name":"fixture"}),
+                name: "fixture".into(), spec: Some(Box::new(spec)), launch_id: units::new_launch_id()?, slots: 10, heavy_slots: 10, dry_run: false,
+            }))).await? else { return Err("unit missing".into()); };
+            units::request(&service.writer, Request::Receipt { launch: unit.launch_id.clone(), pane: "%1".into(), root: storage::LaunchRoot {
+                launch_id: unit.launch_id.clone(), unit_id: unit.id.clone(), pid: 42, native_start: "ticks:1".into(), boot_id: "fixture-boot".into(),
+                uid, gid: uid, capabilities: None, oneshot: false, read_only: false, created_at: now(),
+            }}).await?;
+            let live = service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?;
+            assert_eq!(live.len(), 1);
+            assert_eq!(live[0].launch_id, unit.launch_id);
+            assert_eq!(service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?, live);
+            units::request(&service.writer, Request::Transition { unit: unit.id.clone(), operation: unit.operation_id.clone(), phase: "launch_unknown".into(), diagnostic: None }).await?;
+            let revoked = service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?;
+            assert_eq!(revoked.len(), 1);
+            assert!(revoked[0].launch_id.is_empty());
+            Ok(())
+        })
+    }
 
     #[test]
     fn unfinished_work_bypasses_the_stable_audit_interval() {

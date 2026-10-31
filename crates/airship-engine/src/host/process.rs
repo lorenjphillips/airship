@@ -98,10 +98,16 @@ fn boot_uuid(value: &str) -> io::Result<String> {
 #[cfg(target_os = "macos")]
 fn native_boot_id() -> io::Result<String> {
     use sysctl::Sysctl;
+    static BOOT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(boot) = BOOT.get() {
+        return Ok(boot.clone());
+    }
     let value = sysctl::Ctl::new("kern.bootsessionuuid")
         .and_then(|ctl| ctl.value_string())
         .map_err(io::Error::other)?;
-    boot_uuid(&value)
+    let boot = boot_uuid(&value)?;
+    let _ = BOOT.set(boot.clone());
+    Ok(boot)
 }
 
 #[cfg(target_os = "macos")]

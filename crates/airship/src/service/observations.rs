@@ -33,12 +33,14 @@ pub struct Observers {
 
 #[derive(Default)]
 struct TerminalEvidence {
-    panes: Option<(
-        std::time::Instant,
-        airship_engine::host::tmux::Socket,
-        Vec<airship_engine::host::tmux::Pane>,
-    )>,
+    panes: Option<PaneEvidence>,
     screens: BTreeMap<String, ScreenEvidence>,
+}
+
+struct PaneEvidence {
+    checked: std::time::Instant,
+    socket: airship_engine::host::tmux::Socket,
+    rows: Arc<Vec<airship_engine::host::tmux::Pane>>,
 }
 
 struct ScreenEvidence {
@@ -159,6 +161,12 @@ struct FileWatches {
     fresh: bool,
 }
 impl FileWatches {
+    fn observed_terminal(&mut self, launch: &str, checked: tokio::time::Instant) {
+        if let Some(last) = self.checked.get_mut(launch) {
+            *last = (*last).min(checked);
+        }
+    }
+
     fn new(changed: Arc<tokio::sync::Notify>) -> Self {
         let changes = Arc::new(std::sync::Mutex::new(FileChanges::default()));
         let received = changes.clone();
@@ -891,16 +899,22 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         let mut terminal = terminal
             .lock()
             .map_err(|_| error("internal", "terminal evidence unavailable"))?;
-        let panes = match terminal.panes.as_ref().filter(|(checked, selected, _)| {
-            !fresh && *selected == socket && checked.elapsed() < Duration::from_secs(1)
+        let panes = match terminal.panes.as_ref().filter(|panes| {
+            !fresh && panes.socket == socket && panes.checked.elapsed() < Duration::from_secs(5)
         }) {
-            Some((_, _, panes)) => panes.clone(),
+            Some(panes) => panes.rows.clone(),
             None => {
                 let checked = std::time::Instant::now();
-                let panes = server
-                    .panes()
-                    .map_err(|_| error("not_running", "runtime pane unavailable"))?;
-                terminal.panes = Some((checked, socket, panes.clone()));
+                let panes = Arc::new(
+                    server
+                        .panes()
+                        .map_err(|_| error("not_running", "runtime pane unavailable"))?,
+                );
+                terminal.panes = Some(PaneEvidence {
+                    checked,
+                    socket,
+                    rows: panes.clone(),
+                });
                 panes
             }
         };
@@ -1220,25 +1234,35 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             return Err(failure);
         }
     };
-    let settling = context
-        .observers
-        .terminal
-        .lock()
-        .map_err(|_| error("internal", "terminal evidence unavailable"))?
-        .screens
-        .get(&unit.launch_id)
-        .is_some_and(|screen| {
+    let (settling, terminal_checked) = {
+        let terminal = context
+            .observers
+            .terminal
+            .lock()
+            .map_err(|_| error("internal", "terminal evidence unavailable"))?;
+        let settling = terminal.screens.get(&unit.launch_id).is_some_and(|screen| {
             screen
                 .pane
                 .activity_at
                 .is_some_and(|activity| activity >= screen.captured)
         });
+        (
+            settling,
+            terminal
+                .panes
+                .as_ref()
+                .map(|panes| tokio::time::Instant::from_std(panes.checked)),
+        )
+    };
     {
         let mut files = context
             .observers
             .files
             .lock()
             .map_err(|_| error("internal", "file watcher state unavailable"))?;
+        if let Some(checked) = terminal_checked {
+            files.observed_terminal(&unit.launch_id, checked);
+        }
         if !dead && (turn.observation.blocked.is_some() || settling) {
             files.attention.insert(unit.launch_id.clone());
         } else {
@@ -1567,6 +1591,29 @@ mod tests {
         let cleared = deferred(&unit, &state, ReadAdapter::Claude, "❯ ");
         assert!(cleared.observation.blocked.is_none());
         assert_eq!(cleared.observation.activity, "unknown");
+        Ok(())
+    }
+
+    #[test]
+    fn shared_pane_snapshot_does_not_extend_fallback_deadline()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let units = units()?;
+        let live = vec![&units[0]];
+        let launch = &units[0].launch_id;
+        let path = PathBuf::from("/fixture/transcript.jsonl");
+        let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+        files.watcher = None;
+        files.transcripts.insert(launch.clone(), path.clone());
+        files
+            .roots
+            .insert(watch_root(&path).ok_or("watch root missing")?.to_path_buf());
+        let now = tokio::time::Instant::now();
+        files
+            .checked
+            .insert(launch.clone(), now - Duration::from_secs(29));
+        assert_eq!(files.select(&live, 0, None), None);
+        files.observed_terminal(launch, now - Duration::from_secs(31));
+        assert_eq!(files.select(&live, 0, None), Some(0));
         Ok(())
     }
 
