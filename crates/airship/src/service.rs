@@ -447,12 +447,10 @@ pub(super) async fn run_inner(
     drop(listener);
     drop(bridge_listener);
     service.stop.send_replace(true);
-    let drained = tokio::time::timeout(Duration::from_secs(10), async {
-        while tasks.join_next().await.is_some() {}
-        let mut jobs = service.jobs.lock().await;
-        while jobs.join_next().await.is_some() {}
-        let _ = (&mut periodic).await;
-    })
+    let drained = tokio::time::timeout(
+        Duration::from_secs(10),
+        drain(&mut tasks, &service.jobs, &mut periodic),
+    )
     .await;
     if drained.is_err() {
         periodic.abort();
@@ -481,6 +479,17 @@ pub(super) async fn run_inner(
     Ok(
         json!({"stopped_by": stopped_by, "generation": generation, "pending_operations": pending_operations}),
     )
+}
+
+async fn drain(
+    tasks: &mut JoinSet<()>,
+    jobs: &tokio::sync::Mutex<JoinSet<()>>,
+    periodic: &mut tokio::task::JoinHandle<()>,
+) {
+    while tasks.join_next().await.is_some() {}
+    let _ = periodic.await;
+    let mut jobs = jobs.lock().await;
+    while jobs.join_next().await.is_some() {}
 }
 
 fn external(caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
@@ -2270,6 +2279,35 @@ fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value, ErrorReco
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn shutdown_drains_jobs_submitted_by_the_periodic_worker()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        runtime.block_on(async {
+            let jobs = Arc::new(tokio::sync::Mutex::new(JoinSet::new()));
+            let finished = Arc::new(AtomicBool::new(false));
+            let worker_jobs = jobs.clone();
+            let worker_finished = finished.clone();
+            let mut periodic = tokio::spawn(async move {
+                tokio::task::yield_now().await;
+                worker_jobs.lock().await.spawn(async move {
+                    tokio::task::yield_now().await;
+                    worker_finished.store(true, Ordering::Release);
+                });
+            });
+            tokio::time::timeout(
+                Duration::from_secs(1),
+                drain(&mut JoinSet::new(), &jobs, &mut periodic),
+            )
+            .await?;
+            assert!(finished.load(Ordering::Acquire));
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })
+    }
+
     #[test]
     fn failed_report_retains_data_and_error() -> Result<(), Box<dyn std::error::Error>> {
         let mut failure = super::error("framework_checks_failed", "invalid framework");
