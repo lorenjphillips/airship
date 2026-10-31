@@ -746,6 +746,32 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn compose_metadata_keys_are_not_application_bundle_identifiers() -> io::Result<()> {
+        let rules = rules()?;
+        for key in [
+            "com.docker.compose.project",
+            "com.docker.compose.project.working_dir",
+        ] {
+            let mut hits = BTreeSet::new();
+            rules.text(
+                "crates/airship-engine/src/moves/preflight.rs",
+                &format!("{key:?}"),
+                &mut hits,
+            )?;
+            assert!(hits.is_empty(), "{hits:?}");
+        }
+        for parts in [
+            vec!["com", "docker", "compose"],
+            vec!["com", "docker", "compose", "project", "unrelated"],
+            vec!["com", "fixture", "application"],
+        ] {
+            let mut hits = BTreeSet::new();
+            rules.text("fixture.rs", &format!("{:?}", parts.join(".")), &mut hits)?;
+            assert!(hits.iter().any(|hit| hit.contains("bundle_id")));
+        }
+        Ok(())
+    }
+    #[test]
     fn png_metadata_scanned_pixels_ignored() -> io::Result<()> {
         let rules = rules()?;
         let mut data = b"\x89PNG\r\n\x1a\n".to_vec();
