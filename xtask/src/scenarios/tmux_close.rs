@@ -139,7 +139,7 @@ pub(super) fn run(server: &ManagedServer, root: &std::path::Path) -> io::Result<
                 ),
             },
         )?;
-        if command == "close" {
+        if matches!(command, "close" | "restart") {
             server
                 .confirm_stopped_tree(&process.identity)
                 .map_err(error)?;
@@ -272,6 +272,72 @@ pub(super) fn run(server: &ManagedServer, root: &std::path::Path) -> io::Result<
             "closed retry retained capacity",
         )?;
     }
-    println!("unknown lifecycle recovery: 3 passed; 0 failed");
+    for command in ["stop", "close"] {
+        let name = format!("unattempted-{command}");
+        let mut spec = snapshot(&writer)?
+            .units
+            .into_iter()
+            .next()
+            .ok_or_else(|| error("missing retained fixture spec"))?
+            .spec;
+        spec.launch.unit = name.clone();
+        let abandoned = begin(&writer, &name, "start", Some(spec))?;
+        request(
+            &writer,
+            Request::Transition {
+                unit: abandoned.id.clone(),
+                operation: abandoned.operation_id,
+                phase: "launch_unknown".into(),
+                diagnostic: Some(
+                    "Stop evidence is incomplete; the reservation remains held. RevisionChanged"
+                        .into(),
+                ),
+            },
+        )?;
+        let mut retried = begin(&writer, &name, command, None)?;
+        if command == "stop" {
+            launcher.stop(&retried).map_err(error)?;
+            require(
+                current(&writer, &name)?.phase == "stopped",
+                "abandoned launch did not stop",
+            )?;
+            require(
+                snapshot(&writer)?
+                    .history
+                    .iter()
+                    .any(|row| row.unit_id == retried.id),
+                "abandoned stop lacks history",
+            )?;
+            request(
+                &writer,
+                Request::Complete {
+                    unit: retried.id,
+                    operation: retried.operation_id,
+                    command: "stop".into(),
+                    result: json!({"stopped":true}),
+                },
+            )?;
+            retried = begin(&writer, &name, "close", None)?;
+        }
+        launcher
+            .close(&retried)
+            .map_err(|cause| error(format!("close abandoned launch: {cause}")))?;
+        require(
+            current(&writer, &name)?.phase == "closed",
+            "abandoned launch did not close",
+        )?;
+        require(
+            matches!(
+                request(&writer, Request::Capacity)?,
+                Reply::Capacity {
+                    used: 0,
+                    reserved: 0,
+                    ..
+                }
+            ),
+            "abandoned launch retained capacity",
+        )?;
+    }
+    println!("unknown lifecycle recovery: 5 passed; 0 failed");
     Ok(())
 }

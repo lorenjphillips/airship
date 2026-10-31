@@ -656,7 +656,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
     )?;
     match request {
         Request::NotAttempted {unit,launch,revision,client} => {
-            let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.closed.is_none() && matches!(row.phase.as_str(),"launch_intent"|"launch_unknown")).ok_or(Error::RevisionChanged)?;
+            let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.closed.is_none() && matches!(row.phase.as_str(),"launch_intent"|"launch_unknown"|"stop_intent")).ok_or(Error::RevisionChanged)?;
             let valid = if let Some(client) = client {
                 saved.pane.is_none() && client.unit_id==unit && client.launch_id==launch && transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid=?3 AND client_start=?4 AND client_boot=?5 AND client_uid=?6 AND root_launch IS NULL AND phase='client')",params![launch,unit,client.pid,client.native_start,client.boot_id,client.uid],|row|row.get::<_,bool>(0))?
             } else {
@@ -666,8 +666,10 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             transaction.execute("UPDATE unit_launches SET phase='not_attempted' WHERE id=?1",[&launch])?;
             transaction.execute("UPDATE units SET phase='stopped',session_id=?2,revision=revision+1,diagnostic='Launch was not attempted' WHERE id=?1",params![unit,saved.spec.launch.resume_id])?;
             transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;
-            transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&saved.operation_id])?;
-            transaction.execute("UPDATE operations SET phase='failed',outcome='not_attempted',revision=revision+1,updated_at=?1 WHERE id=?2 AND phase<>'succeeded'",params![db(now)?,saved.operation_id])?;
+            if saved.phase != "stop_intent" {
+                transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&saved.operation_id])?;
+                transaction.execute("UPDATE operations SET phase='failed',outcome='not_attempted',revision=revision+1,updated_at=?1 WHERE id=?2 AND phase<>'succeeded'",params![db(now)?,saved.operation_id])?;
+            }
             event(&transaction,&unit,"not_attempted",now)?;
         }
         Request::ExpireAccepted => {

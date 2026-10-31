@@ -402,6 +402,9 @@ before or during teardown. Explicit stop, close and restart retries admit existi
 rows under the same unit/move gate, retain their reservations and recorded stop evidence, and
 release capacity only after the required death proof. Stop diagnostics retain the underlying
 termination error rather than describing a wrapped process error as a storage I/O failure.
+A close with no recorded process root first consumes durable launch-absence proof. Proven
+unattempted launches can finish explicit stop/close jobs with history and confirmed operation
+outcomes; proving that no runtime launched does not fail the requested lifecycle operation.
 
 Changing a launch to unknown, stopped or closed revokes its active root in the same serialized
 storage/live-root transition. Historical process identities remain restrictive provenance. Every

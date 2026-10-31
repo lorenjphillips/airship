@@ -1330,3 +1330,99 @@ fn abort_before_launch_client_is_durable_and_cannot_hide_a_spawn_attempt() -> Re
     ));
     Ok(())
 }
+
+#[test]
+fn not_attempted_proof_does_not_fail_an_explicit_stop_or_close() -> Result<()> {
+    for command in ["stop", "close"] {
+        let mut connection = database()?;
+        let Reply::Accepted { unit, .. } = apply(
+            &mut connection,
+            Request::Begin(Box::new(begin_request("unattempted-lifecycle")?)),
+            1000,
+        )?
+        else {
+            return Err(Error::Closed);
+        };
+        apply(
+            &mut connection,
+            Request::Transition {
+                unit: unit.id.clone(),
+                operation: unit.operation_id.clone(),
+                phase: "launch_unknown".into(),
+                diagnostic: None,
+            },
+            1001,
+        )?;
+        let mut begin = begin_request("unattempted-lifecycle")?;
+        begin.command = command.into();
+        begin.spec = None;
+        let Reply::Accepted { unit: admitted, .. } =
+            apply(&mut connection, Request::Begin(Box::new(begin)), 1002)?
+        else {
+            return Err(Error::Closed);
+        };
+        let proof = Request::NotAttempted {
+            unit: unit.id.clone(),
+            launch: unit.launch_id,
+            revision: admitted.revision,
+            client: None,
+        };
+        apply(&mut connection, proof.clone(), 1003)?;
+        let (phase, outcome): (String, String) = connection.query_row(
+            "SELECT phase,outcome FROM operations WHERE id=?1",
+            [&admitted.operation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!((phase.as_str(), outcome.as_str()), ("accepted", "unknown"));
+        let saved = snapshot(&connection)?;
+        assert_eq!(
+            saved
+                .jobs
+                .iter()
+                .find(|job| job.operation == admitted.operation_id)
+                .ok_or(Error::NotFound)?
+                .phase,
+            "accepted"
+        );
+        assert_eq!(saved.units[0].phase, "stopped");
+        assert!(matches!(
+            apply(&mut connection, proof, 1004),
+            Err(Error::RevisionChanged)
+        ));
+        apply(
+            &mut connection,
+            Request::Transition {
+                unit: unit.id.clone(),
+                operation: admitted.operation_id.clone(),
+                phase: if command == "close" {
+                    "closed"
+                } else {
+                    "stopped"
+                }
+                .into(),
+                diagnostic: None,
+            },
+            1005,
+        )?;
+        apply(
+            &mut connection,
+            Request::Complete {
+                unit: unit.id,
+                operation: admitted.operation_id.clone(),
+                command: command.into(),
+                result: serde_json::json!({"confirmed":true}),
+            },
+            1006,
+        )?;
+        let (phase, outcome): (String, String) = connection.query_row(
+            "SELECT phase,outcome FROM operations WHERE id=?1",
+            [&admitted.operation_id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(
+            (phase.as_str(), outcome.as_str()),
+            ("succeeded", "confirmed")
+        );
+    }
+    Ok(())
+}

@@ -728,6 +728,13 @@ impl Launcher {
                 .iter()
                 .any(|launch| launch.id == unit.launch_id && launch.phase == "not_attempted"))
     }
+    fn finish_unattempted_stop(&self, unit: &Unit) -> storage::Result<()> {
+        if unit.phase == "stop_intent" {
+            self.mark(unit, "stopped", None)
+        } else {
+            Ok(())
+        }
+    }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
         if let Some(adoption) = self.adoption(unit)? {
             let server = self
@@ -750,7 +757,7 @@ impl Launcher {
         }
         super::step_exec::stop(self, unit)?;
         if self.unattempted(unit)? {
-            return Ok(());
+            return self.finish_unattempted_stop(unit);
         }
         let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
             return Err(storage::Error::Closed);
@@ -767,10 +774,10 @@ impl Launcher {
                 revision: unit.revision,
                 client: None,
             })?;
-            return Ok(());
+            return self.finish_unattempted_stop(unit);
         }
         if self.prove_not_attempted(unit, launch)? {
-            return Ok(());
+            return self.finish_unattempted_stop(unit);
         }
         if unit.pane.is_none() && launch.client.is_some() {
             self.receipt(unit, launch, false)?;
@@ -879,13 +886,28 @@ impl Launcher {
             let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
                 return Err(storage::Error::Closed);
             };
-            let root = snapshot
+            let launch = snapshot
                 .launches
                 .iter()
                 .find(|launch| launch.id == unit.launch_id)
-                .and_then(|launch| launch.root.as_ref())
-                .ok_or(storage::Error::RevisionChanged)?
-                .managed()?;
+                .ok_or(storage::Error::RevisionChanged)?;
+            let Some(root) = launch.root.as_ref() else {
+                if launch.phase == "not_attempted" {
+                    return self.mark(unit, "closed", None);
+                }
+                self.stop(unit)?;
+                let Reply::Snapshot(current) = self.request(Request::Read)? else {
+                    return Err(storage::Error::Closed);
+                };
+                return self.close(
+                    current
+                        .units
+                        .iter()
+                        .find(|saved| saved.id == unit.id)
+                        .ok_or(storage::Error::NotFound)?,
+                );
+            };
+            let root = root.managed()?;
             let known = self.stop_evidence(unit)?;
             if self
                 .server
