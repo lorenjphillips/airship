@@ -43,61 +43,6 @@ pub(crate) fn capacity(connection: &Connection, now: u64) -> Result<(u64, u64)> 
     )?)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn database() -> Result<Connection> {
-        let connection = Connection::open_in_memory()?;
-        connection.execute_batch(crate::units::store::SCHEMA)?;
-        connection.execute_batch(SCHEMA)?;
-        connection.execute("INSERT INTO units VALUES('unit','sample','local','{}','launch',NULL,NULL,'live',NULL,1,1,NULL,'operation')", [])?;
-        Ok(connection)
-    }
-
-    #[test]
-    fn leases_refuse_mutations_and_reserved_names_until_expiry() -> Result<()> {
-        let connection = database()?;
-        admit(&connection, "sample", 10)?;
-        connection.execute(
-            "INSERT INTO move_unit_leases VALUES('unit','move','launch','source',1)",
-            [],
-        )?;
-        assert_eq!(lease(&connection, "unit")?.as_deref(), Some("move"));
-        assert!(matches!(
-            admit(&connection, "sample", 10),
-            Err(Error::InvalidRequest("unit_moving"))
-        ));
-        assert!(matches!(
-            require_available(&connection, "unit"),
-            Err(Error::InvalidRequest("unit_moving"))
-        ));
-        connection.execute(
-            "INSERT INTO move_reservations VALUES('move','landing','heavy',20)",
-            [],
-        )?;
-        assert!(matches!(
-            admit(&connection, "landing", 19),
-            Err(Error::InvalidRequest("unit_moving"))
-        ));
-        admit(&connection, "landing", 20)?;
-        Ok(())
-    }
-
-    #[test]
-    fn unexpired_move_reservations_consume_both_capacity_limits() -> Result<()> {
-        let connection = database()?;
-        connection.execute("INSERT INTO unit_reservations VALUES('unit',NULL,1)", [])?;
-        connection.execute(
-            "INSERT INTO move_reservations VALUES('move','landing','heavy',20)",
-            [],
-        )?;
-        assert_eq!(capacity(&connection, 19)?, (2, 1));
-        assert_eq!(capacity(&connection, 20)?, (1, 0));
-        Ok(())
-    }
-}
-
 pub(crate) fn move_launch(
     transaction: &rusqlite::Transaction<'_>,
     binding: &crate::moves::Binding,
@@ -414,4 +359,59 @@ pub fn require_runner_available(connection: &Connection, unit: &str) -> Result<(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn database() -> Result<Connection> {
+        let connection = Connection::open_in_memory()?;
+        connection.execute_batch(crate::units::store::SCHEMA)?;
+        connection.execute_batch(SCHEMA)?;
+        connection.execute("INSERT INTO units VALUES('unit','sample','local','{}','launch',NULL,NULL,'live',NULL,1,1,NULL,'operation')", [])?;
+        Ok(connection)
+    }
+
+    #[test]
+    fn leases_refuse_mutations_and_reserved_names_until_expiry() -> Result<()> {
+        let connection = database()?;
+        admit(&connection, "sample", 10)?;
+        connection.execute(
+            "INSERT INTO move_unit_leases VALUES('unit','move','launch','source',1)",
+            [],
+        )?;
+        assert_eq!(lease(&connection, "unit")?.as_deref(), Some("move"));
+        assert!(matches!(
+            admit(&connection, "sample", 10),
+            Err(Error::InvalidRequest("unit_moving"))
+        ));
+        assert!(matches!(
+            require_available(&connection, "unit"),
+            Err(Error::InvalidRequest("unit_moving"))
+        ));
+        connection.execute(
+            "INSERT INTO move_reservations VALUES('move','landing','heavy',20)",
+            [],
+        )?;
+        assert!(matches!(
+            admit(&connection, "landing", 19),
+            Err(Error::InvalidRequest("unit_moving"))
+        ));
+        admit(&connection, "landing", 20)?;
+        Ok(())
+    }
+
+    #[test]
+    fn unexpired_move_reservations_consume_both_capacity_limits() -> Result<()> {
+        let connection = database()?;
+        connection.execute("INSERT INTO unit_reservations VALUES('unit',NULL,1)", [])?;
+        connection.execute(
+            "INSERT INTO move_reservations VALUES('move','landing','heavy',20)",
+            [],
+        )?;
+        assert_eq!(capacity(&connection, 19)?, (2, 1));
+        assert_eq!(capacity(&connection, 20)?, (1, 0));
+        Ok(())
+    }
 }

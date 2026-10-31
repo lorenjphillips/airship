@@ -128,12 +128,9 @@ pub async fn collect(home: &Path) -> Metrics {
         let load = fields.next();
         let chip = fields.next();
         let free = probe("/usr/bin/memory_pressure", &[]).await;
-        metrics.mem_gb = memory
-            .as_deref()
-            .and_then(number)
-            .map(|n| n / 1_073_741_824.0);
+        metrics.mem_gb = memory.and_then(number).map(|n| n / 1_073_741_824.0);
         metrics.mem_free_pct = free.as_deref().and_then(pressure);
-        metrics.load1 = load.as_deref().and_then(|text| {
+        metrics.load1 = load.and_then(|text| {
             text.trim_matches(|c: char| c == '{' || c == '}' || c.is_whitespace())
                 .split_whitespace()
                 .next()

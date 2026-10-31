@@ -241,84 +241,81 @@ fn copy_entries(
                     | "resume"
                     | "resume_note"
             ) && (value.is_string() || value.get("builtin").is_some())
+                && let Some(entry) = framework.entry_point(&child)?
             {
-                if let Some(entry) = framework.entry_point(&child)? {
-                    let mut destination =
-                        format!("assets/{}", crate::operations::hash(child.as_bytes()));
-                    if let Some(mode) = entry.builtin {
-                        if !mode
-                            .bytes()
-                            .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
-                        {
-                            return Err(Failure::invalid("invalid native framework mode"));
-                        }
-                        files.insert(destination.clone(), File { bytes: format!("#!/bin/sh\nexec \"${{AIRSHIP_BIN:?}}\" --framework-builtin '{mode}' \"$@\"\n").into_bytes(), executable: true });
+                let mut destination =
+                    format!("assets/{}", crate::operations::hash(child.as_bytes()));
+                if let Some(mode) = entry.builtin {
+                    if !mode
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte))
+                    {
+                        return Err(Failure::invalid("invalid native framework mode"));
+                    }
+                    files.insert(destination.clone(), File { bytes: format!("#!/bin/sh\nexec \"${{AIRSHIP_BIN:?}}\" --framework-builtin '{mode}' \"$@\"\n").into_bytes(), executable: true });
+                } else {
+                    let parent = entry
+                        .path
+                        .parent()
+                        .ok_or_else(|| Failure::invalid("framework asset has no parent"))?;
+                    let prefix = if framework.chain.len() == 1 {
+                        parent
+                            .strip_prefix(&entry.directory)
+                            .ok()
+                            .and_then(Path::to_str)
+                            .map(String::from)
+                            .ok_or_else(|| {
+                                Failure::invalid("framework asset escapes declaring directory")
+                            })?
                     } else {
-                        let parent = entry
-                            .path
-                            .parent()
-                            .ok_or_else(|| Failure::invalid("framework asset has no parent"))?;
-                        let prefix = if framework.chain.len() == 1 {
-                            parent
-                                .strip_prefix(&entry.directory)
-                                .ok()
-                                .and_then(Path::to_str)
-                                .map(String::from)
-                                .ok_or_else(|| {
-                                    Failure::invalid("framework asset escapes declaring directory")
-                                })?
+                        let namespace = format!(
+                            "assets/{}",
+                            crate::operations::hash(parent.as_os_str().as_encoded_bytes())
+                        );
+                        if parent.file_name().is_some_and(|name| name == "bin") {
+                            format!("{namespace}/bin")
                         } else {
-                            let namespace = format!(
-                                "assets/{}",
-                                crate::operations::hash(parent.as_os_str().as_encoded_bytes())
-                            );
-                            if parent.file_name().is_some_and(|name| name == "bin") {
-                                format!("{namespace}/bin")
-                            } else {
-                                namespace
-                            }
-                        };
-                        let basename = entry
-                            .path
-                            .file_name()
-                            .and_then(|name| name.to_str())
-                            .ok_or_else(|| Failure::invalid("framework asset has no filename"))?;
-                        destination = if prefix.is_empty() {
-                            basename.to_owned()
-                        } else {
-                            format!("{prefix}/{basename}")
-                        };
-                        let bytes = framework
-                            .repo_assets
-                            .get(&entry.path)
-                            .or_else(|| framework.assets.get(&entry.path))
-                            .cloned();
-                        let file = if entry.directory.is_dir() {
-                            regular(&entry.path)?
-                        } else {
-                            File {
-                                bytes: bytes.ok_or_else(|| {
-                                    Failure::invalid("framework asset is missing")
-                                })?,
-                                executable: false,
-                            }
-                        };
-                        files.insert(destination.clone(), file);
-                        if let Some(parent) = entry
-                            .path
-                            .parent()
-                            .filter(|parent| parent.file_name().is_some_and(|name| name == "bin"))
-                        {
-                            if parent.is_dir() {
-                                for (name, file) in tree(parent)? {
-                                    files.entry(format!("{prefix}/{name}")).or_insert(file);
-                                }
-                            }
+                            namespace
+                        }
+                    };
+                    let basename = entry
+                        .path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or_else(|| Failure::invalid("framework asset has no filename"))?;
+                    destination = if prefix.is_empty() {
+                        basename.to_owned()
+                    } else {
+                        format!("{prefix}/{basename}")
+                    };
+                    let bytes = framework
+                        .repo_assets
+                        .get(&entry.path)
+                        .or_else(|| framework.assets.get(&entry.path))
+                        .cloned();
+                    let file = if entry.directory.is_dir() {
+                        regular(&entry.path)?
+                    } else {
+                        File {
+                            bytes: bytes
+                                .ok_or_else(|| Failure::invalid("framework asset is missing"))?,
+                            executable: false,
+                        }
+                    };
+                    files.insert(destination.clone(), file);
+                    if let Some(parent) = entry
+                        .path
+                        .parent()
+                        .filter(|parent| parent.file_name().is_some_and(|name| name == "bin"))
+                        && parent.is_dir()
+                    {
+                        for (name, file) in tree(parent)? {
+                            files.entry(format!("{prefix}/{name}")).or_insert(file);
                         }
                     }
-                    *value = json!(destination);
-                    continue;
                 }
+                *value = json!(destination);
+                continue;
             }
             copy_entries(framework, value, &child, files)?;
         }

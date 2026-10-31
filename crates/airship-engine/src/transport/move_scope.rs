@@ -70,14 +70,12 @@ pub fn admit(request: &DelegatedRequest) -> Result<Body> {
         scope: job,
         origin_host,
     } = &request.caller.principal
-    {
-        if job != scope
+        && (job != scope
             || origin_host != &request.binding.origin.identity.host
             || origin_host != &scope.source
-            || request.binding.origin.generation != scope.source_generation
-        {
-            return Err(Error::Delegation);
-        }
+            || request.binding.origin.generation != scope.source_generation)
+    {
+        return Err(Error::Delegation);
     }
     if [
         &scope.move_id,
@@ -156,8 +154,8 @@ pub fn admit(request: &DelegatedRequest) -> Result<Body> {
     {
         return Err(Error::Delegation);
     }
-    if let Some(chunk) = &body.chunk {
-        if !matches!(
+    if let Some(chunk) = &body.chunk
+        && (!matches!(
             request.invocation.command,
             CommandId::InternalMoveSend | CommandId::InternalMoveRecv
         ) || (chunk.bytes.is_empty() && (chunk.total != 0 || chunk.offset != 0))
@@ -168,10 +166,9 @@ pub fn admit(request: &DelegatedRequest) -> Result<Body> {
                 .checked_add(chunk.bytes.len() as u64)
                 .is_none_or(|end| end > chunk.total)
             || !digest(&chunk.sha256)
-            || crate::operations::hash(&chunk.bytes) != chunk.sha256
-        {
-            return Err(Error::Delegation);
-        }
+            || crate::operations::hash(&chunk.bytes) != chunk.sha256)
+    {
+        return Err(Error::Delegation);
     }
     Ok(body)
 }

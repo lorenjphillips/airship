@@ -277,44 +277,6 @@ pub async fn ensure(server: &ManagedServer, dry_run: bool) -> tmux::Result<()> {
     server.on_blocking_pool(|server| server.ensure()).await
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::host::tmux::{Client, Hosting, HostingManager, Socket};
-    use std::{
-        collections::BTreeMap,
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-        },
-    };
-    struct Manager(AtomicUsize);
-    impl HostingManager for Manager {
-        fn request_start(&self, _: RegisteredOwner, _: &Socket) -> tmux::Result<()> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Err(tmux::Error::HostingUnavailable)
-        }
-    }
-    #[test]
-    fn dry_ensure_never_invokes_an_injected_manager_or_executable()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let manager = Arc::new(Manager(AtomicUsize::new(0)));
-        let server = Client::new(
-            PathBuf::from("/fixture/missing-tmux"),
-            Socket::Path(PathBuf::from("/fixture/disposable.sock")),
-            BTreeMap::new(),
-        )?
-        .managed_with_hosting(
-            Hosting::Registered(RegisteredOwner::LaunchAgent),
-            manager.clone(),
-        );
-        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
-        runtime.block_on(ensure(&server, true))?;
-        assert_eq!(manager.0.load(Ordering::SeqCst), 0);
-        Ok(())
-    }
-}
-
 pub fn desired_definition(plan: &HostPlan, uid: u32) -> Option<manager::OwnedDefinition> {
     Some(manager::OwnedDefinition {
         path: plan.path.clone()?,
@@ -469,12 +431,11 @@ fn prepare_actions(
             },
         })
         .collect::<Vec<_>>();
-    if let Some(previous) = previous {
-        if let Some(definition) = desired_definition(&previous.plan, uid) {
-            if !definitions.iter().any(|old| old.label == definition.label) {
-                definitions.push(definition);
-            }
-        }
+    if let Some(previous) = previous
+        && let Some(definition) = desired_definition(&previous.plan, uid)
+        && !definitions.iter().any(|old| old.label == definition.label)
+    {
+        definitions.push(definition);
     }
     let mut actions = Vec::new();
     for definition in definitions {
@@ -556,4 +517,42 @@ fn retire_file(
     }
     paths.validate()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::host::tmux::{Client, Hosting, HostingManager, Socket};
+    use std::{
+        collections::BTreeMap,
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+        },
+    };
+    struct Manager(AtomicUsize);
+    impl HostingManager for Manager {
+        fn request_start(&self, _: RegisteredOwner, _: &Socket) -> tmux::Result<()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Err(tmux::Error::HostingUnavailable)
+        }
+    }
+    #[test]
+    fn dry_ensure_never_invokes_an_injected_manager_or_executable()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let manager = Arc::new(Manager(AtomicUsize::new(0)));
+        let server = Client::new(
+            PathBuf::from("/fixture/missing-tmux"),
+            Socket::Path(PathBuf::from("/fixture/disposable.sock")),
+            BTreeMap::new(),
+        )?
+        .managed_with_hosting(
+            Hosting::Registered(RegisteredOwner::LaunchAgent),
+            manager.clone(),
+        );
+        let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+        runtime.block_on(ensure(&server, true))?;
+        assert_eq!(manager.0.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
 }

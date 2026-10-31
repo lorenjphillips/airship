@@ -393,12 +393,11 @@ fn peer(transaction: &Transaction<'_>, incoming: Record, now: u64) -> Result<Rec
     if (&generation, &host) != expected {
         return Err(Error::Refused);
     }
-    if let Ok(previous) = authoritative(transaction, &incoming.binding.id, incoming.role) {
-        if previous.revision > incoming.revision
-            || previous.revision == incoming.revision && previous != incoming
-        {
-            return Err(Error::RevisionChanged);
-        }
+    if let Ok(previous) = authoritative(transaction, &incoming.binding.id, incoming.role)
+        && (previous.revision > incoming.revision
+            || previous.revision == incoming.revision && previous != incoming)
+    {
+        return Err(Error::RevisionChanged);
     }
     let payload = serde_json::to_string(&incoming)?;
     transaction.execute(

@@ -156,7 +156,7 @@ mod tests {
             moving_to: None,
         };
         let tx = connection.transaction()?;
-        import(&tx, &[imported_queue], &[decision.clone()])?;
+        import(&tx, &[imported_queue], std::slice::from_ref(&decision))?;
         tx.commit()?;
         let saved = queue(&connection, "sample")?;
         assert_eq!(saved.revision, 8);

@@ -762,10 +762,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> AuthenticatedChannel<S>
                 }
             }
             self.authority.close();
-            if let Some(state) = weak.upgrade() {
-                if let Ok(mut pending) = state.pending.lock() {
-                    pending.clear();
-                }
+            if let Some(state) = weak.upgrade()
+                && let Ok(mut pending) = state.pending.lock()
+            {
+                pending.clear();
             }
         });
         Ok(MultiplexedChannel(state))
@@ -995,7 +995,7 @@ fn prepare_request(
         caller.verification_evidence(),
         crate::identity::VerificationEvidence::Delegated(_)
     ) {
-        super::doctor_scope::forward_binding(caller, &binding, &request)?
+        super::doctor_scope::forward_binding(caller, binding, &request)?
     } else {
         caller
             .delegation_binding(&binding.origin.identity.host, request.policy_revision)

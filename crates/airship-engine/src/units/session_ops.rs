@@ -413,21 +413,20 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             {
                 return Err(Error::RevisionChanged);
             }
-            if let Some(next) = &cycle {
-                if next.phase == "handoff"
-                    && saved
-                        .refresh
-                        .as_ref()
-                        .is_some_and(|previous| previous.phase == "handoff_intent")
-                    && next.operation.is_some()
-                {
-                    let target: String = transaction.query_row(
-                        "SELECT host||':'||name FROM units WHERE id=?1",
-                        [&unit],
-                        |row| row.get(0),
-                    )?;
-                    transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2 WHERE request_key=?3 AND kind='refresh' AND phase='running'",params![serde_json::json!({"command":"refresh","result":{"unit":target,"mode":"handoff","phase":"handoff"}}).to_string(),db(now)?,next.id])?;
-                }
+            if let Some(next) = &cycle
+                && next.phase == "handoff"
+                && saved
+                    .refresh
+                    .as_ref()
+                    .is_some_and(|previous| previous.phase == "handoff_intent")
+                && next.operation.is_some()
+            {
+                let target: String = transaction.query_row(
+                    "SELECT host||':'||name FROM units WHERE id=?1",
+                    [&unit],
+                    |row| row.get(0),
+                )?;
+                transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2 WHERE request_key=?3 AND kind='refresh' AND phase='running'",params![serde_json::json!({"command":"refresh","result":{"unit":target,"mode":"handoff","phase":"handoff"}}).to_string(),db(now)?,next.id])?;
             }
             if cycle.is_none()
                 && let Some(previous) = &saved.refresh
@@ -906,14 +905,14 @@ pub fn run_command_input(
                     }
                 }
             }
-            if let Some(status) = status {
-                if eof == 2 {
-                    return Ok(std::process::Output {
-                        status,
-                        stdout: output,
-                        stderr: errors,
-                    });
-                }
+            if let Some(status) = status
+                && eof == 2
+            {
+                return Ok(std::process::Output {
+                    status,
+                    stdout: output,
+                    stderr: errors,
+                });
             }
             if Instant::now() >= until {
                 return Err(std::io::Error::new(

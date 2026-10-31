@@ -536,9 +536,8 @@ mod contained_tests {
         .canonicalize()?;
         let home = PathBuf::from(std::env::var_os("HOME").ok_or("fixture HOME required")?);
         if home != root.join("user")
-            || PathBuf::from(
-                std::env::var_os("AIRSHIP_HOME").ok_or("fixture AIRSHIP_HOME required")?,
-            ) != root.join("home")
+            || std::env::var_os("AIRSHIP_HOME").ok_or("fixture AIRSHIP_HOME required")?
+                != root.join("home")
         {
             return Err("fixture root mismatch".into());
         }

@@ -536,40 +536,6 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn directory_round_trip_detects_corruption_and_preserves_source() -> Result<()> {
-        let root = std::env::temp_dir()
-            .canonicalize()
-            .map_err(error)?
-            .join(format!(
-                "airship-workspace-{}",
-                crate::operations::random_hex(8).map_err(error)?
-            ));
-        fs::create_dir(&root).map_err(error)?;
-        let source = session::directory(&root, Path::new("source"))?;
-        let bundle = session::directory(&root, Path::new("bundle"))?;
-        let dest = session::directory(&root, Path::new("destination"))?;
-        session::put(&source, Path::new("file name"), b"exact bytes\n")?;
-        symlink("file name", source.join("link")).map_err(error)?;
-        let manifest = snapshot(&source, &bundle)?;
-        prepare(&bundle, &dest, &digest(&manifest)?)?;
-        verify(&source, &manifest)?;
-        verify(&dest, &manifest)?;
-        assert!(prepare(&bundle, &dest, &digest(&manifest)?).is_err());
-        fs::write(bundle.join("files/file name"), b"corrupt").map_err(error)?;
-        assert!(load(&bundle).is_err());
-        assert_eq!(
-            fs::read(source.join("file name")).map_err(error)?,
-            b"exact bytes\n"
-        );
-        fs::remove_dir_all(root).map_err(error)?;
-        Ok(())
-    }
-}
-
 pub fn bundle_digest(bundle: &Path) -> Result<String> {
     let manifest = load(bundle)?;
     let session_bytes = session::read(bundle, Path::new("session.json"))?;
@@ -639,4 +605,38 @@ pub fn precopy(source: &Path, cache: &Path) -> Result<u64> {
     let mut bytes = 0;
     copy(source, Path::new(""), cache, until, &mut bytes, &mut 0)?;
     Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn directory_round_trip_detects_corruption_and_preserves_source() -> Result<()> {
+        let root = std::env::temp_dir()
+            .canonicalize()
+            .map_err(error)?
+            .join(format!(
+                "airship-workspace-{}",
+                crate::operations::random_hex(8).map_err(error)?
+            ));
+        fs::create_dir(&root).map_err(error)?;
+        let source = session::directory(&root, Path::new("source"))?;
+        let bundle = session::directory(&root, Path::new("bundle"))?;
+        let dest = session::directory(&root, Path::new("destination"))?;
+        session::put(&source, Path::new("file name"), b"exact bytes\n")?;
+        symlink("file name", source.join("link")).map_err(error)?;
+        let manifest = snapshot(&source, &bundle)?;
+        prepare(&bundle, &dest, &digest(&manifest)?)?;
+        verify(&source, &manifest)?;
+        verify(&dest, &manifest)?;
+        assert!(prepare(&bundle, &dest, &digest(&manifest)?).is_err());
+        fs::write(bundle.join("files/file name"), b"corrupt").map_err(error)?;
+        assert!(load(&bundle).is_err());
+        assert_eq!(
+            fs::read(source.join("file name")).map_err(error)?,
+            b"exact bytes\n"
+        );
+        fs::remove_dir_all(root).map_err(error)?;
+        Ok(())
+    }
 }

@@ -438,7 +438,7 @@ mod tests {
             bytes: 8,
             blocks: vec![digest],
         };
-        assert!(reconcile(&destination, &cache, &[file.clone()]).is_err());
+        assert!(reconcile(&destination, &cache, std::slice::from_ref(&file)).is_err());
         assert!(!destination.join("file").exists());
         session::put(&destination, Path::new("sentinel"), b"retained")?;
         assert!(

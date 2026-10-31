@@ -116,7 +116,7 @@ CREATE TEMP TABLE owners(source TEXT NOT NULL,unit TEXT NOT NULL,name TEXT NOT N
         connection.query_row("SELECT min(version) FROM snapshots", [], |row| {
             storage::optional_unsigned(row, 0)
         })?;
-    connection.execute("DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions WHERE dead IS NOT NULL AND dead<=?1 LIMIT 1000)", [db(floor.unwrap_or(u64::MAX.min(i64::MAX as u64)))?])?;
+    connection.execute("DELETE FROM versions WHERE rowid IN (SELECT rowid FROM versions WHERE dead IS NOT NULL AND dead<=?1 LIMIT 1000)", [db(floor.unwrap_or(i64::MAX as u64))?])?;
     Ok(connection)
 }
 
@@ -421,8 +421,8 @@ pub(super) fn ingest(
             }
             for event in events {
                 let mut event = serde_json::to_value(event)?;
-                if event["kind"] == "user" {
-                    if let Some(receipt) = receipts.iter().find(|receipt| {
+                if event["kind"] == "user"
+                    && let Some(receipt) = receipts.iter().find(|receipt| {
                         receipt.source.as_ref().is_some_and(|source| {
                             source.path == path
                                 && source.device == metadata.dev()
@@ -431,10 +431,10 @@ pub(super) fn ingest(
                         }) && event["id"] == receipt.native_id
                             && event["text"] == receipt.attempt.text
                             && event["ts"].as_f64() == Some(receipt.ts)
-                    }) {
-                        event["text"] = json!(receipt.attempt.original);
-                        event["attachments"] = json!(receipt.attempt.attachments);
-                    }
+                    })
+                {
+                    event["text"] = json!(receipt.attempt.original);
+                    event["attachments"] = json!(receipt.attempt.attachments);
                 }
                 let payload = serde_json::to_string(&event)?;
                 let old: Option<(String,u64)> = transaction.query_row("SELECT payload,position FROM versions WHERE source=?1 AND id=?2 AND dead IS NULL",params![key,event["id"].as_str()],|row|Ok((row.get(0)?,unsigned(row,1)?))).optional()?;

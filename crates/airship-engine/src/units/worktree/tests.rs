@@ -123,8 +123,7 @@ fn start_worktree_fixture_child() -> TestResult {
             .canonicalize()?;
     let user = PathBuf::from(std::env::var_os("HOME").ok_or("fixture HOME required")?);
     if user != root.join("user")
-        || PathBuf::from(std::env::var_os("AIRSHIP_HOME").ok_or("fixture home required")?)
-            != root.join("home")
+        || std::env::var_os("AIRSHIP_HOME").ok_or("fixture home required")? != root.join("home")
     {
         return Err("fixture root mismatch".into());
     }

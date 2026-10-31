@@ -228,12 +228,9 @@ pub(crate) fn apply(
                 &peer.endpoint.identity,
             )
             .map_err(|_| Error::Refused)?;
-            let previous = records(connection, false)?
-                .into_iter()
-                .filter(|record| {
-                    record.enrollment.endpoint.identity.host == peer.endpoint.identity.host
-                })
-                .last();
+            let previous = records(connection, false)?.into_iter().rfind(|record| {
+                record.enrollment.endpoint.identity.host == peer.endpoint.identity.host
+            });
             match previous {
                 Some(record)
                     if record.state != "revoked"
@@ -451,8 +448,7 @@ fn bootstrap(
     for peer in std::iter::once(payload.controller).chain(payload.peers) {
         let current = records(connection, false)?
             .into_iter()
-            .filter(|record| record.enrollment.endpoint.identity == peer.endpoint.identity)
-            .last();
+            .rfind(|record| record.enrollment.endpoint.identity == peer.endpoint.identity);
         match current {
             Some(record)
                 if record.state != "revoked"

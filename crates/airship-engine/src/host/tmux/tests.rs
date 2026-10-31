@@ -87,7 +87,11 @@ fn adopted_runtime_is_fenced_by_both_pane_and_runtime_identity() -> Result<()> {
         activity_at: None,
     };
     adoption.verify_tree(&pane, &[root.clone(), runtime.clone()])?;
-    assert!(adoption.verify_tree(&pane, &[root.clone()]).is_err());
+    assert!(
+        adoption
+            .verify_tree(&pane, std::slice::from_ref(&root))
+            .is_err()
+    );
     let reused = ProcessIdentity {
         start: super::super::process::NativeStartIdentity::LinuxTicks(2),
         ..runtime

@@ -763,10 +763,9 @@ pub fn load_native(
                                     .extension()
                                     .is_some_and(|extension| extension == "jsonl")
                                     && entry.file_type().is_ok_and(|kind| kind.is_file())
+                                    && let Ok(metadata) = entry.metadata()
                                 {
-                                    if let Ok(metadata) = entry.metadata() {
-                                        transcripts.push((metadata.modified().ok(), entry.path()));
-                                    }
+                                    transcripts.push((metadata.modified().ok(), entry.path()));
                                 }
                             }
                         }

@@ -568,7 +568,7 @@ pub(super) fn apply(
             if !current {
                 return Err(Error::Refused);
             }
-            if saved.execution.as_ref().map_or(true, |prior| {
+            if saved.execution.as_ref().is_none_or(|prior| {
                 prior.stopped && !execution.stopped || !prior.dispatching && execution.dispatching
             }) {
                 require_unheld(&transaction, &unit)?;
@@ -582,22 +582,21 @@ pub(super) fn apply(
                     return Err(Error::Refused);
                 }
             }
-            if let Some(prior) = &saved.execution {
-                if !prior.stopped
-                    && (prior.id != execution.id
-                        || prior.directory != execution.directory
-                        || prior.window != execution.window
-                        || prior
-                            .root
-                            .as_ref()
-                            .is_some_and(|root| Some(root) != execution.root.as_ref())
-                        || prior
-                            .client
-                            .as_ref()
-                            .is_some_and(|client| Some(client) != execution.client.as_ref()))
-                {
-                    return Err(Error::Refused);
-                }
+            if let Some(prior) = &saved.execution
+                && !prior.stopped
+                && (prior.id != execution.id
+                    || prior.directory != execution.directory
+                    || prior.window != execution.window
+                    || prior
+                        .root
+                        .as_ref()
+                        .is_some_and(|root| Some(root) != execution.root.as_ref())
+                    || prior
+                        .client
+                        .as_ref()
+                        .is_some_and(|client| Some(client) != execution.client.as_ref()))
+            {
+                return Err(Error::Refused);
             }
             if execution.id.len() != 32
                 || !execution.id.bytes().all(|byte| byte.is_ascii_hexdigit())

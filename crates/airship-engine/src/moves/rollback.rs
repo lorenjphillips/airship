@@ -215,10 +215,11 @@ pub(super) fn complete(
             record.report["reconciliation"]["status"] = json!("complete");
         }
     }
-    if record.report["reconciliation"]["status"] == "complete" && role == Role::Source {
-        if let Some(decision) = record.report["reconciliation"]["decision"].as_str() {
-            transaction.execute("UPDATE decisions SET status='resolved',revision=revision+1,updated_at=?2 WHERE id=?1 AND status='answered'",params![decision,db(now)?])?;
-        }
+    if record.report["reconciliation"]["status"] == "complete"
+        && role == Role::Source
+        && let Some(decision) = record.report["reconciliation"]["decision"].as_str()
+    {
+        transaction.execute("UPDATE decisions SET status='resolved',revision=revision+1,updated_at=?2 WHERE id=?1 AND status='answered'",params![decision,db(now)?])?;
     }
     if record != store::read(transaction, id, role)? {
         save(transaction, &mut record, now)?;

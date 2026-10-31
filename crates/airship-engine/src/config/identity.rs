@@ -42,10 +42,10 @@ pub(crate) fn rename_document(
 }
 
 fn target(value: &mut Value, old: &str, new: &str) {
-    if let Some(text) = value.as_str() {
-        if let Some(suffix) = text.strip_prefix(&format!("{old}:")) {
-            *value = json!(format!("{new}:{suffix}"));
-        }
+    if let Some(text) = value.as_str()
+        && let Some(suffix) = text.strip_prefix(&format!("{old}:"))
+    {
+        *value = json!(format!("{new}:{suffix}"));
     }
 }
 fn tags(value: &mut Value, old: &str, new: &str) {

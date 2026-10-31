@@ -203,10 +203,11 @@ fn prepare(
         )
         .map_err(|_| Error::Refused)?
     };
-    if let Some((_, _, certificate, _)) = &existing {
-        if !certificate.is_empty() && *certificate != identity.certificate() {
-            return Err(Error::RevisionChanged);
-        }
+    if let Some((_, _, certificate, _)) = &existing
+        && !certificate.is_empty()
+        && *certificate != identity.certificate()
+    {
+        return Err(Error::RevisionChanged);
     }
     connection.execute("UPDATE controller_transport_rename SET certificate=?1,phase=CASE WHEN phase='preparing' THEN 'prepared' ELSE phase END WHERE singleton=1",[identity.certificate()])?;
     let pending = connection
@@ -311,10 +312,10 @@ fn migrate_peer(
             return Err(Error::Refused);
         }
         document["controller"] = json!(replacement.endpoint.identity.host);
-        if let Some(inventory) = document["inventory"].as_object_mut() {
-            if let Some(entry) = inventory.remove(&previous.host) {
-                inventory.insert(replacement.endpoint.identity.host.clone(), entry);
-            }
+        if let Some(inventory) = document["inventory"].as_object_mut()
+            && let Some(entry) = inventory.remove(&previous.host)
+        {
+            inventory.insert(replacement.endpoint.identity.host.clone(), entry);
         }
         document["digest"]=json!(document::digest(&json!({"host":document["host"],"inventory":document["inventory"],"settings":document["settings"]})).map_err(|_|Error::Refused)?);
         let before = write::source_hash(&write::source(&paths.home().join("host.json"))?);

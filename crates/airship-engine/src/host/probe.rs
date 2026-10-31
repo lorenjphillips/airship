@@ -508,14 +508,13 @@ pub async fn helper(socket: &Path, nonce: &str) -> io::Result<()> {
                         && text.len() <= 8192
                         && !text.chars().any(char::is_control) =>
                 {
-                    if let Some(stdin) = stdin.as_mut() {
-                        if stdin
+                    if let Some(stdin) = stdin.as_mut()
+                        && stdin
                             .write_all(format!("{text}\n").as_bytes())
                             .await
                             .is_err()
-                        {
-                            break;
-                        }
+                    {
+                        break;
                     }
                 }
                 _ => {

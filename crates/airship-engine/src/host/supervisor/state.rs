@@ -91,7 +91,7 @@ impl State {
                 .screen_mut()
                 .set_scrollback(history.saturating_sub(row));
             let screen = self.parser.screen();
-            let index = if row < history { 0 } else { row - history };
+            let index = row.saturating_sub(history);
             let text = if escapes {
                 screen
                     .rows_formatted(0, width)

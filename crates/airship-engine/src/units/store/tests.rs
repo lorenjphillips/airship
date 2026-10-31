@@ -1268,17 +1268,20 @@ fn lifecycle_retry_accepts_existing_unknown_without_releasing_capacity() -> Resu
             })?;
         assert_eq!(reservations, 1);
         assert!(snapshot(&connection)?.history.is_empty());
-        apply(
-            &mut connection,
-            Request::Transition {
-                unit: unit.id.clone(),
-                operation: unit.operation_id.clone(),
-                phase: "closed".into(),
-                diagnostic: None,
-            },
-            1004,
-        )
-        .expect_err("stale lifecycle operation must remain fenced");
+        assert!(
+            apply(
+                &mut connection,
+                Request::Transition {
+                    unit: unit.id.clone(),
+                    operation: unit.operation_id.clone(),
+                    phase: "closed".into(),
+                    diagnostic: None,
+                },
+                1004,
+            )
+            .is_err(),
+            "stale lifecycle operation must remain fenced"
+        );
         apply(
             &mut connection,
             Request::Transition {

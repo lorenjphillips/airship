@@ -299,14 +299,12 @@ pub fn inspect(
             "shared.containers",
             if owned.is_empty() { "pass" } else { "warn" },
             format!("Owned containers retained on source: {}", owned.join(", ")),
-            format!(
-                "{}",
-                owned
-                    .iter()
-                    .map(|project| format!("docker compose -p {project} stop"))
-                    .collect::<Vec<_>>()
-                    .join("; ")
-            ),
+            owned
+                .iter()
+                .map(|project| format!("docker compose -p {project} stop"))
+                .collect::<Vec<_>>()
+                .join("; ")
+                .to_string(),
         ));
     }
     source.checks.push(check(
@@ -697,16 +695,15 @@ fn blockers_checks(
                         .to_owned()
                 });
         }
-        if let Some(pattern) = entry["argv"].as_str() {
-            if tree
+        if let Some(pattern) = entry["argv"].as_str()
+            && tree
                 .iter()
                 .map(|process| matches_pattern(pattern, &argv(process)))
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
                 .any(|matched| matched)
-            {
-                reason = Some(entry["label"].as_str().unwrap_or(pattern).to_owned());
-            }
+        {
+            reason = Some(entry["label"].as_str().unwrap_or(pattern).to_owned());
         }
         if let Some(script) = entry["command"].as_str() {
             if !trusted {

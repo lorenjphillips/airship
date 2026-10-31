@@ -117,10 +117,10 @@ fn validate(
     resolved["hosts"] = raw["inventory"].clone();
     if let Some(hosts) = resolved["hosts"].as_object_mut() {
         for entry in hosts.values_mut() {
-            if let Some(entry) = entry.as_object_mut() {
-                if let Some(mode) = entry.remove("permission_mode") {
-                    entry.insert("permissions".into(), json!({"mode":mode}));
-                }
+            if let Some(entry) = entry.as_object_mut()
+                && let Some(mode) = entry.remove("permission_mode")
+            {
+                entry.insert("permissions".into(), json!({"mode":mode}));
             }
         }
     }
@@ -202,18 +202,19 @@ pub(crate) fn apply(
                 |r| Ok((r.get(0)?, unsigned(r, 1)?, r.get(2)?)),
             )
             .optional()?;
-        if let Some((source_generation, previous, previous_digest)) = prior {
-            if source_generation == request.source_generation && revision <= previous {
-                if raw["digest"] == previous_digest {
-                    return Ok(Ok(
-                        json!({"host":host,"digest":previous_digest,"unchanged":true}),
-                    ));
-                }
-                return Ok(Err(document::error(
-                    "invalid_value",
-                    "stale host publication refused",
-                )));
+        if let Some((source_generation, previous, previous_digest)) = prior
+            && source_generation == request.source_generation
+            && revision <= previous
+        {
+            if raw["digest"] == previous_digest {
+                return Ok(Ok(
+                    json!({"host":host,"digest":previous_digest,"unchanged":true}),
+                ));
             }
+            return Ok(Err(document::error(
+                "invalid_value",
+                "stale host publication refused",
+            )));
         }
         if permission.is_some()
             && matches!(

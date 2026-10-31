@@ -17,39 +17,6 @@ fn forget(provenance: &mut BTreeMap<String, Provenance>, path: &str) {
         provenance.remove(&key);
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn forgetting_a_subtree_preserves_adjacent_and_escaped_paths() {
-        let origin = Provenance {
-            identity: "fixture".into(),
-            directory: "/fixture".into(),
-        };
-        let mut provenance: BTreeMap<_, _> = [
-            "/roles/a",
-            "/roles/a/exec",
-            "/roles/a/exec/env",
-            "/roles/ab",
-            "/roles/a~1b",
-            "/roles/b",
-        ]
-        .into_iter()
-        .map(|key| (key.to_owned(), origin.clone()))
-        .collect();
-        forget(&mut provenance, "/roles/a");
-        assert_eq!(
-            provenance.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["/roles/ab", "/roles/a~1b", "/roles/b"]
-        );
-        let before = provenance.clone();
-        forget(&mut provenance, "/missing");
-        assert_eq!(provenance, before);
-        forget(&mut provenance, "");
-        assert!(provenance.is_empty());
-    }
-}
 fn stamp(
     value: &Value,
     path: &str,
@@ -288,4 +255,37 @@ fn sequence(
     }
     *target = Value::Array(entries.into_iter().map(|(item, _)| item).collect());
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn forgetting_a_subtree_preserves_adjacent_and_escaped_paths() {
+        let origin = Provenance {
+            identity: "fixture".into(),
+            directory: "/fixture".into(),
+        };
+        let mut provenance: BTreeMap<_, _> = [
+            "/roles/a",
+            "/roles/a/exec",
+            "/roles/a/exec/env",
+            "/roles/ab",
+            "/roles/a~1b",
+            "/roles/b",
+        ]
+        .into_iter()
+        .map(|key| (key.to_owned(), origin.clone()))
+        .collect();
+        forget(&mut provenance, "/roles/a");
+        assert_eq!(
+            provenance.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["/roles/ab", "/roles/a~1b", "/roles/b"]
+        );
+        let before = provenance.clone();
+        forget(&mut provenance, "/missing");
+        assert_eq!(provenance, before);
+        forget(&mut provenance, "");
+        assert!(provenance.is_empty());
+    }
 }

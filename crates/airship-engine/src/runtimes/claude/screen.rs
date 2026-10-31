@@ -446,92 +446,6 @@ pub fn dialog_key(frame: &str, choice: usize) -> Option<&'static str> {
         })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn blocking_screens_override_working_evidence() -> Result<(), Box<dyn std::error::Error>> {
-        for (fixture, kind) in [
-            ("trust--folder-files", "trust"),
-            ("login", "login"),
-            ("picker", "picker"),
-            ("bypass_confirm", "bypass_confirm"),
-        ] {
-            let fixture: Value = serde_json::from_str(&std::fs::read_to_string(
-                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
-                    "tests/fixtures/runtimes/screens/claude/{fixture}.json"
-                )),
-            )?)?;
-            let frame = fixture["screen"].as_str().ok_or("screen missing")?;
-            let observation = observe(
-                &PaneEvidence {
-                    frame,
-                    running: true,
-                    record: None,
-                    records: &[],
-                    recent: true,
-                    now: 100,
-                },
-                &serde_json::json!({"state":"working","session_id":"fixture-session"}),
-            );
-            assert_eq!(observation.activity, "needs_you", "{kind}");
-            let blocked = observation.blocked.ok_or("block missing")?;
-            assert_eq!(blocked.kind, kind);
-            assert_eq!(observation.reason, blocked.text);
-            assert!(!observation.reason.is_empty());
-            assert_ne!(observation.turn_active, Some(true));
-            if kind == "trust" {
-                assert_eq!(observation.reason, "Do you trust the files in this folder?");
-                assert!(detect(&format!("{frame}\n❯ "), 100).is_none());
-            }
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn workspace_safety_trust_blocks_start_and_supports_choices()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let fixture: Value = serde_json::from_str(include_str!(
-            "../../../tests/fixtures/runtimes/screens/claude/trust--workspace-safety.json"
-        ))?;
-        let frame = fixture["screen"].as_str().ok_or("screen missing")?;
-        let observation = observe(
-            &PaneEvidence {
-                frame,
-                running: true,
-                record: None,
-                records: &[],
-                recent: false,
-                now: 100,
-            },
-            &serde_json::json!({"started":99}),
-        );
-        assert_eq!(observation.activity, "needs_you");
-        let block = observation.blocked.ok_or("trust missing")?;
-        assert_eq!(block.kind, "trust");
-        assert_eq!(block.options, ["Yes, I trust this folder", "No, exit"]);
-        assert_eq!(dialog_key(frame, 1), Some("Enter"));
-        assert_eq!(dialog_key(frame, 2), Some("Down"));
-        let moved = frame.replace("❯ 1.", "  1.").replace("  2.", "❯ 2.");
-        assert_eq!(dialog_key(&moved, 2), Some("Enter"));
-        assert_eq!(dialog_key(&moved, 1), Some("Up"));
-        assert_eq!(
-            detect(&moved, 101).ok_or("trust missing")?.fingerprint,
-            block.fingerprint
-        );
-        assert!(detect(&format!("{frame}\n❯ "), 101).is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn dialog_navigation_uses_the_latest_menu_selection() {
-        let frame = "Do you want to proceed?\n❯ 1. Yes, proceed\n  2. No, cancel\nEnter to confirm · Esc to cancel\nDo you want to proceed?\n  1. Yes, proceed\n❯ 2. No, cancel\nEnter to confirm · Esc to cancel";
-        assert_eq!(dialog_key(frame, 2), Some("Enter"));
-        assert_eq!(dialog_key(frame, 1), Some("Up"));
-    }
-}
-
 pub struct PaneEvidence<'a> {
     pub frame: &'a str,
     pub running: bool,
@@ -728,4 +642,90 @@ fn sha1(bytes: &[u8]) -> String {
         }
     }
     state.iter().map(|v| format!("{v:08x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn blocking_screens_override_working_evidence() -> Result<(), Box<dyn std::error::Error>> {
+        for (fixture, kind) in [
+            ("trust--folder-files", "trust"),
+            ("login", "login"),
+            ("picker", "picker"),
+            ("bypass_confirm", "bypass_confirm"),
+        ] {
+            let fixture: Value = serde_json::from_str(&std::fs::read_to_string(
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                    "tests/fixtures/runtimes/screens/claude/{fixture}.json"
+                )),
+            )?)?;
+            let frame = fixture["screen"].as_str().ok_or("screen missing")?;
+            let observation = observe(
+                &PaneEvidence {
+                    frame,
+                    running: true,
+                    record: None,
+                    records: &[],
+                    recent: true,
+                    now: 100,
+                },
+                &serde_json::json!({"state":"working","session_id":"fixture-session"}),
+            );
+            assert_eq!(observation.activity, "needs_you", "{kind}");
+            let blocked = observation.blocked.ok_or("block missing")?;
+            assert_eq!(blocked.kind, kind);
+            assert_eq!(observation.reason, blocked.text);
+            assert!(!observation.reason.is_empty());
+            assert_ne!(observation.turn_active, Some(true));
+            if kind == "trust" {
+                assert_eq!(observation.reason, "Do you trust the files in this folder?");
+                assert!(detect(&format!("{frame}\n❯ "), 100).is_none());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn workspace_safety_trust_blocks_start_and_supports_choices()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture: Value = serde_json::from_str(include_str!(
+            "../../../tests/fixtures/runtimes/screens/claude/trust--workspace-safety.json"
+        ))?;
+        let frame = fixture["screen"].as_str().ok_or("screen missing")?;
+        let observation = observe(
+            &PaneEvidence {
+                frame,
+                running: true,
+                record: None,
+                records: &[],
+                recent: false,
+                now: 100,
+            },
+            &serde_json::json!({"started":99}),
+        );
+        assert_eq!(observation.activity, "needs_you");
+        let block = observation.blocked.ok_or("trust missing")?;
+        assert_eq!(block.kind, "trust");
+        assert_eq!(block.options, ["Yes, I trust this folder", "No, exit"]);
+        assert_eq!(dialog_key(frame, 1), Some("Enter"));
+        assert_eq!(dialog_key(frame, 2), Some("Down"));
+        let moved = frame.replace("❯ 1.", "  1.").replace("  2.", "❯ 2.");
+        assert_eq!(dialog_key(&moved, 2), Some("Enter"));
+        assert_eq!(dialog_key(&moved, 1), Some("Up"));
+        assert_eq!(
+            detect(&moved, 101).ok_or("trust missing")?.fingerprint,
+            block.fingerprint
+        );
+        assert!(detect(&format!("{frame}\n❯ "), 101).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn dialog_navigation_uses_the_latest_menu_selection() {
+        let frame = "Do you want to proceed?\n❯ 1. Yes, proceed\n  2. No, cancel\nEnter to confirm · Esc to cancel\nDo you want to proceed?\n  1. Yes, proceed\n❯ 2. No, cancel\nEnter to confirm · Esc to cancel";
+        assert_eq!(dialog_key(frame, 2), Some("Enter"));
+        assert_eq!(dialog_key(frame, 1), Some("Up"));
+    }
 }
