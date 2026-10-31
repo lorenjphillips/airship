@@ -914,6 +914,16 @@ Omitting the name uses the role's framework template (with a suffix for repeated
 | `--resume SID` | Start on an existing session id of that runtime. |
 
 - Name taken on that host: 6 `already_exists`.
+- Worktree planning runs on the destination host, using the selected directory as the source
+  repository. The new branch defaults to `airship/<name>`; an existing branch or destination
+  path is refused without overwriting it. The default base uses the locally recorded remote
+  HEAD (`origin`, or the sole configured remote); when unavailable, supply `--base REF`.
+  Planning pins that ref to a commit without fetching. Dry runs validate without creating
+  directories, refs or operations. The writer stores the repository identity, destination,
+  branch and pinned commit with the start operation before Git provisioning. Recovery accepts
+  only a matching checkout; incomplete or conflicting Git effects remain inspectable and
+  never trigger forced checkout, reset or deletion. Close keeps session worktrees and their
+  branches, including clean checkouts; history resume uses the retained directory and ownership.
 - The resolved launch directory (including the default cwd and subdirectories, with symlinks resolved) cannot be inside a live unit's recorded owned worktree. Exit 6 `worktree_in_use` names the owner and suggests `--allow-shared-worktree`. Stopped units, dead or missing panes, and completed launches do not block. `--worktree` creates its own workspace and is unaffected. This check applies only to explicit `start` folder choices; `lane`, adoption/reparenting, restart and moves retain their workspace behavior. Forwarded starts check ownership on the destination host. Dry runs perform the same check.
 - `data`: `{unit:<unit>, attach:"airship attach box-a:planner", permissions:{mode, label, explanation, undo}, resolved:{model, effort, ctx_limit, sources:{…}}}`. In text mode, orchestrators started on a host that isn't `unattended` print the permission block from `config.md` §6.4.
 

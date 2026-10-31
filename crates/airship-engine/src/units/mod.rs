@@ -7,6 +7,7 @@ pub mod step_exec;
 pub mod steps;
 pub(crate) mod store;
 pub mod view;
+pub mod worktree;
 
 use crate::{
     operations::{Authorization, RequestKey},
@@ -31,6 +32,8 @@ pub struct Inputs {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Spec {
+    #[serde(default)]
+    pub worktree: Option<worktree::Intent>,
     #[serde(default)]
     pub socket: String,
     #[serde(default)]
@@ -280,6 +283,7 @@ pub fn valid_name(name: &str) -> bool {
 pub fn public_unit(unit: &Unit) -> Value {
     let stopped = matches!(unit.phase.as_str(), "stopped" | "closed");
     let mut value = serde_json::json!({"id":format!("{}:{}",unit.host,unit.name),"name":unit.name,"host":unit.host,"role":unit.spec.role,"runtime":unit.spec.runtime,"model":unit.spec.model,"effort":unit.spec.effort,"ctx_limit":null,"permissions":{"mode":unit.spec.permissions,"read_only":false,"source":"host","matches_host":true,"exceeds_host":false,"pending":null,"degraded":null},"tier":unit.spec.tier,"weight":unit.spec.weight,"activity":if stopped {"stopped"} else if unit.phase == "live" {"starting"} else {"unknown"},"reason":unit.diagnostic.as_deref().unwrap_or(""),"session_id":unit.session_id,"origin":"launched","caps":{"refresh":unit.spec.capabilities.contains("refresh"),"inbox":unit.spec.capabilities.contains("inbox"),"restart":unit.spec.capabilities.contains("restart"),"oneshot":unit.spec.oneshot},"tags":unit.spec.tags,"parent":unit.spec.parent,"dir":unit.spec.cwd,"started":unit.started,"auto":true,"pending":null});
+    value["owns_worktree"] = Value::Bool(worktree::owned_path(&unit.spec).is_some());
     if crate::runtimes::roster::no_runtime(&unit.spec.runtime) {
         value["runtime"] = Value::Null;
     }

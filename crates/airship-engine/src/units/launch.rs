@@ -196,6 +196,7 @@ impl Prepared {
                 super::plain::plan(spec, &root, launch)?,
             );
         }
+        super::worktree::prepare(paths, spec)?;
         if let Some(runner) = &spec.runner {
             let mut specification = runner.specification.clone();
             let prompt = unit.join("prompt.md");

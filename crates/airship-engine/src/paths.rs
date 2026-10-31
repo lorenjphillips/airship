@@ -89,6 +89,10 @@ impl Paths {
         self.home.join("state/control.sqlite3")
     }
 
+    pub fn worktrees(&self) -> PathBuf {
+        self.home.join("worktrees")
+    }
+
     pub(crate) fn wal(&self) -> PathBuf {
         self.database_sidecar("-wal")
     }

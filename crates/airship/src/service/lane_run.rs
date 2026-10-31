@@ -176,6 +176,7 @@ fn resolve_input(
     .collect();
     let cwd = destination.display().to_string();
     Ok(Spec {
+        worktree: None,
         socket: String::new(),
         inputs: Default::default(),
         role: "lane".into(),

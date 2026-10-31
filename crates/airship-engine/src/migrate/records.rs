@@ -278,6 +278,7 @@ fn stopped(
     let id = identity("unit", source);
     let launch_id = identity("launch", source);
     let spec = Spec {
+        worktree: None,
         socket,
         inputs,
         role,

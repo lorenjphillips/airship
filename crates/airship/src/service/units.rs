@@ -328,13 +328,12 @@ fn resolve(
     invocation: &Invocation,
     authority: ResolverAuthority,
 ) -> Result<ResolvedStart, ErrorRecord> {
-    for unsupported in ["worktree", "allow_shared_worktree"] {
-        if flag(invocation, unsupported) {
-            return Err(error(
-                "invalid_value",
-                "This service cannot provision a worktree.",
-            ));
-        }
+    if !flag(invocation, "worktree")
+        && ["base", "branch"]
+            .iter()
+            .any(|key| option(invocation, key).is_some())
+    {
+        return Err(error("bad_args", "--base and --branch require --worktree"));
     }
     let raw = raw_config(home)?;
     let host_config = &raw["hosts"][host];
@@ -871,6 +870,7 @@ fn resolve(
     }
     Ok(ResolvedStart {
         spec: Spec {
+            worktree: None,
             runner,
             socket: String::new(),
             inputs,
@@ -1031,15 +1031,18 @@ pub async fn dispatch(
                 spec["role"] = json!(unit.spec.role);
                 spec["runtime"] = observed["runtime"].clone();
                 spec["tags"] = json!(unit.spec.tags);
-                let workspace = unit
+                spec["owns_worktree"] = json!(units::worktree::owned_path(&unit.spec).is_some());
+                spec["branch"] = unit
                     .spec
-                    .runner
+                    .worktree
                     .as_ref()
-                    .map(|runner| &runner.specification["worktree"]);
-                spec["owns_worktree"] =
-                    json!(workspace.is_some_and(|workspace| !workspace.is_null()));
-                spec["branch"] = workspace
-                    .map(|workspace| workspace["branch"].clone())
+                    .map(|intent| json!(intent.branch))
+                    .or_else(|| {
+                        unit.spec
+                            .runner
+                            .as_ref()
+                            .map(|runner| runner.specification["worktree"]["branch"].clone())
+                    })
                     .unwrap_or(Value::Null);
                 for (key, value) in serde_json::to_value(&unit.spec.inputs)
                     .map_err(|_| error("internal", "launch inputs serialization failed"))?
@@ -1239,6 +1242,11 @@ pub async fn dispatch(
     if !units::valid_name(&name) {
         return Err(error("invalid_value", "invalid unit name"));
     }
+    if invocation.command == CommandId::Start
+        && let Some(spec) = &mut spec
+    {
+        super::worktrees::resolve(service, invocation, &name, spec).await?;
+    }
     if let Some(spec) = &mut spec {
         spec.socket = match context.launcher.server.socket() {
             Socket::Name(name) => name.clone(),
@@ -1246,6 +1254,11 @@ pub async fn dispatch(
         };
         spec.launch.unit = name.clone();
         if let Some((framework, mut inputs, role)) = brief.take() {
+            inputs["unit"]["dir"] = json!(spec.cwd);
+            if let Some(intent) = &spec.worktree {
+                inputs["vars"]["branch"] = json!(intent.branch);
+                inputs["vars"]["base"] = json!(intent.base);
+            }
             let unit_dir = context.launcher.paths.home().join("units").join(&name);
             inputs["unit"]["name"] = json!(name);
             inputs["unit"]["unit_dir"] = json!(unit_dir);

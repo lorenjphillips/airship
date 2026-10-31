@@ -21,6 +21,7 @@ mod sessions;
 mod status_tests;
 mod terminal;
 mod units;
+mod worktrees;
 use crate::async_util::{
     Either::{Left, Right},
     race,

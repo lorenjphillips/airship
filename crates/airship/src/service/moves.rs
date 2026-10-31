@@ -1314,6 +1314,7 @@ async fn launch_unit(
         .map_err(|failure| error("internal", failure.to_string()))?;
     let mut spec = saved.spec.clone();
     if !rollback {
+        spec.worktree = None;
         spec.cwd = artifact(service, &source.binding.id, "workspace")?
             .display()
             .to_string();

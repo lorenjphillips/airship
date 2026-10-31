@@ -189,6 +189,7 @@ pub(super) fn history(connection: &Connection, limit: u32) -> Result<Vec<History
         let spec: Option<String> = connection.query_row("SELECT spec FROM unit_launch_specs WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
         if let Some(spec) = spec {
             let spec: Spec = serde_json::from_str(&spec)?;
+            row.record["owns_worktree"] = serde_json::json!(super::worktree::owned_path(&spec).is_some());
             row.record["model"] = serde_json::json!(spec.model);
             row.record["effort"] = serde_json::json!(spec.effort);
             row.record["permissions"] = serde_json::json!({"mode":spec.permissions});

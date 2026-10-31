@@ -216,6 +216,15 @@ that result after restart; terminal ownership reconciliation finishes the unit a
 Provider metadata publication through delegated host apply must be acknowledged before forwarding
 the corresponding bounded secret input. Hosts omitted from a bounded publication batch remain stale.
 
+Explicit session starts persist worktree intent in the same launch specification and lifecycle
+job. The destination service plans the source/common repository identity, pinned commit, branch
+and path before Begin; only a ready job may provision Git on the blocking pool. Recovered ready
+jobs verify the checkout's branch, canonical root, common repository identity and administrative
+backlink. Initialization or index locks keep preparation unresolved. Existing user files and
+branches are never reset or removed to finish preparation. Session close retains the checkout
+and ownership in the saved launch for history resume. Move destinations use their existing
+workspace journal rather than replaying the source host's worktree intent.
+
 Internal protocol `airship-service/1`, independently versioned from public `airship/v1`, framework/move APIs and future `airship-supervisor/1`. Four-byte unsigned big-endian payload length followed by UTF-8 JSON, maximum 1 MiB. Before allocation reject zero/oversized length, malformed UTF-8, excessive nesting (>64), duplicate object keys, unknown security-sensitive fields and unsupported kind/version. No shell command strings. Blob streams have separate bounded chunk frames and operation ownership; no base64 attachments in control JSON. Command text larger than 512 KiB uses the chunked text route below rather than exceeding a control frame.
 
 ```text
