@@ -36,7 +36,7 @@ pub(super) fn runtime(root: &Path, fake: &Path, arguments: &[String]) -> io::Res
             &transcript,
             format!(
                 "{}\n",
-                json!({"type":"assistant","uuid":"fixture-baseline","sessionId":SESSION,"fake_sequence":1,"isSidechain":false,"message":{"role":"assistant","content":[{"type":"text","text":"Synthetic history before moving"}]}})
+                json!({"type":"assistant","uuid":"fixture-baseline","sessionId":SESSION,"fake_sequence":1,"isSidechain":false,"message":{"role":"assistant","stop_reason":"end_turn","content":[{"type":"text","text":"Synthetic history before moving"}]}})
             ),
         )?;
     }
