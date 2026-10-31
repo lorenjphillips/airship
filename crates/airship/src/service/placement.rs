@@ -345,7 +345,7 @@ mod tests {
             excluded_tags: BTreeSet::from(["operator".into()]),
             ..Requirements::default()
         };
-        let refused = choose(&[candidate.clone()], &lane).err();
+        let refused = choose(std::slice::from_ref(&candidate), &lane).err();
         assert!(refused.is_some_and(|failure| failure.code == "no_capacity"
             && failure.details["hosts"]["box-a"] == json!(["excluded host tag: operator"])));
         assert!(

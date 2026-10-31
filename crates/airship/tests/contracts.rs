@@ -130,20 +130,25 @@ fn catalog_and_all_arguments_parse() {
     assert_eq!(tested, 398);
 }
 #[test]
-fn move_workspace_is_a_literal_destination_path_for_check_and_move() {
+fn move_workspace_is_a_literal_destination_path_for_check_and_move()
+-> Result<(), Box<dyn std::error::Error>> {
     for command in [CommandId::Move, CommandId::MoveCheck] {
         let spec = catalog::COMMANDS
             .iter()
             .find(|spec| spec.id == command)
-            .expect("move catalog");
+            .ok_or("move catalog missing")?;
         for path in [
             "~/new checkout",
             "/tmp/checkout;$(literal)",
             "../invalid-on-destination",
         ] {
-            let parsed = command_parser(spec)
-                .try_get_matches_from(["box-a:worker", "--to", "box-b", "--workspace", path])
-                .expect("parse workspace");
+            let parsed = command_parser(spec).try_get_matches_from([
+                "box-a:worker",
+                "--to",
+                "box-b",
+                "--workspace",
+                path,
+            ])?;
             assert_eq!(
                 parsed.get_one::<String>("workspace").map(String::as_str),
                 Some(path)
@@ -155,6 +160,7 @@ fn move_workspace_is_a_literal_destination_path_for_check_and_move() {
                 .is_err()
         );
     }
+    Ok(())
 }
 
 #[test]

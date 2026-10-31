@@ -83,7 +83,7 @@ pub(super) async fn decorate(
     Ok(())
 }
 
-pub async fn dispatch(
+pub(super) async fn dispatch(
     service: &Service,
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
@@ -105,10 +105,9 @@ pub async fn dispatch(
             | CommandId::InternalRehydrate
             | CommandId::Refresh
     ) && invocation.options.get("dry_run") != Some(&Value::Bool(true))
+        && let Some(replayed) = replay(service, caller, invocation, key.as_ref()).await?
     {
-        if let Some(replayed) = replay(service, caller, invocation, key.as_ref()).await? {
-            return Ok(replayed);
-        }
+        return Ok(replayed);
     }
     match invocation.command {
         CommandId::LaneLs | CommandId::LaneStop => {
@@ -1662,10 +1661,9 @@ async fn refresh_pass(service: &Service, unit: &engine_units::Unit) -> Result<()
             .entry_point("/refresh/busy_probe/exec")
             .map_err(|e| error(&e.code, e.message))?
             .is_some()
+            && refresh_busy(service, unit, &framework).await?
         {
-            if refresh_busy(service, unit, &framework).await? {
-                return Ok(());
-            }
+            return Ok(());
         }
         let adapter = service
             .units
@@ -2358,7 +2356,7 @@ pub(crate) mod upload {
     use airship_protocol::ipc::bulk::{self, Content};
     use std::{
         fs::{self, File, OpenOptions},
-        io::{Read, Seek, SeekFrom, Write},
+        io::{Read, Seek, Write},
         os::unix::fs::{DirBuilderExt, OpenOptionsExt},
     };
 
@@ -2805,10 +2803,10 @@ pub(crate) mod upload {
                     }
                     output.sync_all()?;
                 }
-            } else if block[156] != b'5' {
-                if io::copy(&mut (&mut *file).take(size), &mut io::sink())? != size {
-                    return Err(io::Error::other("truncated upload"));
-                }
+            } else if block[156] != b'5'
+                && io::copy(&mut (&mut *file).take(size), &mut io::sink())? != size
+            {
+                return Err(io::Error::other("truncated upload"));
             }
             let padding = (512 - size % 512) % 512;
             let mut pad = vec![0; padding as usize];
@@ -2864,7 +2862,10 @@ pub(crate) mod upload {
             seconds % 60
         )
     }
-    pub async fn admit(service: &Service, caller: &mut VerifiedCaller) -> Result<(), ErrorRecord> {
+    pub(in crate::service) async fn admit(
+        service: &Service,
+        caller: &mut VerifiedCaller,
+    ) -> Result<(), ErrorRecord> {
         if caller.restrictions().read_only
             || matches!(
                 caller.principal(),
@@ -2898,16 +2899,25 @@ pub(crate) mod upload {
         Ok(())
     }
 
+    pub(in crate::service) struct UploadRequest {
+        pub key: airship_protocol::ipc::RequestKey,
+        pub content: Content,
+        pub dry_run: bool,
+    }
+
     pub(in crate::service) async fn receive(
         service: &Service,
         caller: &mut VerifiedCaller,
-        key: airship_protocol::ipc::RequestKey,
-        content: Content,
+        request: UploadRequest,
         mut file: File,
-        dry_run: bool,
         sink: &mut ReplySink<'_>,
         id: String,
     ) -> io::Result<()> {
+        let UploadRequest {
+            key,
+            content,
+            dry_run,
+        } = request;
         let mut accepted = None;
         let result = async {
             admit(service, caller).await?;

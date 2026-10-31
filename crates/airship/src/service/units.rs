@@ -1692,43 +1692,6 @@ fn reconciliation_due(
     true
 }
 
-#[cfg(test)]
-mod reconciliation_tests {
-    use super::*;
-
-    #[test]
-    fn unfinished_work_bypasses_the_stable_audit_interval() {
-        let start = std::time::Instant::now();
-        let mut last = None;
-        assert!(reconciliation_due(&mut last, false, start));
-        assert!(!reconciliation_due(
-            &mut last,
-            false,
-            start + Duration::from_millis(250)
-        ));
-        assert!(reconciliation_due(
-            &mut last,
-            true,
-            start + Duration::from_millis(250)
-        ));
-        assert!(reconciliation_due(
-            &mut last,
-            true,
-            start + Duration::from_millis(500)
-        ));
-        assert!(!reconciliation_due(
-            &mut last,
-            false,
-            start + Duration::from_secs(5)
-        ));
-        assert!(reconciliation_due(
-            &mut last,
-            false,
-            start + Duration::from_millis(5500)
-        ));
-    }
-}
-
 pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
     let context = service
         .units
@@ -1854,4 +1817,41 @@ pub(super) async fn validate_policy(
     .map_err(|_| error("internal", "policy validation failed"))?
     .map_err(|failure| error(&failure.code, failure.message))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod reconciliation_tests {
+    use super::*;
+
+    #[test]
+    fn unfinished_work_bypasses_the_stable_audit_interval() {
+        let start = std::time::Instant::now();
+        let mut last = None;
+        assert!(reconciliation_due(&mut last, false, start));
+        assert!(!reconciliation_due(
+            &mut last,
+            false,
+            start + Duration::from_millis(250)
+        ));
+        assert!(reconciliation_due(
+            &mut last,
+            true,
+            start + Duration::from_millis(250)
+        ));
+        assert!(reconciliation_due(
+            &mut last,
+            true,
+            start + Duration::from_millis(500)
+        ));
+        assert!(!reconciliation_due(
+            &mut last,
+            false,
+            start + Duration::from_secs(5)
+        ));
+        assert!(reconciliation_due(
+            &mut last,
+            false,
+            start + Duration::from_millis(5500)
+        ));
+    }
 }

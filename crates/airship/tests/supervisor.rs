@@ -53,8 +53,7 @@ fn command(args: &[&str]) -> io::Result<Value> {
     let value: Value = serde_json::from_slice(
         fs::read(output)?
             .split(|byte| *byte == b'\n')
-            .filter(|line| !line.is_empty())
-            .next_back()
+            .rfind(|line| !line.is_empty())
             .ok_or_else(|| io::Error::other("missing CLI reply"))?,
     )
     .map_err(|error| {

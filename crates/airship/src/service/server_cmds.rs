@@ -254,33 +254,6 @@ pub(super) async fn dispatch(
     Ok((data, None))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn tour_receipts_require_the_exact_user_text_and_original_session() {
-        let message = "λ --literal\nquoted \"value\"";
-        let valid = json!({"session_id":"session-a","events":[{"kind":"user","text":message,"truncated":false}]});
-        assert!(tour_received(&valid, "session-a", message));
-        assert!(!tour_received(&valid, "session-b", message));
-        assert!(!tour_received(&valid, "session-a", "literal"));
-        let mut changed = valid.clone();
-        changed["events"][0]["kind"] = json!("assistant");
-        assert!(!tour_received(&changed, "session-a", message));
-        let mut changed = valid;
-        changed["events"][0]["truncated"] = json!(true);
-        assert!(!tour_received(&changed, "session-a", message));
-    }
-    #[test]
-    fn generated_skill_and_agents_guidance_have_distinct_formats() {
-        let skill = guide_text("skill", "- airship status");
-        assert!(skill.starts_with("---\nname: airship\n"));
-        assert!(skill.contains("- airship status"));
-        assert!(!guide_text("agents-md", "- airship status").contains("---"));
-        assert!(!guide_text("md", "- airship status").starts_with("---"));
-    }
-}
-
 pub(crate) async fn live_tour(
     home: &Path,
     host: &str,
@@ -476,4 +449,31 @@ fn tour_progress(json_mode: bool, host: &str, step: &Value) -> Result<(), ErrorR
             .map_err(|_| error("busy", "tour output closed"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn tour_receipts_require_the_exact_user_text_and_original_session() {
+        let message = "λ --literal\nquoted \"value\"";
+        let valid = json!({"session_id":"session-a","events":[{"kind":"user","text":message,"truncated":false}]});
+        assert!(tour_received(&valid, "session-a", message));
+        assert!(!tour_received(&valid, "session-b", message));
+        assert!(!tour_received(&valid, "session-a", "literal"));
+        let mut changed = valid.clone();
+        changed["events"][0]["kind"] = json!("assistant");
+        assert!(!tour_received(&changed, "session-a", message));
+        let mut changed = valid;
+        changed["events"][0]["truncated"] = json!(true);
+        assert!(!tour_received(&changed, "session-a", message));
+    }
+    #[test]
+    fn generated_skill_and_agents_guidance_have_distinct_formats() {
+        let skill = guide_text("skill", "- airship status");
+        assert!(skill.starts_with("---\nname: airship\n"));
+        assert!(skill.contains("- airship status"));
+        assert!(!guide_text("agents-md", "- airship status").contains("---"));
+        assert!(!guide_text("md", "- airship status").starts_with("---"));
+    }
 }

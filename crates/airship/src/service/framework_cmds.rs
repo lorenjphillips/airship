@@ -453,304 +453,6 @@ fn write_directories(framework: &Framework, context: &Value, checks: &mut Vec<Va
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    #[test]
-    fn deep_validation_executes_hooks_and_reports_failure_output()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use std::os::unix::fs::PermissionsExt;
-        let fixture = Fixture::new()?;
-        let root = fixture.0.join("frameworks/synthetic-check");
-        std::fs::create_dir_all(&root)?;
-        std::fs::write(root.join("framework.json"), json!({"api":1,"name":"synthetic-check","version":"1.0.0","summary":"Synthetic validation","requires_core":">=1.0","status":{"exec":"check.sh"}}).to_string())?;
-        let script = root.join("check.sh");
-        std::fs::write(
-            &script,
-            "#!/bin/sh\ncat >/dev/null\nprintf 'hook executed' >&2\nprintf '%s' '{\"api\":1,\"ok\":true,\"result\":{}}'\n",
-        )?;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
-        let request = Invocation {
-            command: CommandId::FrameworkValidate,
-            arguments: serde_json::from_value(json!({"name":"synthetic-check","deep":true}))?,
-            options: Default::default(),
-        };
-        let report = read(&fixture.0, "fixture", &request).map_err(io_error)?;
-        let rows = report["checks"].as_array().ok_or("checks")?;
-        assert_eq!(
-            rows.iter()
-                .filter(|row| row["id"]
-                    .as_str()
-                    .is_some_and(|id| id.starts_with("framework.hooks"))
-                    && row["level"] == "pass"
-                    && row["detail"]
-                        .as_str()
-                        .is_some_and(|detail| detail.contains("hook executed")))
-                .count(),
-            2
-        );
-        std::fs::write(
-            &script,
-            "#!/bin/sh\ncat >/dev/null\nprintf 'synthetic hook failure' >&2\nexit 4\n",
-        )?;
-        let failed = read(&fixture.0, "fixture", &request)
-            .err()
-            .ok_or("hook failure accepted")?;
-        assert_eq!(failed.code, "framework_checks_failed");
-        assert!(
-            failed.details["checks"]
-                .as_array()
-                .ok_or("failure checks")?
-                .iter()
-                .any(|row| row["level"] == "fail"
-                    && row["detail"]
-                        .as_str()
-                        .is_some_and(|detail| detail.contains("synthetic hook failure")))
-        );
-        Ok(())
-    }
-    struct Fixture(std::path::PathBuf);
-    impl Fixture {
-        fn new() -> Result<Self, Box<dyn std::error::Error>> {
-            let path = std::env::temp_dir().join(format!(
-                "airship-test-framework-commands-{}-{}",
-                std::process::id(),
-                NEXT.fetch_add(1, Ordering::Relaxed)
-            ));
-            std::fs::create_dir(&path)?;
-            let path = path.canonicalize()?;
-            std::fs::write(
-                path.join("config.json"),
-                json!({"version":1,"self":"fixture","hosts":{"fixture":{}},"framework":"none"})
-                    .to_string(),
-            )?;
-            Ok(Self(path))
-        }
-        fn read(&self, command: CommandId, arguments: Value) -> Result<Value, ErrorRecord> {
-            read(
-                &self.0,
-                "fixture",
-                &Invocation {
-                    command,
-                    arguments: serde_json::from_value(arguments)
-                        .map_err(|e| error("internal", e.to_string()))?,
-                    options: Default::default(),
-                },
-            )
-        }
-    }
-    impl Drop for Fixture {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-    fn io_error(error: ErrorRecord) -> std::io::Error {
-        std::io::Error::other(format!("{}: {}", error.code, error.message))
-    }
-    #[test]
-    fn read_commands_use_bundled_data_without_extracting() -> Result<(), Box<dyn std::error::Error>>
-    {
-        let fixture = Fixture::new()?;
-        let description = fixture
-            .read(CommandId::FrameworkDescribe, json!({}))
-            .map_err(io_error)?;
-        assert_eq!(description["roles"], json!([]));
-        assert_eq!(
-            fixture
-                .read(CommandId::TiersLs, json!({}))
-                .map_err(io_error)?["tiers"],
-            json!([])
-        );
-        let listing = fixture
-            .read(CommandId::FrameworkLs, json!({}))
-            .map_err(io_error)?;
-        assert!(
-            listing["frameworks"]
-                .as_array()
-                .ok_or("rows")?
-                .iter()
-                .any(|row| row["name"] == "none" && row["active"] == true)
-        );
-        let show = fixture
-            .read(
-                CommandId::FrameworkShow,
-                json!({"name":"default","block":"roles.build"}),
-            )
-            .map_err(io_error)?;
-        assert!(show["resolved"]["roles"]["build"].is_object());
-        assert!(!show["readme"].as_str().ok_or("readme")?.is_empty());
-        assert!(!fixture.0.join("lib").exists());
-        let report = fixture
-            .read(CommandId::FrameworkValidate, json!({"deep":true}))
-            .map_err(io_error)?;
-        assert_eq!(report["verdict"], "warn");
-        Ok(())
-    }
-    #[test]
-    fn broken_validation_and_mutations_are_explicit() -> Result<(), Box<dyn std::error::Error>> {
-        let fixture = Fixture::new()?;
-        let missing = fixture
-            .read(CommandId::FrameworkValidate, json!({"name":"missing"}))
-            .err()
-            .ok_or("expected failure")?;
-        assert_eq!(missing.code, "framework_checks_failed");
-        assert_eq!(missing.details["checks"][0]["level"], "fail");
-        let invalid = fixture
-            .read(CommandId::FrameworkSettings, json!({"key":"missing"}))
-            .err()
-            .ok_or("expected failure")?;
-        assert_eq!(invalid.code, "unknown_key");
-        for command in [
-            CommandId::FrameworkUse,
-            CommandId::FrameworkNew,
-            CommandId::FrameworkEject,
-        ] {
-            assert_eq!(
-                fixture
-                    .read(command, json!({"name":"sample"}))
-                    .err()
-                    .ok_or("expected failure")?
-                    .code,
-                "bad_args"
-            );
-        }
-        assert!(!fixture.0.join("frameworks").exists());
-        Ok(())
-    }
-    #[test]
-    fn native_effort_validation_distinguishes_failure_and_missing_metadata()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let fixture = Fixture::new()?;
-        let config = Document::load(&fixture.0)
-            .map_err(io_error)?
-            .resolved(Some("fixture"), "operator", &fixture.0)
-            .map_err(io_error)?;
-        let framework = loader(&fixture.0, &config, false)
-            .load("default", &Value::Null)
-            .map_err(|failure| std::io::Error::other(failure.message))?;
-        let rosters = json!({"hosts":[{"runtimes":{"claude":{"default_model":"synthetic-model","models":[{"id":"synthetic-model","efforts":["synthetic-effort"]}]}}}]});
-        let checks = effort_checks(&framework, &config, &rosters);
-        assert!(checks.iter().any(|row| row["level"] == "fail"));
-        assert!(checks.iter().any(|row| row["level"] == "warn"));
-        Ok(())
-    }
-    #[test]
-    fn preview_renders_without_resolvers_or_extraction() -> Result<(), Box<dyn std::error::Error>> {
-        let fixture = Fixture::new()?;
-        let preview = fixture
-            .read(
-                CommandId::FrameworkShow,
-                json!({"name":"default","render":"orchestrator"}),
-            )
-            .map_err(io_error)?;
-        assert_eq!(preview["inputs"]["name"], "preview");
-        assert_eq!(preview["inputs"]["resolver"], "skipped");
-        assert!(
-            preview["brief"]
-                .as_str()
-                .ok_or("brief")?
-                .contains("preview")
-        );
-        assert!(!fixture.0.join("units").exists());
-        assert!(!fixture.0.join("lib").exists());
-        Ok(())
-    }
-    #[test]
-    fn framework_publication_plans_validate_without_writing()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let fixture = Fixture::new()?;
-        let invocation = Invocation {
-            command: CommandId::FrameworkNew,
-            arguments: serde_json::from_value(
-                json!({"name":"sample","extends":"default","block":["roles.build","brief.pipeline"]}),
-            )?,
-            options: Default::default(),
-        };
-        let plan = publication(&fixture.0, "fixture", &invocation).map_err(io_error)?;
-        let directory = plan.directories.first().ok_or("directory")?;
-        let manifest: Value = serde_json::from_slice(&directory.files["framework.json"].bytes)?;
-        assert_eq!(manifest["extends"], "default");
-        assert!(manifest["roles"]["build"]["run"].is_string());
-        assert!(!directory.path.exists());
-        assert!(directory.files.contains_key("brief/20-pipeline.md"));
-        assert!(directory.files.contains_key("prompts/build.md"));
-        assert!(!directory.files.contains_key("prompts/review.md"));
-        assert!(
-            directory
-                .files
-                .values()
-                .any(|file| file.executable && file.bytes.starts_with(b"#!/bin/sh"))
-        );
-        let eject = Invocation {
-            command: CommandId::FrameworkEject,
-            arguments: serde_json::from_value(json!({"name":"default","use":true}))?,
-            options: Default::default(),
-        };
-        let plan = publication(&fixture.0, "fixture", &eject).map_err(io_error)?;
-        let manifest: Value =
-            serde_json::from_slice(&plan.directories[0].files["framework.json"].bytes)?;
-        assert!(manifest.get("extends").is_none());
-        assert_eq!(manifest["name"], "default-ejected");
-        let skill = manifest["skills"]["handoff"]["dir"]
-            .as_str()
-            .ok_or("skill directory")?;
-        assert!(
-            plan.directories[0]
-                .files
-                .contains_key(&format!("{skill}/SKILL.md"))
-        );
-        assert!(plan.select.is_some());
-        assert_eq!(plan.chain.len(), 1);
-        assert!(!fixture.0.join("frameworks").exists());
-        Ok(())
-    }
-    #[test]
-    fn settings_tier_resolution_and_write_scope() -> Result<(), Box<dyn std::error::Error>> {
-        let fixture = Fixture::new()?;
-        let home = &fixture.0;
-        std::fs::create_dir_all(home.join("frameworks/sample"))?;
-        std::fs::write(home.join("frameworks/sample/framework.json"),json!({"api":1,"name":"sample","summary":"Synthetic framework","version":"1.0.0","requires_core":">=1.0,<2","settings":{"limit":{"type":"int","default":2}},"roles":{"work":{"kind":"lane","runtime":"fixture","permissions":{"allow":{"write_dirs":["/outside"]}}}},"tiers":{"default":"normal","order":["normal"],"levels":{"normal":{"effort":{"fixture":"low"}}}}}).to_string())?;
-        std::fs::write(home.join("config.json"),json!({"version":1,"self":"fixture","hosts":{"fixture":{}},"framework":"sample","framework_settings":{"limit":3},"models":{"fixture":{"default":{"model":"synthetic-model"}}},"tiers":{"normal":{"fixture":{"effort":"medium"}}}}).to_string())?;
-        assert_eq!(
-            fixture
-                .read(CommandId::FrameworkSettings, json!({"key":"limit"}))
-                .map_err(io_error)?,
-            json!({"key":"framework_settings.limit","value":3,"source":"config"})
-        );
-        let edit = Invocation {
-            command: CommandId::FrameworkSettings,
-            arguments: serde_json::from_value(json!({"key":"limit","value":"4"}))?,
-            options: Default::default(),
-        };
-        let mapped = settings_edit(home, "fixture", &edit).map_err(io_error)?;
-        assert_eq!(mapped.command, CommandId::ConfigSet);
-        assert_eq!(mapped.arguments["key"], "framework_settings.limit");
-        assert_eq!(mapped.arguments["value"], "4");
-        let mut invalid = edit;
-        invalid.arguments.insert("value".into(), json!("false"));
-        assert!(settings_edit(home, "fixture", &invalid).is_err());
-        let tiers = fixture
-            .read(CommandId::TiersLs, json!({}))
-            .map_err(io_error)?;
-        assert_eq!(tiers["tiers"][0]["effort"]["fixture"], "medium");
-        assert_eq!(tiers["tiers"][0]["model"]["fixture"], "synthetic-model");
-        let report = fixture
-            .read(CommandId::FrameworkValidate, json!({}))
-            .err()
-            .ok_or("expected scope failure")?;
-        assert!(
-            report.details["checks"]
-                .as_array()
-                .ok_or("checks")?
-                .iter()
-                .any(|row| row["id"] == "framework.write_dirs.work" && row["level"] == "fail")
-        );
-        Ok(())
-    }
-}
-
 pub(super) fn is_read(command: CommandId) -> bool {
     matches!(
         command,
@@ -1180,4 +882,302 @@ async fn validate_runtime(
     }
     verdict(&mut report)?;
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    #[test]
+    fn deep_validation_executes_hooks_and_reports_failure_output()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let fixture = Fixture::new()?;
+        let root = fixture.0.join("frameworks/synthetic-check");
+        std::fs::create_dir_all(&root)?;
+        std::fs::write(root.join("framework.json"), json!({"api":1,"name":"synthetic-check","version":"1.0.0","summary":"Synthetic validation","requires_core":">=1.0","status":{"exec":"check.sh"}}).to_string())?;
+        let script = root.join("check.sh");
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\nprintf 'hook executed' >&2\nprintf '%s' '{\"api\":1,\"ok\":true,\"result\":{}}'\n",
+        )?;
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700))?;
+        let request = Invocation {
+            command: CommandId::FrameworkValidate,
+            arguments: serde_json::from_value(json!({"name":"synthetic-check","deep":true}))?,
+            options: Default::default(),
+        };
+        let report = read(&fixture.0, "fixture", &request).map_err(io_error)?;
+        let rows = report["checks"].as_array().ok_or("checks")?;
+        assert_eq!(
+            rows.iter()
+                .filter(|row| row["id"]
+                    .as_str()
+                    .is_some_and(|id| id.starts_with("framework.hooks"))
+                    && row["level"] == "pass"
+                    && row["detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.contains("hook executed")))
+                .count(),
+            2
+        );
+        std::fs::write(
+            &script,
+            "#!/bin/sh\ncat >/dev/null\nprintf 'synthetic hook failure' >&2\nexit 4\n",
+        )?;
+        let failed = read(&fixture.0, "fixture", &request)
+            .err()
+            .ok_or("hook failure accepted")?;
+        assert_eq!(failed.code, "framework_checks_failed");
+        assert!(
+            failed.details["checks"]
+                .as_array()
+                .ok_or("failure checks")?
+                .iter()
+                .any(|row| row["level"] == "fail"
+                    && row["detail"]
+                        .as_str()
+                        .is_some_and(|detail| detail.contains("synthetic hook failure")))
+        );
+        Ok(())
+    }
+    struct Fixture(std::path::PathBuf);
+    impl Fixture {
+        fn new() -> Result<Self, Box<dyn std::error::Error>> {
+            let path = std::env::temp_dir().join(format!(
+                "airship-test-framework-commands-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&path)?;
+            let path = path.canonicalize()?;
+            std::fs::write(
+                path.join("config.json"),
+                json!({"version":1,"self":"fixture","hosts":{"fixture":{}},"framework":"none"})
+                    .to_string(),
+            )?;
+            Ok(Self(path))
+        }
+        fn read(&self, command: CommandId, arguments: Value) -> Result<Value, ErrorRecord> {
+            read(
+                &self.0,
+                "fixture",
+                &Invocation {
+                    command,
+                    arguments: serde_json::from_value(arguments)
+                        .map_err(|e| error("internal", e.to_string()))?,
+                    options: Default::default(),
+                },
+            )
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    fn io_error(error: ErrorRecord) -> std::io::Error {
+        std::io::Error::other(format!("{}: {}", error.code, error.message))
+    }
+    #[test]
+    fn read_commands_use_bundled_data_without_extracting() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let fixture = Fixture::new()?;
+        let description = fixture
+            .read(CommandId::FrameworkDescribe, json!({}))
+            .map_err(io_error)?;
+        assert_eq!(description["roles"], json!([]));
+        assert_eq!(
+            fixture
+                .read(CommandId::TiersLs, json!({}))
+                .map_err(io_error)?["tiers"],
+            json!([])
+        );
+        let listing = fixture
+            .read(CommandId::FrameworkLs, json!({}))
+            .map_err(io_error)?;
+        assert!(
+            listing["frameworks"]
+                .as_array()
+                .ok_or("rows")?
+                .iter()
+                .any(|row| row["name"] == "none" && row["active"] == true)
+        );
+        let show = fixture
+            .read(
+                CommandId::FrameworkShow,
+                json!({"name":"default","block":"roles.build"}),
+            )
+            .map_err(io_error)?;
+        assert!(show["resolved"]["roles"]["build"].is_object());
+        assert!(!show["readme"].as_str().ok_or("readme")?.is_empty());
+        assert!(!fixture.0.join("lib").exists());
+        let report = fixture
+            .read(CommandId::FrameworkValidate, json!({"deep":true}))
+            .map_err(io_error)?;
+        assert_eq!(report["verdict"], "warn");
+        Ok(())
+    }
+    #[test]
+    fn broken_validation_and_mutations_are_explicit() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let missing = fixture
+            .read(CommandId::FrameworkValidate, json!({"name":"missing"}))
+            .err()
+            .ok_or("expected failure")?;
+        assert_eq!(missing.code, "framework_checks_failed");
+        assert_eq!(missing.details["checks"][0]["level"], "fail");
+        let invalid = fixture
+            .read(CommandId::FrameworkSettings, json!({"key":"missing"}))
+            .err()
+            .ok_or("expected failure")?;
+        assert_eq!(invalid.code, "unknown_key");
+        for command in [
+            CommandId::FrameworkUse,
+            CommandId::FrameworkNew,
+            CommandId::FrameworkEject,
+        ] {
+            assert_eq!(
+                fixture
+                    .read(command, json!({"name":"sample"}))
+                    .err()
+                    .ok_or("expected failure")?
+                    .code,
+                "bad_args"
+            );
+        }
+        assert!(!fixture.0.join("frameworks").exists());
+        Ok(())
+    }
+    #[test]
+    fn native_effort_validation_distinguishes_failure_and_missing_metadata()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let config = Document::load(&fixture.0)
+            .map_err(io_error)?
+            .resolved(Some("fixture"), "operator", &fixture.0)
+            .map_err(io_error)?;
+        let framework = loader(&fixture.0, &config, false)
+            .load("default", &Value::Null)
+            .map_err(|failure| std::io::Error::other(failure.message))?;
+        let rosters = json!({"hosts":[{"runtimes":{"claude":{"default_model":"synthetic-model","models":[{"id":"synthetic-model","efforts":["synthetic-effort"]}]}}}]});
+        let checks = effort_checks(&framework, &config, &rosters);
+        assert!(checks.iter().any(|row| row["level"] == "fail"));
+        assert!(checks.iter().any(|row| row["level"] == "warn"));
+        Ok(())
+    }
+    #[test]
+    fn preview_renders_without_resolvers_or_extraction() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let preview = fixture
+            .read(
+                CommandId::FrameworkShow,
+                json!({"name":"default","render":"orchestrator"}),
+            )
+            .map_err(io_error)?;
+        assert_eq!(preview["inputs"]["name"], "preview");
+        assert_eq!(preview["inputs"]["resolver"], "skipped");
+        assert!(
+            preview["brief"]
+                .as_str()
+                .ok_or("brief")?
+                .contains("preview")
+        );
+        assert!(!fixture.0.join("units").exists());
+        assert!(!fixture.0.join("lib").exists());
+        Ok(())
+    }
+    #[test]
+    fn framework_publication_plans_validate_without_writing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let invocation = Invocation {
+            command: CommandId::FrameworkNew,
+            arguments: serde_json::from_value(
+                json!({"name":"sample","extends":"default","block":["roles.build","brief.pipeline"]}),
+            )?,
+            options: Default::default(),
+        };
+        let plan = publication(&fixture.0, "fixture", &invocation).map_err(io_error)?;
+        let directory = plan.directories.first().ok_or("directory")?;
+        let manifest: Value = serde_json::from_slice(&directory.files["framework.json"].bytes)?;
+        assert_eq!(manifest["extends"], "default");
+        assert!(manifest["roles"]["build"]["run"].is_string());
+        assert!(!directory.path.exists());
+        assert!(directory.files.contains_key("brief/20-pipeline.md"));
+        assert!(directory.files.contains_key("prompts/build.md"));
+        assert!(!directory.files.contains_key("prompts/review.md"));
+        assert!(
+            directory
+                .files
+                .values()
+                .any(|file| file.executable && file.bytes.starts_with(b"#!/bin/sh"))
+        );
+        let eject = Invocation {
+            command: CommandId::FrameworkEject,
+            arguments: serde_json::from_value(json!({"name":"default","use":true}))?,
+            options: Default::default(),
+        };
+        let plan = publication(&fixture.0, "fixture", &eject).map_err(io_error)?;
+        let manifest: Value =
+            serde_json::from_slice(&plan.directories[0].files["framework.json"].bytes)?;
+        assert!(manifest.get("extends").is_none());
+        assert_eq!(manifest["name"], "default-ejected");
+        let skill = manifest["skills"]["handoff"]["dir"]
+            .as_str()
+            .ok_or("skill directory")?;
+        assert!(
+            plan.directories[0]
+                .files
+                .contains_key(&format!("{skill}/SKILL.md"))
+        );
+        assert!(plan.select.is_some());
+        assert_eq!(plan.chain.len(), 1);
+        assert!(!fixture.0.join("frameworks").exists());
+        Ok(())
+    }
+    #[test]
+    fn settings_tier_resolution_and_write_scope() -> Result<(), Box<dyn std::error::Error>> {
+        let fixture = Fixture::new()?;
+        let home = &fixture.0;
+        std::fs::create_dir_all(home.join("frameworks/sample"))?;
+        std::fs::write(home.join("frameworks/sample/framework.json"),json!({"api":1,"name":"sample","summary":"Synthetic framework","version":"1.0.0","requires_core":">=1.0,<2","settings":{"limit":{"type":"int","default":2}},"roles":{"work":{"kind":"lane","runtime":"fixture","permissions":{"allow":{"write_dirs":["/outside"]}}}},"tiers":{"default":"normal","order":["normal"],"levels":{"normal":{"effort":{"fixture":"low"}}}}}).to_string())?;
+        std::fs::write(home.join("config.json"),json!({"version":1,"self":"fixture","hosts":{"fixture":{}},"framework":"sample","framework_settings":{"limit":3},"models":{"fixture":{"default":{"model":"synthetic-model"}}},"tiers":{"normal":{"fixture":{"effort":"medium"}}}}).to_string())?;
+        assert_eq!(
+            fixture
+                .read(CommandId::FrameworkSettings, json!({"key":"limit"}))
+                .map_err(io_error)?,
+            json!({"key":"framework_settings.limit","value":3,"source":"config"})
+        );
+        let edit = Invocation {
+            command: CommandId::FrameworkSettings,
+            arguments: serde_json::from_value(json!({"key":"limit","value":"4"}))?,
+            options: Default::default(),
+        };
+        let mapped = settings_edit(home, "fixture", &edit).map_err(io_error)?;
+        assert_eq!(mapped.command, CommandId::ConfigSet);
+        assert_eq!(mapped.arguments["key"], "framework_settings.limit");
+        assert_eq!(mapped.arguments["value"], "4");
+        let mut invalid = edit;
+        invalid.arguments.insert("value".into(), json!("false"));
+        assert!(settings_edit(home, "fixture", &invalid).is_err());
+        let tiers = fixture
+            .read(CommandId::TiersLs, json!({}))
+            .map_err(io_error)?;
+        assert_eq!(tiers["tiers"][0]["effort"]["fixture"], "medium");
+        assert_eq!(tiers["tiers"][0]["model"]["fixture"], "synthetic-model");
+        let report = fixture
+            .read(CommandId::FrameworkValidate, json!({}))
+            .err()
+            .ok_or("expected scope failure")?;
+        assert!(
+            report.details["checks"]
+                .as_array()
+                .ok_or("checks")?
+                .iter()
+                .any(|row| row["id"] == "framework.write_dirs.work" && row["level"] == "fail")
+        );
+        Ok(())
+    }
 }

@@ -422,250 +422,6 @@ fn permission_mode(value: &Value) -> &str {
         .unwrap_or("ask")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use airship_engine::moves::{Binding, Driver, Phase};
-
-    #[test]
-    fn permission_modes_accept_normalized_and_legacy_host_documents() {
-        assert_eq!(permission_mode(&json!({"mode":"unattended"})), "unattended");
-        assert_eq!(permission_mode(&json!("auto")), "auto");
-        assert_eq!(permission_mode(&Value::Null), "ask");
-    }
-
-    #[test]
-    fn destination_environment_replaces_source_account_and_runtime_paths() {
-        let mut source = BTreeMap::from([
-            ("HOME".into(), "/source-home".into()),
-            ("USER".into(), "source-user".into()),
-            ("PATH".into(), "/source-home/bin".into()),
-            (
-                "CLAUDE_CONFIG_DIR".into(),
-                "/source-home/private-runtime".into(),
-            ),
-            ("TMPDIR".into(), "/source-temporary".into()),
-            ("PROJECT_FILE".into(), "/source-work/file".into()),
-        ]);
-        let destination = BTreeMap::from([
-            ("HOME".into(), "/destination-home".into()),
-            ("USER".into(), "destination-user".into()),
-            ("PATH".into(), "/destination-home/bin:/usr/bin".into()),
-            ("CODEX_HOME".into(), "/destination-home/runtime".into()),
-        ]);
-        destination_environment(&mut source, &destination);
-        for (key, value) in &destination {
-            assert_eq!(source.get(key), Some(value));
-        }
-        assert!(!source.contains_key("CLAUDE_CONFIG_DIR"));
-        assert!(!source.contains_key("TMPDIR"));
-        assert_eq!(source["PROJECT_FILE"], "/source-work/file");
-    }
-
-    #[test]
-    fn rollback_outcome_points_to_the_restored_source_session() -> Result<(), ErrorRecord> {
-        let mut source = record(State::RolledBack);
-        source.spec = json!({"session_id":"original-native-session"});
-        let mut destination = record(State::Aborted);
-        destination.name = "renamed-destination".into();
-        destination.session_id = Some("unverified-destination-session".into());
-        let data = outcome(
-            &View {
-                source: Some(source),
-                destination: Some(destination),
-                attempts: Vec::new(),
-                events: Vec::new(),
-            },
-            false,
-        )?;
-        assert_eq!(data["target"], "host-source:sample");
-        assert_eq!(data["session_id"], "original-native-session");
-        assert_eq!(data["outcome"], "rolled_back");
-        Ok(())
-    }
-
-    #[test]
-    fn move_futures_fit_the_stack_budget() {
-        fn size<'a, F: std::future::Future>(
-            _: impl FnOnce(&'a Service, &'a mut VerifiedCaller, &'a Invocation) -> F,
-        ) -> usize {
-            std::mem::size_of::<F>()
-        }
-        fn record_size<'a, F: std::future::Future>(
-            _: impl FnOnce(&'a Service, &'a Record) -> F,
-        ) -> usize {
-            std::mem::size_of::<F>()
-        }
-        fn effect_size<'a, F: std::future::Future>(
-            _: impl FnOnce(&'a Service, &'a Record, &'a moves::Step) -> F,
-        ) -> usize {
-            std::mem::size_of::<F>()
-        }
-        let sizes = [
-            ("preflight", size(preflight)),
-            ("inspection", size(inspect_preflight)),
-            (
-                "planned",
-                size(|s, c, i| mutate_planned(s, c, i, None, None)),
-            ),
-            ("dispatch", size(|s, c, i| dispatch(s, c, i, None, None))),
-            ("mutate", size(|s, c, i| mutate(s, c, i, None))),
-            (
-                "host_operation",
-                size(|s, c, i| host_operation(s, c, i, None)),
-            ),
-            ("precopy", record_size(precopy)),
-            ("transfer", record_size(transfer)),
-            (
-                "effect",
-                effect_size(|s, r, step| effect(s, r, r, step, false)),
-            ),
-            ("advance", record_size(|s, r| advance(s, &r.binding.id))),
-            ("poll", record_size(|s, _| poll(s))),
-            (
-                "remote_data",
-                record_size(|s, r| {
-                    remote_data(s, r, CommandId::InternalMoveRecv, Value::Null, None)
-                }),
-            ),
-        ];
-        for (name, bytes) in sizes {
-            println!("{name}: {bytes} bytes");
-        }
-        for (name, bytes) in sizes {
-            assert!(bytes < 32 * 1024, "{name} future uses {bytes} bytes");
-        }
-    }
-    fn record(state: State) -> Record {
-        Record {
-            binding: Binding {
-                id: "mv-20300101T000000-sample-abcd".into(),
-                unit: "u-sample".into(),
-                source: "host-source".into(),
-                destination: "host-destination".into(),
-                source_generation: "generation-source".into(),
-                destination_generation: "generation-destination".into(),
-                source_launch: "launch-source".into(),
-            },
-            role: state.role(),
-            state,
-            phase: Phase::Freeze,
-            name: "sample".into(),
-            revision: 1,
-            driver: Driver {
-                host: "host-driver".into(),
-                operation: "op-sample".into(),
-                service_generation: "generation-driver".into(),
-                epoch: 1,
-                beat: 1000,
-            },
-            spec: Value::Null,
-            report: json!({"verdict":"ok"}),
-            freeze: None,
-            manifest_sha256: None,
-            fence: None,
-            destination_launch: None,
-            verified_launch: None,
-            session_id: None,
-            wait_reason: None,
-            created: 1000,
-            updated: 1000,
-            expires: None,
-            failed_phase: None,
-            error: None,
-            hint: None,
-        }
-    }
-
-    fn invocation(arguments: Value) -> Invocation {
-        Invocation {
-            command: CommandId::MoveLs,
-            arguments: arguments.as_object().cloned().unwrap_or_default(),
-            options: Default::default(),
-        }
-    }
-
-    #[test]
-    fn precopy_batches_use_the_bounded_bulk_plan() -> Result<(), Box<dyn std::error::Error>> {
-        use airship_engine::transport::move_scope::Chunk;
-        let chunks: Vec<_> = (0..3)
-            .map(|_| {
-                let bytes = vec![255; 128 * 1024];
-                Chunk {
-                    offset: 0,
-                    total: bytes.len() as u64,
-                    sha256: airship_engine::operations::hash(&bytes),
-                    bytes,
-                }
-            })
-            .collect();
-        let body = serde_json::to_string(&json!({"precopy":true,"chunks":chunks}))?;
-        assert!(body.len() > 1024 * 1024);
-        assert!(airship_protocol::ipc::bulk::Plan::new(json!({"body":body}))?.is_some());
-        Ok(())
-    }
-
-    #[test]
-    fn same_host_roles_are_one_row_and_cancelled_failure_retains_its_remedy() {
-        let mut source = record(State::Cancelled);
-        source.failed_phase = Some(Phase::Snapshot);
-        source.error = Some("export did not complete".into());
-        source.hint = Some("retry with a new move".into());
-        let data = listing(
-            vec![source, record(State::Reserved)],
-            &invocation(json!({})),
-            1001,
-        );
-        assert_eq!(data["moves"].as_array().map(Vec::len), Some(1));
-        assert_eq!(data["moves"][0]["state"], "rolled_back");
-        assert_eq!(data["moves"][0]["error"], "export did not complete");
-        assert_eq!(data["moves"][0]["hint"], "retry with a new move");
-    }
-
-    #[test]
-    fn rolled_back_attention_expires_but_unresolved_frozen_remains_visible() {
-        assert_eq!(
-            listing(
-                vec![record(State::RolledBack)],
-                &invocation(json!({})),
-                1601
-            ),
-            json!({"moves":[]})
-        );
-        let mut frozen = record(State::Committing);
-        frozen.failed_phase = Some(Phase::Verify);
-        let data = listing(vec![frozen], &invocation(json!({"attention":true})), 100000);
-        assert_eq!(data["moves"][0]["state"], "frozen");
-        assert_eq!(
-            listing(
-                vec![record(State::Released)],
-                &invocation(json!({"recent":true})),
-                1601
-            )["moves"][0]["state"],
-            "done"
-        );
-    }
-
-    #[test]
-    fn show_reports_authoritative_records_without_inventing_workspace_recovery() {
-        let source = record(State::Quiescing);
-        let view = View {
-            source: Some(source),
-            destination: None,
-            attempts: vec![],
-            events: vec![],
-        };
-        let data = show("mv-sample", view);
-        assert_eq!(data["src_record"]["state"], "quiescing");
-        assert_eq!(data["dst_record"], Value::Null);
-        assert_eq!(data["report"]["verdict"], "ok");
-        assert_eq!(
-            data["recovery"][0]["command"],
-            "airship move resume mv-sample"
-        );
-    }
-}
-
 async fn record(service: &Service, id: &str, role: Role) -> Result<Record, ErrorRecord> {
     match moves::request(
         &service.writer,
@@ -3033,10 +2789,9 @@ pub(super) async fn inspect_preflight(
         .get("rename")
         .and_then(Value::as_str)
         .filter(|name| !name.is_empty())
+        && !airship_engine::units::valid_name(name)
     {
-        if !airship_engine::units::valid_name(name) {
-            return Err(error("invalid_value", "invalid destination name"));
-        }
+        return Err(error("invalid_value", "invalid destination name"));
     }
     for leave in moves::options::leaves(invocation.arguments.get("leave").unwrap_or(&Value::Null)) {
         if !matches!(leave.as_str(), "ws.nested_repo" | "git.submodule_dirty")
@@ -3448,12 +3203,12 @@ async fn preflight_destination(
             });
         }
     }
-    if !reference.warnings.is_empty() {
-        if let Some(check) = checks.iter_mut().find(|check| check["id"] == "session.id") {
-            check["level"] = json!("warn");
-            check["detail"] = json!(reference.warnings);
-            check["remedy"] = json!("Remove unsupported session sidecars before using --strict");
-        }
+    if !reference.warnings.is_empty()
+        && let Some(check) = checks.iter_mut().find(|check| check["id"] == "session.id")
+    {
+        check["level"] = json!("warn");
+        check["detail"] = json!(reference.warnings);
+        check["remedy"] = json!("Remove unsupported session sidecars before using --strict");
     }
     match resolution {
         Ok(warnings) => {
@@ -3715,17 +3470,15 @@ async fn preflight_destination(
                 && runtime["models"].as_array().is_some_and(|models| {
                     !models.is_empty() && !models.iter().any(|entry| entry["id"] == model)
                 })
-            {
-                if let Some(check) = checks
+                && let Some(check) = checks
                     .iter_mut()
                     .find(|check| check["id"] == "session.model")
-                {
-                    check["level"] = json!("warn");
-                    check["detail"] = json!(format!(
-                        "{model} is absent from the destination roster; explicit models are still attempted"
-                    ));
-                    check["remedy"] = json!("Choose --model MODEL from the destination roster");
-                }
+            {
+                check["level"] = json!("warn");
+                check["detail"] = json!(format!(
+                    "{model} is absent from the destination roster; explicit models are still attempted"
+                ));
+                check["remedy"] = json!("Choose --model MODEL from the destination roster");
             }
         }
         Err(failure) => checks.push(check(
@@ -3857,15 +3610,13 @@ async fn preflight_destination(
     if text(invocation, "carry") == "resume"
         && strategy.strategy != moves::session::CarryStrategy::Resume
         && saved.spec.runner.is_none()
-    {
-        if let Some(check) = checks
+        && let Some(check) = checks
             .iter_mut()
             .find(|check| check["id"] == "session.strategy")
-        {
-            check["level"] = json!("fail");
-            check["title"] = json!("Exact resume requires an established session");
-            check["remedy"] = json!("Wait for an exact native session or use --carry handoff");
-        }
+    {
+        check["level"] = json!("fail");
+        check["title"] = json!("Exact resume requires an established session");
+        check["remedy"] = json!("Wait for an exact native session or use --carry handoff");
     }
     checks.extend(framework_preflight_checks(&source.framework_checks));
 
@@ -3873,11 +3624,11 @@ async fn preflight_destination(
         .iter_mut()
         .filter(|check| check["id"] == "session.ctx_limit")
     {
-        if let Some(command) = check["command"].as_array_mut() {
-            if command.len() > 4 {
-                command[2] = json!(format!("{}:{}", saved.host, saved.name));
-                command[4] = json!(selected);
-            }
+        if let Some(command) = check["command"].as_array_mut()
+            && command.len() > 4
+        {
+            command[2] = json!(format!("{}:{}", saved.host, saved.name));
+            command[4] = json!(selected);
         }
     }
     let verdict = complete_checks(&mut checks, &json!(invocation.arguments));
@@ -4048,20 +3799,19 @@ async fn mutate_planned(
                     None
                 };
                 let strategy = report["session"]["strategy"].as_str().unwrap_or("resume");
-                let destination_session = if saved.spec.runner.is_some() || saved.spec.oneshot {
-                    saved.session_id.clone()
-                } else if strategy == "resume" {
-                    saved.session_id.clone()
-                } else {
-                    Some(format!(
-                        "{}-{}-{}-{}-{}",
-                        &key.random[..8],
-                        &key.random[8..12],
-                        &key.random[12..16],
-                        &key.random[16..20],
-                        &key.random[20..]
-                    ))
-                };
+                let destination_session =
+                    if saved.spec.runner.is_some() || saved.spec.oneshot || strategy == "resume" {
+                        saved.session_id.clone()
+                    } else {
+                        Some(format!(
+                            "{}-{}-{}-{}-{}",
+                            &key.random[..8],
+                            &key.random[8..12],
+                            &key.random[12..16],
+                            &key.random[16..20],
+                            &key.random[20..]
+                        ))
+                    };
                 let handoff_path = service
                     .home
                     .join("units")
@@ -6313,4 +6063,248 @@ pub(super) async fn forward_live(
         return Err(failure);
     }
     Ok(envelope.data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use airship_engine::moves::{Binding, Driver, Phase};
+
+    #[test]
+    fn permission_modes_accept_normalized_and_legacy_host_documents() {
+        assert_eq!(permission_mode(&json!({"mode":"unattended"})), "unattended");
+        assert_eq!(permission_mode(&json!("auto")), "auto");
+        assert_eq!(permission_mode(&Value::Null), "ask");
+    }
+
+    #[test]
+    fn destination_environment_replaces_source_account_and_runtime_paths() {
+        let mut source = BTreeMap::from([
+            ("HOME".into(), "/source-home".into()),
+            ("USER".into(), "source-user".into()),
+            ("PATH".into(), "/source-home/bin".into()),
+            (
+                "CLAUDE_CONFIG_DIR".into(),
+                "/source-home/private-runtime".into(),
+            ),
+            ("TMPDIR".into(), "/source-temporary".into()),
+            ("PROJECT_FILE".into(), "/source-work/file".into()),
+        ]);
+        let destination = BTreeMap::from([
+            ("HOME".into(), "/destination-home".into()),
+            ("USER".into(), "destination-user".into()),
+            ("PATH".into(), "/destination-home/bin:/usr/bin".into()),
+            ("CODEX_HOME".into(), "/destination-home/runtime".into()),
+        ]);
+        destination_environment(&mut source, &destination);
+        for (key, value) in &destination {
+            assert_eq!(source.get(key), Some(value));
+        }
+        assert!(!source.contains_key("CLAUDE_CONFIG_DIR"));
+        assert!(!source.contains_key("TMPDIR"));
+        assert_eq!(source["PROJECT_FILE"], "/source-work/file");
+    }
+
+    #[test]
+    fn rollback_outcome_points_to_the_restored_source_session() -> Result<(), ErrorRecord> {
+        let mut source = record(State::RolledBack);
+        source.spec = json!({"session_id":"original-native-session"});
+        let mut destination = record(State::Aborted);
+        destination.name = "renamed-destination".into();
+        destination.session_id = Some("unverified-destination-session".into());
+        let data = outcome(
+            &View {
+                source: Some(source),
+                destination: Some(destination),
+                attempts: Vec::new(),
+                events: Vec::new(),
+            },
+            false,
+        )?;
+        assert_eq!(data["target"], "host-source:sample");
+        assert_eq!(data["session_id"], "original-native-session");
+        assert_eq!(data["outcome"], "rolled_back");
+        Ok(())
+    }
+
+    #[test]
+    fn move_futures_fit_the_stack_budget() {
+        fn size<'a, F: std::future::Future>(
+            _: impl FnOnce(&'a Service, &'a mut VerifiedCaller, &'a Invocation) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        fn record_size<'a, F: std::future::Future>(
+            _: impl FnOnce(&'a Service, &'a Record) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        fn effect_size<'a, F: std::future::Future>(
+            _: impl FnOnce(&'a Service, &'a Record, &'a moves::Step) -> F,
+        ) -> usize {
+            std::mem::size_of::<F>()
+        }
+        let sizes = [
+            ("preflight", size(preflight)),
+            ("inspection", size(inspect_preflight)),
+            (
+                "planned",
+                size(|s, c, i| mutate_planned(s, c, i, None, None)),
+            ),
+            ("dispatch", size(|s, c, i| dispatch(s, c, i, None, None))),
+            ("mutate", size(|s, c, i| mutate(s, c, i, None))),
+            (
+                "host_operation",
+                size(|s, c, i| host_operation(s, c, i, None)),
+            ),
+            ("precopy", record_size(precopy)),
+            ("transfer", record_size(transfer)),
+            (
+                "effect",
+                effect_size(|s, r, step| effect(s, r, r, step, false)),
+            ),
+            ("advance", record_size(|s, r| advance(s, &r.binding.id))),
+            ("poll", record_size(|s, _| poll(s))),
+            (
+                "remote_data",
+                record_size(|s, r| {
+                    remote_data(s, r, CommandId::InternalMoveRecv, Value::Null, None)
+                }),
+            ),
+        ];
+        for (name, bytes) in sizes {
+            println!("{name}: {bytes} bytes");
+        }
+        for (name, bytes) in sizes {
+            assert!(bytes < 32 * 1024, "{name} future uses {bytes} bytes");
+        }
+    }
+    fn record(state: State) -> Record {
+        Record {
+            binding: Binding {
+                id: "mv-20300101T000000-sample-abcd".into(),
+                unit: "u-sample".into(),
+                source: "host-source".into(),
+                destination: "host-destination".into(),
+                source_generation: "generation-source".into(),
+                destination_generation: "generation-destination".into(),
+                source_launch: "launch-source".into(),
+            },
+            role: state.role(),
+            state,
+            phase: Phase::Freeze,
+            name: "sample".into(),
+            revision: 1,
+            driver: Driver {
+                host: "host-driver".into(),
+                operation: "op-sample".into(),
+                service_generation: "generation-driver".into(),
+                epoch: 1,
+                beat: 1000,
+            },
+            spec: Value::Null,
+            report: json!({"verdict":"ok"}),
+            freeze: None,
+            manifest_sha256: None,
+            fence: None,
+            destination_launch: None,
+            verified_launch: None,
+            session_id: None,
+            wait_reason: None,
+            created: 1000,
+            updated: 1000,
+            expires: None,
+            failed_phase: None,
+            error: None,
+            hint: None,
+        }
+    }
+
+    fn invocation(arguments: Value) -> Invocation {
+        Invocation {
+            command: CommandId::MoveLs,
+            arguments: arguments.as_object().cloned().unwrap_or_default(),
+            options: Default::default(),
+        }
+    }
+
+    #[test]
+    fn precopy_batches_use_the_bounded_bulk_plan() -> Result<(), Box<dyn std::error::Error>> {
+        use airship_engine::transport::move_scope::Chunk;
+        let chunks: Vec<_> = (0..3)
+            .map(|_| {
+                let bytes = vec![255; 128 * 1024];
+                Chunk {
+                    offset: 0,
+                    total: bytes.len() as u64,
+                    sha256: airship_engine::operations::hash(&bytes),
+                    bytes,
+                }
+            })
+            .collect();
+        let body = serde_json::to_string(&json!({"precopy":true,"chunks":chunks}))?;
+        assert!(body.len() > 1024 * 1024);
+        assert!(airship_protocol::ipc::bulk::Plan::new(json!({"body":body}))?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn same_host_roles_are_one_row_and_cancelled_failure_retains_its_remedy() {
+        let mut source = record(State::Cancelled);
+        source.failed_phase = Some(Phase::Snapshot);
+        source.error = Some("export did not complete".into());
+        source.hint = Some("retry with a new move".into());
+        let data = listing(
+            vec![source, record(State::Reserved)],
+            &invocation(json!({})),
+            1001,
+        );
+        assert_eq!(data["moves"].as_array().map(Vec::len), Some(1));
+        assert_eq!(data["moves"][0]["state"], "rolled_back");
+        assert_eq!(data["moves"][0]["error"], "export did not complete");
+        assert_eq!(data["moves"][0]["hint"], "retry with a new move");
+    }
+
+    #[test]
+    fn rolled_back_attention_expires_but_unresolved_frozen_remains_visible() {
+        assert_eq!(
+            listing(
+                vec![record(State::RolledBack)],
+                &invocation(json!({})),
+                1601
+            ),
+            json!({"moves":[]})
+        );
+        let mut frozen = record(State::Committing);
+        frozen.failed_phase = Some(Phase::Verify);
+        let data = listing(vec![frozen], &invocation(json!({"attention":true})), 100000);
+        assert_eq!(data["moves"][0]["state"], "frozen");
+        assert_eq!(
+            listing(
+                vec![record(State::Released)],
+                &invocation(json!({"recent":true})),
+                1601
+            )["moves"][0]["state"],
+            "done"
+        );
+    }
+
+    #[test]
+    fn show_reports_authoritative_records_without_inventing_workspace_recovery() {
+        let source = record(State::Quiescing);
+        let view = View {
+            source: Some(source),
+            destination: None,
+            attempts: vec![],
+            events: vec![],
+        };
+        let data = show("mv-sample", view);
+        assert_eq!(data["src_record"]["state"], "quiescing");
+        assert_eq!(data["dst_record"], Value::Null);
+        assert_eq!(data["report"]["verdict"], "ok");
+        assert_eq!(
+            data["recovery"][0]["command"],
+            "airship move resume mv-sample"
+        );
+    }
 }

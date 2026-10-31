@@ -505,10 +505,9 @@ fn execute_at(
     let mut envelope = service_envelope.unwrap_or(envelope);
     if command == "wait"
         && let Some(error) = &envelope.error
+        && let Some(data) = error.details.get("data")
     {
-        if let Some(data) = error.details.get("data") {
-            envelope.data = data.clone();
-        }
+        envelope.data = data.clone();
     }
     envelope.warnings.extend(framework.warnings);
     if let Some(config) = config {
@@ -935,7 +934,7 @@ mod move_render_tests {
     }
 
     #[test]
-    fn moving_units_explain_waits_and_keep_json_unchanged() {
+    fn moving_units_explain_waits_and_keep_json_unchanged() -> Result<(), serde_json::Error> {
         let envelope = Envelope::success(
             "ls",
             "fixture-host",
@@ -945,12 +944,12 @@ mod move_render_tests {
             render(&envelope, false, false),
             "fixture-host:worker  moving → destination (waiting: workspace operation)"
         );
-        let json: Value =
-            serde_json::from_str(&render(&envelope, true, false)).expect("fixture envelope");
+        let json: Value = serde_json::from_str(&render(&envelope, true, false))?;
         assert_eq!(
             json["data"]["units"][0]["move"]["wait_reason"],
             "workspace operation"
         );
+        Ok(())
     }
 }
 

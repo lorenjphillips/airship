@@ -60,15 +60,13 @@ pub(super) async fn public_decision(
     } else if let Asker::External {
         via_unit: Some(id), ..
     } = &decision.input.asker
-    {
-        if let Some(unit) = units::snapshot(service)
+        && let Some(unit) = units::snapshot(service)
             .await?
             .units
             .iter()
             .find(|unit| unit.id == *id)
-        {
-            value["asker"]["via_unit"] = json!(unit.name);
-        }
+    {
+        value["asker"]["via_unit"] = json!(unit.name);
     }
     Ok(value)
 }
@@ -141,7 +139,7 @@ pub(super) async fn gate(
     service: &Service,
     unit: &Unit,
 ) -> Result<(String, Projection), ErrorRecord> {
-    let context = service
+    service
         .units
         .as_ref()
         .ok_or_else(|| error("not_running", "unit context unavailable"))?;
@@ -1495,7 +1493,7 @@ async fn run_control(
         if kind == "dialog" {
             let Some(blocked) = observation.blocked.as_ref() else {
                 if let Some(step) = last.as_ref().filter(|step| step.key == "Enter") {
-                    if !confirm_control(service, &step).await? {
+                    if !confirm_control(service, step).await? {
                         return Err(error(
                             if step.kind == "dialog" {
                                 "dialog_unconfirmed"

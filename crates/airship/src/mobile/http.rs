@@ -316,11 +316,7 @@ fn flat_object(bytes: &[u8]) -> Result<BTreeMap<String, String>, Failure> {
                 return serde_json::from_slice(&bytes[start..*position])
                     .map_err(|_| Failure::refused(400));
             }
-            if !escaped && byte == b'\\' {
-                escaped = true;
-            } else {
-                escaped = false;
-            }
+            escaped = !escaped && byte == b'\\';
         }
         Err(Failure::refused(400))
     }

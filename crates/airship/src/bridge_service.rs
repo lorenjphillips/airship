@@ -135,10 +135,13 @@ pub(super) async fn inbound(stream: UnixStream, service: Arc<Service>) -> io::Re
             super::session_cmds::upload::receive(
                 &service,
                 &mut caller,
-                delegated.request_key.clone(),
-                content,
+                super::session_cmds::upload::UploadRequest {
+                    key: delegated.request_key.clone(),
+                    content,
+                    dry_run: delegated.invocation.options.get("dry_run")
+                        == Some(&Value::Bool(true)),
+                },
                 file,
-                delegated.invocation.options.get("dry_run") == Some(&Value::Bool(true)),
                 &mut ReplySink::Delegated(&mut channel, &request),
                 delegated.request_key.random.clone(),
             )
@@ -227,7 +230,7 @@ async fn execute_request(
         identity::verify_delegate(request, &Restrictions::default()).map_err(io::Error::other)?;
     let delegated = request.request();
     let invocation = &delegated.invocation;
-    let result = match admit_target(&service, delegated).await {
+    let result = match admit_target(service, delegated).await {
         Ok(invocation) => {
             let provider = matches!(
                 invocation.command,
@@ -242,7 +245,7 @@ async fn execute_request(
             match secret {
                 Ok(secret) => {
                     dispatch_secret(
-                        &service,
+                        service,
                         &mut caller,
                         &invocation,
                         Some(delegated.request_key.clone()),
@@ -261,7 +264,7 @@ async fn execute_request(
         Err(failure) => Err(failure),
     };
     finish(
-        &service,
+        service,
         result,
         delegated.request_key.random.clone(),
         invocation.command.wire(),
@@ -467,19 +470,40 @@ pub(super) async fn forward(
     body: Option<String>,
     accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<Message, ErrorRecord> {
-    forward_with_context(service, caller, invocation, key, host, body, accepted, None).await
+    forward_with_context(
+        service,
+        caller,
+        ForwardInput {
+            invocation,
+            key,
+            body,
+        },
+        host,
+        accepted,
+        None,
+    )
+    .await
+}
+
+pub(super) struct ForwardInput {
+    pub invocation: Invocation,
+    pub key: airship_protocol::ipc::RequestKey,
+    pub body: Option<String>,
 }
 
 pub(super) async fn forward_with_context(
     service: &Service,
     caller: &mut VerifiedCaller,
-    invocation: Invocation,
-    key: airship_protocol::ipc::RequestKey,
+    input: ForwardInput,
     host: &str,
-    body: Option<String>,
     accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
     alternate: Option<Context>,
 ) -> Result<Message, ErrorRecord> {
+    let ForwardInput {
+        invocation,
+        key,
+        body,
+    } = input;
     if matches!(caller.principal(), Principal::MoveJob { .. }) {
         identity::revalidate_move_job(&service.writer, caller, invocation.command, body.as_deref())
             .await
@@ -1061,13 +1085,16 @@ mod tests;
 pub(super) async fn forward_secret(
     service: &Service,
     caller: &mut VerifiedCaller,
-    invocation: Invocation,
-    key: airship_protocol::ipc::RequestKey,
+    input: ForwardInput,
     host: &str,
-    body: Option<String>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
     accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<Message, ErrorRecord> {
+    let ForwardInput {
+        invocation,
+        key,
+        body,
+    } = input;
     if body.is_some() && secret_input.is_some() {
         return Err(error(
             "delegation_invalid",
@@ -1085,15 +1112,18 @@ pub(super) async fn forward_secret(
 pub(super) async fn upload(
     service: &Service,
     caller: &mut VerifiedCaller,
-    key: airship_protocol::ipc::RequestKey,
+    request: super::session_cmds::upload::UploadRequest,
     host: &str,
-    content: airship_protocol::ipc::bulk::Content,
     file: &mut std::fs::File,
-    dry_run: bool,
     stream: &mut UnixStream,
     id: &str,
 ) -> io::Result<()> {
     use std::io::Seek;
+    let super::session_cmds::upload::UploadRequest {
+        key,
+        content,
+        dry_run,
+    } = request;
     let mut accepted_operation = None;
     let result = async {
         let invocation = Invocation {

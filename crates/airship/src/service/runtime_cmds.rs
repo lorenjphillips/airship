@@ -1806,8 +1806,18 @@ async fn provider_remote(
     key: airship_protocol::ipc::RequestKey,
 ) -> Result<Value, ErrorRecord> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(8);
-    let forwarded =
-        bridge::forward_secret(service, caller, invocation, key, host, None, secret, tx);
+    let forwarded = bridge::forward_secret(
+        service,
+        caller,
+        bridge::ForwardInput {
+            invocation,
+            key,
+            body: None,
+        },
+        host,
+        secret,
+        tx,
+    );
     let mut forwarded = Box::pin(forwarded);
     loop {
         match race(forwarded.as_mut(), rx.recv()).await {

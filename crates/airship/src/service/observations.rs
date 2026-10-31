@@ -49,13 +49,15 @@ struct FileChanges {
     rescan: bool,
 }
 
+type FileStamp = (u64, u64, u64, i64, i64, i64, i64);
+
 struct FileWatches {
     watcher: Option<NativeWatcher>,
     changes: Arc<std::sync::Mutex<FileChanges>>,
     roots: BTreeSet<PathBuf>,
     checked: BTreeMap<String, tokio::time::Instant>,
     transcripts: BTreeMap<String, PathBuf>,
-    stamps: BTreeMap<String, (u64, u64, u64, i64, i64, i64, i64)>,
+    stamps: BTreeMap<String, FileStamp>,
     dirty: BTreeSet<String>,
     attention: BTreeSet<String>,
 }
@@ -581,19 +583,18 @@ pub async fn hook(
                 .read()
                 .on_blocking_pool(move |server| server.capture_screen(&pane, true))
                 .await
-        {
-            if let Ok(mut observed) = serde_json::from_value::<airship_engine::runtimes::Observation>(
+            && let Ok(mut observed) = serde_json::from_value::<airship_engine::runtimes::Observation>(
                 projection.data["observation"].clone(),
-            ) {
-                adapter.delivery_screen(&frame, &mut observed, now() as i64);
-                if let Some(blocked) = &observed.blocked {
-                    observed.activity = "needs_you".into();
-                    observed.reason = blocked.text.clone();
-                    observed.turn_active = Some(false);
-                }
-                projection.data["observation"] =
-                    serde_json::to_value(observed).map_err(|e| error("internal", e.to_string()))?;
+            )
+        {
+            adapter.delivery_screen(&frame, &mut observed, now() as i64);
+            if let Some(blocked) = &observed.blocked {
+                observed.activity = "needs_you".into();
+                observed.reason = blocked.text.clone();
+                observed.turn_active = Some(false);
             }
+            projection.data["observation"] =
+                serde_json::to_value(observed).map_err(|e| error("internal", e.to_string()))?;
         }
     }
     if event == "StopFailure" {
@@ -1182,10 +1183,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         return Err(storage_error(failure));
     }
     drop(readers);
-    if turn.continuation || turn.reconciliation {
-        if let Ok(mut files) = context.observers.files.lock() {
-            files.checked.remove(&unit.launch_id);
-        }
+    if (turn.continuation || turn.reconciliation)
+        && let Ok(mut files) = context.observers.files.lock()
+    {
+        files.checked.remove(&unit.launch_id);
     }
     context.observers.changed.notify_one();
     policy::apply(service, &unit).await?;
@@ -1206,10 +1207,11 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
     {
         value["attachment_support"] = adapter.attachment_support();
     }
-    if let Some(pending) = policy::pending(service, &unit.id).await? {
-        if !pending.applied {
-            value["pending"] = json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});
-        }
+    if let Some(pending) = policy::pending(service, &unit.id).await?
+        && !pending.applied
+    {
+        value["pending"] =
+            json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});
     }
     Ok(value)
 }

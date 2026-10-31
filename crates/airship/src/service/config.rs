@@ -491,13 +491,15 @@ async fn remote_context(
     let forwarded = bridge::forward_with_context(
         service,
         caller,
-        invocation,
-        airship_protocol::ipc::RequestKey {
-            random: key.random,
-            issued_at: key.issued_at,
+        bridge::ForwardInput {
+            invocation,
+            key: airship_protocol::ipc::RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            },
+            body,
         },
         host,
-        body,
         accepted,
         alternate,
     );

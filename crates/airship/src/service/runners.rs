@@ -717,7 +717,7 @@ async fn exec(
             configured.launch(&input)
         }
         .map_err(|failure| error(&failure.code, failure.message))?;
-        step = stage(service, unit, &step, plan).await?;
+        stage(service, unit, &step, plan).await?;
     }
     let mut shutdown = service.stop.subscribe();
     loop {
@@ -985,7 +985,7 @@ async fn dependency(
         .as_ref()
         .is_none_or(|execution| execution.stopped)
     {
-        step = stage(service, unit, &step, command_plan(unit, directory, argv)?).await?;
+        stage(service, unit, &step, command_plan(unit, directory, argv)?).await?;
     }
     let until = tokio::time::Instant::now() + Duration::from_secs(900);
     let mut shutdown = service.stop.subscribe();

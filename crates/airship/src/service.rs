@@ -593,10 +593,12 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                 session_cmds::upload::receive(
                     &service,
                     &mut caller,
-                    request_key,
-                    content,
+                    session_cmds::upload::UploadRequest {
+                        key: request_key,
+                        content,
+                        dry_run,
+                    },
                     file,
-                    dry_run,
                     &mut ReplySink::Local(&mut stream),
                     id,
                 )
@@ -605,11 +607,13 @@ async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result
                 bridge::upload(
                     &service,
                     &mut caller,
-                    request_key,
+                    session_cmds::upload::UploadRequest {
+                        key: request_key,
+                        content,
+                        dry_run,
+                    },
                     &destination,
-                    content,
                     &mut file,
-                    dry_run,
                     &mut stream,
                     &id,
                 )

@@ -107,7 +107,9 @@ fn multi_cursor(invocation: &Invocation) -> Result<Option<Value>, ErrorRecord> {
     }
     let bytes: Result<Vec<_>, _> = encoded
         .as_bytes()
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|pair| {
             let hex = std::str::from_utf8(pair)
                 .map_err(|_| error("invalid_value", "invalid cursor encoding"))?;
@@ -257,7 +259,7 @@ pub(super) fn aggregate_search(
     }
     candidates.sort_by(|left, right| order(right, left));
     if indexed {
-        candidates.truncate(limit as usize);
+        candidates.truncate(limit);
     } else {
         candidates.clear();
     }
