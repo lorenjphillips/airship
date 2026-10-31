@@ -1004,6 +1004,7 @@ struct Database {
     checkpoint_count: usize,
     uncertain_commit: Option<(String, String)>,
     unit_snapshot: Option<(u64, crate::units::Snapshot)>,
+    observation_commits: crate::observations::store::CommitCache,
     rename_pending: bool,
     uninstall_pending: bool,
     release_owner: bool,
@@ -1165,6 +1166,7 @@ impl Database {
             checkpoint_count: 0,
             uncertain_commit: None,
             unit_snapshot: None,
+            observation_commits: Default::default(),
             rename_pending,
             uninstall_pending,
             release_owner: false,
@@ -1500,6 +1502,20 @@ impl Database {
                 reply.send(result);
             }
             DbRequest::Observations(request) => {
+                match self
+                    .reconcile_commit()
+                    .and_then(|()| self.observation_commits.replay(&self.connection, &request))
+                {
+                    Ok(Some(cached)) => {
+                        reply.send(Ok(DbReply::Observations(cached)));
+                        return;
+                    }
+                    Err(error) => {
+                        reply.send(Err(error));
+                        return;
+                    }
+                    Ok(None) => {}
+                }
                 let before = cursor(&self.connection).map(|value| value.0.seq);
                 let result = (|| {
                     self.reconcile_commit()?;
@@ -1513,12 +1529,9 @@ impl Database {
                         [],
                         |row| unsigned(row, 0),
                     )?;
-                    crate::observations::store::apply(
-                        &mut self.connection,
-                        request,
-                        self.clock.now().max(floor),
-                    )
-                    .map(DbReply::Observations)
+                    self.observation_commits
+                        .apply(&mut self.connection, request, self.clock.now().max(floor))
+                        .map(DbReply::Observations)
                 })();
                 if matches!(
                     &result,
@@ -2337,6 +2350,14 @@ impl Database {
     }
 
     fn maintain(&mut self) -> Result<()> {
+        let before = self.connection.total_changes();
+        let result = self.maintain_retention();
+        self.observation_commits
+            .maintenance(before, self.connection.total_changes());
+        result
+    }
+
+    fn maintain_retention(&mut self) -> Result<()> {
         self._owner.validate()?;
         if self.uninstall_pending {
             return Ok(());

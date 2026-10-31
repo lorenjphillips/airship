@@ -1197,6 +1197,59 @@ fn substituted_lock_inode_fences_owner() -> TestResult {
 }
 
 #[test]
+fn cached_observation_replay_cannot_bypass_owner_admission() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    database.connection.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation','cache-operation','cache-request',1000,'external:fixture','hash',x'7b7d','start','succeeded','confirmed',1,1000,1000,0)", [])?;
+    database.connection.execute("INSERT INTO units VALUES('cache-unit','fixture','local','{}','cache-launch','session','%1','live',NULL,2,1000,NULL,'cache-operation')", [])?;
+    database.connection.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('cache-launch','cache-operation','cache-unit','released',1000)", [])?;
+    let commit = |revision| crate::observations::Request::Commit {
+        projection: Box::new(crate::observations::Projection {
+            fence: crate::observations::Fence {
+                unit: "cache-unit".into(),
+                launch: "cache-launch".into(),
+                session: Some("session".into()),
+                unit_revision: 2,
+                revision,
+            },
+            runtime: "fixture".into(),
+            data: serde_json::json!({"complete":true}),
+        }),
+        events: vec![],
+        retain: None,
+        reset: false,
+    };
+    database
+        .observation_commits
+        .apply(&mut database.connection, commit(0), 1000)?;
+    database
+        .observation_commits
+        .apply(&mut database.connection, commit(1), 1000)?;
+    assert!(
+        database
+            .observation_commits
+            .replay(&database.connection, &commit(1))?
+            .is_some()
+    );
+    let path = fixture.paths.home().join("run/owner.lock");
+    std::fs::rename(&path, fixture.paths.home().join("run/owner.saved"))?;
+    std::fs::write(&path, [])?;
+    let request = DbRequest::Observations(commit(1));
+    let charge = RequestCharge::reserve(&request, &Arc::new(AtomicUsize::new(0)))?;
+    let (reply, result) = oneshot::channel();
+    database.handle(Envelope {
+        request,
+        reply: Reply(reply),
+        charge,
+    });
+    assert!(matches!(
+        result.blocking_recv()?.result,
+        Err(Error::Paths(crate::paths::Error::Substituted))
+    ));
+    Ok(())
+}
+
+#[test]
 fn unit_and_observation_admission_rejects_a_substituted_owner() -> TestResult {
     let fixture = Fixture::new()?;
     let writer = fixture.writer()?;

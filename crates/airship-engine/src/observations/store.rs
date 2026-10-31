@@ -6,6 +6,121 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
 
+#[derive(Default)]
+pub(crate) struct CommitCache {
+    revision: Option<u64>,
+    entries: std::collections::BTreeMap<String, (String, u64)>,
+    #[cfg(test)]
+    hits: usize,
+}
+
+impl CommitCache {
+    pub(crate) fn maintenance(&mut self, before: u64, after: u64) {
+        if self.revision != Some(before) {
+            self.entries.clear();
+        }
+        self.revision = Some(after);
+    }
+
+    fn proof(request: &Request) -> Result<Option<(String, String)>> {
+        Ok(match request {
+            Request::Commit {
+                projection,
+                events,
+                retain,
+                reset,
+            } if !reset
+                && projection.fence.unit.len() <= 256
+                && projection.data["complete"] == true
+                && projection.data["continuation"] != true
+                && projection.data["reconciliation"] != true
+                && !projection.data["degraded"].is_string()
+                && projection.data["observation"]["blocked"].is_null()
+                && projection.data.get("notification_event").is_none()
+                && events.len() <= 1024
+                && retain.as_ref().is_none_or(|ids| ids.len() <= 1024) =>
+            {
+                Some((
+                    projection.fence.unit.clone(),
+                    crate::operations::hash(&serde_json::to_vec(&(
+                        projection, events, retain, reset,
+                    ))?),
+                ))
+            }
+            _ => None,
+        })
+    }
+
+    pub(crate) fn replay(
+        &mut self,
+        connection: &Connection,
+        request: &Request,
+    ) -> Result<Option<Reply>> {
+        if self.revision != Some(connection.total_changes()) {
+            return Ok(None);
+        }
+        let Request::Commit { projection, .. } = request else {
+            return Ok(None);
+        };
+        if !self.entries.contains_key(&projection.fence.unit) {
+            return Ok(None);
+        }
+        let Some((unit, digest)) = Self::proof(request)? else {
+            return Ok(None);
+        };
+        let Some((_, revision)) = self
+            .entries
+            .get(&unit)
+            .filter(|(saved, _)| *saved == digest)
+        else {
+            return Ok(None);
+        };
+        #[cfg(test)]
+        {
+            self.hits += 1;
+        }
+        Ok(Some(Reply::Committed {
+            revision: *revision,
+            changed: false,
+        }))
+    }
+
+    pub(crate) fn apply(
+        &mut self,
+        connection: &mut Connection,
+        request: Request,
+        now: u64,
+    ) -> Result<Reply> {
+        let before = connection.total_changes();
+        if self.revision != Some(before) {
+            self.entries.clear();
+            self.revision = Some(before);
+        }
+        if let Some(reply) = self.replay(connection, &request)? {
+            return Ok(reply);
+        }
+        let proof = Self::proof(&request)?;
+        let result = apply(connection, request, now);
+        let after = connection.total_changes();
+        if before != after {
+            self.entries.clear();
+            self.revision = Some(after);
+        }
+        if let Ok(Reply::Committed {
+            revision,
+            changed: false,
+        }) = &result
+            && let Some((unit, digest)) = proof
+        {
+            if self.entries.len() >= 1024 {
+                self.entries.clear();
+            }
+            self.entries.insert(unit, (digest, *revision));
+        }
+        result
+    }
+}
+
 pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS runtime_pending_policy(unit TEXT PRIMARY KEY REFERENCES units(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS runtime_observations(unit TEXT PRIMARY KEY REFERENCES units(id),launch TEXT NOT NULL REFERENCES unit_launches(id),session TEXT,runtime TEXT NOT NULL,unit_revision INTEGER NOT NULL,revision INTEGER NOT NULL,data TEXT NOT NULL);
@@ -192,6 +307,74 @@ mod tests {
         db.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch','operation','unit','released',1000)",[])?;
         Ok(db)
     }
+    #[test]
+    fn identical_commit_proofs_survive_retention_and_reject_changed_fences() -> Result<()> {
+        let mut connection = database()?;
+        let mut cache = CommitCache::default();
+        assert!(matches!(
+            cache.apply(&mut connection, commit(0, "same"), 1000)?,
+            Reply::Committed {
+                revision: 1,
+                changed: true
+            }
+        ));
+        assert!(matches!(
+            cache.apply(&mut connection, commit(1, "same"), 1001)?,
+            Reply::Committed {
+                revision: 1,
+                changed: false
+            }
+        ));
+        let before = connection.total_changes();
+        assert!(matches!(
+            cache.apply(&mut connection, commit(1, "same"), 1002)?,
+            Reply::Committed {
+                revision: 1,
+                changed: false
+            }
+        ));
+        assert_eq!(cache.hits, 1);
+        assert_eq!(connection.total_changes(), before);
+        let mut notification = commit(1, "same");
+        if let Request::Commit { projection, .. } = &mut notification {
+            projection.data["notification_event"] = Value::Null;
+        }
+        assert!(matches!(
+            cache.apply(&mut connection, notification, 1002)?,
+            Reply::Committed { changed: false, .. }
+        ));
+        assert_eq!(cache.hits, 1);
+        connection.execute("UPDATE meta SET clock_floor=1003 WHERE singleton=1", [])?;
+        connection.execute("DELETE FROM events", [])?;
+        cache.maintenance(before, connection.total_changes());
+        assert!(matches!(
+            cache.apply(&mut connection, commit(1, "same"), 1003)?,
+            Reply::Committed {
+                revision: 1,
+                changed: false
+            }
+        ));
+        assert_eq!(cache.hits, 2);
+        assert!(matches!(
+            cache.apply(&mut connection, commit(1, "changed"), 1004)?,
+            Reply::Committed {
+                revision: 2,
+                changed: true
+            }
+        ));
+        assert!(matches!(
+            cache.apply(&mut connection, commit(1, "same"), 1005),
+            Err(Error::RevisionChanged)
+        ));
+        connection.execute("UPDATE units SET revision=3 WHERE id='unit'", [])?;
+        assert!(matches!(
+            cache.apply(&mut connection, commit(2, "changed"), 1006),
+            Err(Error::RevisionChanged)
+        ));
+        assert_eq!(cache.hits, 2);
+        Ok(())
+    }
+
     #[test]
     fn policy_presence_tracks_new_and_removed_work() -> Result<()> {
         let mut connection = database()?;

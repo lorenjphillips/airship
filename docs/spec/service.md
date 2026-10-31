@@ -952,6 +952,14 @@ older than the capture second. Same-second activity and clock regression require
 Transcript changes, pending discovery and attention states require fresh terminal evidence.
 Fallback process-tree, descriptor and transcript identity checks remain unchanged. Unchanged
 observation commits do not rewrite retained-session metadata or invalidate reader snapshots.
+After a complete, unblocked observation commit proves no change, identical projection/fence,
+events, retention order and reset inputs may reuse that no-op result at the same writer row-change
+revision. The bounded proof cache excludes notifications and blocked observations, invalidates
+on other writes, and retains proofs across maintenance that only updates clock-floor and
+historical event/operation retention. Native process, descriptor and file verification still
+precedes every fallback; the cache only avoids repeating an unchanged SQLite transaction and
+its write-reserve preflight. Fresh owner/path admission still precedes a cached reply; any
+changed proof takes the normal transaction, fence, pressure and publication path.
 Acceptance expiry is requested only while accepted lifecycle jobs exist; stable audits do
 not advance the database clock floor through an empty expiry transaction.
 Empty move, delivery and controller-tag work sets are reused only while the writer revision
