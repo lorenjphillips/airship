@@ -119,10 +119,15 @@ pub fn run_suite() -> io::Result<()> {
         .into_iter()
         .chain([
             PathBuf::from("/usr/sbin/sysctl"),
+            PathBuf::from("/usr/sbin/lsof"),
             PathBuf::from("/usr/bin/memory_pressure"),
         ])
         .collect::<Vec<_>>();
     let mut fixture = Fixture::new(&executables)?;
+    let shim = fixture.root().join("bin/codex");
+    fs::write(&shim, "#!/bin/sh\nexit 1\n")?;
+    fs::set_permissions(&shim, fs::Permissions::from_mode(0o700))?;
+    fixture.allow_fixture_executable(&shim)?;
     let shim = fixture.root().join("bin/claude");
     fs::write(
         &shim,
@@ -181,7 +186,7 @@ pub fn run_suite() -> io::Result<()> {
             .stdin(Stdio::null())
             .stdout(fs::File::create(&output)?)
             .stderr(fs::File::create(&errors)?);
-        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(90))?;
+        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(180))?;
         require(
             status.success(),
             format!(
@@ -206,12 +211,12 @@ pub fn run_suite() -> io::Result<()> {
             )
             .into(),
         ],
-        Duration::from_secs(90),
+        Duration::from_secs(180),
         "delivery",
     )?;
     fixture.cleanup()?;
     println!(
-        "contained answer Stop relay, non-replay, ready-gated outbox, queue CAS, attachments, forgery and operator resolution passed"
+        "contained answer Stop relay, non-replay, ready-gated outbox, queue CAS, attachments, forgery and operator resolution passed; 2 startup trust flows, 4 messages, 0 duplicates, 4 startup login/picker screens passed"
     );
     Ok(())
 }
@@ -883,6 +888,8 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         "stopped retained transcript unavailable",
     )?;
     control_scenario(root, executable)?;
+    startup_trust_scenario(root, executable)?;
+    startup_screen_scenario(root, executable)?;
     fs::write(root.join("delivery-passed"), "passed")?;
     println!("delivery executable scenario passed");
     Ok(())
@@ -1055,5 +1062,197 @@ fn control_scenario(root: &Path, executable: &Path) -> io::Result<()> {
     let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
     require(state["received"] == 3, "draft submitted a native turn")?;
     cli(executable, &["stop", "controls"])?;
+    Ok(())
+}
+
+fn startup_trust_scenario(root: &Path, executable: &Path) -> io::Result<()> {
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("binary directory"))?
+        .join("airship-fake-runtime");
+    for (runtime, choice) in [("claude", "2"), ("codex", "1")] {
+        let name = format!("trust-{runtime}");
+        let directory = root.join(&name);
+        let shim = root.join("bin").join(runtime);
+        fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --startup-trust \"$@\"\n",
+                quote(&directory),
+                quote(&fake)
+            ),
+        )?;
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700))?;
+        cli(
+            executable,
+            &[
+                "start",
+                &name,
+                "--runtime",
+                runtime,
+                "--cwd",
+                root.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+                "--prompt",
+                "startup-once",
+            ],
+        )?;
+        let shown = wait(|| {
+            let shown = cli(executable, &["show", &name])?;
+            require(
+                shown["unit"]["activity"] != "idle",
+                format!("startup dialog reported idle: {shown}"),
+            )?;
+            Ok((shown["unit"]["blocked"]["kind"] == "trust").then_some(shown))
+        })?;
+        require(
+            shown["unit"]["activity"] == "needs_you"
+                && shown["unit"]["observation_complete"] == false,
+            format!("trust screen did not override missing transcript: {shown}"),
+        )?;
+        require(
+            !directory.join("stub-received.jsonl").exists(),
+            "kickoff sent into trust menu",
+        )?;
+        let queued = cli(
+            executable,
+            &["send", &name, "--text", "after-trust-once", "--queue"],
+        )?;
+        require(queued["result"] == "queued", "blocked send was not queued")?;
+        let dialog = cli(executable, &["dialog", &name])?;
+        let fingerprint = dialog["blocked"]["fingerprint"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("trust fingerprint"))?;
+        let chosen = cli(
+            executable,
+            &[
+                "dialog",
+                &name,
+                "--choose",
+                choice,
+                "--fingerprint",
+                fingerprint,
+                "--operator",
+            ],
+        )?;
+        require(chosen["cleared"] == true, "trust answer did not clear menu")?;
+        wait(|| {
+            let shown = cli(executable, &["show", &name])?;
+            Ok(
+                (shown["unit"]["blocked"].is_null() && shown["unit"]["activity"] == "idle")
+                    .then_some(()),
+            )
+        })?;
+        wait(|| {
+            let bytes = fs::read(directory.join("stub-received.jsonl")).unwrap_or_default();
+            let rows: Vec<Value> = bytes
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+                .map(serde_json::from_slice)
+                .collect::<Result<_, _>>()?;
+            let kickoff = rows
+                .iter()
+                .filter(|row| row["text"] == "startup-once")
+                .count();
+            let queued = rows
+                .iter()
+                .filter(|row| row["text"] == "after-trust-once")
+                .count();
+            require(
+                kickoff <= 1 && queued <= 1,
+                format!("duplicate startup delivery: {rows:?}"),
+            )?;
+            Ok((kickoff == 1 && queued == 1).then_some(()))
+        })?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        require(
+            state["received"] == 2 && state["choices"].as_array().map(Vec::len) == Some(1),
+            format!("trust or queued input repeated: {state}"),
+        )?;
+        cli(executable, &["stop", &name])?;
+    }
+    println!("startup trust: 2 runtimes, 2 trust choices, 4 messages, 0 duplicates");
+    Ok(())
+}
+
+fn startup_screen_scenario(root: &Path, executable: &Path) -> io::Result<()> {
+    for (runtime, kind, fixture) in [
+        (
+            "claude",
+            "login",
+            include_str!(
+                "../../../crates/airship-engine/tests/fixtures/runtimes/screens/claude/login--oauth-expired.json"
+            ),
+        ),
+        (
+            "claude",
+            "picker",
+            include_str!(
+                "../../../crates/airship-engine/tests/fixtures/runtimes/screens/claude/picker.json"
+            ),
+        ),
+        (
+            "codex",
+            "login",
+            include_str!(
+                "../../../crates/airship-engine/tests/fixtures/runtimes/screens/codex/login--refresh-revoked.json"
+            ),
+        ),
+        (
+            "codex",
+            "picker",
+            include_str!(
+                "../../../crates/airship-engine/tests/fixtures/runtimes/screens/codex/picker.json"
+            ),
+        ),
+    ] {
+        let name = format!("{runtime}-{kind}");
+        let screen = root.join(format!("{name}.screen"));
+        let fixture: Value = serde_json::from_str(fixture)?;
+        fs::write(
+            &screen,
+            fixture["screen"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("screen missing"))?,
+        )?;
+        let shim = root.join("bin").join(runtime);
+        fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\n/bin/cat {}\nexec /bin/sleep 30\n",
+                quote(&screen)
+            ),
+        )?;
+        fs::set_permissions(&shim, fs::Permissions::from_mode(0o700))?;
+        cli(
+            executable,
+            &[
+                "start",
+                &name,
+                "--runtime",
+                runtime,
+                "--idle",
+                "--cwd",
+                root.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+            ],
+        )?;
+        let shown = wait(|| {
+            let shown = cli(executable, &["show", &name])?;
+            require(
+                shown["unit"]["activity"] != "idle",
+                format!("interactive screen reported idle: {shown}"),
+            )?;
+            Ok((shown["unit"]["blocked"]["kind"] == kind).then_some(shown))
+        })?;
+        require(
+            shown["unit"]["activity"] == "needs_you"
+                && shown["unit"]["observation_complete"] == false,
+            format!("interactive screen lost without transcript: {shown}"),
+        )?;
+        cli(executable, &["stop", &name])?;
+    }
+    println!("startup screens: 4 login/picker screens blocked without transcripts");
     Ok(())
 }

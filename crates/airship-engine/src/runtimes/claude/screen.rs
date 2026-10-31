@@ -78,7 +78,45 @@ fn lines(frame: &str) -> Vec<String> {
         .collect()
 }
 
+fn trust_label(line: &str) -> bool {
+    matches!(
+        pointer(line).unwrap_or(line),
+        "No, exit" | "Yes, I trust this folder"
+    )
+}
+
+fn unnumbered_trust(lines: &[String]) -> &[String] {
+    let Some(selected) = lines
+        .iter()
+        .rposition(|s| pointer(s).is_some() && trust_label(s))
+    else {
+        return &[];
+    };
+    let start = if selected > 0 && trust_label(&lines[selected - 1]) {
+        selected - 1
+    } else {
+        selected
+    };
+    if start + 2 >= lines.len()
+        || !trust_label(&lines[start + 1])
+        || pointer(&lines[start]).unwrap_or(&lines[start])
+            == pointer(&lines[start + 1]).unwrap_or(&lines[start + 1])
+        || lines[start..start + 2]
+            .iter()
+            .filter(|s| pointer(s).is_some())
+            .count()
+            != 1
+        || !lines[start + 2..].iter().all(|s| footer(s))
+    {
+        return &[];
+    }
+    &lines[start..]
+}
+
 fn composer(lines: &[String]) -> bool {
+    if !unnumbered_trust(lines).is_empty() {
+        return false;
+    }
     let selected = lines
         .iter()
         .rposition(|s| pointer(s).is_some() && option(s).is_some());
@@ -87,6 +125,10 @@ fn composer(lines: &[String]) -> bool {
         .enumerate()
         .skip(lines.len().saturating_sub(5))
         .any(|(i, s)| selected.is_none_or(|j| i > j) && pointer(s).is_some() && option(s).is_none())
+}
+
+pub(crate) fn has_composer(frame: &str) -> bool {
+    composer(&lines(frame))
 }
 
 fn footer(line: &str) -> bool {
@@ -110,6 +152,10 @@ fn footer(line: &str) -> bool {
 }
 
 fn menu(lines: &[String]) -> &[String] {
+    let trust = unnumbered_trust(lines);
+    if !trust.is_empty() {
+        return &lines[lines.len().saturating_sub(trust.len()).saturating_sub(4)..];
+    }
     if composer(lines) {
         return &[];
     }
@@ -143,9 +189,19 @@ fn menu(lines: &[String]) -> &[String] {
 }
 
 fn options(region: &[String]) -> Vec<String> {
+    let trust = unnumbered_trust(region);
+    if !trust.is_empty() {
+        return trust
+            .iter()
+            .take(2)
+            .map(|line| pointer(line).unwrap_or(line).into())
+            .collect();
+    }
     let mut output: Vec<String> = Vec::new();
     for line in region {
-        if let Some((_, label)) = option(line) {
+        if trust_label(line) {
+            output.push(pointer(line).unwrap_or(line).into());
+        } else if let Some((_, label)) = option(line) {
             output.push(label.into());
         } else if !output.is_empty() {
             if footer(line) {
@@ -166,7 +222,7 @@ pub fn input_draft(frame: &str) -> String {
         let undimmed = visible(line, true);
         let clean = undimmed.trim().trim_matches('│').trim();
         if let Some(draft) = pointer(clean) {
-            return if dialog && option(clean).is_some() {
+            return if dialog && (option(clean).is_some() || trust_label(clean)) {
                 String::new()
             } else {
                 draft.into()
@@ -217,6 +273,9 @@ fn login_error(line: &str) -> bool {
             line = s.trim();
         }
     }
+    if line == "not logged in · please run /login" {
+        return true;
+    }
     if let Some(rest) = line.strip_prefix("login expired") {
         return ["", ".", "!", " · please run /login"].contains(&rest);
     }
@@ -264,7 +323,9 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
         ));
     }
     let region = menu(&lines);
-    let tail = if composer(&lines) {
+    let tail = if !region.is_empty() {
+        region
+    } else if composer(&lines) {
         &lines[lines.len().saturating_sub(4)..]
     } else {
         &lines
@@ -286,7 +347,7 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
                         "do you trust",
                         "trust this",
                         "trust the",
-                        "quick safety check: is this a project you created or one you trust?",
+                        "quick safety check:",
                         "is this a project you created or one you trust?",
                     ],
                     "picker" => &["select a conversation", "resume session"],
@@ -314,6 +375,15 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
     }
     if region.is_empty() {
         return None;
+    }
+    if !unnumbered_trust(&lines).is_empty() {
+        return Some(blocked(
+            "trust",
+            "Trust this folder?".into(),
+            options(region),
+            now,
+            "screen",
+        ));
     }
     let text = if let Some(index) = region.iter().rposition(|s| s.ends_with('?')) {
         let reason = index
@@ -349,6 +419,16 @@ pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
 
 pub fn dialog_key(frame: &str, choice: usize) -> Option<&'static str> {
     let lines = lines(frame);
+    let trust = unnumbered_trust(&lines);
+    if !trust.is_empty() {
+        let selected = trust.iter().take(2).position(|s| pointer(s).is_some())? + 1;
+        return match choice {
+            1 | 2 if selected == choice => Some("Enter"),
+            1 => Some("Up"),
+            2 => Some("Down"),
+            _ => None,
+        };
+    }
     menu(&lines)
         .iter()
         .rev()
@@ -532,6 +612,8 @@ pub fn observe(pane: &PaneEvidence<'_>, state: &Value) -> Observation {
         ("starting", "waiting for session start".into(), None)
     } else if !pane.running && record.is_null() && frame.is_empty() {
         ("unknown", "runtime process not found".into(), None)
+    } else if state["transcript"].is_null() && !composer(&lines(frame)) {
+        ("unknown", "waiting for input box".into(), None)
     } else if last.trim_end().ends_with('?') {
         (
             "asked",

@@ -554,9 +554,17 @@ the screen.
 | codex | screen tail against `DIALOGS`: `Yes, proceed` · `Yes, just this once` · `No, and tell Codex what to do differently` · `to navigate questions` · `Type your answer` · `Trust this folder?` · `Working directory · resume` · login strings; text = the last line ending in `?` | `permission`, `question`, `trust`, `picker`, `login` |
 
 Claude's first-launch `Accessing workspace` screen with `Quick safety check: Is this a project
-you created or one you trust?` is a trust dialog. Its numbered options and selected pointer
-feed the same fingerprint and operator `dialog --choose` navigation as other trust menus;
-it overrides startup and working evidence and projects `needs_you`.
+you created or one you trust?` is a trust dialog. Numbered options and the unnumbered
+`No, exit` / `Yes, I trust this folder` menu both feed fingerprint and operator
+`dialog --choose` navigation. Selection follows display order, including refusal first.
+A screen dialog overrides startup, working and unavailable transcript/session evidence and
+projects `needs_you`. Without a transcript, an unrecognized screen without a composer stays
+unknown rather than becoming idle. Blocked panes become eligible for observation after one
+second, including when transcript file watching is active. Hooks for active sessions capture
+the screen before publishing idle. Dialog key receipts preserve an absent session as an exact
+fence, so initial trust choices do not require an existing transcript or native session. A
+pending startup trust Enter holds automatic delivery until closure is confirmed; a native kickoff
+submission updates the turn identity without superseding that pending dialog receipt.
 
 - Option lines (`❯ 1. Yes`, `2. …`) are parsed into `options[]`.
 - `fingerprint = sha1(kind + "\0" + text + "\0" + "\0".join(options))`.

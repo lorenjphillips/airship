@@ -73,6 +73,10 @@ impl State {
         }
     }
 
+    pub fn capture_screen(&mut self, escapes: bool) -> io::Result<Reply> {
+        self.capture(usize::from(self.parser.screen().size().0), escapes)
+    }
+
     pub fn capture(&mut self, lines: usize, escapes: bool) -> io::Result<Reply> {
         if !(1..=50_000).contains(&lines) {
             return Err(invalid("invalid capture bound"));
@@ -146,6 +150,21 @@ mod tests {
         let capture = String::from_utf8(state.capture(24, true)?.bytes).map_err(invalid)?;
         assert!(capture.contains("\x1b[2m"));
         assert!(crate::runtimes::claude::screen::input_draft(&capture).is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn viewport_capture_excludes_cleared_scrollback() -> io::Result<()> {
+        let mut state = State::new();
+        state.parser.screen_mut().set_size(3, 60);
+        state.output(b"Working (esc to interrupt)\r\nold dialog\r\nold footer\r\nnext");
+        state.output(b"\x1b[2J\x1b[H> ready");
+        let history = String::from_utf8(state.capture(20, false)?.bytes).map_err(invalid)?;
+        assert!(history.contains("esc to interrupt"));
+        let screen = String::from_utf8(state.capture_screen(false)?.bytes).map_err(invalid)?;
+        assert!(screen.contains("> ready"));
+        assert!(!screen.contains("esc to interrupt"));
+        assert!(!screen.contains("old dialog"));
         Ok(())
     }
 

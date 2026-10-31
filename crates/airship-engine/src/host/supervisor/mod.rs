@@ -74,13 +74,31 @@ pub struct Registry {
 
 #[derive(Serialize, Deserialize)]
 pub enum Request {
-    Capture { lines: usize, escapes: bool },
-    Read { offset: Option<u64> },
-    Screen { offset: Option<u64> },
-    Input { bytes: Vec<u8>, paste: bool },
-    Resize { rows: u16, cols: u16 },
+    Capture {
+        lines: usize,
+        escapes: bool,
+        #[serde(default)]
+        screen_only: bool,
+    },
+    Read {
+        offset: Option<u64>,
+    },
+    Screen {
+        offset: Option<u64>,
+    },
+    Input {
+        bytes: Vec<u8>,
+        paste: bool,
+    },
+    Resize {
+        rows: u16,
+        cols: u16,
+    },
     Status,
-    Rename { unit: String, name: String },
+    Rename {
+        unit: String,
+        name: String,
+    },
     Close,
 }
 

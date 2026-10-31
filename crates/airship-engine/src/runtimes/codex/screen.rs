@@ -397,6 +397,8 @@ pub fn observe(pane: &PaneEvidence<'_>, state: &Value) -> Observation {
         ("starting", "waiting for input box".into())
     } else if bound.is_none() && !pane.running && pane.frame.is_empty() {
         ("unknown", "runtime process not found".into())
+    } else if bound.is_none() && !composer(&lines(pane.frame)) {
+        ("unknown", "waiting for input box".into())
     } else if last.trim_end().ends_with('?') {
         ("asked", last.lines().next_back().unwrap_or_default().into())
     } else {

@@ -35,6 +35,7 @@ pub struct Tui {
     record: Option<PathBuf>,
     resume: bool,
     last_output: Option<PathBuf>,
+    startup_trust: bool,
 }
 
 fn append(path: &Path, value: &Value) -> io::Result<()> {
@@ -112,6 +113,7 @@ impl Tui {
         let mut headless = false;
         let mut last_output = None;
         let mut resume = false;
+        let mut startup_trust = false;
         let expanded: Vec<String> = args
             .iter()
             .flat_map(|arg| {
@@ -139,6 +141,7 @@ impl Tui {
                         _ => return Err(io::Error::other("invalid emulation")),
                     }
                 }
+                "--startup-trust" => startup_trust = true,
                 "--session-id" => session = Some(value()?.clone()),
                 "--resume" | "resume" => {
                     session = Some(value()?.clone());
@@ -234,7 +237,7 @@ impl Tui {
         if let Some(parent) = transcript.parent() {
             fs::create_dir_all(parent)?;
         }
-        if emulation != Emulation::Codex {
+        if emulation != Emulation::Codex && !startup_trust {
             OpenOptions::new()
                 .create(true)
                 .append(true)
@@ -270,25 +273,31 @@ impl Tui {
             initial,
             headless,
             last_output,
+            startup_trust,
             record,
             resume,
         };
-        if emulation == Emulation::Codex && (!resume || !tui.transcript.exists()) {
-            tui.event(
+        if !startup_trust {
+            tui.activate()?;
+        }
+        Ok(tui)
+    }
+
+    fn activate(&mut self) -> io::Result<()> {
+        if self.emulation == Emulation::Codex && (!self.resume || !self.transcript.exists()) {
+            self.event(
                 "session_meta",
-                json!({"id":tui.session,"cwd":tui.cwd,"timestamp":timestamp()}),
+                json!({"id":self.session,"cwd":self.cwd,"timestamp":timestamp()}),
             )?;
         }
-        if tui.emulation == Emulation::Codex {
-            tui.held.push(
-                OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&tui.transcript)?,
-            );
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.transcript)?;
+        if self.emulation == Emulation::Codex {
+            self.held.push(file);
         }
-        tui.save()?;
-        Ok(tui)
+        self.save()
     }
 
     fn save(&self) -> io::Result<()> {
@@ -394,6 +403,9 @@ impl Tui {
             let title = match kind.as_str() {
                 "permission" => "Do you want to proceed?",
                 "question" => "Which option should I use?",
+                "trust" if self.startup_trust && self.emulation == Emulation::Claude => {
+                    "Quick safety check: Is this a project you created or one you trust?"
+                }
                 "trust" => "Trust this folder?",
                 "login" if self.emulation == Emulation::Codex => "Sign in with ChatGPT",
                 "login" => "Not logged in · /login",
@@ -401,12 +413,26 @@ impl Tui {
                 _ => kind,
             };
             writeln!(output, "{title}\r")?;
-            let labels = if self.emulation == Emulation::Codex && kind == "trust" {
+            let labels = if self.startup_trust && self.emulation == Emulation::Claude {
+                ["No, exit", "Yes, I trust this folder"]
+            } else if self.emulation == Emulation::Codex && kind == "trust" {
                 ["Trust and continue", "Quit"]
             } else {
                 ["Yes, proceed", "No, cancel"]
             };
             for (index, label) in labels.iter().enumerate() {
+                if self.startup_trust && self.emulation == Emulation::Claude {
+                    writeln!(
+                        output,
+                        "{} {label}\r",
+                        if self.selected == index + 1 {
+                            "❯"
+                        } else {
+                            " "
+                        }
+                    )?;
+                    continue;
+                }
                 writeln!(
                     output,
                     "{} {}. {label}\r",
@@ -687,6 +713,43 @@ impl Tui {
     }
 
     pub fn run(&mut self, input: &Receiver<u8>, output: &mut impl Write) -> io::Result<u8> {
+        if self.startup_trust {
+            self.dialog = Some("trust".into());
+            self.draw(output)?;
+            let mut escape = Vec::new();
+            loop {
+                let byte = input
+                    .recv_timeout(Duration::from_secs(30))
+                    .map_err(io::Error::other)?;
+                if byte == 27 || !escape.is_empty() {
+                    escape.push(byte);
+                    if escape == b"\x1b[A" || escape == b"\x1b[B" {
+                        self.selected = if byte == b'A' { 1 } else { 2 };
+                        escape.clear();
+                        self.draw(output)?;
+                    }
+                    if escape.len() > 3 {
+                        return Err(io::Error::other("unsupported trust key"));
+                    }
+                } else if matches!(byte, b'\r' | b'\n') {
+                    self.state["choices"] = json!([{"kind":"trust","choice":self.selected}]);
+                    let accepted = if self.emulation == Emulation::Claude {
+                        2
+                    } else {
+                        1
+                    };
+                    if self.selected != accepted {
+                        return Ok(0);
+                    }
+                    self.dialog = None;
+                    self.startup_trust = false;
+                    self.activate()?;
+                    break;
+                } else {
+                    return Err(io::Error::other("input arrived before trust confirmation"));
+                }
+            }
+        }
         let start = self.hook(
             "SessionStart",
             json!({"source":if self.resume {"resume"}else{"startup"}}),

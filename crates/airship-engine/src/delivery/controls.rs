@@ -24,6 +24,8 @@ pub struct Step {
     pub source: Option<Source>,
     #[serde(default)]
     pub turn_token: Option<String>,
+    #[serde(default)]
+    pub startup_trust: bool,
 }
 pub enum Request {
     Find {
@@ -48,6 +50,13 @@ impl Request {
         })
     }
 }
+pub(super) fn awaiting_startup_trust(db: &Connection, unit: &str, launch: &str) -> Result<bool> {
+    Ok(db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM delivery_controls c JOIN delivery_input_tokens t ON t.token=c.id AND t.unit=c.unit WHERE c.unit=?1 AND c.launch=?2 AND c.kind='dialog' AND c.confirmed=0 AND json_extract(c.payload,'$.key')='Enter' AND json_extract(c.payload,'$.startup_trust')=1)",
+        params![unit, launch], |row| row.get(0),
+    )?)
+}
+
 pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
         Request::Find {
@@ -58,7 +67,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             fingerprint,
             choice,
         } => {
-            let payload:Option<String>=db.query_row("SELECT payload FROM delivery_controls WHERE unit=?1 AND launch=?2 AND session IS ?6 AND kind=?3 AND (kind='interrupt' OR fingerprint=?4) AND (confirmed=0 OR choice IS ?5) ORDER BY CASE WHEN kind='interrupt' THEN 1 ELSE confirmed END,rowid DESC LIMIT 1",params![unit,launch,kind,fingerprint,choice.map(|choice|integer(choice as u64)).transpose()?,session],|row|row.get(0)).optional()?;
+            let payload:Option<String>=db.query_row("SELECT payload FROM delivery_controls WHERE unit=?1 AND launch=?2 AND session IS ?6 AND kind=?3 AND (kind='interrupt' OR fingerprint=?4) AND (confirmed=0 OR choice IS ?5) ORDER BY CASE WHEN kind='interrupt' THEN 1 ELSE confirmed END,rowid DESC LIMIT 1",params![unit,launch,kind,fingerprint,choice.map(|choice|integer(choice as u64)).transpose()?,session.unwrap_or_default()],|row|row.get(0)).optional()?;
             Ok(Reply::Result(
                 payload
                     .map(|payload| serde_json::from_str(&payload))
@@ -70,9 +79,14 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let fence = &step.fence;
             crate::units::move_hooks::require_input_available(&tx, &fence.unit)?;
-            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
             let authorized:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN delivery_jobs j ON j.operation=o.id JOIN meta m ON m.singleton=1 WHERE o.id=?1 AND j.armed=1 AND o.policy_revision=m.policy_revision)",[&step.operation],|row|row.get(0))?;
+            let startup_observed = !step.startup_trust || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS ?3 AND revision=?4 AND json_extract(data,'$.observation.blocked.kind')='trust' AND coalesce(json_extract(data,'$.complete'),0)=0 AND json_extract(data,'$.observation.transcript') IS NULL)",
+                params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get::<_,bool>(0),
+            )?;
             if !valid
+                || !startup_observed
                 || !authorized
                 || step.process.unit_id != fence.unit
                 || step.process.launch_id != fence.launch
@@ -98,7 +112,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
                     step.operation,
                     fence.unit,
                     fence.launch,
-                    fence.session,
+                    fence.session.as_deref().unwrap_or_default(),
                     step.kind,
                     step.fingerprint,
                     step.choice
@@ -126,7 +140,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
                 return Ok(Reply::Updated(false));
             };
             let mut step: Step = serde_json::from_str(&payload)?;
-            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![fence.unit,fence.launch,fence.session],|row|row.get(0))?;
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND closed IS NULL)",params![fence.unit,fence.launch,fence.session],|row|row.get(0))?;
             let latest: Option<String> = tx
                 .query_row(
                     "SELECT token FROM delivery_input_tokens WHERE unit=?1",

@@ -192,7 +192,7 @@ pub(super) async fn gate(
         let running = !pane.dead && server.process_matches(&pane, &process);
         let frame = server
             .read()
-            .capture_with_escapes(&pane.id, 120, false, true)
+            .capture_screen(&pane.id, true)
             .map_err(|_| error("not_running", "screen unavailable"))?;
         Ok((running, frame))
     })
@@ -1225,9 +1225,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
     let Some(context) = &service.units else {
         return Ok(());
     };
-    let Ok(_guard) = context.gate.try_lock() else {
-        return Ok(());
-    };
+    let _guard = context.gate.lock().await;
     let unit = find_unit(service, &unit.id).await?;
     reconcile(service, &unit).await?;
     let (reason, projection) = match gate(service, &unit).await {
@@ -1321,7 +1319,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 storage::DbRequest::Observations(ObservationRequest::Read(proof.fence.unit.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
             if latest.fence.launch != proof.fence.launch || latest.fence.session != proof.fence.session
                 || latest.data["complete"] != true || latest.data["continuation"] == true || latest.data["reconciliation"] == true { return Err(GateClosed); }
-            let frame = server.read().capture_with_escapes(&proof.pane, 120, false, true)?;
+            let frame = server.read().capture_screen(&proof.pane, true)?;
             let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone()).map_err(|_| GateClosed)?;
             adapter.delivery_screen(&frame, &mut observed, now() as i64);
             if pasted { observed.draft.clear(); }
@@ -1396,7 +1394,7 @@ async fn control_frame(
         }
         server
             .read()
-            .capture(&pane.id, 120, false)
+            .capture_screen(&pane.id, false)
             .map_err(|_| error("not_running", "screen unavailable"))
     })
     .await
@@ -1568,10 +1566,18 @@ async fn run_control(
         else {
             return Err(error("internal", "control turn token reply"));
         };
+        let source = source(&projection);
+        let startup_trust = kind == "dialog"
+            && source.is_none()
+            && observation
+                .blocked
+                .as_ref()
+                .is_some_and(|blocked| blocked.kind == "trust");
         let step = controls::Step {
             id: String::new(),
             operation: operation.into(),
-            source: source(&projection),
+            source,
+            startup_trust,
             fence: projection.fence,
             turn_token: turn_token.as_str().map(String::from),
             kind: kind.into(),
@@ -1616,7 +1622,7 @@ async fn run_control(
                 .map_err(|_| error("not_running", "key identity changed"))?;
             server
                 .send_key(&owned, &saved.key, || {
-                    let frame = server.read().capture(&saved.pane, 120, false)?;
+                    let frame = server.read().capture_screen(&saved.pane, false)?;
                     let mut observed = observation.clone();
                     adapter.delivery_screen(&frame, &mut observed, now() as i64);
                     if kind == "dialog"

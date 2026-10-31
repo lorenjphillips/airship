@@ -41,6 +41,7 @@ struct FileWatches {
     checked: BTreeMap<String, tokio::time::Instant>,
     transcripts: BTreeMap<String, PathBuf>,
     dirty: BTreeSet<String>,
+    attention: BTreeSet<String>,
 }
 impl FileWatches {
     fn new(changed: Arc<tokio::sync::Notify>) -> Self {
@@ -70,6 +71,7 @@ impl FileWatches {
             checked: BTreeMap::new(),
             transcripts: BTreeMap::new(),
             dirty: BTreeSet::new(),
+            attention: BTreeSet::new(),
         }
     }
 
@@ -78,6 +80,7 @@ impl FileWatches {
         self.checked.retain(|launch, _| active.contains(launch));
         self.transcripts.retain(|launch, _| active.contains(launch));
         self.dirty.retain(|launch| active.contains(launch));
+        self.attention.retain(|launch| active.contains(launch));
         let transcripts = &self.transcripts;
         let wanted: BTreeSet<_> = transcripts
             .values()
@@ -129,7 +132,14 @@ impl FileWatches {
                         .and_then(|path| path.parent())
                         .is_some_and(|root| self.roots.contains(root));
                     self.checked.get(&unit.launch_id).is_none_or(|last| {
-                        last.elapsed() >= Duration::from_secs(if watched { 30 } else { 1 })
+                        last.elapsed()
+                            >= Duration::from_secs(
+                                if watched && !self.attention.contains(&unit.launch_id) {
+                                    30
+                                } else {
+                                    1
+                                },
+                            )
                     })
                 })
             })?;
@@ -257,7 +267,12 @@ fn verify_open_rollout(
     Ok(())
 }
 
-fn deferred(unit: &Unit, state: &Value) -> airship_engine::runtimes::ReadTurn {
+fn deferred(
+    unit: &Unit,
+    state: &Value,
+    adapter: airship_engine::runtimes::ReadAdapter,
+    frame: &str,
+) -> airship_engine::runtimes::ReadTurn {
     let mut observation = serde_json::from_value::<airship_engine::runtimes::Observation>(
         state["observation"].clone(),
     )
@@ -277,6 +292,13 @@ fn deferred(unit: &Unit, state: &Value) -> airship_engine::runtimes::ReadTurn {
     observation.ctx_tokens = None;
     observation.activity = "unknown".into();
     observation.reason = "observation discovery continuation".into();
+    observation.turn_active = None;
+    adapter.delivery_screen(frame, &mut observation, now() as i64);
+    if let Some(blocked) = &observation.blocked {
+        observation.activity = "needs_you".into();
+        observation.reason = blocked.text.clone();
+        observation.turn_active = Some(false);
+    }
     airship_engine::runtimes::ReadTurn {
         observation,
         events: vec![],
@@ -298,13 +320,15 @@ fn defer_discovery(
     opened: Vec<airship_engine::runtimes::OpenFile>,
     unit: &Unit,
     state: &Value,
+    adapter: airship_engine::runtimes::ReadAdapter,
+    frame: &str,
 ) -> Result<airship_engine::runtimes::ReadTurn, ErrorRecord> {
     pending.opened = opened;
     pending.next = pending.processes.len();
     *discovery
         .lock()
         .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
-    Ok(deferred(unit, state))
+    Ok(deferred(unit, state, adapter, frame))
 }
 
 pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, ErrorRecord> {
@@ -487,21 +511,14 @@ pub async fn hook(
             "ended" => "stopped",
             _ => "idle",
         };
-        projection.data["observation"] = json!({"activity":activity,"reason":"","session_id":session,"since":now(),"turn_active":activity=="working","transcript":projection.data["transcript"],"ctx_tokens":projection.data["ctx_tokens"],"last_message":projection.data["last_message"],"blocked":null,"draft":""});
+        projection.data["observation"] = json!({"activity":activity,"reason":"","session_id":session,"since":now(),"turn_active":activity=="working","transcript":projection.data["transcript"],"ctx_tokens":projection.data["ctx_tokens"],"last_message":projection.data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":""});
     }
-    if event != "StatusLine"
-        && matches!(
-            projection.data["state"].as_str(),
-            Some("waiting" | "working" | "compacting")
-        )
-    {
+    if event != "StatusLine" && projection.data["state"] != "ended" {
         let server = super::session_cmds::server(service, &unit).await?;
         if let Some(pane) = unit.pane.clone()
             && let Ok(frame) = server
                 .read()
-                .on_blocking_pool(move |server| {
-                    server.capture_with_escapes(&pane, 120, false, true)
-                })
+                .on_blocking_pool(move |server| server.capture_screen(&pane, true))
                 .await
         {
             if let Ok(mut observed) = serde_json::from_value::<airship_engine::runtimes::Observation>(
@@ -543,6 +560,7 @@ pub async fn hook(
             &scope(&service.host, service.uid, &service.current_roots().await?),
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    let screen_blocked = projection.data["observation"]["blocked"].is_object();
     observations::request(
         &service.writer,
         Request::Commit {
@@ -554,6 +572,16 @@ pub async fn hook(
     )
     .await
     .map_err(storage_error)?;
+    if let Ok(mut files) = context.observers.files.lock() {
+        if screen_blocked {
+            if files.attention.insert(unit.launch_id.clone()) {
+                files.checked.remove(&unit.launch_id);
+                context.observers.changed.notify_one();
+            }
+        } else {
+            files.attention.remove(&unit.launch_id);
+        }
+    }
     let response = delivery::hook(service, &unit, event, payload).await?;
     if !response.is_null() {
         let mut projection = self::projection(service, &unit).await?;
@@ -694,7 +722,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 .as_ref()
                 .is_some_and(|root| managed_server.process_matches(pane, &root.process));
         let frame = server
-            .capture_with_escapes(&pane.id, 120, false, true)
+            .capture_screen(&pane.id, true)
             .map_err(|_| error("not_running", "runtime screen unavailable"))?;
         let activity_at = pane.activity_at.unwrap_or(0);
         let mut budget = airship_engine::runtimes::ReadBudget::default();
@@ -738,7 +766,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         Some(pending);
                     return Ok((
                         reader,
-                        deferred(&saved, &previous),
+                        deferred(&saved, &previous, adapter, &frame),
                         pane.exit_status,
                         pane.dead,
                         None,
@@ -748,7 +776,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 Err(_) => {
                     return Ok((
                         reader,
-                        deferred(&saved, &previous),
+                        deferred(&saved, &previous, adapter, &frame),
                         pane.exit_status,
                         pane.dead,
                         None,
@@ -769,7 +797,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         Some(pending);
                     return Ok((
                         reader,
-                        deferred(&saved, &previous),
+                        deferred(&saved, &previous, adapter, &frame),
                         pane.exit_status,
                         pane.dead,
                         None,
@@ -816,7 +844,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                     .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
                 return Ok((
                     reader,
-                    deferred(&saved, &previous),
+                    deferred(&saved, &previous, adapter, &frame),
                     pane.exit_status,
                     pane.dead,
                     None,
@@ -841,7 +869,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         if !already_verified && !budget.available() {
             return Ok((
                 reader,
-                defer_discovery(&discovery, pending, opened, &saved, &previous)?,
+                defer_discovery(
+                    &discovery, pending, opened, &saved, &previous, adapter, &frame,
+                )?,
                 pane.exit_status,
                 pane.dead,
                 None,
@@ -890,7 +920,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 path,
                 stamp,
                 opened: files,
-                frame,
+                frame: frame.clone(),
                 activity_at,
             });
             *discovery
@@ -898,7 +928,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
             return Ok((
                 reader,
-                deferred(&saved, &previous),
+                deferred(&saved, &previous, adapter, &frame),
                 pane.exit_status,
                 pane.dead,
                 None,
@@ -977,6 +1007,11 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .files
             .lock()
             .map_err(|_| error("internal", "file watcher state unavailable"))?;
+        if !dead && turn.observation.blocked.is_some() {
+            files.attention.insert(unit.launch_id.clone());
+        } else {
+            files.attention.remove(&unit.launch_id);
+        }
         if let Some(path) = turn.observation.transcript.as_ref() {
             let path = PathBuf::from(path);
             if files.transcripts.get(&unit.launch_id) != Some(&path) {
@@ -1247,6 +1282,56 @@ mod tests {
     }
 
     #[test]
+    fn discovery_continuation_observes_current_screen() -> Result<(), Box<dyn std::error::Error>> {
+        use airship_engine::runtimes::ReadAdapter;
+        let unit = units()?.remove(0);
+        let frame = "Quick safety check: Is this a project you created or one you trust?\n❯ No, exit\n  Yes, I trust this folder\nEnter to confirm · Esc to cancel";
+        let turn = deferred(&unit, &json!({}), ReadAdapter::Claude, frame);
+        assert_eq!(turn.observation.activity, "needs_you");
+        assert_eq!(
+            turn.observation
+                .blocked
+                .as_ref()
+                .map(|block| block.kind.as_str()),
+            Some("trust")
+        );
+        let state = json!({"observation":turn.observation});
+        let cleared = deferred(&unit, &state, ReadAdapter::Claude, "❯ ");
+        assert!(cleared.observation.blocked.is_none());
+        assert_eq!(cleared.observation.activity, "unknown");
+        Ok(())
+    }
+
+    #[test]
+    fn blocked_screen_is_polled_before_watched_transcript_deadline()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let units = units()?;
+        let live = vec![&units[0]];
+        let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+        files.watcher = None;
+        files.transcripts.insert(
+            units[0].launch_id.clone(),
+            "/fixture/transcript.jsonl".into(),
+        );
+        files.roots.insert("/fixture".into());
+        files.checked.insert(
+            units[0].launch_id.clone(),
+            tokio::time::Instant::now() - Duration::from_secs(2),
+        );
+        assert_eq!(files.select(&live, 0, None), None);
+        files.attention.insert(units[0].launch_id.clone());
+        assert_eq!(files.select(&live, 0, None), Some(0));
+        assert_eq!(files.select(&live, 0, None), None);
+        files.attention.clear();
+        files.checked.insert(
+            units[0].launch_id.clone(),
+            tokio::time::Instant::now() - Duration::from_secs(2),
+        );
+        assert_eq!(files.select(&live, 0, None), None);
+        Ok(())
+    }
+
+    #[test]
     fn discovery_continuation_precedes_other_due_units() -> Result<(), Box<dyn std::error::Error>> {
         let units = units()?;
         let live: Vec<_> = units.iter().collect();
@@ -1309,8 +1394,16 @@ mod tests {
                 verification: None,
             };
             let discovery = std::sync::Mutex::new(None);
-            let turn = defer_discovery(&discovery, pending, opened, &unit, &json!({}))
-                .map_err(|failure| failure.message)?;
+            let turn = defer_discovery(
+                &discovery,
+                pending,
+                opened,
+                &unit,
+                &json!({}),
+                ReadAdapter::Codex,
+                "❯ ",
+            )
+            .map_err(|failure| failure.message)?;
             assert!(turn.continuation && !turn.complete);
             let resumed = discovery
                 .lock()

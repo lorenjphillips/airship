@@ -432,6 +432,28 @@ impl ForeignServer {
             Err(e) => Err(e),
         }
     }
+    pub fn capture_screen(&self, pane: &str, escapes: bool) -> Result<String> {
+        pane_id(pane)?;
+        if super::supervisor::pane_unit(pane).is_some() {
+            let registry = self.0.supervisors.as_ref().ok_or(Error::IdentityChanged)?;
+            let receipt = registry.for_pane(pane)?.ok_or(Error::IdentityChanged)?;
+            let reply = registry.request(
+                &receipt.launch,
+                super::supervisor::Request::Capture {
+                    lines: 120,
+                    escapes,
+                    screen_only: true,
+                },
+            )?;
+            return String::from_utf8(reply.bytes)
+                .map_err(|_| Error::Invalid("invalid supervisor capture"));
+        }
+        let mut args = vec!["capture-pane".into(), "-p".into(), "-t".into(), pane.into()];
+        if escapes {
+            args.push("-e".into());
+        }
+        self.0.invoke(args)
+    }
     pub fn capture(&self, pane: &str, lines: usize, alternate: bool) -> Result<String> {
         self.capture_with_escapes(pane, lines, alternate, false)
     }
@@ -448,7 +470,11 @@ impl ForeignServer {
             let receipt = registry.for_pane(pane)?.ok_or(Error::IdentityChanged)?;
             let reply = registry.request(
                 &receipt.launch,
-                super::supervisor::Request::Capture { lines, escapes },
+                super::supervisor::Request::Capture {
+                    lines,
+                    escapes,
+                    screen_only: false,
+                },
             )?;
             return String::from_utf8(reply.bytes)
                 .map_err(|_| Error::Invalid("invalid supervisor capture"));

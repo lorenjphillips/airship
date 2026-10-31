@@ -510,7 +510,9 @@ pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>)
 fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let fence = &intent.fence;
-    if crate::units::move_hooks::lease(&tx, &fence.unit)?.is_some() {
+    if crate::units::move_hooks::lease(&tx, &fence.unit)?.is_some()
+        || super::controls::awaiting_startup_trust(&tx, &fence.unit, &fence.launch)?
+    {
         return Ok(Reply::Attempt(None));
     }
     let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
@@ -810,7 +812,9 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
                 return Err(Error::RevisionChanged);
             }
             let token = format!("native-{}", random_hex(16)?);
-            tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,token])?;
+            if !super::controls::awaiting_startup_trust(&tx, &fence.unit, &fence.launch)? {
+                tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,token])?;
+            }
             tx.execute("INSERT INTO delivery_turn_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,token])?;
             event(&tx, "delivery.native_input", &fence.unit, 1, now)?;
             tx.commit()?;
@@ -1510,6 +1514,7 @@ mod tests {
             created_at: 1000,
             source: None,
             turn_token: None,
+            startup_trust: false,
         };
         apply(
             &mut db,
@@ -1711,6 +1716,7 @@ mod tests {
             created_at: 1000,
             source: None,
             turn_token: None,
+            startup_trust: false,
         };
         let Reply::Result(saved) = apply(
             &mut db,
@@ -1755,6 +1761,122 @@ mod tests {
             )?,
             Reply::Updated(false)
         ));
+        Ok(())
+    }
+
+    #[test]
+    fn startup_trust_acknowledges_before_queued_delivery() -> Result<()> {
+        for session in [None, Some("session")] {
+            let mut db = database()?;
+            db.execute("UPDATE units SET session_id=?1", [session])?;
+            db.execute("UPDATE runtime_observations SET session=?1,data=?2", params![session,
+                json!({"complete":false,"observation":{"blocked":{"kind":"trust"},"transcript":null}}).to_string()])?;
+            let id = enqueue(&mut db, "after-trust")?;
+            let Reply::Accepted { operation, .. } = mutate(
+                &mut db,
+                Action::Control {
+                    unit: "unit".into(),
+                    launch: "launch".into(),
+                    session: session.map(String::from),
+                    kind: "dialog".into(),
+                    choice: Some(1),
+                    fingerprint: Some("trust".into()),
+                },
+                false,
+            )?
+            else {
+                return Err(Error::NotFound);
+            };
+            apply(&mut db, Request::Arm(operation.clone()), 1000)?;
+            let proof = intent_request(None, "terminal");
+            let mut fence = proof.fence;
+            fence.session = session.map(String::from);
+            let step = super::super::controls::Step {
+                id: String::new(),
+                operation,
+                fence: fence.clone(),
+                kind: "dialog".into(),
+                fingerprint: "trust".into(),
+                choice: Some(1),
+                key: "Enter".into(),
+                position: Some(1),
+                process: proof.process,
+                pane: proof.pane,
+                confirmed: false,
+                created_at: 1000,
+                source: None,
+                turn_token: None,
+                startup_trust: true,
+            };
+            let Reply::Result(saved) = apply(
+                &mut db,
+                Request::Control(super::super::controls::Request::Intent(Box::new(step))),
+                1000,
+            )?
+            else {
+                return Err(Error::NotFound);
+            };
+            let saved: super::super::controls::Step = serde_json::from_value(saved)?;
+            let find = |session| {
+                Request::Control(super::super::controls::Request::Find {
+                    unit: "unit".into(),
+                    launch: "launch".into(),
+                    session,
+                    kind: "dialog".into(),
+                    fingerprint: "trust".into(),
+                    choice: Some(1),
+                })
+            };
+            assert!(
+                matches!(apply(&mut db, find(Some("other-session".into())),1000)?, Reply::Result(value) if value.is_null())
+            );
+            assert!(
+                matches!(apply(&mut db, find(session.map(String::from)),1000)?, Reply::Result(value) if value["id"]==saved.id)
+            );
+            db.execute(
+                "UPDATE runtime_observations SET data='{\"complete\":true}'",
+                [],
+            )?;
+            if session.is_some() {
+                assert!(begin(&mut db, Some(id.clone()), "terminal")?.is_none());
+                apply(
+                    &mut db,
+                    Request::Supersede {
+                        fence: fence.clone(),
+                    },
+                    1001,
+                )?;
+                let token: String = db.query_row(
+                    "SELECT token FROM delivery_input_tokens WHERE unit='unit'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert_eq!(token, saved.id);
+                let turn: String = db.query_row(
+                    "SELECT token FROM delivery_turn_tokens WHERE unit='unit'",
+                    [],
+                    |row| row.get(0),
+                )?;
+                assert!(turn.starts_with("native-"));
+            }
+            assert!(matches!(
+                apply(
+                    &mut db,
+                    Request::Control(super::super::controls::Request::Confirm {
+                        id: saved.id,
+                        fence,
+                    }),
+                    1001
+                )?,
+                Reply::Updated(true)
+            ));
+            if session.is_some() {
+                let attempt =
+                    begin(&mut db, Some(id.clone()), "terminal")?.ok_or(Error::NotFound)?;
+                assert!(confirmed(&mut db, evidence(&attempt))?);
+                assert!(begin(&mut db, Some(id), "terminal")?.is_none());
+            }
+        }
         Ok(())
     }
 

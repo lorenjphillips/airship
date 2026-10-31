@@ -194,8 +194,18 @@ fn handle(
     closed: &AtomicBool,
 ) -> io::Result<Reply> {
     match request {
-        Request::Capture { lines, escapes } => {
-            state.lock().map_err(invalid)?.capture(lines, escapes)
+        Request::Capture {
+            lines,
+            escapes,
+            screen_only,
+        } => {
+            let mut state = state.lock().map_err(invalid)?;
+            let lines = if screen_only {
+                usize::from(state.parser.screen().size().0)
+            } else {
+                lines
+            };
+            state.capture(lines, escapes)
         }
         Request::Read { offset } => Ok(state.lock().map_err(invalid)?.read(offset)),
         Request::Screen { offset } => Ok(state.lock().map_err(invalid)?.screen(offset)),

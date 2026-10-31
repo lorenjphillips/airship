@@ -640,7 +640,15 @@ impl Reader {
                     },
                     input.state,
                 );
-                if !exact {
+                if selected.is_none()
+                    && observation.activity == "idle"
+                    && !claude::screen::has_composer(input.frame)
+                {
+                    observation.activity = "unknown".into();
+                    observation.reason = "waiting for input box".into();
+                    observation.turn_active = None;
+                }
+                if !exact && observation.blocked.is_none() {
                     observation.activity = "unknown".into();
                     observation.reason = "waiting for exact session".into();
                     observation.session_id = None;
@@ -751,7 +759,10 @@ impl Reader {
                     },
                     input.state,
                 );
-                if bound.is_none() && input.expected_session.is_some() {
+                if bound.is_none()
+                    && input.expected_session.is_some()
+                    && observation.blocked.is_none()
+                {
                     observation.activity = "unknown".into();
                     observation.reason = "waiting for exact rollout".into();
                 }
@@ -925,6 +936,153 @@ fn context_tail(
 mod budget_tests {
     use super::*;
     use std::{fs, io, time::Duration};
+
+    #[test]
+    fn screens_block_without_transcripts_or_session_binding()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-screen-read-{}",
+            crate::operations::random_hex(8)?
+        ));
+        fs::create_dir(&root)?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+                let runtime = if matches!(adapter, ReadAdapter::Claude) {
+                    "claude"
+                } else {
+                    "codex"
+                };
+                for fixture in ["trust", "login", "picker"]
+                    .into_iter()
+                    .chain((matches!(adapter, ReadAdapter::Claude)).then_some("trust--unnumbered"))
+                    .chain(
+                        (matches!(adapter, ReadAdapter::Claude)).then_some("login--not-logged-in"),
+                    )
+                {
+                    let value: Value = serde_json::from_str(&fs::read_to_string(
+                        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(
+                            "tests/fixtures/runtimes/screens/{runtime}/{fixture}.json"
+                        )),
+                    )?)?;
+                    let frame = value["screen"].as_str().ok_or("screen missing")?;
+                    for session in [None, Some("fixture-session")] {
+                        for now in [101, 200] {
+                            let mut reader = adapter.reader(session);
+                            let turn = reader.poll(&ReadInput {
+                                config: &root,
+                                cwd: &root,
+                                launch: "fixture-launch",
+                                pane: "%1",
+                                pane_pid: 900001,
+                                processes: &[],
+                                opened: &[],
+                                expected_session: session,
+                                frame,
+                                running: true,
+                                recent: false,
+                                now,
+                                state: &serde_json::json!({"session_id":session,"started":100}),
+                            });
+                            assert!(!turn.complete);
+                            assert!(turn.events.is_empty());
+                            assert_eq!(
+                                turn.observation.activity, "needs_you",
+                                "{runtime}/{fixture}/{session:?}"
+                            );
+                            assert!(turn.observation.blocked.is_some());
+                            assert_ne!(turn.observation.turn_active, Some(true));
+                            assert!(turn.observation.transcript.is_none());
+                            if fixture == "trust--unnumbered" {
+                                assert_eq!(turn.observation.draft, "");
+                                assert_eq!(
+                                    turn.observation.blocked.as_ref().ok_or("block")?.options,
+                                    ["No, exit", "Yes, I trust this folder"]
+                                );
+                                assert_eq!(adapter.dialog_key(frame, 2), Some("Down"));
+                                let selected = frame.replace("❯ No, exit", "  No, exit").replace(
+                                    "  Yes, I trust this folder",
+                                    "❯ Yes, I trust this folder",
+                                );
+                                assert_eq!(adapter.dialog_key(&selected, 2), Some("Enter"));
+                                assert_eq!(adapter.dialog_key(&selected, 1), Some("Up"));
+                                assert_eq!(
+                                    claude::screen::detect(&selected, now)
+                                        .ok_or("selected block")?
+                                        .fingerprint,
+                                    turn.observation
+                                        .blocked
+                                        .as_ref()
+                                        .ok_or("block")?
+                                        .fingerprint
+                                );
+                                assert!(
+                                    claude::screen::detect(&format!("{frame}\n❯ "), now).is_none()
+                                );
+                                let history = format!("{frame}\n{selected}");
+                                assert_eq!(
+                                    claude::screen::detect(&history, now)
+                                        .ok_or("history block")?
+                                        .fingerprint,
+                                    turn.observation
+                                        .blocked
+                                        .as_ref()
+                                        .ok_or("block")?
+                                        .fingerprint
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
+
+    #[test]
+    fn unfamiliar_startup_screen_never_becomes_idle() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-start-screen-{}",
+            crate::operations::random_hex(8)?
+        ));
+        fs::create_dir(&root)?;
+        fs::create_dir(root.join("sessions"))?;
+        fs::write(
+            root.join("sessions/900001.json"),
+            serde_json::json!({
+                "pid":900001,"sessionId":"fixture-session","tmux":{"pane":"%1"},"status":"idle"
+            })
+            .to_string(),
+        )?;
+        let processes = [crate::host::process::ProcessIdentity {
+            pid: 900001,
+            uid: 501,
+            boot_id: "fixture-boot".into(),
+            start: crate::host::process::NativeStartIdentity::LinuxTicks(123),
+        }];
+        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+            let turn = adapter.reader(None).poll(&ReadInput {
+                config: &root,
+                cwd: &root,
+                launch: "fixture",
+                pane: "%1",
+                pane_pid: 900001,
+                processes: &processes,
+                opened: &[],
+                expected_session: Some("fixture-session"),
+                frame: "Choose how to proceed:\n  Continue\n  Cancel\nEnter to confirm",
+                running: true,
+                recent: false,
+                now: 200,
+                state: &serde_json::json!({"started":100,"session_id":"fixture-session","transcript":root.join("not-created.jsonl")}),
+            });
+            assert_eq!(turn.observation.activity, "unknown");
+            assert_ne!(turn.observation.turn_active, Some(false));
+        }
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn discovery_and_transcripts_share_remaining_bytes_and_deadline() -> io::Result<()> {
