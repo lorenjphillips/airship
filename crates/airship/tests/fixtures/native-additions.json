@@ -65,6 +65,28 @@
       },
       "/$defs/move_row/properties/unit_id": {
         "type": "string"
+      },
+      "/$defs/unit/properties/queue/properties/messages/items/properties/control_receipt": {
+        "type": "object",
+        "required": [
+          "kind",
+          "session_id",
+          "conversation_revision"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "clear"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "conversation_revision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
       }
     },
     "unit": {
@@ -96,6 +118,28 @@
       "/$defs/unit/properties/queue/properties/messages/items/properties/conversation_revision": {
         "type": "integer",
         "minimum": 0
+      },
+      "/$defs/unit/properties/queue/properties/messages/items/properties/control_receipt": {
+        "type": "object",
+        "required": [
+          "kind",
+          "session_id",
+          "conversation_revision"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "clear"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "conversation_revision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
       }
     },
     "move-report": {
@@ -138,6 +182,28 @@
       "/$defs/message/properties/conversation_revision": {
         "type": "integer",
         "minimum": 0
+      },
+      "/$defs/message/properties/control_receipt": {
+        "type": "object",
+        "required": [
+          "kind",
+          "session_id",
+          "conversation_revision"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "clear"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "conversation_revision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
       }
     },
     "send": {
@@ -187,6 +253,28 @@
       "/$defs/unit/properties/queue/properties/messages/items/properties/conversation_revision": {
         "type": "integer",
         "minimum": 0
+      },
+      "/$defs/unit/properties/queue/properties/messages/items/properties/control_receipt": {
+        "type": "object",
+        "required": [
+          "kind",
+          "session_id",
+          "conversation_revision"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "clear"
+            ]
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "conversation_revision": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
       }
     },
     "move-show": {

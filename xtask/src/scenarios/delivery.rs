@@ -161,6 +161,7 @@ pub fn run_suite() -> io::Result<()> {
                     | "metadata"
                     | "hook-context"
                     | "clear-command"
+                    | "clear-order"
                     | "clear-manual"
                     | "clear-refused"
                     | "legacy"
@@ -580,7 +581,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         upgrade_first_message(root, executable, baseline, &mut daemon)?;
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-command") {
-        submitted_clear_scenario(root, executable, &mut daemon)?;
+        submitted_clear_scenario(root, executable, &mut daemon, false)?;
         return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-manual") {
@@ -589,6 +590,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-refused") {
         unsupported_clear_scenario(root, executable, &mut daemon)?;
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-order") {
+        submitted_clear_scenario(root, executable, &mut daemon, true)?;
         return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("first") {
@@ -1734,6 +1739,7 @@ fn submitted_clear_scenario(
     root: &Path,
     executable: &Path,
     daemon: &mut Option<OwnedChild>,
+    intervening: bool,
 ) -> io::Result<()> {
     let name = "submitted-clear";
     let directory = root.join(name);
@@ -1803,12 +1809,30 @@ fn submitted_clear_scenario(
                 .cloned())
         })
     };
+    if !intervening {
+        let refused = envelope(executable, &["send", name, "--text", "/clear", "--queue"])?;
+        require(
+            refused["ok"] == false
+                && refused["error"]["code"] == "busy"
+                && cli(executable, &["queue", "ls", name])?["messages"]
+                    .as_array()
+                    .is_some_and(Vec::is_empty)
+                && !directory.join("stub-received.jsonl").exists(),
+            "source-less clear admitted input or fabricated evidence",
+        )?;
+    }
     let seed = send("@reply original clear reply", "original clear reply")?;
     cli(
         executable,
         &["wait", name, "--until", "ready", "--timeout", "5"],
     )?;
     let before = cli(executable, &["show", name])?;
+    if intervening {
+        fs::write(
+            directory.join("clear-intervening-user"),
+            b"queued native input",
+        )?;
+    }
     let accepted = cli(executable, &["send", name, "--text", "/clear", "--queue"])?;
     let changed = wait(|| {
         let shown = cli(executable, &["show", name])?;
@@ -1821,6 +1845,44 @@ fn submitted_clear_scenario(
         .as_array()
         .and_then(|rows| rows.iter().find(|row| row["id"] == accepted["message_id"]))
         .ok_or_else(|| io::Error::other("clear queue row"))?;
+    if intervening {
+        require(
+            row["status"] == "delivery_unknown"
+                && row["control_receipt"].is_null()
+                && row["native_event_id"].is_null(),
+            format!("unreconciled native user was skipped by clear attribution: {row}"),
+        )?;
+        restart_fixture_service(root, executable, daemon)?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        let queue = cli(executable, &["queue", "ls", name])?;
+        require(
+            queue["messages"].as_array().is_some_and(|rows| {
+                rows.iter().any(|row| {
+                    row["id"] == accepted["message_id"]
+                        && row["status"] == "delivery_unknown"
+                        && row["control_receipt"].is_null()
+                        && row["native_event_id"].is_null()
+                })
+            }),
+            "clear attribution changed after restart",
+        )?;
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        require(
+            state["received"] == 2
+                && state["clear_count"] == 1
+                && state["paste_count"] == 2
+                && state["enter_count"] == 2,
+            format!("intervening clear replayed: {state}"),
+        )?;
+        cli(executable, &["stop", name])?;
+        fs::write(shim, saved)?;
+        println!(
+            "clear ordering: 1accepted seed input/receipt/public reply, 1intervening native input without submit hook, 1clear boundary, 0false control receipts/replays across service restart"
+        );
+        return Ok(());
+    }
     require(
         row["status"] == "delivered"
             && row["native_event_id"].is_null()

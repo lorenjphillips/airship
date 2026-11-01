@@ -290,6 +290,8 @@ pub struct Attempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<InputControl>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_session: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control_receipt: Option<ControlReceipt>,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,6 +396,10 @@ pub enum Request {
     Intent(Box<Intent>),
     InputAttempt(String),
     SubmitIntent(String),
+    SealClear {
+        attempt: String,
+        session: String,
+    },
     Confirm(Box<Evidence>),
     ReceiptIssue {
         attempt: String,

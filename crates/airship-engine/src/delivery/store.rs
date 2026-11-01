@@ -706,6 +706,7 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         submit_intended: false,
         receipt_diagnostic: None,
         control: intent.control,
+        control_session: None,
         control_receipt: None,
     };
     if attempt.channel != "draft" {
@@ -791,6 +792,7 @@ pub(crate) fn confirm_clear(
     };
     let mut attempt: Attempt = serde_json::from_str(&payload)?;
     if attempt.control != Some(InputControl::Clear)
+        || attempt.control_session.as_deref() != Some(boundary.session)
         || attempt.confirmed
         || attempt.receipt_closed
         || !attempt.submit_intended
@@ -1222,6 +1224,41 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         Request::Decisions => Ok(Reply::Decisions(decisions(db)?)),
         Request::Intent(intent) => intent_fn(db, *intent, now),
         Request::InputAttempt(id) => input_attempt(db, &id),
+        Request::SealClear {
+            attempt: id,
+            session,
+        } => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Reply::Attempt(Some(mut attempt)) = input_attempt(&tx, &id)? else {
+                return Ok(Reply::Updated(false));
+            };
+            let owner: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2)",
+                params![attempt.fence.unit, id],
+                |row| row.get(0),
+            )?;
+            if !owner
+                || attempt.receipt_closed
+                || !attempt.submit_intended
+                || attempt.control != Some(InputControl::Clear)
+                || attempt.source.is_none()
+                || !matches!(attempt.channel.as_str(), "terminal" | "tick")
+                || session.is_empty()
+                || session.len() > 256
+                || session.contains(['/', '\\', '\0'])
+                || Some(session.as_str()) == attempt.fence.session.as_deref()
+            {
+                return Ok(Reply::Updated(false));
+            }
+            attempt.control_session = Some(session);
+            tx.execute(
+                "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+                params![serde_json::to_string(&attempt)?, id],
+            )?;
+            event(&tx, "delivery.clear_window_verified", &id, 1, now)?;
+            tx.commit()?;
+            Ok(Reply::Updated(true))
+        }
         Request::SubmitIntent(id) => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let Reply::Attempt(Some(mut attempt)) = input_attempt(&tx, &id)? else {
@@ -1281,7 +1318,7 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
                 return Err(Error::RevisionChanged);
             }
             if tx.execute(
-                "UPDATE delivery_receipt_owners SET submit_seen=1 WHERE unit=?1 AND submit_seen=0 AND attempt IN (SELECT id FROM delivery_attempts WHERE json_extract(payload,'$.submit_intended')=1)",
+                "UPDATE delivery_receipt_owners SET submit_seen=1 WHERE unit=?1 AND submit_seen=0 AND attempt IN (SELECT id FROM delivery_attempts WHERE json_extract(payload,'$.submit_intended')=1 AND json_extract(payload,'$.control') IS NULL)",
                 [&fence.unit],
             )? == 0
             {
@@ -1440,6 +1477,7 @@ mod tests {
         for invalid in [
             "",
             "unsubmitted",
+            "unsealed",
             "closed",
             "missing-owner",
             "wrong-root",
@@ -1463,6 +1501,19 @@ mod tests {
             };
             if invalid != "unsubmitted" {
                 submit(&mut db, &attempt)?;
+            }
+            if !matches!(invalid, "unsubmitted" | "unsealed" | "plain-text") {
+                assert!(matches!(
+                    apply(
+                        &mut db,
+                        Request::SealClear {
+                            attempt: attempt.id.clone(),
+                            session: "next-session".into()
+                        },
+                        1001
+                    )?,
+                    Reply::Updated(true)
+                ));
             }
             if invalid == "closed" {
                 apply(
@@ -1559,6 +1610,56 @@ mod tests {
         submit(&mut db, &attempt)?;
         assert!(!confirmed(&mut db, evidence(&attempt))?);
         assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        Ok(())
+    }
+
+    #[test]
+    fn native_user_submit_immediately_closes_a_clear_window() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "/clear")?;
+        let mut intent = intent_request(Some(id), "terminal");
+        intent.control = Some(InputControl::Clear);
+        let Reply::Attempt(Some(attempt)) =
+            apply(&mut db, Request::Intent(Box::new(intent)), 1000)?
+        else {
+            return Err(Error::NotFound);
+        };
+        submit(&mut db, &attempt)?;
+        assert!(matches!(
+            apply(
+                &mut db,
+                Request::SealClear {
+                    attempt: attempt.id.clone(),
+                    session: "next-session".into()
+                },
+                1001
+            )?,
+            Reply::Updated(true)
+        ));
+
+        apply(
+            &mut db,
+            Request::Supersede {
+                fence: attempt.fence.clone(),
+            },
+            1001,
+        )?;
+        let tx = db.transaction()?;
+        assert!(!confirm_clear(
+            &tx,
+            &ClearBoundary {
+                unit: "unit",
+                launch: "launch",
+                previous: "session",
+                session: "next-session",
+                runtime: "fixture",
+                pane: "%1",
+                root: &attempt.process,
+                revision: 0
+            },
+            1002
+        )?);
+        assert_eq!(queue(&tx, "unit")?.messages[0].status, "delivery_unknown");
         Ok(())
     }
 

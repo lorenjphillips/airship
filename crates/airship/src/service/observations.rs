@@ -791,6 +791,7 @@ pub async fn hook(
         if verified.is_none() {
             return Ok((Value::Null, None));
         }
+        super::delivery::seal_clear(service, &unit, session).await?;
         bind_session(
             service,
             &unit,

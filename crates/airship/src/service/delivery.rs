@@ -639,6 +639,14 @@ pub async fn dispatch(
             let control = adapter(service, unit)?
                 .input_control(&text)
                 .map_err(|failure| error(&failure.code, failure.message))?;
+            if control.is_some()
+                && source(&observations::projection(service, unit).await?).is_none()
+            {
+                return Err(error(
+                    "busy",
+                    "Conversation control requires an authenticated current transcript; send the first message before clearing",
+                ));
+            }
             let paths = strings(invocation, "attach");
             let ranges = strings(invocation, "attach_range");
             let descriptors = strings(invocation, "attachment");
@@ -1431,6 +1439,70 @@ pub async fn reconcile_all(service: &Service) -> Result<(), ErrorRecord> {
     }
     Ok(())
 }
+pub(super) async fn seal_clear(
+    service: &Service,
+    unit: &Unit,
+    session: &str,
+) -> Result<(), ErrorRecord> {
+    let Reply::Attempts(attempts) = request(service, Request::Attempts(unit.id.clone())).await?
+    else {
+        return Err(error("internal", "clear attempts unavailable"));
+    };
+    for attempt in attempts.into_iter().filter(|attempt| {
+        attempt.control == Some(delivery::InputControl::Clear)
+            && attempt.fence.launch == unit.launch_id
+            && attempt.fence.session == unit.session_id
+            && attempt.belongs_to(unit.conversation_revision)
+            && !attempt.receipt_closed
+            && attempt.submit_intended
+    }) {
+        let Some(source) = attempt.source.clone() else {
+            continue;
+        };
+        let adapter = adapter(service, unit)?;
+        let previous = unit.session_id.clone().unwrap_or_default();
+        let read = tokio::task::spawn_blocking(move || adapter.receipt_events(&source, &previous))
+            .await
+            .map_err(|_| error("internal", "clear receipt window inspection failed"))?;
+        let reason = match read {
+            Ok(read) if !read.events.is_empty() => Some(
+                "Native user input intervened before the authenticated clear boundary".to_owned(),
+            ),
+            Ok(read) => read.issue.map(|issue| {
+                format!(
+                    "Clear attribution could not verify the original source: {}",
+                    issue.reason()
+                )
+            }),
+            Err(failure) => Some(format!(
+                "Clear attribution source unavailable ({:?})",
+                failure.kind()
+            )),
+        };
+        if let Some(reason) = reason {
+            request(
+                service,
+                Request::ReceiptIssue {
+                    attempt: attempt.id,
+                    reason,
+                    terminal: true,
+                },
+            )
+            .await?;
+        } else {
+            request(
+                service,
+                Request::SealClear {
+                    attempt: attempt.id,
+                    session: session.into(),
+                },
+            )
+            .await?;
+        }
+    }
+    Ok(())
+}
+
 pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     if service.units.is_none() {
         return Ok(());
@@ -1509,6 +1581,16 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 },
             )
             .await?;
+            return Ok(());
+        }
+        if adapter(service, &unit)?
+            .input_control(&message.text)
+            .ok()
+            .flatten()
+            .is_some()
+            && source(&projection).is_none()
+        {
+            request(service, Request::MessageError { unit: unit.id.clone(), id: message.id.clone(), code: "busy".into(), message: "Conversation control requires an authenticated current transcript; no control input was attempted".into() }).await?;
             return Ok(());
         }
         let paths = context.launcher.paths.clone();

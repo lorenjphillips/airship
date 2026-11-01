@@ -795,7 +795,22 @@ impl Tui {
             && (matches!(prompt.trim(), "/clear" | "/new")
                 || prompt.trim() == "/reset" && self.emulation == Emulation::Claude)
         {
-            self.hook("SessionEnd", json!({"reason":"clear"}))?;
+            let pending_user = self.directory.join("clear-intervening-user");
+            let intervening = pending_user.is_file();
+            if intervening {
+                fs::remove_file(pending_user)?;
+                let text = "intervening native input";
+                self.state["received"] = json!(self.state["received"].as_u64().unwrap_or(0) + 1);
+                append(
+                    &self.directory.join("stub-received.jsonl"),
+                    &json!({"text":text}),
+                )?;
+                self.message("user", text)?;
+                self.message("assistant", "intervening native reply")?;
+            }
+            if !intervening {
+                self.hook("SessionEnd", json!({"reason":"clear"}))?;
+            }
             self.state["clear_count"] = json!(self.state["clear_count"].as_u64().unwrap_or(0) + 1);
             self.state["draft"] = json!("");
             self.state["previous_session_id"] = json!(self.session);
