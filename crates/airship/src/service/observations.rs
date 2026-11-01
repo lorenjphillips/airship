@@ -360,6 +360,16 @@ impl FileWatches {
             .or_else(|| order().find(|index| self.dirty.contains(&units[*index].launch_id)))
             .or_else(|| {
                 order().find(|index| {
+                    let launch = &units[*index].launch_id;
+                    self.attention.contains(launch)
+                        && self
+                            .checked
+                            .get(launch)
+                            .is_none_or(|last| last.elapsed() >= Duration::from_secs(1))
+                })
+            })
+            .or_else(|| {
+                order().find(|index| {
                     let unit = units[*index];
                     let transcript = transcripts.get(&unit.launch_id);
                     let watched = transcript
@@ -885,7 +895,8 @@ pub async fn hook(
         )
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
     let screen_attention = projection.data["observation"]["blocked"].is_object()
-        || projection.data["observation"]["turn_active"] == true;
+        || projection.data["observation"]["turn_active"] == true
+        || (event == "SessionStart" && projection.data["complete"] != true);
     observations::request(
         &service.writer,
         Request::Commit {
@@ -1443,6 +1454,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         if !dead
             && (turn.observation.blocked.is_some()
                 || turn.observation.turn_active == Some(true)
+                || (conversation.first_input() && !turn.complete)
                 || settling)
         {
             files.attention.insert(unit.launch_id.clone());
@@ -1954,6 +1966,28 @@ mod tests {
             tokio::time::Instant::now() - Duration::from_secs(2),
         );
         assert_eq!(files.select(&live, 0, None), None);
+        Ok(())
+    }
+
+    #[test]
+    fn due_input_attention_precedes_retained_unit_fallback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut units = units()?;
+        for unit in &mut units[..19] {
+            unit.phase = "stopped".into();
+        }
+        let live: Vec<_> = units.iter().collect();
+        let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+        files.watcher = None;
+        for unit in &units {
+            files.checked.insert(
+                unit.launch_id.clone(),
+                tokio::time::Instant::now() - Duration::from_secs(2),
+            );
+        }
+        files.attention.insert(units[19].launch_id.clone());
+        assert_eq!(files.select(&live, 0, None), Some(19));
+        assert_eq!(files.select(&live, 0, None), Some(0));
         Ok(())
     }
 

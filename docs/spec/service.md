@@ -697,6 +697,9 @@ Late startup hooks preserve already-verified fresh native composer observations 
 an expected file path into an authentic transcript field. The current screen and durable unused
 boundary are rechecked; consumed input clears fresh readiness in the writer transaction. A hook
 without native readiness evidence cannot publish idle merely from its startup state.
+Incomplete startup and unused native launches retain observation attention. Due attention is
+polled before retained-unit fallback, with bounded polling intervals; startup hooks request
+native observation even when the composer has not yet been drawn.
 Already-closed legacy queues remain readable by immutable source ID. History resume refuses
 their unresolved input and never transfers or replays it into a new unit.
 Cancelling an unattempted pending row also marks its original send operation cancelled with the
