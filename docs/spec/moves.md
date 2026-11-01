@@ -230,7 +230,7 @@ reserved | staged | prepared → expired           (TTL GC; removes created path
 ```
 
 Fields:
-- `created[{kind: worktree|branch|mirror|file|dir|trust, path|name, repo}]`. This lets abort undo exactly what this import created and nothing else.
+- `created[{kind: worktree|branch|mirror|file|dir|trust, path|name, repo}]`. This lets abort undo exactly what this import created and nothing else, subject to the runtime-owned trust cleanup limit in §11.6.
 - `cwd`, `pane`, `resumed_at`, `size0`, `ws_digest_prepared`.
 - `rehydrate[{id, cmd, ok, last_line}]`, `go_delivered_at`, `salvage[]`, `abort_reason`.
 
@@ -571,10 +571,10 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
 | Role `requires_unattended: "recommended"`, D not Full Access | WARN `dest.permissions` | — |
 
 - The check's `command` is `["airship","host","set","box-b","--permissions","unattended","--confirm","unattended box-b"]` with `"operator_only": true`. An agent sees the command but cannot run it.
-- At verify, a `permission` dialog passes with a WARN. A `login` or `trust` dialog fails verify.
+- At verify, a `permission` dialog passes with a WARN. Login and unresolved trust dialogs fail verify.
 - Claude's folder trust for the D worktree is pre-accepted, because airship created that directory. The entry is recorded in `created[]` (kind `trust`).
-- Trust is inspected during preflight and prepared under the destination reservation before source
-  freeze. Only the exact directory exclusively created by this import qualifies; its device and
+- Trust is inspected during preflight and its authority prepared under the destination reservation
+  before source freeze. Only the exact directory exclusively created by this import qualifies; its device and
   inode are retained and rechecked. An existing empty folder must already have native trust.
   Missing explicit landing paths qualify once the import creates them. No parent or home is added.
 - Claude preparation journals the prior flag and publication identity before the atomic config
@@ -582,10 +582,22 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
   for additions this import owns. Existing trust is left alone. Abort, rollback and reservation
   expiry remove only owned additions, preserving concurrent unrelated config edits. A config
   ownership, write or unresolved publication failure refuses preparation before freeze.
-- Codex uses an exact import-created directory override in the destination launch configuration,
-  with no persistent trust entry. A pre-existing folder receives no Move trust override. An
-  unsupported override requires existing exact native trust or fails preflight. Verify still
-  rejects trust, login and picker dialogs.
+- Codex records its own trust decision through its native dialog. Launch configuration overrides
+  are not proof of folder trust and are not used by Move. During destination verification, the
+  adapter must read the complete displayed path, including wrapped lines, canonicalize it and
+  match the exact import-created directory. The accept option must already be selected. The
+  shared control path journals at most one Enter before input, with the destination Move step,
+  driver, lease, revision, policy, conversation, process and pane fences. Every observation and
+  the final key gate recheck ownership and directory identity. A different, incomplete or
+  unreadable path, changed selection, login, picker or other dialog receives no key and fails
+  verify. Native session verification runs strictly after the dialog closes.
+- The runtime-dialog intent is recorded in `created[]` as `kind: trust`, with its exact path,
+  control receipt and unknown or confirmed outcome. Restart or retry never replays the key.
+  Airship does not write Codex configuration. Airship has no supported safe runtime command to
+  remove that saved entry, so abort and rollback retain it and report `cleanup: runtime_owned`.
+  The entry grants trust only to the recorded path; once that path no longer exists it is inert.
+  Retained recovery workspaces keep that trust until the user removes the runtime entry. This
+  is the runtime-dialog exception to automatic trust cleanup; prior entries remain untouched.
 
 
 ### 11.7 Models and context
@@ -753,7 +765,7 @@ The rollback prompt reads: "A move to box-b failed at <phase> (<reason>); you're
 1. CAS to `aborted`, which wins against a late `start` (both take the per-move revision/epoch CAS).
 2. If a pane exists, kill it and confirm it is dead.
 3. Re-hash the worktree against `ws_digest_prepared`. If it differs, rename it to `…-salvage-<id>` and report it.
-4. Remove everything in `created[]`: worktree, branch, mirror (only if this move created it), session files, trust entries, and the unit dir.
+4. Remove everything in `created[]`: worktree, branch, mirror (only if this move created it), session files, owned trust entries, and the unit dir. Runtime-owned trust entries retain the explicit cleanup limit in §11.6.
 
 **Rollback (S)**
 - Needs `dest_abort_confirmed`, except before the fence (D has never run anything) and with `--dest-down`.

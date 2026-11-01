@@ -1339,7 +1339,7 @@ async fn make_intent(
 
 #[path = "delivery_move.rs"]
 mod move_input;
-pub(super) use move_input::move_continuation;
+pub(super) use move_input::{move_continuation, move_trust};
 
 pub async fn hook(
     service: &Service,
@@ -1957,6 +1957,22 @@ async fn control_frame(
     ),
     ErrorRecord,
 > {
+    Box::pin(control_frame_scoped(service, unit, None)).await
+}
+
+async fn control_frame_scoped(
+    service: &Service,
+    unit: &Unit,
+    move_trust: Option<&delivery::controls::MoveTrust>,
+) -> Result<
+    (
+        airship_engine::storage::LaunchRoot,
+        String,
+        Observation,
+        Projection,
+    ),
+    ErrorRecord,
+> {
     let current = find_unit(service, &unit.id).await?;
     if current.launch_id != unit.launch_id
         || current.pane != unit.pane
@@ -1971,7 +1987,21 @@ async fn control_frame(
     }
     let unit = &current;
     let projection = observations::projection(service, unit).await?;
-    if airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
+    if let Some(trust) = move_trust {
+        if !matches!(
+            request(
+                service,
+                Request::Control(delivery::controls::Request::MoveAuthority {
+                    trust: Box::new(trust.clone()),
+                    fence: projection.fence.clone()
+                })
+            )
+            .await?,
+            Reply::Updated(true)
+        ) {
+            return Err(error("move_frozen", "destination trust authority changed"));
+        }
+    } else if airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
         .await
         .map_err(storage_error)?
     {
@@ -1990,7 +2020,22 @@ async fn control_frame(
     let process = root.managed().map_err(storage_error)?.process;
     let server = super::session_cmds::server(service, unit).await?;
     let saved = unit.clone();
+    let creation = move_trust.map(|trust| {
+        (
+            trust.directory.clone(),
+            service.home.join("moves").join(&trust.key.move_id),
+        )
+    });
     let frame = tokio::task::spawn_blocking(move || -> Result<String, ErrorRecord> {
+        if let Some((directory, journal)) = creation
+            && !airship_engine::moves::landing::created(&directory, &journal)
+                .map_err(|failure| error(&failure.code, failure.message))?
+        {
+            return Err(error(
+                "preflight_failed",
+                "destination was not created by this import",
+            ));
+        }
         let pane = server
             .read()
             .panes()
@@ -2024,22 +2069,47 @@ async fn run_control(
     choice: Option<usize>,
     fingerprint: &str,
 ) -> Result<Value, ErrorRecord> {
+    Box::pin(run_control_scoped(
+        service,
+        operation,
+        unit,
+        kind,
+        choice,
+        fingerprint,
+        None,
+    ))
+    .await
+}
+
+async fn run_control_scoped(
+    service: &Service,
+    operation: &str,
+    unit: &Unit,
+    kind: &str,
+    choice: Option<usize>,
+    fingerprint: &str,
+    move_trust: Option<&delivery::controls::MoveTrust>,
+) -> Result<Value, ErrorRecord> {
     use airship_engine::delivery::controls;
     let context = service
         .units
         .as_ref()
         .ok_or_else(|| error("not_running", "unit context unavailable"))?;
-    let mut guard = Some(context.gate.lock().await);
+    let guard = context.gate.lock().await;
     let unit = find_unit(service, &unit.id).await?;
     let Reply::Result(prior) = request(
         service,
-        Request::Control(controls::Request::Find {
-            unit: unit.id.clone(),
-            launch: unit.launch_id.clone(),
-            session: unit.session_id.clone(),
-            kind: kind.into(),
-            fingerprint: fingerprint.into(),
-            choice,
+        Request::Control(if let Some(trust) = move_trust {
+            controls::Request::MoveFind(trust.key.move_id.clone())
+        } else {
+            controls::Request::Find {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                session: unit.session_id.clone(),
+                kind: kind.into(),
+                fingerprint: fingerprint.into(),
+                choice,
+            }
         }),
     )
     .await?
@@ -2067,7 +2137,8 @@ async fn run_control(
         false
     };
     if let Some(prior) = prior.filter(|_| !fresh_turn) {
-        let (_, frame, observed, _) = control_frame(service, &unit).await?;
+        let (_, frame, observed, _) =
+            Box::pin(control_frame_scoped(service, &unit, move_trust)).await?;
         let closed = if kind == "dialog" {
             observed.blocked.is_none()
         } else {
@@ -2101,11 +2172,61 @@ async fn run_control(
         }
         last = Some(prior);
     }
+    Box::pin(run_control_keys(
+        service,
+        ControlInput {
+            unit,
+            operation,
+            kind,
+            choice,
+            fingerprint,
+            move_trust,
+            started,
+        },
+        guard,
+        last,
+    ))
+    .await
+}
+
+struct ControlInput<'a> {
+    unit: Unit,
+    operation: &'a str,
+    kind: &'a str,
+    choice: Option<usize>,
+    fingerprint: &'a str,
+    move_trust: Option<&'a delivery::controls::MoveTrust>,
+    started: tokio::time::Instant,
+}
+
+async fn run_control_keys(
+    service: &Service,
+    input: ControlInput<'_>,
+    guard: tokio::sync::MutexGuard<'_, ()>,
+    mut last: Option<delivery::controls::Step>,
+) -> Result<Value, ErrorRecord> {
+    use airship_engine::delivery::controls;
+    let ControlInput {
+        unit,
+        operation,
+        kind,
+        choice,
+        fingerprint,
+        move_trust,
+        started,
+    } = input;
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("not_running", "unit context unavailable"))?;
+    let adapter = adapter(service, &unit)?;
+    let mut guard = Some(guard);
     for _ in 0..32 {
         if guard.is_none() {
             guard = Some(context.gate.lock().await);
         }
-        let (root, frame, observation, projection) = control_frame(service, &unit).await?;
+        let (root, frame, observation, projection) =
+            Box::pin(control_frame_scoped(service, &unit, move_trust)).await?;
         if kind == "dialog" {
             let Some(blocked) = observation.blocked.as_ref() else {
                 if let Some(step) = last.as_ref().filter(|step| step.key == "Enter") {
@@ -2143,6 +2264,14 @@ async fn run_control(
         } else {
             "Escape"
         };
+        if let Some(trust) = move_trust
+            && (key != "Enter" || adapter.move_trust_choice(&frame, &trust.directory) != choice)
+        {
+            return Err(error(
+                "dialog_unanswerable",
+                "destination trust path or selection is unverified",
+            ));
+        }
         if let Some(previous) = &last {
             if previous.key == "Enter"
                 || previous.key == "Escape"
@@ -2186,6 +2315,7 @@ async fn run_control(
                 .as_ref()
                 .is_some_and(|blocked| blocked.kind == "trust");
         let step = controls::Step {
+            move_trust: move_trust.map(|trust| Box::new(trust.clone())),
             id: String::new(),
             operation: operation.into(),
             source,
@@ -2220,11 +2350,27 @@ async fn run_control(
         };
         let step: controls::Step =
             serde_json::from_value(saved).map_err(|_| error("internal", "invalid key intent"))?;
+        if move_trust.is_some()
+            && !matches!(
+                request(
+                    service,
+                    Request::Control(controls::Request::Current(step.id.clone()))
+                )
+                .await?,
+                Reply::Updated(true)
+            )
+        {
+            return Err(error(
+                "dialog_unconfirmed",
+                "destination trust intent was superseded",
+            ));
+        }
         let server = super::session_cmds::server(service, &unit).await?;
         let saved = step.clone();
         let name = unit.name.clone();
         let expected = fingerprint.to_owned();
         let kind = kind.to_owned();
+        let journal = move_trust.map(|trust| service.home.join("moves").join(&trust.key.move_id));
         let _outcome = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
             let owned = server
                 .own(
@@ -2239,6 +2385,15 @@ async fn run_control(
                     let frame = server.read().capture_screen(&saved.pane, false)?;
                     let mut observed = observation.clone();
                     adapter.delivery_screen(&frame, &mut observed, now() as i64);
+                    if let Some(trust) = &saved.move_trust
+                        && (journal.as_ref().is_none_or(|journal| {
+                            airship_engine::moves::landing::created(&trust.directory, journal).ok()
+                                != Some(true)
+                        }) || adapter.move_trust_choice(&frame, &trust.directory)
+                            != saved.choice)
+                    {
+                        return Err(airship_engine::host::tmux::Error::GateClosed);
+                    }
                     if kind == "dialog"
                         && (observed
                             .blocked
@@ -2277,7 +2432,8 @@ async fn run_control(
             };
             while tokio::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                let (_, observed_frame, observed, _) = control_frame(service, &unit).await?;
+                let (_, observed_frame, observed, _) =
+                    Box::pin(control_frame_scoped(service, &unit, move_trust)).await?;
                 let closed = if step.kind == "dialog" {
                     observed.blocked.is_none()
                 } else {

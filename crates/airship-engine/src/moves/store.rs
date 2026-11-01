@@ -379,6 +379,78 @@ pub(crate) fn input_authorized(
             == Some(&step.key.move_id))
 }
 
+pub(crate) fn trust_authorized(
+    connection: &Connection,
+    trust: &crate::delivery::controls::MoveTrust,
+    fence: &crate::observations::Fence,
+) -> Result<bool> {
+    let step = &trust.step();
+    if step.key.role != Role::Destination
+        || step.key.phase != Phase::Verify
+        || step.to != State::Verified
+    {
+        return Ok(false);
+    }
+    let Some(saved) = attempt(connection, &step.key)? else {
+        return Ok(false);
+    };
+    let record = read(connection, &step.key.move_id, Role::Destination)?;
+    let source = authoritative(connection, &step.key.move_id, Role::Source)?;
+    let directory = trust.directory.to_str().ok_or(Error::Refused)?;
+    let created = record.report["created"].as_array().is_some_and(|entries| {
+        entries.iter().any(|entry| {
+            entry["kind"] == "workspace" && entry["path"] == directory && entry["created"] == true
+        })
+    });
+    let current: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND json_extract(spec,'$.cwd')=?4 AND phase='live' AND closed IS NULL)",params![fence.unit,fence.launch,fence.session,directory],|row|row.get(0))?;
+    Ok(current
+        && created
+        && record.report["trust_dialog"] == true
+        && record.report["workspace_created"] == true
+        && record.state == State::Starting
+        && source.state == State::Committing
+        && record.destination_launch.as_ref() == Some(&fence.launch)
+        && fence.launch != record.binding.source_launch
+        && record.binding.unit == fence.unit
+        && record.binding == source.binding
+        && record.fence.is_some()
+        && record.fence == source.fence
+        && saved.step == *step
+        && matches!(saved.outcome, Outcome::Intended | Outcome::Unknown)
+        && record.revision == saved.record.revision
+        && same_driver(&record.driver, &step.driver)
+        && same_driver(&source.driver, &step.driver)
+        && !super::rollback::quarantined(&record)
+        && !super::rollback::quarantined(&source)
+        && crate::units::move_hooks::lease(connection, &fence.unit)?.as_deref()
+            == Some(&step.key.move_id))
+}
+
+pub(crate) fn record_trust_control(
+    transaction: &Transaction<'_>,
+    trust: &crate::delivery::controls::MoveTrust,
+    receipt: &str,
+    confirmed: bool,
+    now: u64,
+) -> Result<()> {
+    let mut saved = attempt(transaction, &trust.key)?.ok_or(Error::Refused)?;
+    let mut record = read(transaction, &trust.key.move_id, Role::Destination)?;
+    let entries = record.report["created"]
+        .as_array_mut()
+        .ok_or(Error::Refused)?;
+    let value = serde_json::json!({"kind":"trust","path":trust.directory,"via":"runtime_dialog","receipt":receipt,"outcome":if confirmed {"confirmed"} else {"unknown"},"cleanup":"runtime_owned"});
+    if let Some(entry) = entries.iter_mut().find(|entry| entry["receipt"] == receipt) {
+        *entry = value;
+    } else {
+        entries.push(value);
+    }
+    record.revision += 1;
+    record.updated = now;
+    persist(transaction, &record, Some(Phase::Verify), now)?;
+    saved.record = record;
+    save_attempt(transaction, &saved)
+}
+
 fn save_attempt(transaction: &Transaction<'_>, attempt: &Attempt) -> Result<()> {
     let key = &attempt.step.key;
     transaction.execute("INSERT INTO move_steps VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(move_id,role,phase,phase_epoch) DO UPDATE SET payload=excluded.payload",
@@ -838,7 +910,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             revision,
             created,
             workspace_created,
-            launch_override,
+            runtime_dialog,
         } => {
             let mut record = read(&transaction, &id, Role::Destination)?;
             check_owner(&record, &driver)?;
@@ -849,17 +921,18 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
                 || !matches!(source.state, State::Leased | State::Quiescing)
                 || source.binding != record.binding
                 || created.len() > 2
-                || (!workspace_created && (!created.is_empty() || launch_override))
-                || created
-                    .iter()
-                    .any(|entry| entry["kind"] != "trust" || !entry["path"].is_string())
+                || (!workspace_created && (!created.is_empty() || runtime_dialog))
+                || created.iter().any(|entry| {
+                    !matches!(entry["kind"].as_str(), Some("trust" | "workspace"))
+                        || !entry["path"].is_string()
+                })
             {
                 return Err(Error::Refused);
             }
             record.report["created"] = serde_json::json!(created);
             record.report["workspace_created"] = serde_json::json!(workspace_created);
             record.report["trust_prepared"] = serde_json::json!(true);
-            record.report["trust_override"] = serde_json::json!(launch_override);
+            record.report["trust_dialog"] = serde_json::json!(runtime_dialog);
             record.revision += 1;
             record.updated = now;
             persist(&transaction, &record, Some(Phase::Reserve), now)?;

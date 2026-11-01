@@ -3679,6 +3679,7 @@ mod tests {
         };
         apply(&mut db, Request::Arm(operation.clone()), 1000)?;
         let step = super::super::controls::Step {
+            move_trust: None,
             id: String::new(),
             operation,
             fence: prior.fence.clone(),
@@ -3972,6 +3973,7 @@ mod tests {
         apply(&mut db, Request::Arm(operation.clone()), 1000)?;
         let proof = intent_request(None, "terminal");
         let step = super::super::controls::Step {
+            move_trust: None,
             id: String::new(),
             operation,
             fence: proof.fence.clone(),
@@ -4068,6 +4070,7 @@ mod tests {
             let mut fence = proof.fence;
             fence.session = session.map(String::from);
             let step = super::super::controls::Step {
+                move_trust: None,
                 id: String::new(),
                 operation,
                 fence: fence.clone(),

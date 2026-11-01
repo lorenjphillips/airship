@@ -326,7 +326,7 @@ pub enum Request {
         revision: u64,
         created: Vec<Value>,
         workspace_created: bool,
-        launch_override: bool,
+        runtime_dialog: bool,
     },
     Active,
     TransportFailure {

@@ -1,6 +1,59 @@
 use super::*;
 use airship_engine::moves::{Evidence as MoveEvidence, Step};
 
+pub(in crate::service) async fn move_trust(
+    service: &Service,
+    unit: &Unit,
+    step: &Step,
+) -> Result<(), ErrorRecord> {
+    let trust = delivery::controls::MoveTrust {
+        key: step.key.clone(),
+        driver: step.driver.clone(),
+        revision: step.expected_revision,
+        directory: unit.spec.cwd.clone().into(),
+        policy_revision: None,
+    };
+    let (_, frame, observed, _) =
+        Box::pin(control_frame_scoped(service, unit, Some(&trust))).await?;
+    let Reply::Result(prior) = request(
+        service,
+        Request::Control(delivery::controls::Request::MoveFind(
+            step.key.move_id.clone(),
+        )),
+    )
+    .await?
+    else {
+        return Err(error("internal", "move trust lookup unavailable"));
+    };
+    let (choice, fingerprint) = if !prior.is_null() {
+        let prior: delivery::controls::Step = serde_json::from_value(prior)
+            .map_err(|_| error("internal", "move trust receipt invalid"))?;
+        (prior.choice, prior.fingerprint)
+    } else if let Some(blocked) = &observed.blocked {
+        let choice = adapter(service, unit)?.move_trust_choice(&frame, &trust.directory).ok_or_else(||error("preflight_failed", format!("resumed session is blocked by {}; destination trust path or selection is unverified", blocked.kind)))?;
+        (Some(choice), blocked.fingerprint.clone())
+    } else {
+        return Ok(());
+    };
+    Box::pin(run_control_scoped(
+        service,
+        &unit.operation_id,
+        unit,
+        "dialog",
+        choice,
+        &fingerprint,
+        Some(&trust),
+    ))
+    .await
+    .map(|_| ())
+    .map_err(|failure| {
+        error(
+            "preflight_failed",
+            format!("resumed session is blocked by trust; {}", failure.message),
+        )
+    })
+}
+
 pub(in crate::service) async fn move_continuation(
     service: &Service,
     unit_id: &str,

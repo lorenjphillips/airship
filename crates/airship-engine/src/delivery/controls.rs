@@ -7,7 +7,32 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::json;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct MoveTrust {
+    pub key: crate::moves::StepKey,
+    pub driver: crate::moves::Driver,
+    pub revision: u64,
+    pub directory: std::path::PathBuf,
+    #[serde(default)]
+    pub policy_revision: Option<u64>,
+}
+
+impl MoveTrust {
+    pub(crate) fn step(&self) -> crate::moves::Step {
+        crate::moves::Step {
+            key: self.key.clone(),
+            driver: self.driver.clone(),
+            expected_revision: self.revision,
+            to: crate::moves::State::Verified,
+            launch_id: None,
+            evidence: crate::moves::Evidence::None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Step {
+    #[serde(default)]
+    pub move_trust: Option<Box<MoveTrust>>,
     pub id: String,
     pub operation: String,
     pub fence: Fence,
@@ -32,6 +57,12 @@ pub struct Step {
     pub bound_session: Option<String>,
 }
 pub enum Request {
+    MoveFind(String),
+    MoveAuthority {
+        trust: Box<MoveTrust>,
+        fence: Fence,
+    },
+    Current(String),
     Find {
         unit: String,
         launch: String,
@@ -105,6 +136,24 @@ pub(crate) fn bind_startup_trust(
 
 pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
+        Request::MoveFind(id) => Ok(Reply::Result(
+            move_control(db, &id)?
+                .map(serde_json::to_value)
+                .transpose()?
+                .unwrap_or(Value::Null),
+        )),
+        Request::MoveAuthority { trust, fence } => Ok(Reply::Updated(
+            crate::moves::store::trust_authorized(db, &trust, &fence)?,
+        )),
+        Request::Current(id) => {
+            let payload: String = db.query_row(
+                "SELECT payload FROM delivery_controls WHERE id=?1",
+                [&id],
+                |row| row.get(0),
+            )?;
+            let step: Step = serde_json::from_str(&payload)?;
+            Ok(Reply::Updated(current(db, &step, true)?))
+        }
         Request::Find {
             unit,
             launch,
@@ -124,9 +173,25 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
         Request::Intent(mut step) => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let fence = &step.fence;
-            crate::units::move_hooks::require_input_available(&tx, &fence.unit)?;
+            if let Some(trust) = &step.move_trust {
+                if move_control(&tx, &trust.key.move_id)?.is_some()
+                    || !crate::moves::store::trust_authorized(&tx, trust, fence)?
+                    || step.kind != "dialog"
+                    || step.key != "Enter"
+                    || step.choice != Some(1)
+                    || !step.startup_trust
+                {
+                    return Err(Error::Refused);
+                }
+            } else {
+                crate::units::move_hooks::require_input_available(&tx, &fence.unit)?;
+            }
             let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
-            let authorized:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN delivery_jobs j ON j.operation=o.id JOIN meta m ON m.singleton=1 WHERE o.id=?1 AND j.armed=1 AND o.policy_revision=m.policy_revision)",[&step.operation],|row|row.get(0))?;
+            let authorized: bool = if step.move_trust.is_some() {
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM units u JOIN operations o ON o.id=u.operation_id WHERE u.id=?1 AND o.id=?2)", params![fence.unit,step.operation], |row|row.get(0))?
+            } else {
+                tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN delivery_jobs j ON j.operation=o.id JOIN meta m ON m.singleton=1 WHERE o.id=?1 AND j.armed=1 AND o.policy_revision=m.policy_revision)",[&step.operation],|row|row.get(0))?
+            };
             let startup_observed = !step.startup_trust || tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS ?3 AND revision=?4 AND json_extract(data,'$.observation.blocked.kind')='trust')",
                 params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get::<_,bool>(0),
@@ -154,6 +219,16 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             step.conversation_revision =
                 Some(crate::units::conversation::revision(&tx, &fence.unit)?);
             step.bound_session = None;
+            if let Some(trust) = &mut step.move_trust {
+                trust.policy_revision = Some(tx.query_row(
+                    "SELECT policy_revision FROM meta WHERE singleton=1",
+                    [],
+                    |row| unsigned(row, 0),
+                )?);
+            }
+            if step.move_trust.is_some() && !same_root(&tx, &step, true)? {
+                return Err(Error::RevisionChanged);
+            }
             tx.execute(
                 "INSERT INTO delivery_controls VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0)",
                 params![
@@ -177,7 +252,11 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
                 now,
             )?;
             tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,step.id])?;
-            tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,step.operation])?;
+            if let Some(trust) = &step.move_trust {
+                crate::moves::store::record_trust_control(&tx, trust, &step.id, false, now)?;
+            } else {
+                tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,step.operation])?;
+            }
             super::store::event(&tx, "delivery.key_intent", &step.id, 1, now)?;
             tx.commit()?;
             Ok(Reply::Result(serde_json::to_value(step)?))
@@ -217,6 +296,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             if !valid
                 || !same_conversation
                 || !bound_current
+                || (step.move_trust.is_some() && !current(&tx, &step, false)?)
                 || latest.as_deref() != Some(step.id.as_str())
                 || step.fence.unit != fence.unit
                 || step.fence.launch != fence.launch
@@ -235,7 +315,9 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
                 params![serde_json::to_string(&step)?, id],
             )?;
             let result = json!({"unit":fence.unit,"result":if step.kind=="dialog"{"chosen"}else{"interrupted"},"chose":step.choice,"cleared":true});
-            if matches!(step.key.as_str(), "Enter" | "Escape") {
+            if let Some(trust) = &step.move_trust {
+                crate::moves::store::record_trust_control(&tx, trust, &step.id, true, now)?;
+            } else if matches!(step.key.as_str(), "Enter" | "Escape") {
                 tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',result=?1,revision=revision+1,updated_at=?2 WHERE id=?3",params![result.to_string(),integer(now)?,step.operation])?;
             }
             super::store::event(&tx, "delivery.key_confirmed", &id, 2, now)?;
@@ -243,4 +325,50 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             Ok(Reply::Updated(true))
         }
     }
+}
+
+fn move_control(db: &Connection, id: &str) -> Result<Option<Step>> {
+    let payload: Option<String> = db.query_row("SELECT payload FROM delivery_controls WHERE json_extract(payload,'$.move_trust.key.move_id')=?1 LIMIT 1", [id], |row|row.get(0)).optional()?;
+    payload
+        .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
+        .transpose()
+}
+
+fn same_root(db: &Connection, step: &Step, before_effect: bool) -> Result<bool> {
+    let valid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM units u JOIN unit_launches l ON l.id=u.launch_id AND l.root_launch=l.id JOIN operations o ON o.id=u.operation_id WHERE u.id=?1 AND u.launch_id=?2 AND u.pane=?3 AND u.session_id IS ?4 AND u.phase='live' AND u.closed IS NULL AND o.id=?5 AND (u.revision=?6 OR ?7=0))", params![step.fence.unit,step.fence.launch,step.pane,step.fence.session,step.operation,integer(step.fence.unit_revision)?,before_effect], |row| row.get(0))?;
+    let root = storage::load_launch_roots(db)?
+        .into_iter()
+        .find(|root| root.unit_id == step.fence.unit && root.launch_id == step.fence.launch);
+    Ok(valid
+        && root
+            .as_ref()
+            .map(|root| root.managed())
+            .transpose()?
+            .map(|root| root.process)
+            == Some(step.process.managed()?.process))
+}
+
+fn current(db: &Connection, step: &Step, before_effect: bool) -> Result<bool> {
+    let Some(trust) = &step.move_trust else {
+        return Ok(false);
+    };
+    let token: Option<String> = db
+        .query_row(
+            "SELECT token FROM delivery_input_tokens WHERE unit=?1",
+            [&step.fence.unit],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(!step.confirmed
+        && trust.policy_revision
+            == Some(db.query_row(
+                "SELECT policy_revision FROM meta WHERE singleton=1",
+                [],
+                |row| unsigned(row, 0),
+            )?)
+        && token.as_deref() == Some(&step.id)
+        && same_root(db, step, before_effect)?
+        && step.conversation_revision
+            == Some(crate::units::conversation::revision(db, &step.fence.unit)?)
+        && crate::moves::store::trust_authorized(db, trust, &step.fence)?)
 }

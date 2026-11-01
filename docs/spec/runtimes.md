@@ -379,13 +379,21 @@ pointer and `commondir` relative to their containing directories and verify the 
 backlink before selecting the main checkout. A broken or unrelated pointer falls back to the
 real launch directory. Non-git directories use that directory too. Resolution stays inside
 `airship/runtimes/`; it does not change the launch cwd or session/transcript paths.
-For Move, the adapter probes the exact folder override through a bounded noninteractive version
-command before reservation can freeze the source. A successful probe authorizes only the exact
-import-created directory in that launch. The reservation records that capability independently
-of ordinary launch defaults. Existing folders receive no Move override and must already have
-exact native trust. A rejected override without existing trust fails preflight.
+An accepted launch override does not prove that the runtime honors folder trust. Move suppresses
+that override. Its reservation records exclusive creation of the exact directory; an existing
+folder must already have exact native trust. During destination verification the adapter reads
+the native trust dialog's complete path, including wrapped lines, and canonicalizes it against
+that directory. Only the already-selected `Trust and continue` option in the recognized trust
+menu may receive one Enter through the shared durable control path. Move, launch, pane, process,
+directory, policy and conversation fences remain current on every observation and before input.
+Incomplete or different paths and every other dialog refuse. The runtime saves its own decision;
+Airship never writes its config. The control receipt and exact path are recorded in `created[]`
+with an unknown or confirmed outcome; uncertain keys never replay. Abort and rollback cannot
+safely remove a runtime-saved entry, so they retain and identify it as `cleanup: runtime_owned`.
+An entry for a path that no longer exists is inert; retained recovery directories remain trusted
+until the user removes the runtime entry. Native session verification remains strict after closure.
 
-When `trust_override` isn't supported, Codex's trust prompt surfaces as
+When native trust remains unresolved, Codex's trust prompt surfaces as
 `blocked.kind = "trust"` (§6.3), and the remedy is `codex` run once in that directory. Airship never
 writes `config.toml`.
 

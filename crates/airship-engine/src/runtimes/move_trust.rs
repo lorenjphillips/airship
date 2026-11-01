@@ -174,12 +174,11 @@ pub fn probe(
     env: &BTreeMap<String, String>,
     cwd: &Path,
     created: bool,
-    launch_override: bool,
 ) -> Result<()> {
     if !cwd.is_absolute() {
         return Err(error("destination directory is not absolute"));
     }
-    if matches!(adapter, ReadAdapter::Codex) && created && launch_override {
+    if matches!(adapter, ReadAdapter::Codex) && created {
         return Ok(());
     }
     let path = config(adapter, env);
@@ -187,7 +186,7 @@ pub fn probe(
     match adapter {
         ReadAdapter::Codex if codex_trusted(&bytes, cwd) => Ok(()),
         ReadAdapter::Codex => Err(error(
-            "the exact destination lacks native trust and a supported import-only launch override",
+            "the pre-existing destination lacks exact native trust",
         )),
         ReadAdapter::Claude => {
             let value = document(&bytes)?;
@@ -367,12 +366,9 @@ pub fn prepare(
     env: &BTreeMap<String, String>,
     cwd: &Path,
     created: bool,
-    launch_override: bool,
     journal: &Path,
 ) -> Result<Vec<Value>> {
-    prepare_with(adapter, env, cwd, created, launch_override, journal, || {
-        Ok(())
-    })
+    prepare_with(adapter, env, cwd, created, journal, || Ok(()))
 }
 
 fn prepare_with(
@@ -380,11 +376,10 @@ fn prepare_with(
     env: &BTreeMap<String, String>,
     cwd: &Path,
     created: bool,
-    launch_override: bool,
     journal: &Path,
     mut before_publish: impl FnMut() -> Result<()>,
 ) -> Result<Vec<Value>> {
-    probe(adapter, env, cwd, created, launch_override)?;
+    probe(adapter, env, cwd, created)?;
     if !created {
         return Ok(Vec::new());
     }
@@ -631,7 +626,7 @@ mod tests {
         let key = workspace.to_str().ok_or("non-UTF8 fixture path")?;
         let original = json!({"setting":"retained","projects":{"/unrelated":{"hasTrustDialogAccepted":true,"setting":12},key:{"hasTrustDialogAccepted":false,"setting":"kept"}}});
         write(&config, &original)?;
-        let entries = prepare(ReadAdapter::Claude, &env, &workspace, true, false, &journal)?;
+        let entries = prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?;
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0]["kind"], "trust");
         assert_eq!(entries[0]["path"], json!(workspace));
@@ -653,7 +648,7 @@ mod tests {
         let (_root, env, workspace, journal, config) = fixture()?;
         let original = json!({"projects":{workspace.to_str().ok_or("non-UTF8 fixture path")?:{"hasTrustDialogAccepted":true}}});
         write(&config, &original)?;
-        assert!(prepare(ReadAdapter::Claude, &env, &workspace, true, false, &journal)?.is_empty());
+        assert!(prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?.is_empty());
         cleanup(&journal)?;
         assert_eq!(document(&read(&config)?)?, original);
         Ok(())
@@ -664,17 +659,7 @@ mod tests {
         let (_root, env, workspace, journal, config) = fixture()?;
         let original = json!({"projects":{workspace.parent().ok_or("fixture parent missing")?.to_str().ok_or("non-UTF8 fixture path")?:{"hasTrustDialogAccepted":true}}});
         write(&config, &original)?;
-        assert!(
-            prepare(
-                ReadAdapter::Claude,
-                &env,
-                &workspace,
-                false,
-                false,
-                &journal
-            )
-            .is_err()
-        );
+        assert!(prepare(ReadAdapter::Claude, &env, &workspace, false, &journal).is_err());
         assert_eq!(document(&read(&config)?)?, original);
         let adopted = workspace
             .parent()
@@ -688,7 +673,7 @@ mod tests {
         fs::create_dir(&other)?;
         crate::moves::landing::prepare_path(&adopted, &other)?;
         assert!(!crate::moves::landing::created(&adopted, &other)?);
-        assert!(prepare(ReadAdapter::Claude, &env, &adopted, true, false, &other).is_err());
+        assert!(prepare(ReadAdapter::Claude, &env, &adopted, true, &other).is_err());
         Ok(())
     }
 
@@ -697,14 +682,14 @@ mod tests {
         let (_root, env, workspace, journal, config) = fixture()?;
         write(&config, &json!({"keep":true}))?;
         fs::set_permissions(&config, fs::Permissions::from_mode(0o400))?;
-        assert!(probe(ReadAdapter::Claude, &env, &workspace, true, false).is_err());
-        assert!(prepare(ReadAdapter::Claude, &env, &workspace, true, false, &journal).is_err());
+        assert!(probe(ReadAdapter::Claude, &env, &workspace, true).is_err());
+        assert!(prepare(ReadAdapter::Claude, &env, &workspace, true, &journal).is_err());
         assert!(!journal.join("runtime-trust-0.json").exists());
         fs::set_permissions(&config, fs::Permissions::from_mode(0o600))?;
         let target = config.with_extension("target");
         fs::rename(&config, &target)?;
         std::os::unix::fs::symlink(&target, &config)?;
-        assert!(probe(ReadAdapter::Claude, &env, &workspace, true, false).is_err());
+        assert!(probe(ReadAdapter::Claude, &env, &workspace, true).is_err());
         assert_eq!(document(&read(&target)?)?, json!({"keep":true}));
         Ok(())
     }
@@ -721,7 +706,6 @@ mod tests {
                 &env,
                 &workspace,
                 true,
-                false,
                 &journal,
                 || {
                     if !injected {
@@ -754,10 +738,10 @@ mod tests {
     #[test]
     fn restart_recovers_published_inode_and_does_not_claim_unpublished_intent() -> TestResult {
         let (_root, env, workspace, journal, config) = fixture()?;
-        prepare(ReadAdapter::Claude, &env, &workspace, true, false, &journal)?;
+        prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?;
         fs::remove_file(journal.join("runtime-trust-0.applied"))?;
         assert_eq!(
-            prepare(ReadAdapter::Claude, &env, &workspace, true, false, &journal)?.len(),
+            prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?.len(),
             1
         );
         cleanup(&journal)?;
@@ -769,7 +753,6 @@ mod tests {
                 &env,
                 &workspace,
                 true,
-                false,
                 &journal,
                 || Err(error("injected write failure"))
             )
@@ -783,7 +766,7 @@ mod tests {
     #[test]
     fn interrupted_cleanup_preserves_later_independent_trust() -> TestResult {
         let (_root, env, workspace, journal, config) = fixture()?;
-        prepare(ReadAdapter::Claude, &env, &workspace, true, false, &journal)?;
+        prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?;
         cleanup(&journal)?;
         fs::remove_file(journal.join("runtime-trust-0.removed"))?;
         let current = json!({"projects":{workspace.to_str().ok_or("non-UTF8 fixture path")?:{"hasTrustDialogAccepted":true,"new":true}}});
@@ -800,18 +783,18 @@ mod tests {
         let (_root, env, workspace, journal, config) = fixture()?;
         fs::rename(&workspace, workspace.with_extension("old"))?;
         fs::create_dir(&workspace)?;
-        assert!(prepare(ReadAdapter::Claude, &env, &workspace, true, false, &journal).is_err());
+        assert!(prepare(ReadAdapter::Claude, &env, &workspace, true, &journal).is_err());
         assert!(!config.exists());
         Ok(())
     }
 
     #[test]
-    fn launch_override_is_import_only_and_never_writes_config() -> TestResult {
+    fn dialog_preparation_is_import_only_and_never_writes_config() -> TestResult {
         let (_root, env, workspace, journal, config) = fixture()?;
-        assert!(prepare(ReadAdapter::Codex, &env, &workspace, true, true, &journal)?.is_empty());
+        assert!(prepare(ReadAdapter::Codex, &env, &workspace, true, &journal)?.is_empty());
         assert!(!config.exists());
-        assert!(probe(ReadAdapter::Codex, &env, &workspace, false, true).is_err());
-        assert!(probe(ReadAdapter::Codex, &env, &workspace, true, false).is_err());
+        assert!(probe(ReadAdapter::Codex, &env, &workspace, false).is_err());
+        probe(ReadAdapter::Codex, &env, &workspace, true)?;
         let home = Path::new(&env["HOME"]).join(".codex");
         fs::create_dir(&home)?;
         fs::write(
@@ -821,7 +804,7 @@ mod tests {
                 serde_json::to_string(workspace.to_str().ok_or("non-UTF8 fixture path")?)?
             ),
         )?;
-        probe(ReadAdapter::Codex, &env, &workspace, false, true)?;
+        probe(ReadAdapter::Codex, &env, &workspace, false)?;
         Ok(())
     }
 }

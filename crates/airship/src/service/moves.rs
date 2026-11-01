@@ -1003,6 +1003,9 @@ async fn effect(
         }
         Phase::Verify => {
             let saved = unit(service, &source.binding.unit).await?;
+            if destination.report["trust_dialog"] == true {
+                Box::pin(super::delivery::move_trust(service, &saved, step)).await?;
+            }
             native(service, &saved, true).await?;
             Ok(Evidence::Verified {
                 launch: saved.launch_id.clone(),
@@ -1354,8 +1357,9 @@ async fn prepare_destination(
             .as_array()
             .into_iter()
             .flatten()
+            .filter(|entry| entry["kind"] != "workspace")
             .cloned()
-            .chain([json!({"kind":"workspace","path":workspace,"source_kept":true})])
+            .chain([json!({"kind":"workspace","path":workspace,"source_kept":true,"created":destination.report["workspace_created"]})])
             .collect(),
     })
 }
@@ -1400,17 +1404,7 @@ async fn launch_unit(
             .map_err(adapter_error)?;
         }
         spec.launch.cwd = spec.cwd.clone();
-        spec.launch.move_trust = Some(
-            moves::landing::created(
-                Path::new(&spec.cwd),
-                &artifact(service, &source.binding.id, "")?,
-            )
-            .map_err(adapter_error)?
-                && record(service, &source.binding.id, Role::Destination)
-                    .await?
-                    .report["trust_override"]
-                    == true,
-        );
+        spec.launch.move_trust = Some(false);
     } else {
         spec.launch.move_trust = None;
     }
@@ -1715,7 +1709,9 @@ async fn resolve_effect(
     attempt: moves::Attempt,
     replay: bool,
 ) -> Result<(), ErrorRecord> {
-    let _input = if matches!(attempt.step.evidence, moves::Evidence::GoPrepared { .. }) {
+    let _input = if matches!(attempt.step.evidence, moves::Evidence::GoPrepared { .. })
+        || attempt.step.key.phase == moves::Phase::Verify
+    {
         Some(
             service
                 .units
@@ -2006,7 +2002,9 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             moves::Outcome::Intended | moves::Outcome::Unknown
         )
     }) {
-        if matches!(attempt.step.evidence, Evidence::GoPrepared { .. }) {
+        if matches!(attempt.step.evidence, Evidence::GoPrepared { .. })
+            || attempt.step.key.phase == Phase::Verify
+        {
             drop(_guard);
         }
         return Box::pin(resolve_effect(service, attempt, true)).await;
@@ -2125,7 +2123,7 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
         State::RollingBack => return rollback_launch(service, &source).await,
         _ => {}
     }
-    if destination.state == State::Verified
+    if matches!(destination.state, State::Starting | State::Verified)
         && source.spec["runner"] != true
         && source.spec["command"] != true
     {
@@ -2702,19 +2700,9 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
         .unwrap_or_else(|| service.home.clone());
     let trust_check = match (&workspace, context.runtimes.get(&saved.spec.runtime)) {
         (Ok(workspace), Some(runtime)) if !airship_engine::units::plain::is_plain(&saved.spec) => {
-            let supported = Box::pin(trust::launch_override(
-                service,
-                runtime.as_ref(),
-                &workspace.path,
-                workspace.missing,
-            ))
-            .await;
-            let inspected = match supported {
-                Ok(supported) => runtime
-                    .move_trust_probe(&environment, &workspace.path, workspace.missing, supported)
-                    .map_err(adapter_error),
-                Err(failure) => Err(failure),
-            };
+            let inspected = runtime
+                .move_trust_probe(&environment, &workspace.path, workspace.missing)
+                .map_err(adapter_error);
             match inspected {
                 Ok(()) => moves::options::check(
                     "session.trust",
@@ -5171,7 +5159,9 @@ pub(super) async fn host_operation(
         else {
             return Err(error("internal", "move intent missing"));
         };
-        if matches!(attempt.step.evidence, moves::Evidence::GoPrepared { .. }) {
+        if matches!(attempt.step.evidence, moves::Evidence::GoPrepared { .. })
+            || attempt.step.key.phase == moves::Phase::Verify
+        {
             drop(_guard);
         }
         Box::pin(resolve_effect(service, *attempt, replay)).await?;

@@ -36,6 +36,9 @@ pub struct Tui {
     resume: bool,
     last_output: Option<PathBuf>,
     startup_trust: bool,
+    workspace_trust: bool,
+    trust_path: Option<String>,
+    trust_after_accept: bool,
     header_on_trust: bool,
     header_on_navigation: bool,
     startup_login: bool,
@@ -186,7 +189,8 @@ impl Tui {
         let mut resume = false;
         let mut startup_trust = false;
         let mut workspace_trust = false;
-        let mut launch_config = Vec::new();
+        let mut trust_path = None;
+        let mut trust_after_accept = false;
         let mut header_on_trust = false;
         let mut header_on_navigation = false;
         let mut startup_login = false;
@@ -240,7 +244,11 @@ impl Tui {
                 }
                 "--startup-trust" => startup_trust = true,
                 "--workspace-trust" => workspace_trust = true,
-                "-c" | "--config" => launch_config.push(value()?.clone()),
+                "--trust-path" => trust_path = Some(value()?.clone()),
+                "--trust-after-accept" => trust_after_accept = true,
+                "-c" | "--config" => {
+                    let _ = value()?;
+                }
                 "--header-on-trust" => header_on_trust = true,
                 "--header-on-navigation" => header_on_navigation = true,
                 "--startup-login" => startup_login = true,
@@ -362,11 +370,17 @@ impl Tui {
                         == true
                 }
                 Emulation::Codex => {
+                    let config = std::env::var_os("CODEX_HOME")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| home.join(".codex"))
+                        .join("config.toml");
                     let expected = format!(
-                        "projects.{}.trust_level=\"trusted\"",
+                        "[projects.{}]\ntrust_level = \"trusted\"",
                         serde_json::to_string(&cwd.to_string_lossy())?
                     );
-                    launch_config.iter().any(|value| value == &expected)
+                    fs::read_to_string(config)
+                        .unwrap_or_default()
+                        .contains(&expected)
                 }
                 Emulation::Stub => true,
             };
@@ -448,6 +462,9 @@ impl Tui {
             headless,
             last_output,
             startup_trust,
+            workspace_trust,
+            trust_path,
+            trust_after_accept,
             header_on_trust,
             header_on_navigation,
             startup_login,
@@ -656,6 +673,16 @@ impl Tui {
         }
         write!(output, "\x1b[?2004h\x1b[2J\x1b[H")?;
         if let Some(kind) = &self.dialog {
+            if kind == "trust" && self.emulation == Emulation::Codex && self.workspace_trust {
+                let path = self
+                    .trust_path
+                    .clone()
+                    .unwrap_or_else(|| self.cwd.display().to_string());
+                for row in composer_rows(&path, 48) {
+                    writeln!(output, "{row}\r")?;
+                }
+                writeln!(output, "\r")?;
+            }
             let title = match kind.as_str() {
                 "permission" => "Do you want to proceed?",
                 "question" => "Which option should I use?",
@@ -669,6 +696,9 @@ impl Tui {
                 _ => kind,
             };
             writeln!(output, "{title}\r")?;
+            if kind == "trust" && self.emulation == Emulation::Codex && self.workspace_trust {
+                writeln!(output, "Your trust decision will be saved.\r")?;
+            }
             let labels = if self.startup_trust && self.emulation == Emulation::Claude {
                 ["No, exit", "Yes, I trust this folder"]
             } else if self.emulation == Emulation::Codex && kind == "trust" {
@@ -1377,11 +1407,37 @@ impl Tui {
                         self.save()?;
                         return Ok(0);
                     }
+                    if self.workspace_trust && self.emulation == Emulation::Codex {
+                        let home = std::env::var_os("HOME")
+                            .ok_or_else(|| io::Error::other("HOME unavailable"))?;
+                        let directory = std::env::var_os("CODEX_HOME")
+                            .map(PathBuf::from)
+                            .unwrap_or_else(|| PathBuf::from(home).join(".codex"));
+                        fs::create_dir_all(&directory)?;
+                        let mut file = OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(directory.join("config.toml"))?;
+                        writeln!(
+                            file,
+                            "\n[projects.{}]\ntrust_level = \"trusted\"",
+                            serde_json::to_string(&self.cwd.to_string_lossy())?
+                        )?;
+                        file.sync_all()?;
+                    }
                     if self.header_on_trust {
                         self.trust_header()?;
                     }
                     self.dialog = None;
                     self.startup_trust = false;
+                    if self.trust_after_accept {
+                        self.dialog = Some("login".into());
+                        self.draw(output)?;
+                        if input.recv_timeout(Duration::from_secs(30)).is_ok() {
+                            return Err(io::Error::other("input arrived at post-trust login"));
+                        }
+                        return Ok(0);
+                    }
                     if !self.session_on_input {
                         self.activate()?;
                     }

@@ -75,7 +75,6 @@ impl Runtime for Stub {
         _env: &BTreeMap<String, String>,
         _cwd: &Path,
         _created: bool,
-        _launch_override: bool,
     ) -> Result<(), AdapterError> {
         Ok(())
     }
@@ -84,7 +83,6 @@ impl Runtime for Stub {
         _env: &BTreeMap<String, String>,
         _cwd: &Path,
         _created: bool,
-        _launch_override: bool,
         _journal: &Path,
     ) -> Result<Vec<serde_json::Value>, AdapterError> {
         Ok(Vec::new())

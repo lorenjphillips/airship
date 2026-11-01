@@ -32,16 +32,8 @@ pub struct Codex {
 }
 
 impl Runtime for Codex {
-    fn move_trust_command(&self, cwd: &std::path::Path) -> Option<Vec<String>> {
-        Some(vec![
-            "codex".into(),
-            "-c".into(),
-            format!(
-                "projects.{}.trust_level=\"trusted\"",
-                Value::String(cwd.to_string_lossy().into_owned())
-            ),
-            "--version".into(),
-        ])
+    fn move_trust_dialog(&self) -> bool {
+        true
     }
 
     fn launch(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError> {

@@ -1,6 +1,9 @@
 #[path = "continuation_tests.rs"]
 mod continuation;
 
+#[path = "trust_tests.rs"]
+mod trust;
+
 use super::*;
 use crate::moves::recovery::{Action, Peer};
 use rusqlite::{Connection, params};
@@ -2491,7 +2494,7 @@ fn destination_trust_receipt_requires_current_unfrozen_reservation_authority() -
                     revision,
                     created,
                     workspace_created: mismatch != "unowned",
-                    launch_override: false,
+                    runtime_dialog: false,
                 },
                 1001
             )
@@ -2510,7 +2513,7 @@ fn destination_trust_receipt_requires_current_unfrozen_reservation_authority() -
             revision: destination.revision,
             created: vec![json!({"kind":"trust","path":"/fixture/destination"})],
             workspace_created: true,
-            launch_override: false,
+            runtime_dialog: false,
         },
         1001,
     )?;
@@ -2541,7 +2544,7 @@ fn destination_trust_receipt_requires_current_unfrozen_reservation_authority() -
                 revision: prepared.revision,
                 created: vec![],
                 workspace_created: true,
-                launch_override: true,
+                runtime_dialog: true,
             },
             1003
         )

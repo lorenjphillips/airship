@@ -10,6 +10,12 @@ pub(super) fn run(
     daemon: &mut Option<OwnedChild>,
 ) -> io::Result<()> {
     let original = fs::read_to_string(shim)?;
+    let restart_trust = runtime == "codex";
+    let original = if restart_trust {
+        original.replace("_stub-tui ", "_stub-tui --header-on-trust ")
+    } else {
+        original
+    };
     let original = original.replacen("AIRSHIP_STUB_UNIT_DIR=", &format!("if [ \"$PWD\" != {} ]; then set -- --workspace-trust \"$@\"; fi\nAIRSHIP_STUB_UNIT_DIR=", quote(&root.join("first-workspace"))), 1);
     fs::write(
         shim,
@@ -41,6 +47,24 @@ pub(super) fn run(
     let id = accepted["move_id"]
         .as_str()
         .ok_or_else(|| io::Error::other("move identity missing"))?;
+    if restart_trust {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let state: Value =
+                serde_json::from_slice(&fs::read(root.join("first-message/stub-state.json"))?)?;
+            if state["trust_header"] == true {
+                break;
+            }
+            require(
+                Instant::now() < deadline,
+                "Move trust acceptance was not observed",
+            )?;
+            thread::sleep(Duration::from_millis(50));
+        }
+        drop(daemon.take());
+        fs::write(root.join("first-message/trust-header-release"), b"1")?;
+        restart_fixture_service(root, executable, daemon)?;
+    }
     let (moved, concurrent) = std::thread::scope(|scope| {
         let first = scope.spawn(|| cli(executable, &["move", "resume", id]));
         let second = scope.spawn(|| cli(executable, &["move", "resume", id]));
@@ -81,9 +105,34 @@ pub(super) fn run(
             .iter()
             .filter(|entry| entry["kind"] == "trust")
             .count()
-            == usize::from(runtime == "claude"),
+            == 1,
         "Move trust creation count differs from adapter semantics",
     )?;
+    if runtime == "codex" {
+        let keys: Vec<Value> =
+            fs::read_to_string(root.join("first-message/stub-trust-keys.jsonl"))?
+                .lines()
+                .map(serde_json::from_str)
+                .collect::<Result<_, _>>()?;
+        require(
+            keys.len() == 1 && keys[0]["choice"] == 1,
+            "Move trust did not send exactly one accept key",
+        )?;
+        require(
+            !root
+                .join("first-message/stub-trust-navigation.jsonl")
+                .exists(),
+            "Move trust navigated the dialog",
+        )?;
+        require(
+            entries.iter().any(|entry| {
+                entry["kind"] == "trust"
+                    && entry["via"] == "runtime_dialog"
+                    && entry["outcome"] == "confirmed"
+            }),
+            "Move trust receipt missing",
+        )?;
+    }
     let continuation = &inspected["dst_record"]["report"]["continuation"];
     require(
         continuation["status"] == if unknown { "unknown" } else { "delivered" },

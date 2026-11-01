@@ -113,34 +113,25 @@ pub struct TranscriptEvent {
 }
 
 pub trait Runtime: RuntimeRead {
-    fn move_trust_command(&self, _cwd: &std::path::Path) -> Option<Vec<String>> {
-        None
+    fn move_trust_dialog(&self) -> bool {
+        false
     }
     fn move_trust_probe(
         &self,
         env: &BTreeMap<String, String>,
         cwd: &std::path::Path,
         created: bool,
-        launch_override: bool,
     ) -> Result<(), AdapterError> {
-        move_trust::probe(self.read_adapter(), env, cwd, created, launch_override)
+        move_trust::probe(self.read_adapter(), env, cwd, created)
     }
     fn move_trust_prepare(
         &self,
         env: &BTreeMap<String, String>,
         cwd: &std::path::Path,
         created: bool,
-        launch_override: bool,
         journal: &std::path::Path,
     ) -> Result<Vec<Value>, AdapterError> {
-        move_trust::prepare(
-            self.read_adapter(),
-            env,
-            cwd,
-            created,
-            launch_override,
-            journal,
-        )
+        move_trust::prepare(self.read_adapter(), env, cwd, created, journal)
     }
     fn probe_argv(&self, kind: &str) -> Vec<String> {
         roster::native_argv(self.read_adapter(), kind)
@@ -311,6 +302,12 @@ pub enum Reader {
 }
 
 impl ReadAdapter {
+    pub fn move_trust_choice(self, frame: &str, directory: &std::path::Path) -> Option<usize> {
+        match self {
+            Self::Claude => None,
+            Self::Codex => codex::screen::move_trust_choice(frame, directory),
+        }
+    }
     pub fn refresh_mode(self) -> &'static str {
         match self {
             Self::Claude => "handoff",

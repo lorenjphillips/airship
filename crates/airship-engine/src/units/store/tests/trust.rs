@@ -58,6 +58,7 @@ fn intent_key(key: &str) -> Result<(Connection, Unit, controls::Step)> {
         .root
         .ok_or(Error::NotFound)?;
     let step = controls::Step {
+        move_trust: None,
         id: String::new(),
         operation,
         fence: Fence {

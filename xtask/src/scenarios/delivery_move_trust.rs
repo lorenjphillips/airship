@@ -86,19 +86,6 @@ pub(super) fn run(
             "failed trust write changed configuration",
         )?;
     }
-    if runtime == "codex" {
-        fs::write(
-            shim,
-            original.replacen("#!/bin/sh\n", "#!/bin/sh\n[ \"$1\" = -c ] && exit 64\n", 1),
-        )?;
-        let refused = envelope(executable, &["move", name, "--to", "local", "--detach"])?;
-        fs::write(shim, &original)?;
-        require(
-            refused["ok"] == false && refused["error"]["code"] == "preflight_failed",
-            format!("unsupported trust launch configuration accepted: {refused}"),
-        )?;
-        unchanged(executable, name, &before)?;
-    }
     for already_trusted in [false, true] {
         if runtime != "claude" && already_trusted {
             continue;
@@ -208,6 +195,113 @@ pub(super) fn run(
             load(&config)? == prior,
             "restart repeated cleanup against pre-existing trust",
         )?;
+    }
+    if runtime == "codex" {
+        for (case, flag, keys) in [
+            ("other-path", format!("--trust-path {}", quote(root)), 0),
+            ("unreadable-path", "--trust-path /missing/…".into(), 0),
+            ("unselected", "--header-on-navigation".into(), 0),
+            ("post-login", "--trust-after-accept".into(), 1),
+            ("unknown-key", "--header-on-trust".into(), 1),
+        ] {
+            let keyfile = root.join("first-message/stub-trust-keys.jsonl");
+            let old_keys = fs::read_to_string(&keyfile)
+                .unwrap_or_default()
+                .lines()
+                .count();
+            let workspace = root.join(format!("trust-{case}"));
+            let injection = format!(
+                "if [ \"$PWD\" != {} ]; then set -- --workspace-trust {flag} \"$@\"; fi\n",
+                quote(&root.join("first-workspace"))
+            );
+            fs::write(
+                shim,
+                original.replacen(
+                    "AIRSHIP_STUB_UNIT_DIR=",
+                    &(injection + "AIRSHIP_STUB_UNIT_DIR="),
+                    1,
+                ),
+            )?;
+            let accepted = cli(
+                executable,
+                &[
+                    "move",
+                    name,
+                    "--to",
+                    "local",
+                    "--workspace",
+                    &workspace.display().to_string(),
+                    "--detach",
+                ],
+            )?;
+            let id = accepted["move_id"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("trust negative Move ID"))?;
+            let result = envelope(executable, &["move", "resume", id])?;
+            require(
+                result["error"]["code"] == "move_rolled_back",
+                format!("trust negative {case} did not roll back: {result}"),
+            )?;
+            let record = cli(executable, &["move", "show", id])?;
+            require(
+                record["src_record"]["state"] == "rolled_back"
+                    && record["dst_record"]["state"] == "aborted",
+                "trust negative not terminal",
+            )?;
+            let entries: Vec<_> = record["dst_record"]["report"]["created"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|entry| entry["kind"] == "trust")
+                .collect();
+            require(
+                entries.len() == keys,
+                format!("trust negative {case} receipt count"),
+            )?;
+            if keys == 1 {
+                require(
+                    entries[0]["cleanup"] == "runtime_owned" && entries[0]["outcome"] == "unknown",
+                    "uncertain runtime trust not recorded",
+                )?;
+                let config = fs::read_to_string(root.join("home/.codex/config.toml"))?;
+                require(
+                    config.contains(&serde_json::to_string(&workspace.to_string_lossy())?),
+                    "runtime did not save its own trust",
+                )?;
+            }
+            require(
+                fs::read_to_string(&keyfile)
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+                    == old_keys + keys,
+                format!("trust negative {case} input count"),
+            )?;
+            require(
+                paste_recovery::received(&root.join("first-message"))?.len() == 1,
+                "trust negative sent continuation",
+            )?;
+            restart_fixture_service(root, executable, daemon)?;
+            let _ = envelope(executable, &["move", "resume", id])?;
+            require(
+                fs::read_to_string(&keyfile)
+                    .unwrap_or_default()
+                    .lines()
+                    .count()
+                    == old_keys + keys,
+                "trust negative replayed on restart",
+            )?;
+            cli(
+                executable,
+                &["wait", name, "--until", "ready", "--timeout", "15"],
+            )?;
+            let restored = cli(executable, &["show", name])?;
+            require(
+                restored["unit"]["session_id"] == before["unit"]["session_id"],
+                "trust negative changed source session",
+            )?;
+        }
+        fs::remove_file(root.join("first-message/stub-trust-keys.jsonl"))?;
     }
     fs::write(shim, original)?;
     println!(

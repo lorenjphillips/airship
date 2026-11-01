@@ -43,22 +43,15 @@ pub(super) async fn prepare(service: &Service, source: &Record) -> Result<(), Er
         source.spec["request"]["arguments"]["workspace"].as_str(),
     )?;
     let journal = move_directory(service, &source.binding.id, "")?;
-    let eligible = if journal.join("workspace-owner.json").exists() {
-        moves::landing::created(&workspace, &journal).map_err(adapter_error)?
-    } else {
-        !workspace.exists()
-    };
-    let launch_override = if let Some(runtime) = &runtime {
-        launch_override(service, runtime.as_ref(), &workspace, eligible).await?
-    } else {
-        false
-    };
+    let runtime_dialog = runtime
+        .as_ref()
+        .is_some_and(|runtime| runtime.move_trust_dialog());
     let plain = source.spec["command"] == true;
     let prepared = destination.report["trust_prepared"] == true;
     let (created, entries) = tokio::task::spawn_blocking(move || {
         moves::landing::prepare_path(&workspace, &journal).map_err(adapter_error)?;
         let created = moves::landing::created(&workspace, &journal).map_err(adapter_error)?;
-        let entries = if plain {
+        let mut entries = if plain {
             Vec::new()
         } else {
             let runtime = runtime.ok_or_else(|| {
@@ -68,9 +61,12 @@ pub(super) async fn prepare(service: &Service, source: &Record) -> Result<(), Er
                 )
             })?;
             runtime
-                .move_trust_prepare(&environment, &workspace, created, launch_override, &journal)
+                .move_trust_prepare(&environment, &workspace, created, &journal)
                 .map_err(adapter_error)?
         };
+        if created {
+            entries.push(json!({"kind":"workspace","path":workspace,"created":true}));
+        }
         Ok::<_, ErrorRecord>((created, entries))
     })
     .await
@@ -89,7 +85,7 @@ pub(super) async fn prepare(service: &Service, source: &Record) -> Result<(), Er
                 revision: destination.revision,
                 created: entries,
                 workspace_created: created,
-                launch_override: created && launch_override,
+                runtime_dialog: created && runtime_dialog,
             },
         )
         .await
@@ -130,20 +126,4 @@ pub(super) async fn cleanup(service: &Service, destination: &Record) -> Result<(
             "Destination trust cleanup worker stopped",
         )
     })?
-}
-
-pub(super) async fn launch_override(
-    service: &Service,
-    runtime: &(dyn airship_engine::runtimes::Runtime + Send + Sync),
-    workspace: &Path,
-    created: bool,
-) -> Result<bool, ErrorRecord> {
-    if !created {
-        return Ok(false);
-    }
-    let Some(argv) = runtime.move_trust_command(workspace) else {
-        return Ok(false);
-    };
-    let result = super::super::runtime_cmds::probe_argv(service, argv, "version", None).await?;
-    Ok(result.exit == Some(0))
 }
