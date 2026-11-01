@@ -231,7 +231,7 @@ fn registry_matches_owning_spec() {
         }
     }
     assert_eq!(codes, ERRORS.iter().map(|e| e.code).collect());
-    assert_eq!(ERRORS.len(), 136);
+    assert_eq!(ERRORS.len(), 137);
     assert_eq!(WARNING_CODES.len(), 16);
 }
 #[test]
