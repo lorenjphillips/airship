@@ -615,6 +615,94 @@ fn claude_complete_oversized_record_keeps_following_event() -> Result {
 }
 
 #[test]
+fn claude_lost_history_stays_incomplete_until_source_reset() -> Result {
+    use std::io::Write;
+    for (record, expected) in [
+        (
+            "invalid complete record\n".to_owned(),
+            "invalid transcript record",
+        ),
+        (
+            format!("{}\n", "x".repeat(1024 * 1024 + 1)),
+            "oversized transcript record",
+        ),
+    ] {
+        for replacement in [false, true] {
+            let scratch = Scratch::new()?;
+            let path = scratch.0.join("session.jsonl");
+            fs::write(&path, &record)?;
+            let mut reader = transcript::Reader::new("session");
+            for _ in 0..256 {
+                if !reader.read(&path).continuation {
+                    break;
+                }
+            }
+            for _ in 0..3 {
+                let batch = reader.read(&path);
+                assert!(batch.reconciliation_required);
+                assert_eq!(batch.reason.as_deref(), Some(expected));
+            }
+            fs::OpenOptions::new().append(true).open(&path)?.write_all(b"{\"type\":\"user\",\"uuid\":\"later\",\"message\":{\"content\":\"retained later input\"}}\n")?;
+            for _ in 0..256 {
+                if !reader.read(&path).continuation {
+                    break;
+                }
+            }
+            assert!(
+                reader
+                    .parser
+                    .events
+                    .iter()
+                    .any(|event| event.text == "retained later input")
+            );
+            let batch = reader.read(&path);
+            assert!(batch.reconciliation_required);
+            assert_eq!(batch.reason.as_deref(), Some(expected));
+            let clean = b"{\"type\":\"user\",\"uuid\":\"clean\",\"message\":{\"content\":\"verified replacement\"}}\n";
+            if replacement {
+                let next = scratch.0.join("replacement.jsonl");
+                fs::write(&next, clean)?;
+                fs::rename(next, &path)?;
+            } else {
+                fs::write(&path, clean)?;
+            }
+            let reset = reader.read(&path);
+            assert!(reset.reset && reset.reconciliation_required);
+            let healthy = reader.read(&path);
+            assert!(!healthy.reconciliation_required && healthy.reason.is_none());
+            assert_eq!(reader.parser.events.len(), 1);
+            assert_eq!(reader.parser.events[0].text, "verified replacement");
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_partial_history_can_complete_without_sticky_loss() -> Result {
+    use std::io::Write;
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("session.jsonl");
+    let record =
+        b"{\"type\":\"user\",\"uuid\":\"partial\",\"message\":{\"content\":\"complete input\"}}";
+    fs::write(&path, record)?;
+    let mut reader = transcript::Reader::new("session");
+    for _ in 0..3 {
+        let batch = reader.read(&path);
+        assert!(!batch.reconciliation_required && batch.reason.is_none());
+        assert!(reader.offset < fs::metadata(&path)?.len());
+    }
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&path)?
+        .write_all(b"\n")?;
+    let batch = reader.read(&path);
+    assert!(!batch.reconciliation_required && batch.reason.is_none());
+    assert_eq!(reader.parser.events.len(), 1);
+    assert_eq!(reader.offset, fs::metadata(&path)?.len());
+    Ok(())
+}
+
+#[test]
 fn claude_middle_rewrite_uses_metadata_evidence() -> Result {
     use std::io::{Seek, SeekFrom, Write};
     let scratch = Scratch::new()?;

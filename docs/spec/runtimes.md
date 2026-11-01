@@ -1219,6 +1219,10 @@ Refresh/answer ordering, ready gate, exact answer bytes and launch/session fenci
 required. Never hold a DB transaction or unit claim while awaiting external framework hooks.
 Runtime hooks/transcript/filesystem notifications are observations; rotation/truncation/partial
 records or watcher overflow trigger bounded reconciliation rather than invented state.
+Dropping an oversized or malformed complete history record leaves a persistent reader loss reason.
+Unchanged polls and later valid appends cannot report complete history or unused-input readiness.
+Readable later events remain available as incomplete history. A verified source reset can clear
+the loss; partial trailing records remain retryable until their complete record arrives.
 Acceptance scenarios and platform process-identity evidence are owned by testing.md §11.
 
 Native managed probes use the catalogued `_runtime-helper SOCKET NONCE` process in a

@@ -420,6 +420,7 @@ pub struct Reader {
     cursor: u64,
     pending: Vec<u8>,
     skipping: bool,
+    loss: Option<&'static str>,
 }
 
 #[derive(Clone, Debug)]
@@ -443,10 +444,20 @@ impl Reader {
             cursor: 0,
             pending: Vec::new(),
             skipping: false,
+            loss: None,
         }
     }
     pub fn read(&mut self, path: &Path) -> ReadBatch {
         self.read_with_budget(path, &mut crate::runtimes::ReadBudget::default())
+    }
+    fn pending_events(&mut self) -> Vec<TranscriptEvent> {
+        match serde_json::from_slice::<Value>(&self.pending) {
+            Ok(record) => self.parser.feed(&record, self.offset),
+            Err(_) => {
+                self.loss.get_or_insert("invalid transcript record");
+                Vec::new()
+            }
+        }
     }
     pub fn read_with_budget(
         &mut self,
@@ -534,6 +545,7 @@ impl Reader {
             self.parser = Parser::new(&self.parser.session_id);
             self.pending.clear();
             self.skipping = false;
+            self.loss = None;
             self.digest = Sha256::new();
             self.verification = None;
         }
@@ -548,9 +560,7 @@ impl Reader {
             && !self.parser.reconciliation_required
         {
             parse_budget -= self.pending.len();
-            if let Ok(record) = serde_json::from_slice::<Value>(&self.pending) {
-                events.extend(self.parser.feed(&record, self.offset));
-            }
+            events.extend(self.pending_events());
             self.pending.clear();
             self.offset = self.cursor;
         }
@@ -569,6 +579,7 @@ impl Reader {
                     if self.pending.len() == 1024 * 1024 {
                         self.pending.clear();
                         self.skipping = true;
+                        self.loss.get_or_insert("oversized transcript record");
                         reason = Some("oversized transcript record".into());
                     } else {
                         self.pending.push(*byte);
@@ -579,10 +590,8 @@ impl Reader {
                         break;
                     }
                     parse_budget -= self.pending.len();
-                    if !self.skipping
-                        && let Ok(record) = serde_json::from_slice::<Value>(&self.pending)
-                    {
-                        events.extend(self.parser.feed(&record, self.offset));
+                    if !self.skipping {
+                        events.extend(self.pending_events());
                     }
                     self.pending.clear();
                     self.skipping = false;
@@ -605,13 +614,18 @@ impl Reader {
         if self.parser.reconciliation_required {
             reason = Some("transcript state bound reached; reconciliation required".into());
         }
+        if let Some(loss) = self.loss {
+            reason = Some(loss.into());
+        }
         Ok(ReadBatch {
             reset,
             events,
             reason,
             continuation: (self.cursor < metadata.len() || self.pending.last() == Some(&b'\n'))
                 && !self.parser.reconciliation_required,
-            reconciliation_required: reset || self.parser.reconciliation_required,
+            reconciliation_required: reset
+                || self.parser.reconciliation_required
+                || self.loss.is_some(),
         })
     }
     pub fn context_tokens(&self, path: &Path) -> Option<u64> {

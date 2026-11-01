@@ -780,7 +780,11 @@ impl Tui {
                     }
                 }
                 "oversize" => self.message("user", &"x".repeat(524_288))?,
-                "unbound" => self.message("assistant", &"x".repeat(1_048_577))?,
+                "unbound" => {
+                    for index in 0..1025 {
+                        self.message("assistant", &format!("synthetic history event {index}"))?;
+                    }
+                }
                 "partial" => {
                     let record = if self.emulation == Emulation::Claude {
                         json!({"type":"user","sessionId":self.session,"timestamp":timestamp(),"uuid":format!("partial-{}", self.state["received"]),"message":{"content":[{"type":"text","text":prompt}]}})

@@ -1002,6 +1002,97 @@ mod budget_tests {
     use std::{fs, io, time::Duration};
 
     #[test]
+    fn lost_history_never_becomes_complete_or_first_input_ready()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::{io::Write, os::unix::fs::MetadataExt};
+        let root = std::env::temp_dir().join(format!(
+            "airship-history-loss-{}",
+            crate::operations::random_hex(8)?
+        ));
+        fs::create_dir_all(root.join("sessions"))?;
+        let root = root.canonicalize()?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let session = "12345678-1234-4234-8234-123456789abc";
+            let process = crate::host::process::ProcessIdentity {
+                pid: 900001,
+                uid: 501,
+                boot_id: "fixture".into(),
+                start: crate::host::process::NativeStartIdentity::LinuxTicks(42),
+            };
+            let processes = [process.clone()];
+            for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+                for bad in [
+                    "malformed complete record".into(),
+                    "x".repeat(1024 * 1024 + 1),
+                ] {
+                    let (name, header, user) = match adapter {
+                        ReadAdapter::Claude => (
+                            format!("{session}.jsonl"),
+                            json!({"type":"system","subtype":"session_start","uuid":"header","sessionId":session}),
+                            json!({"type":"user","uuid":"later","sessionId":session,"message":{"content":"retained input"}}),
+                        ),
+                        ReadAdapter::Codex => (
+                            format!("rollout-{session}.jsonl"),
+                            json!({"type":"session_meta","payload":{"id":session,"cwd":root,"source":"cli"}}),
+                            json!({"type":"response_item","payload":{"type":"message","id":"later","role":"user","content":[{"type":"input_text","text":"retained input"}]}}),
+                        ),
+                    };
+                    let path = root.join("sessions").join(name);
+                    fs::write(&path, format!("{header}\n{bad}\n"))?;
+                    let metadata = fs::metadata(&path)?;
+                    let opened = [OpenFile {
+                        process: process.clone(),
+                        path: path.clone(),
+                        device: metadata.dev(),
+                        inode: metadata.ino(),
+                    }];
+                    let state = json!({"transcript":path,"session_id":session});
+                    let input = ReadInput {
+                        config: &root,
+                        cwd: &root,
+                        launch: "fixture",
+                        pane: "%1",
+                        pane_pid: 900001,
+                        processes: &processes,
+                        opened: &opened,
+                        expected_session: Some(session),
+                        frame: "❯ \u{1b}[2mType a message\u{1b}[0m\n",
+                        running: true,
+                        recent: true,
+                        now: 1000,
+                        state: &state,
+                    };
+                    let mut reader = adapter.reader(Some(session));
+                    for _ in 0..16 {
+                        let turn = reader.poll(&input);
+                        assert!(!turn.complete && !turn.first_input_ready);
+                    }
+                    fs::OpenOptions::new()
+                        .append(true)
+                        .open(&path)?
+                        .write_all(format!("{user}\n").as_bytes())?;
+                    for _ in 0..16 {
+                        let turn = reader.poll(&input);
+                        assert!(!turn.complete && !turn.first_input_ready);
+                    }
+                    fs::write(&path, format!("{header}\n{user}\n"))?;
+                    let mut recovered = false;
+                    for _ in 0..16 {
+                        let turn = reader.poll(&input);
+                        assert!(!turn.first_input_ready);
+                        recovered |= turn.complete && turn.history_seen;
+                    }
+                    assert!(recovered);
+                    fs::remove_file(path)?;
+                }
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
+
+    #[test]
     fn bound_headers_require_complete_history_before_first_input()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::os::unix::fs::MetadataExt;
