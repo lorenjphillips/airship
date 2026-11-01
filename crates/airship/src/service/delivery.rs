@@ -594,7 +594,7 @@ pub async fn dispatch(
         let unit = unit
             .as_ref()
             .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
-        let (_, frame, mut observed) = control_frame(service, unit).await?;
+        let (_, frame, mut observed, _) = control_frame(service, unit).await?;
         adapter(service, unit)?.delivery_screen(&frame, &mut observed, now() as i64);
         let tail: String = frame
             .chars()
@@ -791,7 +791,7 @@ pub async fn dispatch(
             let unit = unit
                 .as_ref()
                 .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
-            let (_, frame, observed) = control_frame(service, unit).await?;
+            let (_, frame, observed, _) = control_frame(service, unit).await?;
             let kind = if invocation.command == CommandId::Dialog {
                 "dialog"
             } else {
@@ -1848,7 +1848,15 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
 async fn control_frame(
     service: &Service,
     unit: &Unit,
-) -> Result<(airship_engine::storage::LaunchRoot, String, Observation), ErrorRecord> {
+) -> Result<
+    (
+        airship_engine::storage::LaunchRoot,
+        String,
+        Observation,
+        Projection,
+    ),
+    ErrorRecord,
+> {
     let current = find_unit(service, &unit.id).await?;
     if current.launch_id != unit.launch_id
         || current.pane != unit.pane
@@ -1906,7 +1914,7 @@ async fn control_frame(
     .await
     .map_err(|_| error("internal", "control observation failed"))??;
     adapter(service, unit)?.delivery_screen(&frame, &mut observation, now() as i64);
-    Ok((root, frame, observation))
+    Ok((root, frame, observation, projection))
 }
 async fn run_control(
     service: &Service,
@@ -1959,7 +1967,7 @@ async fn run_control(
         false
     };
     if let Some(prior) = prior.filter(|_| !fresh_turn) {
-        let (_, frame, observed) = control_frame(service, &unit).await?;
+        let (_, frame, observed, _) = control_frame(service, &unit).await?;
         let closed = if kind == "dialog" {
             observed.blocked.is_none()
         } else {
@@ -1997,7 +2005,7 @@ async fn run_control(
         if guard.is_none() {
             guard = Some(context.gate.lock().await);
         }
-        let (root, frame, observation) = control_frame(service, &unit).await?;
+        let (root, frame, observation, projection) = control_frame(service, &unit).await?;
         if kind == "dialog" {
             let Some(blocked) = observation.blocked.as_ref() else {
                 if let Some(step) = last.as_ref().filter(|step| step.key == "Enter") {
@@ -2066,7 +2074,6 @@ async fn run_control(
                 ));
             }
         }
-        let projection = observations::projection(service, &unit).await?;
         let Reply::Result(turn_token) =
             request(service, Request::TurnToken(unit.id.clone())).await?
         else {
@@ -2170,7 +2177,7 @@ async fn run_control(
             };
             while tokio::time::Instant::now() < until {
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                let (_, observed_frame, observed) = control_frame(service, &unit).await?;
+                let (_, observed_frame, observed, _) = control_frame(service, &unit).await?;
                 let closed = if step.kind == "dialog" {
                     observed.blocked.is_none()
                 } else {

@@ -125,6 +125,9 @@ without native input. `idle-trust-codex-header` selects the first-binding interl
 `idle-trust-navigation` verifies both adapters preserve an uncertain navigation key across native
 binding and service restart without repeating it while its target position has not rendered;
 `idle-trust-codex-navigation` selects the initially unassigned native-ID case.
+`idle-trust-same-call` releases the target selection after authentic binding and requires the
+original public dialog invocation to confirm its one navigation key and one trust Enter, then
+join the original queued input and exact-session continuation to native receipts and public replies.
 
 ## 2. Unit tests
 

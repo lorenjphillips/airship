@@ -92,6 +92,7 @@ pub(super) fn run(
             "reject",
             "login",
             "navigate",
+            "navigate-same",
         ] {
             if only_header && (runtime != "codex" || mode != "header-disabled") {
                 continue;
@@ -101,13 +102,17 @@ pub(super) fn run(
             {
                 continue;
             }
+            if selection.ends_with("same-call") && mode != "navigate-same" {
+                continue;
+            }
             let name = format!("idle-trust-{runtime}-{mode}");
             let directory = root.join(&name);
             let workspace = root.join(format!("{name}-workspace"));
             fs::create_dir_all(&workspace)?;
             let shim = root.join("bin").join(runtime);
             let saved = fs::read(&shim)?;
-            let header = mode.starts_with("header") || matches!(mode, "recover" | "navigate");
+            let navigating = mode.starts_with("navigate");
+            let header = mode.starts_with("header") || mode == "recover" || navigating;
             let hooks = if mode.ends_with("enabled") {
                 ""
             } else {
@@ -127,7 +132,7 @@ pub(super) fn run(
                         } else {
                             "--startup-trust"
                         },
-                        if startup && mode == "navigate" {
+                        if startup && navigating {
                             "--header-on-navigation"
                         } else if startup && header {
                             "--header-on-trust"
@@ -283,8 +288,7 @@ pub(super) fn run(
                 })?;
                 no_input(&directory)?;
                 require(
-                    counter(&directory, "stub-trust-keys.jsonl")?
-                        == usize::from(mode != "navigate"),
+                    counter(&directory, "stub-trust-keys.jsonl")? == usize::from(!navigating),
                     "trust key repeated before binding",
                 )?;
                 if mode == "navigate" {
@@ -394,6 +398,18 @@ pub(super) fn run(
                 require(
                     chosen["cleared"] == true,
                     "deferred trust choice not confirmed",
+                )?;
+            }
+            if mode == "navigate-same" {
+                let db = rusqlite::Connection::open_with_flags(
+                    root.join("home/.airship/state/control.sqlite3"),
+                    rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                )
+                .map_err(io::Error::other)?;
+                let count:i64=db.query_row("SELECT count(*) FROM delivery_controls WHERE unit=?1 AND confirmed=1 AND json_extract(payload,'$.key') IN ('Up','Down')",[unit],|row|row.get(0)).map_err(io::Error::other)?;
+                require(
+                    count == 1 && counter(&directory, "stub-trust-navigation.jsonl")? == 1,
+                    "one dialog call repeated or lost its navigation key",
                 )?;
             }
             let first = delivered(executable, unit, &accepted, &text)?;

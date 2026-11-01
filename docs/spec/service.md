@@ -697,6 +697,9 @@ association. Navigation requires its observed target position; Enter and Escape 
 closure. Session binding alone confirms neither. Service restart preserves the receipt; observing closure can confirm it without
 another keypress. Closure polling refreshes the current unit before reading its observation,
 retaining launch, pane, runtime and conversation revision fences across the first binding.
+Each subsequent navigation key uses that refreshed observation's source and unit/session fence.
+Authentic binding between navigation and Enter cannot reuse the original call's stale revision
+or absent session; the same public dialog operation can finish without another operator choice.
 Queued delivery waits fairly for the unit gate rather
 than discarding a poll when an observer owns it. Observations and input controls capture the
 current viewport, excluding scrollback; historical interrupt hints or dialogs cannot keep a

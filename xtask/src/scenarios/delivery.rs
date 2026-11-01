@@ -171,6 +171,7 @@ pub fn run_suite() -> io::Result<()> {
                     | "idle-trust-codex-header"
                     | "idle-trust-navigation"
                     | "idle-trust-codex-navigation"
+                    | "idle-trust-same-call"
                     | "startup-source"
                     | "startup-source-disappear"
                     | "startup-source-neighbor"
