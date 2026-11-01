@@ -155,7 +155,7 @@ import Observation
     private var currentSendUncertain: Bool {
         guard sendUncertain else { return false }
         let unresolved = inputs.filter(\.fenced)
-        return unresolved.isEmpty || unresolved.contains { !$0.binding.isEarlierConversation(than: draftBinding) }
+        return unresolved.isEmpty || unresolved.contains { $0.blocksInput(to: draftBinding) }
     }
     var failedSendCommand: [String] = []
     var dialogOutput: String?
@@ -406,7 +406,7 @@ import Observation
         let owner = unit ?? store.unitForDisplay(target)
         let scope = owner?.unit_id.map { target.host + "|unit:" + $0 } ?? key(target)
         let binding = owner?.conversationBinding ?? ConversationBinding()
-        guard !store.mock, store.active, !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: { $0.fenced && !$0.binding.isEarlierConversation(than: binding) }) else { return }
+        guard !store.mock, store.active, !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: { $0.blocksInput(to: binding) }) else { return }
         let fence = owner?.conversationBinding.sendArguments ?? []
         let args = ["send", owner?.unit_id ?? target.target, "--text", text, "--queue"] + fence
         let input = beginInput(target, text: text, attachments: [], command: args, store: store, unit: owner)
@@ -420,8 +420,8 @@ import Observation
         let latest = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
         guard store.canMutate(target.host), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               latest == nil || latest?.conversationBinding == unit.conversationBinding,
-              !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: \.fenced),
-              !(latest?.queue?.messages ?? unit.queue?.messages ?? []).contains(where: { $0.status == "delivery_unknown" }),
+              !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: { $0.blocksInput(to: unit.conversationBinding) }),
+              !(latest?.queue?.messages ?? unit.queue?.messages ?? []).contains(where: unit.conversationBinding.blocksInput),
               unit.allowsComposition(takenOver: store.takenOver.contains(target.id + "|" + unit.takeoverIdentity)) else { return nil }
         let args = ["send", unit.unit_id ?? target.target, "--text", text, "--queue"] + unit.conversationBinding.sendArguments
         return beginInput(target, text: text, attachments: [], command: args, store: store, unit: unit, consumesDraft: false, sourceScope: messageDraftScope(target, unit: unit))
@@ -455,12 +455,13 @@ import Observation
         drafts.configure(durable: !store.mock && durableDrafts)
         persistDraft()
         let scope = unit.unit_id.map { target.host + "|unit:" + $0 } ?? target.id
-        return drafts.get(scope).inputs?.last(where: \.fenced)
+        let inputs = drafts.get(scope).inputs ?? []
+        return inputs.last { $0.blocksInput(to: unit.conversationBinding) } ?? inputs.last(where: \.fenced)
     }
 
     func canSubmit(_ target: TermTarget, store: AirshipStore) -> Bool {
         store.canCompose(target) && store.canSend(target) && !currentSendUncertain && store.historyHit == nil
-            && !(queue(store.unitForDisplay(target)).messages ?? []).contains { $0.status == "delivery_unknown" && !ConversationBinding(unitID: draftBinding.unitID, revision: $0.conversation_revision).isEarlierConversation(than: draftBinding) }
+            && !(queue(store.unitForDisplay(target)).messages ?? []).contains(where: draftBinding.blocksInput)
             && contextSession == nil && draftTarget == target.id && !sending
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
             && store.sessions[target.id]?.busy != true && store.chatVisible && store.terminal?.id == target.id

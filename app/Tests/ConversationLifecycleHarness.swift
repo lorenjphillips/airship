@@ -684,6 +684,52 @@ import Foundation
                 check(messageRunner.calls.count == beforeOffline && offlineMessage.text == "Preserve offline sheet text\t  " && offlineMessage.receipt == nil && staleStore.chat.messageDraft(messageTarget, unit: messageReplacement, store: staleStore) == offlineMessage.text, "Host refusal preserves exact separate sheet draft and issues zero CLI calls")
             }
             staleStore.shutdown()
+            let revisionMessageRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            revisionMessageRunner.namespace = "revision-message-"
+            let revisionMessageStore = AirshipStore(env: [:], runner: revisionMessageRunner, preferences: prefs)
+            revisionMessageStore.chat = ChatSession(draftPreferences: prefs)
+            var revisionMessageUnit = Unit(name: revisionMessageRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", queue: MessageQueue(revision: 1, messages: [QueuedMessage(id: "old-sheet-message", text: "Original uncertain sheet message", status: "delivery_unknown", operation: "old-sheet-operation", conversation_revision: 0)]), unit_id: revisionMessageRunner.unitID, launch_id: revisionMessageRunner.launchID, conversation_revision: 1)
+            revisionMessageStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [revisionMessageUnit])
+            revisionMessageStore.openTerminal("box-a", revisionMessageUnit.displayName)
+            let revisionMessageTarget = revisionMessageStore.terminal!
+            let oldSheetInput = ConversationInput(text: "Original uncertain sheet message", command: ["send", revisionMessageRunner.unitID], operationID: "old-sheet-operation", unitID: revisionMessageRunner.unitID, launchID: revisionMessageRunner.launchID, conversationRevision: 0, phase: .unknown)
+            revisionMessageStore.chat.inputs = [oldSheetInput]
+            let newRevisionMessage = UnitMessageDraft(host: "box-a", unit: revisionMessageUnit)
+            newRevisionMessage.load(store: revisionMessageStore); newRevisionMessage.text = "  Independent message after clear\nwith ordinary text.  "
+            check(newRevisionMessage.canSubmit && newRevisionMessage.receipt?.id == oldSheetInput.id && newRevisionMessage.receiptLabel?.contains("Previous conversation") == true, "Message sheet permits explicit new-revision input while retaining older uncertainty for inspection")
+            check(newRevisionMessage.inspectArguments == ["operation", "show", "old-sheet-operation"], "Older sheet uncertainty keeps its exact original operation")
+            for revision in [UInt64?.none, UInt64(1), UInt64(2)] {
+                revisionMessageStore.chat.inputs[0].conversationRevision = revision
+                let ambiguousSheet = UnitMessageDraft(host: "box-a", unit: revisionMessageUnit)
+                ambiguousSheet.load(store: revisionMessageStore)
+                check(!ambiguousSheet.canSubmit && revisionMessageStore.chat.beginMessage(revisionMessageTarget, text: "Do not admit ambiguous input", unit: revisionMessageUnit, store: revisionMessageStore) == nil && revisionMessageRunner.calls.isEmpty, "Current future and missing local revisions fence every message writer")
+            }
+            revisionMessageStore.chat.inputs = [oldSheetInput]
+            var currentSheetInput = oldSheetInput
+            currentSheetInput.id = UUID().uuidString; currentSheetInput.conversationRevision = 1; currentSheetInput.operationID = "current-sheet-operation"
+            revisionMessageStore.chat.inputs = [currentSheetInput, oldSheetInput]
+            let currentBlockedSheet = UnitMessageDraft(host: "box-a", unit: revisionMessageUnit)
+            currentBlockedSheet.load(store: revisionMessageStore)
+            check(!currentBlockedSheet.canSubmit && currentBlockedSheet.receipt?.id == currentSheetInput.id, "Current uncertainty takes inspection priority over a later stored old-generation receipt")
+            revisionMessageStore.chat.inputs = [oldSheetInput]
+            for revision in [UInt64?.none, UInt64(1), UInt64(2)] {
+                revisionMessageUnit.queue?.messages?[0].conversation_revision = revision
+                revisionMessageStore.frames["box-a"]?.units = [revisionMessageUnit]
+                check(revisionMessageStore.chat.beginMessage(revisionMessageTarget, text: "Do not admit ambiguous queue input", unit: revisionMessageUnit, store: revisionMessageStore) == nil && revisionMessageRunner.calls.isEmpty, "Current future and missing host queue revisions fence the message sheet")
+            }
+            revisionMessageUnit.queue?.messages?[0].conversation_revision = 0
+            revisionMessageStore.frames["box-a"]?.units = [revisionMessageUnit]
+            let explicitRevisionText = newRevisionMessage.text
+            let revisionSheetSend = Task { await newRevisionMessage.send(store: revisionMessageStore) }
+            try await until("Explicit new-revision sheet input reaches durable admission", { revisionMessageRunner.pending != nil })
+            let revisionSheetArgs = revisionMessageRunner.calls.last!
+            check(revisionSheetArgs[1] == revisionMessageRunner.unitID && revisionSheetArgs.contains(explicitRevisionText) && revisionSheetArgs.firstIndex(of: "--conversation-revision").map { revisionSheetArgs[$0 + 1] } == "1", "Message sheet captures current immutable binding and exact independent text")
+            newRevisionMessage.text = "Next sheet edit remains independent"
+            revisionMessageRunner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("new-sheet-message"), "operation_id": .string("new-sheet-operation")]))); revisionMessageRunner.pending = nil
+            await revisionSheetSend.value
+            check(revisionMessageStore.chat.inputs.first?.phase == .unknown && revisionMessageStore.chat.inputs.first?.operationID == "old-sheet-operation" && newRevisionMessage.receipt?.conversationRevision == 1 && newRevisionMessage.receipt?.phase == .queued && newRevisionMessage.text == "Next sheet edit remains independent", "New-revision sheet acceptance never settles replays or restores original uncertainty")
+            revisionMessageStore.shutdown()
+
             let lateStartRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             lateStartRunner.namespace = "late-start-"; lateStartRunner.holdStart = true
             let lateStartStore = AirshipStore(env: [:], runner: lateStartRunner, preferences: prefs)

@@ -13,7 +13,7 @@ import Observation
     private(set) var inspecting = false
     init(host: String, unit: Unit) { self.host = host; self.unit = unit }
     var target: TermTarget { TermTarget(host: host, target: unit.displayName, title: unit.displayName) }
-    var canSubmit: Bool { !busy && receipt?.fenced != true && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var canSubmit: Bool { !busy && receipt?.blocksInput(to: unit.conversationBinding) != true && !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var receiptLabel: String? { receipt.map { $0.label + ($0.binding.sameConversation(as: unit.conversationBinding) ? "" : " · Previous conversation") } }
     var inspectArguments: [String] {
         if let operation = receipt?.operationID { return ["operation", "show", operation] }

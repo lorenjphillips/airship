@@ -1029,6 +1029,10 @@ Known earlier-revision uncertainty remains visible and inspectable without block
 independent Send in the current authenticated revision. Current, future or missing revision ownership
 continues to fence Send. A new input always captures the current immutable binding; the app never
 settles or reuses an earlier operation merely because another conversation can now accept input.
+Chat, first input and the separate message sheet use the same local-input and queue ownership
+rules. Sheet recovery prioritizes uncertainty that still fences the current binding while keeping
+older operations available for inspection. Exact original-unit queue evidence may recover a
+missing legacy input revision without changing its uncertain outcome or replaying input.
 Edit and the palette expose Saved Drafts without a dedicated shortcut. Local unsent text and
 attachments remain accessible after a background conversation moves, closes or disappears from
 the feed, including after app relaunch. The user can explicitly recover one into an empty selected

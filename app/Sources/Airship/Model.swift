@@ -357,6 +357,9 @@ struct ConversationBinding: Codable, Equatable {
         guard let unitID, unitID == other.unitID, let revision, let current = other.revision else { return false }
         return revision < current
     }
+    func blocksInput(_ message: QueuedMessage) -> Bool {
+        message.status == "delivery_unknown" && !Self(unitID: unitID, revision: message.conversation_revision).isEarlierConversation(than: self)
+    }
 }
 
 struct Unit: Codable, Equatable, Identifiable {

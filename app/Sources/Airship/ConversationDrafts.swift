@@ -41,6 +41,7 @@ struct ConversationInput: Codable, Identifiable {
         }
     }
     var fenced: Bool { [.submitting, .accepted, .attempted, .unknown].contains(phase) }
+    func blocksInput(to current: ConversationBinding) -> Bool { fenced && !binding.isEarlierConversation(than: current) }
     var inputMayHaveBeenAttempted: Bool { attemptObserved == true || phase == .attempted || ["terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(failure?.code ?? "") }
     mutating func complete(_ result: Envelope) {
         operationID = result.data?["operation_id"]?.string ?? result.error?.details?["operation_id"]?.string ?? operationID
