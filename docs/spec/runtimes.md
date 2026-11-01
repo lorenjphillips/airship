@@ -650,6 +650,8 @@ Automatic handoff clear currently refuses with `busy` before control input or re
 It must not carry old pending or unknown input across a replacement conversation. Retained
 handoff state remains inspectable. The sequence below defines the intended refresh lifecycle;
 it cannot run until its control receipt and reinjection honor conversation revisions.
+The read adapter classifies native conversation-changing input before admission. Claude `/clear`, `/reset` and `/new` use the authenticated clear boundary; `/resume` and `/fork` require an explicit lifecycle operation. Codex `/clear`, `/new`, `/resume` and `/fork` are refused through Send because their replacement conversation cannot currently be authenticated by a supported clear capability. Classification matches the leading command token, preserving ordinary prose that mentions a command. Clear controls cannot carry attachments. A submitted clear has a distinct persisted control receipt tied to its original owned attempt and the authenticated next conversation revision; native user text never supplies that receipt.
+
 Authenticated native clear still binds the new ID and increments the same-launch revision;
 this never resets unknown attempts, transfers old queue ownership or grants fresh-input proof.
 

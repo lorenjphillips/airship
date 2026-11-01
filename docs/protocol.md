@@ -725,3 +725,5 @@ oversized snapshot resyncs end with not_ready/store_busy, hint `airship status -
 no partial full-host frame or infinite retry. Hook interpreter failure is recorded as
 hook_interpreter_missing and follows each caller's framework isolation policy; it is not an
 unconditional exit-6 refusal of the outer command.
+
+Queue messages may include `control_receipt` with `kind="clear"`, authenticated next `session_id` and next `conversation_revision`. Such a delivered row acknowledges its original accepted conversation-control operation while retaining its original `session_id` and `conversation_revision`; it has no `native_event_id`. Clients acknowledge that local control input without creating a transcript user event or applying it to another conversation's draft. Ordinary message receipts continue to identify native user events.

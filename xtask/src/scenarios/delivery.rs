@@ -160,6 +160,9 @@ pub fn run_suite() -> io::Result<()> {
                     | "draft-cleared"
                     | "metadata"
                     | "hook-context"
+                    | "clear-command"
+                    | "clear-manual"
+                    | "clear-refused"
                     | "legacy"
                     | "legacy-claude"
                     | "legacy-codex"
@@ -575,6 +578,18 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
     if let Some(baseline) = baseline {
         upgrade_first_message(root, executable, baseline, &mut daemon)?;
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-command") {
+        submitted_clear_scenario(root, executable, &mut daemon)?;
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-manual") {
+        cleared_conversation_scenario(root, executable, tmux, &mut daemon)?;
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-refused") {
+        unsupported_clear_scenario(root, executable, &mut daemon)?;
+        return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("first") {
         for (runtime, mode) in [("claude", "enabled"), ("codex", "disabled")] {
@@ -1577,6 +1592,282 @@ fn restart_fixture_service(
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))
 }
 
+fn unsupported_clear_scenario(
+    root: &Path,
+    executable: &Path,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    let name = "unsupported-clear";
+    let directory = root.join(name);
+    let workspace = root.join("unsupported-clear-workspace");
+    fs::create_dir_all(&workspace)?;
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("binary directory"))?
+        .join("airship-fake-runtime");
+    let shim = root.join("bin/codex");
+    let saved = fs::read(&shim)?;
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate codex --session-on-input --hooks-disabled \"$@\"\n",
+            quote(&directory),
+            quote(&fake)
+        ),
+    )?;
+    cli(
+        executable,
+        &[
+            "start",
+            name,
+            "--runtime",
+            "codex",
+            "--idle",
+            "--cwd",
+            workspace.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+        ],
+    )?;
+    cli(
+        executable,
+        &["wait", name, "--until", "ready", "--timeout", "5"],
+    )?;
+    for command in ["/clear", "/new", "/resume exact-session", "/fork"] {
+        let refused = envelope(executable, &["send", name, "--text", command, "--queue"])?;
+        require(
+            refused["ok"] == false
+                && refused["error"]["code"] == "invalid_value"
+                && refused["error"]["message"]
+                    .as_str()
+                    .is_some_and(|message| message.contains("cannot be authenticated")),
+            format!("unsupported conversation command was admitted: {command}: {refused}"),
+        )?;
+    }
+    let queue = cli(executable, &["queue", "ls", name])?;
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    require(
+        queue["messages"].as_array().is_some_and(Vec::is_empty)
+            && state["received"] == 0
+            && state["paste_count"].as_u64().unwrap_or(0) == 0
+            && state["enter_count"].as_u64().unwrap_or(0) == 0
+            && state["clear_count"].as_u64().unwrap_or(0) == 0,
+        format!("unsupported command caused effects: {state} {queue}"),
+    )?;
+    let mut session = Value::Null;
+    for text in [
+        "@reply ordinary /clear mention",
+        "@reply continued /new mention",
+    ] {
+        let accepted = cli(executable, &["send", name, "--text", text, "--queue"])?;
+        let row = wait(|| {
+            let queue = cli(executable, &["queue", "ls", name])?;
+            let transcript = complete_transcript(executable, name)?;
+            Ok(queue["messages"]
+                .as_array()
+                .and_then(|rows| {
+                    rows.iter().find(|row| {
+                        row["id"] == accepted["message_id"]
+                            && row["status"] == "delivered"
+                            && transcript["events"].as_array().is_some_and(|events| {
+                                events
+                                    .iter()
+                                    .filter(|event| {
+                                        event["id"] == row["native_event_id"]
+                                            && event["kind"] == "user"
+                                            && event["text"] == text
+                                    })
+                                    .count()
+                                    == 1
+                                    && events
+                                        .iter()
+                                        .filter(|event| {
+                                            event["kind"] == "assistant"
+                                                && event["text"]
+                                                    == text.trim_start_matches("@reply ")
+                                        })
+                                        .count()
+                                        == 1
+                            })
+                    })
+                })
+                .cloned())
+        })?;
+        if session.is_null() {
+            session = row["session_id"].clone();
+            restart_fixture_service(root, executable, daemon)?;
+            cli(executable, &["restart", name])?;
+            cli(
+                executable,
+                &["wait", name, "--until", "ready", "--timeout", "25"],
+            )?;
+        } else {
+            require(
+                row["session_id"] == session,
+                "refused clear changed resume identity",
+            )?;
+        }
+    }
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    require(
+        state["received"] == 2
+            && state["enter_count"] == 2
+            && state["paste_count"] == 2
+            && state["session_id"] == session,
+        format!("refusal or mentions duplicated input: {state}"),
+    )?;
+    cli(executable, &["close", name])?;
+    fs::write(shim, saved)?;
+    println!(
+        "unsupported clear: 4commands refused before admission/paste/Enter, 2ordinary command mentions delivered once with native receipts/public replies, exact resume and service restart, 0duplicates"
+    );
+    Ok(())
+}
+
+fn submitted_clear_scenario(
+    root: &Path,
+    executable: &Path,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    let name = "submitted-clear";
+    let directory = root.join(name);
+    let workspace = root.join("submitted-clear-workspace");
+    fs::create_dir_all(&workspace)?;
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("binary directory"))?
+        .join("airship-fake-runtime");
+    let shim = root.join("bin/claude");
+    let saved = fs::read(&shim)?;
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate claude --session-on-input \"$@\"\n",
+            quote(&directory),
+            quote(&fake)
+        ),
+    )?;
+    cli(
+        executable,
+        &[
+            "start",
+            name,
+            "--runtime",
+            "claude",
+            "--idle",
+            "--cwd",
+            workspace.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+        ],
+    )?;
+    cli(
+        executable,
+        &["wait", name, "--until", "ready", "--timeout", "5"],
+    )?;
+    let send = |text: &str, reply: &str| -> io::Result<Value> {
+        let accepted = cli(executable, &["send", name, "--text", text, "--queue"])?;
+        wait(|| {
+            let queue = cli(executable, &["queue", "ls", name])?;
+            let transcript = complete_transcript(executable, name)?;
+            Ok(queue["messages"]
+                .as_array()
+                .and_then(|rows| {
+                    rows.iter().find(|row| {
+                        row["id"] == accepted["message_id"]
+                            && row["status"] == "delivered"
+                            && transcript["events"].as_array().is_some_and(|events| {
+                                events
+                                    .iter()
+                                    .filter(|event| {
+                                        event["id"] == row["native_event_id"]
+                                            && event["kind"] == "user"
+                                            && event["text"] == text
+                                    })
+                                    .count()
+                                    == 1
+                                    && events
+                                        .iter()
+                                        .filter(|event| {
+                                            event["kind"] == "assistant" && event["text"] == reply
+                                        })
+                                        .count()
+                                        == 1
+                            })
+                    })
+                })
+                .cloned())
+        })
+    };
+    let seed = send("@reply original clear reply", "original clear reply")?;
+    cli(
+        executable,
+        &["wait", name, "--until", "ready", "--timeout", "5"],
+    )?;
+    let before = cli(executable, &["show", name])?;
+    let accepted = cli(executable, &["send", name, "--text", "/clear", "--queue"])?;
+    let changed = wait(|| {
+        let shown = cli(executable, &["show", name])?;
+        Ok((shown["unit"]["conversation_revision"] == 1
+            && shown["unit"]["session_id"] != before["unit"]["session_id"])
+            .then_some(shown))
+    })?;
+    let queue = cli(executable, &["queue", "ls", name])?;
+    let row = queue["messages"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == accepted["message_id"]))
+        .ok_or_else(|| io::Error::other("clear queue row"))?;
+    require(
+        row["status"] == "delivered"
+            && row["native_event_id"].is_null()
+            && row["operation"] == accepted["operation_id"]
+            && row["session_id"] == seed["session_id"]
+            && row["conversation_revision"] == 0
+            && row["control_receipt"]["kind"] == "clear"
+            && row["control_receipt"]["session_id"] == changed["unit"]["session_id"]
+            && row["control_receipt"]["conversation_revision"] == 1,
+        format!("authenticated submitted clear remained unknown or invented a user receipt: {row}"),
+    )?;
+    let project = airship_engine::runtimes::claude::session::project_key(&workspace)
+        .ok_or_else(|| io::Error::other("project"))?;
+    let transcripts = root.join("home/.claude/projects").join(project);
+    let current = changed["unit"]["session_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("native identity"))?;
+    require(
+        !transcripts.join(format!("{current}.jsonl")).exists(),
+        "clear invented a new transcript",
+    )?;
+    restart_fixture_service(root, executable, daemon)?;
+    cli(
+        executable,
+        &["wait", name, "--until", "ready", "--timeout", "5"],
+    )?;
+    let next = send("@reply after clear reply", "after clear reply")?;
+    require(
+        next["session_id"] == current && next["conversation_revision"] == 1,
+        "post-clear input crossed conversation ownership",
+    )?;
+    cli(executable, &["restart", name])?;
+    cli(
+        executable,
+        &["wait", name, "--until", "ready", "--timeout", "25"],
+    )?;
+    let continued = send("@reply resumed clear reply", "resumed clear reply")?;
+    require(
+        continued["session_id"] == current && continued["conversation_revision"] == 1,
+        "clear resume changed conversation",
+    )?;
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
+    require(
+        state["received"] == 3 && state["clear_count"] == 1 && received.lines().count() == 3,
+        format!("clear replayed or became user input: {state}"),
+    )?;
+    cli(executable, &["close", name])?;
+    fs::write(shim, saved)?;
+    println!(
+        "submitted clear: 1 authenticated control receipt without native user event, 3 native inputs/receipts/public replies, deferred next source, exact resume, service restart, successful close, 0 duplicates"
+    );
+    Ok(())
+}
+
 fn cleared_conversation_scenario(
     root: &Path,
     executable: &Path,
@@ -1637,13 +1928,51 @@ fn cleared_conversation_scenario(
             && !directory.join("stub-received.jsonl").exists(),
         "automatic clear was not refused before effects",
     )?;
+    let key = |args: &[&str]| -> io::Result<()> {
+        let mut command = Command::new(tmux);
+        command
+            .arg("-S")
+            .arg(root.join("run/tmux.sock"))
+            .args(["send-keys", "-t", pane])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        require(
+            OwnedChild::spawn(&mut command)?
+                .wait(Duration::from_secs(5))?
+                .success(),
+            "contained manual input failed",
+        )
+    };
+    key(&["-l", "@reply clear seed reply"])?;
+    key(&["Enter"])?;
+    wait(|| {
+        let transcript = complete_transcript(executable, immutable)?;
+        Ok(transcript["events"]
+            .as_array()
+            .is_some_and(|events| {
+                events
+                    .iter()
+                    .filter(|event| {
+                        event["kind"] == "assistant" && event["text"] == "clear seed reply"
+                    })
+                    .count()
+                    == 1
+            })
+            .then_some(()))
+    })?;
+    cli(
+        executable,
+        &["wait", immutable, "--until", "ready", "--timeout", "5"],
+    )?;
     let unknown = cli(
         executable,
         &[
             "send",
             immutable,
             "--text",
-            "preserve original uncertain input",
+            "/clear",
             "--queue",
             "--launch-id",
             launch,
@@ -1675,23 +2004,6 @@ fn cleared_conversation_scenario(
             "0",
         ],
     )?;
-    let key = |args: &[&str]| -> io::Result<()> {
-        let mut command = Command::new(tmux);
-        command
-            .arg("-S")
-            .arg(root.join("run/tmux.sock"))
-            .args(["send-keys", "-t", pane])
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        require(
-            OwnedChild::spawn(&mut command)?
-                .wait(Duration::from_secs(5))?
-                .success(),
-            "contained manual input failed",
-        )
-    };
     key(&vec!["BSpace"; "user edited draft".len()])?;
     key(&["-l", "/clear"])?;
     key(&["Enter"])?;
@@ -1763,17 +2075,101 @@ fn cleared_conversation_scenario(
     let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
     require(
         received.lines().count() == 1
-            && serde_json::from_str::<Value>(&received)?["text"] == "/clear",
+            && serde_json::from_str::<Value>(&received)?["text"] == "@reply clear seed reply"
+            && queue["messages"][0]["native_event_id"].is_null()
+            && queue["messages"][0]["control_receipt"].is_null(),
         "old input replayed into the cleared conversation",
     )?;
     require(
         cli(executable, &["show", immutable])?["unit"]["conversation_revision"] == 1,
         "clear revision lost across restart",
     )?;
+    for (text, reply) in [
+        ("@reply manual clear reply", "manual clear reply"),
+        (
+            "@reply resumed manual clear reply",
+            "resumed manual clear reply",
+        ),
+    ] {
+        cli(
+            executable,
+            &["wait", immutable, "--until", "ready", "--timeout", "25"],
+        )?;
+        let accepted = cli(
+            executable,
+            &[
+                "send",
+                immutable,
+                "--text",
+                text,
+                "--queue",
+                "--conversation-revision",
+                "1",
+            ],
+        )?;
+        wait(|| {
+            let queue = cli(executable, &["queue", "ls", immutable])?;
+            let transcript = complete_transcript(executable, immutable)?;
+            Ok(queue["messages"]
+                .as_array()
+                .is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row["id"] == accepted["message_id"]
+                            && row["status"] == "delivered"
+                            && row["session_id"] == new_session
+                            && row["conversation_revision"] == 1
+                            && transcript["events"].as_array().is_some_and(|events| {
+                                events
+                                    .iter()
+                                    .filter(|event| {
+                                        event["id"] == row["native_event_id"]
+                                            && event["kind"] == "user"
+                                            && event["text"] == text
+                                    })
+                                    .count()
+                                    == 1
+                                    && events
+                                        .iter()
+                                        .filter(|event| {
+                                            event["kind"] == "assistant" && event["text"] == reply
+                                        })
+                                        .count()
+                                        == 1
+                            })
+                    })
+                })
+                .then_some(()))
+        })?;
+        if reply == "manual clear reply" {
+            restart_fixture_service(root, executable, daemon)?;
+            cli(executable, &["restart", immutable])?;
+            require(
+                cli(executable, &["show", immutable])?["unit"]["session_id"] == new_session,
+                "manual clear resume changed identity",
+            )?;
+        }
+    }
+    let queue = cli(executable, &["queue", "ls", immutable])?;
+    require(
+        queue["messages"][0]["id"] == unknown["message_id"]
+            && queue["messages"][0]["status"] == "delivery_unknown"
+            && queue["messages"][0]["control_receipt"].is_null()
+            && queue["messages"][1]["id"] == pending["message_id"]
+            && queue["messages"][1]["status"] == "pending",
+        "manual clear falsely settled or retargeted old input",
+    )?;
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    require(
+        state["received"] == 3
+            && state["clear_count"] == 1
+            && state["enter_count"] == 4
+            && state["paste_count"] == 3,
+        format!("manual clear replayed uncertain input: {state}"),
+    )?;
     cli(executable, &["stop", immutable])?;
     fs::write(shim, saved_shim)?;
     println!(
-        "verified clear: same launch, 1 authentic new native identity, 0 new transcript/events/inputs, 2 original queue rows retained, stale generation refused, 0 replays after service restart"
+        "manual clear: 1 authentic boundary, 1 manual seed plus2accepted inputs/public replies, 2native receipts, unsubmitted clear stays unknown, 2original queue rows retained, deferred next source, exact resume and service restart, 0replays"
     );
     Ok(())
 }

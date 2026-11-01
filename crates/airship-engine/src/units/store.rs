@@ -904,6 +904,26 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 SessionEvidence::ClearingHook => {
                     super::conversation::preserve(&transaction, &launch)?;
                     let revision = super::conversation::revision(&transaction, &unit)?;
+                    crate::delivery::store::confirm_clear(
+                        &transaction,
+                        &crate::delivery::store::ClearBoundary {
+                            unit: &unit,
+                            launch: &launch,
+                            previous: expected.as_deref().ok_or(Error::RevisionChanged)?,
+                            session: &session,
+                            runtime: &runtime,
+                            pane: &pane,
+                            root: &root,
+                            revision,
+                        },
+                        now,
+                    )?;
+                    crate::delivery::store::close_receipt_owner(
+                        &transaction,
+                        &unit,
+                        "The native conversation changed before this input was confirmed",
+                        now,
+                    )?;
                     crate::delivery::store::bind_queue_generation(
                         &transaction,
                         &unit,

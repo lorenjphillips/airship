@@ -291,6 +291,28 @@ impl ReadAdapter {
             Self::Codex => "/compact".into(),
         }
     }
+    pub fn input_control(
+        self,
+        text: &str,
+    ) -> Result<Option<crate::delivery::InputControl>, AdapterError> {
+        let command = text.split_whitespace().next().unwrap_or_default();
+        let unsupported = || {
+            AdapterError {
+            code: "invalid_value".into(),
+            message: "This native conversation change cannot be authenticated through Send; use an explicit session lifecycle command".into(),
+        }
+        };
+        match self {
+            Self::Claude if matches!(command, "/clear" | "/reset" | "/new") => {
+                Ok(Some(crate::delivery::InputControl::Clear))
+            }
+            Self::Claude if matches!(command, "/resume" | "/fork") => Err(unsupported()),
+            Self::Codex if matches!(command, "/clear" | "/new" | "/resume" | "/fork") => {
+                Err(unsupported())
+            }
+            _ => Ok(None),
+        }
+    }
     pub fn clear_input(self) -> Option<&'static str> {
         match self {
             Self::Claude => Some("/clear"),
@@ -1026,6 +1048,30 @@ mod budget_tests {
     use super::*;
     use serde_json::json;
     use std::{fs, io, time::Duration};
+
+    #[test]
+    fn native_conversation_commands_have_adapter_owned_boundaries() {
+        for text in ["/clear", " /clear ", "/new named", "/reset"] {
+            assert_eq!(
+                ReadAdapter::Claude.input_control(text).ok().flatten(),
+                Some(crate::delivery::InputControl::Clear)
+            );
+        }
+        for text in ["/clear", "/new", "/resume exact-session", "/fork"] {
+            assert!(ReadAdapter::Codex.input_control(text).is_err());
+        }
+        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+            for text in [
+                "Explain /clear",
+                "`/new`",
+                "/clearer",
+                "quote: /resume",
+                "@reply /clear",
+            ] {
+                assert_eq!(adapter.input_control(text).ok().flatten(), None);
+            }
+        }
+    }
 
     #[test]
     fn lost_history_never_becomes_complete_or_first_input_ready()

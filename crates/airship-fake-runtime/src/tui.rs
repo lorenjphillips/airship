@@ -791,6 +791,32 @@ impl Tui {
         output: &mut impl Write,
         continuation: bool,
     ) -> io::Result<()> {
+        if matches!(self.emulation, Emulation::Claude | Emulation::Codex)
+            && (matches!(prompt.trim(), "/clear" | "/new")
+                || prompt.trim() == "/reset" && self.emulation == Emulation::Claude)
+        {
+            self.hook("SessionEnd", json!({"reason":"clear"}))?;
+            self.state["clear_count"] = json!(self.state["clear_count"].as_u64().unwrap_or(0) + 1);
+            self.state["draft"] = json!("");
+            self.state["previous_session_id"] = json!(self.session);
+            self.session = new_session();
+            self.held.clear();
+            self.transcript.set_file_name(match self.emulation {
+                Emulation::Codex => format!("rollout-{}.jsonl", self.session),
+                Emulation::Claude | Emulation::Stub => format!("{}.jsonl", self.session),
+            });
+            self.state["bootstrap_written"] = json!(false);
+            self.state["session_id"] = json!(self.session);
+            self.state["tokens"] = json!(0);
+            self.state["last_message"] = json!("");
+            self.state["status"] = json!("idle");
+            self.session_on_input = true;
+            self.resume = false;
+            self.save()?;
+            self.hook("SessionStart", json!({"source":"clear"}))?;
+            self.draw(output)?;
+            return Ok(());
+        }
         if !continuation {
             self.state["received"] = json!(self.state["received"].as_u64().unwrap_or(0) + 1);
             append(
@@ -921,23 +947,7 @@ impl Tui {
             self.event("event_msg", json!({"type":"task_started"}))?;
         }
         self.draw(output)?;
-        if prompt == "/clear" && self.emulation == Emulation::Claude {
-            self.hook("SessionEnd", json!({"reason":"clear"}))?;
-            self.state["previous_session_id"] = json!(self.session);
-            self.session = new_session();
-            self.transcript
-                .set_file_name(format!("{}.jsonl", self.session));
-            self.state["session_id"] = json!(self.session);
-            self.state["tokens"] = json!(0);
-            self.state["last_message"] = json!("");
-            self.state["status"] = json!("idle");
-            self.session_on_input = true;
-            self.resume = false;
-            self.save()?;
-            self.hook("SessionStart", json!({"source":"clear"}))?;
-            self.draw(output)?;
-            return Ok(());
-        } else if prompt == "/compact" {
+        if prompt == "/compact" {
             self.hook("PreCompact", json!({"trigger":"manual"}))?;
             self.state["tokens"] = json!(0);
         }

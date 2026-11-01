@@ -609,6 +609,14 @@ pub async fn dispatch(
             None,
         ));
     }
+    if invocation.command == CommandId::QueueEdit {
+        let unit = unit
+            .as_ref()
+            .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+        adapter(service, unit)?
+            .input_control(text(invocation, "text"))
+            .map_err(|failure| error(&failure.code, failure.message))?;
+    }
     let action = match invocation.command {
         CommandId::Send => {
             if matches!(
@@ -628,9 +636,20 @@ pub async fn dispatch(
             }
             let text = text(invocation, "text").to_owned();
             delivery::forbid_forgery(&text).map_err(storage_error)?;
+            let control = adapter(service, unit)?
+                .input_control(&text)
+                .map_err(|failure| error(&failure.code, failure.message))?;
             let paths = strings(invocation, "attach");
             let ranges = strings(invocation, "attach_range");
             let descriptors = strings(invocation, "attachment");
+            if control.is_some()
+                && (!paths.is_empty() || !ranges.is_empty() || !descriptors.is_empty())
+            {
+                return Err(error(
+                    "invalid_value",
+                    "Native conversation controls cannot carry attachments",
+                ));
+            }
             if paths.len() + ranges.len() + descriptors.len() > 10 {
                 return Err(error(
                     "attachment_too_large",
@@ -1240,7 +1259,15 @@ async fn make_intent(
         .find(|launch| launch.id == unit.launch_id)
         .and_then(|launch| launch.root)
         .ok_or_else(|| error("not_running", "launch root unavailable"))?;
+    let control = if message.is_some() && matches!(channel, "terminal" | "tick") {
+        adapter(service, unit)?
+            .input_control(native_text.as_deref().unwrap_or_default())
+            .map_err(|failure| error(&failure.code, failure.message))?
+    } else {
+        None
+    };
     let intent = Intent {
+        control,
         receipt_rule: if matches!(channel, "terminal" | "tick") {
             adapter(service, unit)?.receipt_rule()
         } else {
@@ -1452,6 +1479,38 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         if message.status != "pending" {
             return Ok(());
         }
+        if let Err(failure) = adapter(service, &unit)?.input_control(&message.text) {
+            request(
+                service,
+                Request::MessageError {
+                    unit: unit.id.clone(),
+                    id: message.id.clone(),
+                    code: failure.code,
+                    message: failure.message,
+                },
+            )
+            .await?;
+            return Ok(());
+        }
+        if !message.attachments.is_empty()
+            && adapter(service, &unit)?
+                .input_control(&message.text)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            request(
+                service,
+                Request::MessageError {
+                    unit: unit.id.clone(),
+                    id: message.id.clone(),
+                    code: "invalid_value".into(),
+                    message: "Native conversation controls cannot carry attachments".into(),
+                },
+            )
+            .await?;
+            return Ok(());
+        }
         let paths = context.launcher.paths.clone();
         let selected = message.attachments.clone();
         let host = service.host.clone();
@@ -1471,6 +1530,9 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                         unit: unit.id.clone(),
                         id: message.id.clone(),
                         code: failure.code,
+                        message:
+                            "Queued attachment validation failed; cancel and reattach the source"
+                                .into(),
                     },
                 )
                 .await?;

@@ -239,6 +239,7 @@ fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> 
                 session_id: None,
                 conversation_revision: Some(current_conversation),
                 native_event_id: None,
+                control_receipt: None,
                 operation: operation.clone(),
                 draft: *draft,
             });
@@ -704,6 +705,8 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         receipt_closed: false,
         submit_intended: false,
         receipt_diagnostic: None,
+        control: intent.control,
+        control_receipt: None,
     };
     if attempt.channel != "draft" {
         crate::units::conversation::record_input(&tx, &attempt.fence.launch)?;
@@ -761,6 +764,88 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     event(&tx, "delivery.intent", &attempt.id, 1, now)?;
     tx.commit()?;
     Ok(Reply::Attempt(Some(Box::new(attempt))))
+}
+
+pub(crate) struct ClearBoundary<'a> {
+    pub unit: &'a str,
+    pub launch: &'a str,
+    pub previous: &'a str,
+    pub session: &'a str,
+    pub runtime: &'a str,
+    pub pane: &'a str,
+    pub root: &'a storage::LaunchRoot,
+    pub revision: u64,
+}
+
+pub(crate) fn confirm_clear(
+    tx: &Transaction<'_>,
+    boundary: &ClearBoundary<'_>,
+    now: u64,
+) -> Result<bool> {
+    let payload: Option<String> = tx.query_row(
+        "SELECT a.payload FROM delivery_receipt_owners o JOIN delivery_attempts a ON a.id=o.attempt WHERE o.unit=?1 AND a.confirmed=0",
+        [boundary.unit], |row| row.get(0),
+    ).optional()?;
+    let Some(payload) = payload else {
+        return Ok(false);
+    };
+    let mut attempt: Attempt = serde_json::from_str(&payload)?;
+    if attempt.control != Some(InputControl::Clear)
+        || attempt.confirmed
+        || attempt.receipt_closed
+        || !attempt.submit_intended
+        || !matches!(attempt.channel.as_str(), "terminal" | "tick")
+        || !attempt.belongs_to(boundary.revision)
+        || attempt.fence.unit != boundary.unit
+        || attempt.fence.launch != boundary.launch
+        || attempt.fence.session.as_deref() != Some(boundary.previous)
+        || boundary.previous == boundary.session
+        || boundary.session.is_empty()
+        || attempt.runtime != boundary.runtime
+        || attempt.pane != boundary.pane
+        || attempt.process.managed()?.process != boundary.root.managed()?.process
+        || attempt.process.launch_id != boundary.root.launch_id
+        || attempt.process.unit_id != boundary.root.unit_id
+    {
+        return Ok(false);
+    }
+    let Some(id) = attempt.message.as_ref() else {
+        return Ok(false);
+    };
+    let mut queue = queue(tx, boundary.unit)?;
+    let Some(message) = queue.messages.iter_mut().find(|message| {
+        message.id == *id
+            && message.status == "delivery_unknown"
+            && message.conversation_revision == Some(boundary.revision)
+            && !message.draft
+    }) else {
+        return Ok(false);
+    };
+    let receipt = ControlReceipt {
+        kind: InputControl::Clear,
+        session_id: boundary.session.into(),
+        conversation_revision: boundary.revision.checked_add(1).ok_or(Error::StoreBusy)?,
+    };
+    message.status = "delivered".into();
+    message.error = None;
+    message.delivered_at = Some(now);
+    message.session_id = attempt.fence.session.clone();
+    message.control_receipt = Some(receipt.clone());
+    tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":boundary.unit,"result":"sent","operation_id":message.operation,"message_id":id,"status":"delivered","control_receipt":receipt}).to_string(),message.operation])?;
+    attempt.confirmed = true;
+    attempt.receipt_diagnostic = None;
+    attempt.control_receipt = Some(receipt);
+    tx.execute(
+        "UPDATE delivery_attempts SET payload=?1,confirmed=1 WHERE id=?2",
+        params![serde_json::to_string(&attempt)?, attempt.id],
+    )?;
+    tx.execute(
+        "DELETE FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2",
+        params![boundary.unit, attempt.id],
+    )?;
+    save_queue(tx, &mut queue, now)?;
+    event(tx, "delivery.control_confirmed", &attempt.id, 2, now)?;
+    Ok(true)
 }
 
 pub(crate) fn bind_queue_generation(
@@ -893,7 +978,7 @@ fn receipt_diagnostic(
     event(tx, "delivery.receipt_diagnostic", &attempt.id, 1, now)?;
     Ok(true)
 }
-pub(super) fn close_receipt_owner(
+pub(crate) fn close_receipt_owner(
     tx: &Transaction<'_>,
     unit: &str,
     reason: &str,
@@ -959,6 +1044,17 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
             "Native input receipt attribution has no active owner"
         };
         receipt_diagnostic(&tx, &mut attempt, reason, true, now)?;
+        tx.commit()?;
+        return Ok(Reply::Updated(false));
+    }
+    if attempt.control.is_some() {
+        receipt_diagnostic(
+            &tx,
+            &mut attempt,
+            "Native user input intervened before the expected control boundary",
+            true,
+            now,
+        )?;
         tx.commit()?;
         return Ok(Reply::Updated(false));
     }
@@ -1296,7 +1392,12 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             tx.commit()?;
             Ok(Reply::Result(value))
         }
-        Request::MessageError { unit, id, code } => {
+        Request::MessageError {
+            unit,
+            id,
+            code,
+            message: reason,
+        } => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let mut queue = queue(&tx, &unit)?;
             let mut changed = false;
@@ -1311,7 +1412,7 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
                     != Some(&code)
             {
                 message.error = Some(
-                    json!({"kind":"usage","code":code,"message":"Queued attachment validation failed; cancel and reattach the source","hint":"Cancel this queue entry and reattach the file after correcting its source, type, range, or size.","details":{}}),
+                    json!({"kind":"usage","code":code,"message":reason,"hint":"Inspect this queue entry before editing or cancelling it.","details":{}}),
                 );
                 changed = true;
             }
@@ -1334,6 +1435,133 @@ fn intent_fn(db: &mut Connection, value: Intent, now: u64) -> Result<Reply> {
 mod tests {
     use super::*;
     use crate::operations::RequestKey;
+    #[test]
+    fn clear_receipt_requires_its_original_owned_submit_boundary() -> Result<()> {
+        for invalid in [
+            "",
+            "unsubmitted",
+            "closed",
+            "missing-owner",
+            "wrong-root",
+            "wrong-launch",
+            "wrong-session",
+            "wrong-revision",
+            "wrong-pane",
+            "wrong-runtime",
+            "plain-text",
+        ] {
+            let mut db = database()?;
+            let id = enqueue(&mut db, "/clear")?;
+            let mut intent = intent_request(Some(id.clone()), "terminal");
+            if invalid != "plain-text" {
+                intent.control = Some(InputControl::Clear);
+            }
+            let Reply::Attempt(Some(attempt)) =
+                apply(&mut db, Request::Intent(Box::new(intent)), 1000)?
+            else {
+                return Err(Error::NotFound);
+            };
+            if invalid != "unsubmitted" {
+                submit(&mut db, &attempt)?;
+            }
+            if invalid == "closed" {
+                apply(
+                    &mut db,
+                    Request::ReceiptIssue {
+                        attempt: attempt.id.clone(),
+                        reason: "Refused input".into(),
+                        terminal: true,
+                    },
+                    1001,
+                )?;
+            }
+            if invalid == "missing-owner" {
+                db.execute("DELETE FROM delivery_receipt_owners", [])?;
+            }
+            let original_operation = queue(&db, "unit")?.messages[0].operation.clone();
+            let mut root = attempt.process.clone();
+            if invalid == "wrong-root" {
+                root.native_start = "ticks:8".into();
+            }
+            let tx = db.transaction()?;
+            let boundary = ClearBoundary {
+                unit: "unit",
+                launch: if invalid == "wrong-launch" {
+                    "other"
+                } else {
+                    "launch"
+                },
+                previous: if invalid == "wrong-session" {
+                    "other"
+                } else {
+                    "session"
+                },
+                session: "next-session",
+                runtime: if invalid == "wrong-runtime" {
+                    "other"
+                } else {
+                    "fixture"
+                },
+                pane: if invalid == "wrong-pane" { "%2" } else { "%1" },
+                root: &root,
+                revision: u64::from(invalid == "wrong-revision"),
+            };
+            assert_eq!(
+                confirm_clear(&tx, &boundary, 1002)?,
+                invalid.is_empty(),
+                "{invalid}"
+            );
+            assert!(!confirm_clear(&tx, &boundary, 1003)?, "{invalid}");
+            tx.commit()?;
+            let saved = queue(&db, "unit")?;
+            let row = &saved.messages[0];
+            assert_eq!(row.id, id);
+            assert_eq!(row.operation, original_operation);
+            assert_eq!(row.conversation_revision, Some(0));
+            assert!(row.native_event_id.is_none());
+            assert_eq!(
+                row.status,
+                if invalid.is_empty() {
+                    "delivered"
+                } else {
+                    "delivery_unknown"
+                }
+            );
+            assert_eq!(
+                row.control_receipt,
+                invalid.is_empty().then(|| ControlReceipt {
+                    kind: InputControl::Clear,
+                    session_id: "next-session".into(),
+                    conversation_revision: 1
+                })
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM delivery_native_receipts", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+                0
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn clear_cannot_be_confirmed_by_a_native_user_text_receipt() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "/clear")?;
+        let mut intent = intent_request(Some(id), "terminal");
+        intent.control = Some(InputControl::Clear);
+        let Reply::Attempt(Some(attempt)) =
+            apply(&mut db, Request::Intent(Box::new(intent)), 1000)?
+        else {
+            return Err(Error::NotFound);
+        };
+        submit(&mut db, &attempt)?;
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        Ok(())
+    }
+
     fn database() -> Result<Connection> {
         let db = Connection::open_in_memory()?;
         db.execute_batch(storage::SCHEMA)?;
@@ -1420,6 +1648,7 @@ mod tests {
     }
     fn intent_request(message: Option<String>, channel: &str) -> Intent {
         Intent {
+            control: None,
             receipt_rule: ReceiptRule::Exact,
             fence: crate::observations::Fence {
                 unit: "unit".into(),

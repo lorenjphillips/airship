@@ -147,6 +147,8 @@ pub struct Message {
     pub conversation_revision: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_event_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_receipt: Option<ControlReceipt>,
     pub operation: String,
     pub draft: bool,
 }
@@ -285,6 +287,21 @@ pub struct Attempt {
     pub submit_intended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_diagnostic: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control: Option<InputControl>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_receipt: Option<ControlReceipt>,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputControl {
+    Clear,
+}
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ControlReceipt {
+    pub kind: InputControl,
+    pub session_id: String,
+    pub conversation_revision: u64,
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -324,6 +341,7 @@ impl Attempt {
 }
 #[derive(Clone, Debug)]
 pub struct Intent {
+    pub control: Option<InputControl>,
     pub fence: Fence,
     pub channel: String,
     pub source: Option<Source>,
@@ -402,6 +420,7 @@ pub enum Request {
         unit: String,
         id: String,
         code: String,
+        message: String,
     },
 }
 #[derive(Clone, Debug)]

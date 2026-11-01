@@ -1433,6 +1433,28 @@
                  "native_event_id": {
                    "type": "string"
                  },
+                 "control_receipt": {
+                   "type": "object",
+                   "required": [
+                     "kind",
+                     "session_id",
+                     "conversation_revision"
+                   ],
+                   "properties": {
+                     "kind": {
+                       "enum": [
+                         "clear"
+                       ]
+                     },
+                     "session_id": {
+                       "type": "string"
+                     },
+                     "conversation_revision": {
+                       "type": "integer",
+                       "minimum": 1
+                     }
+                   }
+                 },
                   "conversation_revision": {
                     "type": "integer",
                     "minimum": 0

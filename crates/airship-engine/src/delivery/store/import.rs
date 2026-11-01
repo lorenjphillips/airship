@@ -123,6 +123,7 @@ mod tests {
                 session_id: None,
                 conversation_revision: None,
                 native_event_id: None,
+                control_receipt: None,
                 operation: format!("message-{id}"),
                 draft: false,
             })
