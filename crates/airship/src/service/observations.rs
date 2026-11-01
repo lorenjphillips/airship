@@ -360,6 +360,12 @@ impl FileWatches {
             .or_else(|| order().find(|index| self.dirty.contains(&units[*index].launch_id)))
             .or_else(|| {
                 order().find(|index| {
+                    let unit = units[*index];
+                    unit.phase == "live" && !self.checked.contains_key(&unit.launch_id)
+                })
+            })
+            .or_else(|| {
+                order().find(|index| {
                     let launch = &units[*index].launch_id;
                     self.attention.contains(launch)
                         && self
@@ -1986,6 +1992,21 @@ mod tests {
             );
         }
         files.attention.insert(units[19].launch_id.clone());
+        assert_eq!(files.select(&live, 0, None), Some(19));
+        assert_eq!(files.select(&live, 0, None), Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn unobserved_live_launch_precedes_retained_unit_fallback()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut units = units()?;
+        for unit in &mut units[..19] {
+            unit.phase = "stopped".into();
+        }
+        let live: Vec<_> = units.iter().collect();
+        let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+        files.watcher = None;
         assert_eq!(files.select(&live, 0, None), Some(19));
         assert_eq!(files.select(&live, 0, None), Some(0));
         Ok(())

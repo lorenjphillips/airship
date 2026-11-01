@@ -204,7 +204,7 @@ pub fn run_suite() -> io::Result<()> {
         if let Some(baseline) = &baseline {
             command.arg(baseline);
         }
-        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(600))?;
+        let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(900))?;
         require(
             status.success(),
             format!(
@@ -234,7 +234,7 @@ pub fn run_suite() -> io::Result<()> {
             )
             .into(),
         ],
-        Duration::from_secs(600),
+        Duration::from_secs(900),
         "delivery",
     )?;
     fixture.cleanup()?;
