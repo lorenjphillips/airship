@@ -730,11 +730,16 @@ uncertain conversation never silently becomes fresh.
    layout. Persisted and pasted payload bytes remain unchanged. Known collapsed-paste summaries
    belong to each adapter. A footer-shaped input line or embedded prompt marker cannot hide edits
    or select an older composer. Revalidate readiness and send Enter once after display equivalence.
-   An empty composer, dim placeholder or proper expected-text prefix may wait under a six-second
-   bound, checked every 100 ms after an initial 50 ms delay. Every poll revalidates the writer-owned
-   attempt and exact native pane/process; send-key repeats ownership validation. Other visible
-   changes, read failure, ownership change or timeout stop without Enter and retain uncertainty.
-   Polling never repeats paste. Whitespace-only concurrent edits are an accepted display limitation.
+   An empty composer, dim placeholder, proper expected-text prefix or busy gate with matching text
+   may wait under one fixed 30-second bound, checked every 100 ms after an initial 50 ms delay.
+   A visual mismatch stops only when the same extracted text persists across captures at least
+   300 ms apart; a changed mismatch or intervening pending frame resets that stability interval,
+   never the overall deadline. Every poll revalidates the writer-owned attempt and exact native
+   pane/process. Read failure, ownership change, manual supersession and native dialogs stop
+   immediately. The final native check and submit intent are serialized with service mutations;
+   visual waits release that service gate so authenticated hooks and other units can progress.
+   Timeout or stable mismatch retains its specific reason without Enter. Polling never repeats
+   paste or Enter. Whitespace-only concurrent edits are an accepted display limitation.
 4. After the final render and native identity checks, the service atomically admits one submit intent
    immediately before Enter. This records admission, not key delivery. Known earlier failure closes
    receipt attribution; uncertainty after submit intent may reconcile without another Enter.

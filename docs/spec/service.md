@@ -751,8 +751,13 @@ Each adapter extracts the entire current composer using its native marker and co
 boundary; footer-shaped input and embedded prompt markers cannot discard edits or select history.
 The display check removes Unicode whitespace from both sides while preserving every other
 character. Submitted bytes remain unchanged, including tabs, NBSP and multiline text. An empty
-composer or exact expected-text prefix may wait within the bounded render deadline. Other visible
-changes, ownership/read failures and timeout retain uncertainty without Enter or replay. A
+composer, exact expected-text prefix or busy runtime with matching text may wait within one
+30-second render deadline. A mismatching composer must remain identical across captures at least
+300 ms apart before refusal; changing or transient frames cannot extend the deadline. Visual waits
+release the service mutation gate, while paste and the final fresh capture/submit-intent/Enter
+boundary retain it. Authenticated hooks and other units can therefore progress during the wait.
+Ownership/read failures, manual supersession and dialogs stop immediately; mismatch or timeout
+retains its specific diagnostic without Enter or replay. A
 whitespace-only concurrent edit is an accepted display limitation and the versioned native receipt
 rule also accepts whitespace-only differences. Non-whitespace mismatch remains unknown even if
 Enter occurred. Screen evidence never confirms native delivery.

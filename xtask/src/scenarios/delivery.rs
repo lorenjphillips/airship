@@ -145,6 +145,10 @@ pub fn run_suite() -> io::Result<()> {
             matches!(
                 case,
                 "first"
+                    | "load"
+                    | "load-busy"
+                    | "load-torn"
+                    | "load-hook"
                     | "render"
                     | "render-claude"
                     | "render-codex"
@@ -653,6 +657,21 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
             }
             for mode in ["draft", "draft-edit", "draft-timeout"] {
                 first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+            }
+        }
+        return Ok(());
+    }
+    if let Ok(selection) = std::env::var("AIRSHIP_DELIVERY_CASE")
+        && selection.starts_with("load")
+    {
+        for runtime in ["codex", "claude"] {
+            for mode in ["render-busy", "render-torn", "render-hook"] {
+                if mode == "render-hook" && runtime != "claude" {
+                    continue;
+                }
+                if selection == "load" || selection == mode.replace("render", "load") {
+                    first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+                }
             }
         }
         return Ok(());
@@ -1979,6 +1998,78 @@ fn unused_restart_scenario(
     Ok(())
 }
 
+fn parallel_render_probe(root: &Path, executable: &Path, primary: &Path) -> io::Result<()> {
+    let directory = root.join("parallel-render");
+    let shim = root.join("bin/claude");
+    let original = fs::read(&shim)?;
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("binary directory"))?
+        .join("airship-fake-runtime");
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate claude --session-on-input --hooks-disabled \"$@\"\n",
+            quote(&directory),
+            quote(&fake)
+        ),
+    )?;
+    let started = cli(
+        executable,
+        &["start", "parallel-render", "--idle", "--runtime", "claude"],
+    );
+    fs::write(&shim, original)?;
+    started?;
+    cli(
+        executable,
+        &[
+            "wait",
+            "parallel-render",
+            "--until",
+            "ready",
+            "--timeout",
+            "5",
+        ],
+    )?;
+    cli(
+        executable,
+        &[
+            "send",
+            "parallel-render",
+            "--text",
+            "@reply parallel reply",
+            "--queue",
+        ],
+    )?;
+    wait(|| {
+        let queue = cli(executable, &["queue", "ls", "parallel-render"])?;
+        Ok((queue["messages"][0]["status"] == "delivered").then_some(()))
+    })?;
+    let primary: Value = serde_json::from_slice(&fs::read(primary.join("stub-state.json"))?)?;
+    require(
+        primary["status"] == "busy" && primary["received"] == 0,
+        "unrelated delivery waited for the busy input",
+    )?;
+    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    let page = complete_transcript(executable, "parallel-render")?;
+    require(
+        state["received"] == 1
+            && state["enter_count"] == 1
+            && page["session_id"] == state["session_id"]
+            && page["events"].as_array().is_some_and(|events| {
+                events
+                    .iter()
+                    .any(|event| event["kind"] == "assistant" && event["text"] == "parallel reply")
+            }),
+        "parallel delivery lost its native identity or reply",
+    )?;
+    cli(executable, &["close", "parallel-render"])?;
+    println!(
+        "parallel render: 1 native input, 1 receipt, 1 public reply while another input remained busy"
+    );
+    Ok(())
+}
+
 fn first_message_scenario(
     root: &Path,
     executable: &Path,
@@ -2019,6 +2110,9 @@ fn first_message_scenario(
             "--hooks-disabled --paste-render-delay-ms=3000 --never-render-paste"
         }
         "render-stale" => "--hooks-disabled --paste-render-delay-ms=3000",
+        "render-busy" => "--hooks-disabled --paste-busy-ms=8000",
+        "render-hook" => "--paste-busy-ms=8000 --paste-busy-hook",
+        "render-torn" => "--hooks-disabled --paste-torn-ms=150",
         "disabled" | "header" => "--hooks-disabled",
         "delayed" => "--startup-hook-delayed",
         "crash" => "--crash-on-input",
@@ -2357,6 +2451,17 @@ fn first_message_scenario(
         message.is_string(),
         "acceptance omitted its message identity",
     )?;
+    if mode == "render-hook" {
+        wait(|| {
+            let state: Value = match fs::read(directory.join("stub-state.json")) {
+                Ok(bytes) => serde_json::from_slice(&bytes)?,
+                Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(failure) => return Err(failure),
+            };
+            Ok((state["busy_drawn"] == true).then_some(()))
+        })?;
+        parallel_render_probe(root, executable, &directory)?;
+    }
     if mode == "receipt-unbound" {
         wait(|| {
             let bytes = match fs::read(directory.join("stub-state.json")) {
@@ -2677,13 +2782,22 @@ fn first_message_scenario(
             let state: Value = serde_json::from_slice(&bytes)?;
             Ok((state["draft"] == expected_draft).then_some(()))
         })?;
-        thread::sleep(Duration::from_secs(
-            if matches!(mode, "render-timeout" | "draft-timeout") {
-                10
-            } else {
-                1
-            },
-        ));
+        if matches!(mode, "render-timeout" | "draft-timeout") {
+            let until = Instant::now() + Duration::from_secs(35);
+            loop {
+                let row = cli(executable, &["queue", "ls", &name])?["messages"][0].clone();
+                if row.to_string().contains("deadline expired") {
+                    break;
+                }
+                require(
+                    Instant::now() < until,
+                    "render timeout did not retain its specific diagnostic",
+                )?;
+                thread::sleep(Duration::from_millis(100));
+            }
+        } else {
+            thread::sleep(Duration::from_secs(1));
+        }
         require(
             !directory.join("stub-received.jsonl").exists(),
             "unverified draft was submitted",
@@ -3160,6 +3274,25 @@ fn first_message_scenario(
             .then_some(shown))
     })?;
     let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    if matches!(mode, "render-busy" | "render-torn" | "render-hook") {
+        require(
+            state[if mode == "render-busy" {
+                "busy_drawn"
+            } else {
+                "torn_drawn"
+            }] == true
+                && state["paste_count"] == 1
+                && state["enter_count"] == 1
+                && state["transition_input_bytes"].as_u64().unwrap_or(0) == 0,
+            "transient frame accepted early or duplicate input",
+        )?;
+    }
+    if mode == "render-hook" {
+        require(
+            state["busy_hook_completed"] == true,
+            "readiness hook did not complete",
+        )?;
+    }
     if matches!(mode, "render" | "render-narrow" | "draft") {
         require(
             state["prefix_drawn"] == true,

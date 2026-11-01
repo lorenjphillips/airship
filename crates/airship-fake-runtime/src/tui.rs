@@ -46,6 +46,11 @@ pub struct Tui {
     columns: usize,
     render_prefix: Option<usize>,
     render_pending: bool,
+    paste_busy: Duration,
+    paste_busy_hook: bool,
+    paste_torn: Duration,
+    render_busy: bool,
+    render_torn: bool,
     never_render_paste: bool,
     placeholder_version: u8,
     hold_receipt: bool,
@@ -179,6 +184,9 @@ impl Tui {
         let mut edit_on_paste = false;
         let mut collapse_paste = false;
         let mut paste_render_delay = Duration::ZERO;
+        let mut paste_busy = Duration::ZERO;
+        let mut paste_busy_hook = false;
+        let mut paste_torn = Duration::ZERO;
         let mut columns = 80;
         let mut never_render_paste = false;
         let mut crash_before_input = false;
@@ -223,6 +231,18 @@ impl Tui {
                     columns = value()?.parse::<usize>().map_err(io::Error::other)?;
                     if !(20..=240).contains(&columns) {
                         return Err(io::Error::other("columns out of bounds"));
+                    }
+                }
+                "--paste-busy-hook" => paste_busy_hook = true,
+                "--paste-busy-ms" | "--paste-torn-ms" => {
+                    let millis = value()?.parse::<u64>().map_err(io::Error::other)?;
+                    if millis > 15_000 {
+                        return Err(io::Error::other("paste transition delay out of bounds"));
+                    }
+                    if arg == "--paste-busy-ms" {
+                        paste_busy = Duration::from_millis(millis);
+                    } else {
+                        paste_torn = Duration::from_millis(millis);
                     }
                 }
                 "--paste-render-delay-ms" => {
@@ -380,6 +400,11 @@ impl Tui {
             columns,
             render_prefix: None,
             render_pending: false,
+            paste_busy,
+            paste_busy_hook,
+            paste_torn,
+            render_busy: false,
+            render_torn: false,
             never_render_paste,
             placeholder_version: 0,
             hold_receipt,
@@ -621,7 +646,7 @@ impl Tui {
             if kind == "question" {
                 writeln!(output, "↑/↓ to navigate questions · Type your answer\r")?;
             }
-        } else if self.state["status"] == "busy" {
+        } else if self.state["status"] == "busy" && !self.render_busy {
             writeln!(output, "• Working (esc to interrupt)\r")?;
         } else {
             if let Some(last) = self.state["last_message"]
@@ -638,7 +663,12 @@ impl Tui {
                     }
                 )?;
             }
-            let draft: String = if self.render_pending {
+            if self.render_busy {
+                writeln!(output, "• Working (esc to interrupt)\r")?;
+            }
+            let draft: String = if self.render_torn {
+                "transitional frame".into()
+            } else if self.render_pending {
                 String::new()
             } else {
                 let text = self.state["draft"].as_str().unwrap_or("");
@@ -696,7 +726,12 @@ impl Tui {
                 }
             }
             if self.emulation == Emulation::Codex {
-                if draft.is_empty() {
+                if self.render_busy {
+                    write!(
+                        output,
+                        "\r\n  fixture-model high · /fixture/workspace\r\n  tab to queue message\r\n"
+                    )?;
+                } else if draft.is_empty() {
                     write!(output, "\r\n  ? for shortcuts\r\n")?;
                 } else {
                     let status = if self.columns < 60 {
@@ -1184,12 +1219,49 @@ impl Tui {
                         pasted = false;
                         self.state["draft"] = json!(String::from_utf8_lossy(&pending));
                         self.save()?;
+                        self.state["paste_count"] =
+                            json!(self.state["paste_count"].as_u64().unwrap_or(0) + 1);
+                        self.save()?;
+                        for (duration, busy) in [(self.paste_busy, true), (self.paste_torn, false)]
+                        {
+                            if duration.is_zero() {
+                                continue;
+                            }
+                            self.render_busy = busy;
+                            self.render_torn = !busy;
+                            self.state["status"] = json!(if busy { "busy" } else { "idle" });
+                            self.state[if busy { "busy_drawn" } else { "torn_drawn" }] =
+                                json!(true);
+                            self.save()?;
+                            self.draw(output)?;
+                            let until = Instant::now() + duration;
+                            while Instant::now() < until {
+                                while let Ok(byte) = input.try_recv() {
+                                    self.state["transition_input_bytes"] = json!(
+                                        self.state["transition_input_bytes"].as_u64().unwrap_or(0)
+                                            + 1
+                                    );
+                                    self.queued.push_back(byte);
+                                }
+                                std::thread::sleep(Duration::from_millis(10));
+                            }
+                            if busy && self.paste_busy_hook {
+                                if self.hook("Stop", json!({}))?.is_none() {
+                                    return Err(io::Error::other(
+                                        "busy readiness hook was not authenticated",
+                                    ));
+                                }
+                                self.state["busy_hook_completed"] = json!(true);
+                            }
+                            self.render_busy = false;
+                            self.render_torn = false;
+                            self.state["status"] = json!("idle");
+                            self.save()?;
+                        }
                         if !self.paste_render_delay.is_zero() || self.never_render_paste {
                             let started = Instant::now();
                             self.render_pending = true;
                             self.state["render_pending"] = json!(true);
-                            self.state["paste_count"] =
-                                json!(self.state["paste_count"].as_u64().unwrap_or(0) + 1);
                             self.save()?;
                             self.placeholder_version = 1;
                             self.draw(output)?;

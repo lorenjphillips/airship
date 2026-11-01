@@ -596,6 +596,34 @@ mod receipt_tests {
     }
 
     #[test]
+    fn busy_native_footer_preserves_exact_composer_text() {
+        let adapter = ReadAdapter::Codex;
+        let frame = "• Working (esc to interrupt)\n› exact input\n\n  fixture-model high · /fixture/workspace\n  tab to queue message\n";
+        assert!(matches!(
+            adapter.input_render(frame, "exact input"),
+            InputRender::Ready(_)
+        ));
+        assert_eq!(
+            adapter.input_render(&frame.replace("exact input", "edited input"), "exact input"),
+            InputRender::Mismatch
+        );
+        assert_eq!(
+            adapter.input_render(
+                &frame.replace("\n\n  fixture-model", "\n  extra input\n\n  fixture-model"),
+                "exact input"
+            ),
+            InputRender::Mismatch
+        );
+        assert_eq!(
+            adapter.input_render(
+                &frame.replace("tab to queue message", "unrecognized input"),
+                "exact input"
+            ),
+            InputRender::Mismatch
+        );
+    }
+
+    #[test]
     fn native_status_footer_does_not_hide_additional_input() {
         let adapter = ReadAdapter::Codex;
         let frame = "\x1b[1m›\x1b[22m exact input\n\n  fixture-model high · /fixture/workspace\n                                    ⚠ 2 warnings · f2 to view\n";

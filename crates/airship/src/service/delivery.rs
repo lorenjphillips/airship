@@ -32,19 +32,50 @@ pub(super) fn require_staged_remote_attachments(
     Ok(())
 }
 
+enum RenderProbe {
+    Ready,
+    Pending(String),
+    Mismatch(String),
+}
+
 fn wait_for_paste_render(
     limit: std::time::Duration,
-    mut check: impl FnMut() -> airship_engine::host::tmux::Result<bool>,
-) -> airship_engine::host::tmux::Result<()> {
+    mut check: impl FnMut() -> Result<RenderProbe, ErrorRecord>,
+) -> Result<(), ErrorRecord> {
     let until = std::time::Instant::now() + limit;
+    let mut mismatch: Option<(String, std::time::Instant)> = None;
     loop {
-        let rendered = check()?;
-        let remaining = until.saturating_duration_since(std::time::Instant::now());
+        let probe = check()?;
+        let now = std::time::Instant::now();
+        let reason = match probe {
+            RenderProbe::Ready if now < until => return Ok(()),
+            RenderProbe::Ready => "render completed after deadline".into(),
+            RenderProbe::Pending(reason) => {
+                mismatch = None;
+                reason
+            }
+            RenderProbe::Mismatch(text) => {
+                if let Some((prior, since)) = &mismatch
+                    && prior == &text
+                    && now.duration_since(*since) >= std::time::Duration::from_millis(300)
+                {
+                    return Err(error(
+                        "not_submitted",
+                        "Composer text mismatch persisted across captures",
+                    ));
+                }
+                if mismatch.as_ref().is_none_or(|(prior, _)| prior != &text) {
+                    mismatch = Some((text, now));
+                }
+                "composer text mismatch has not stabilized".into()
+            }
+        };
+        let remaining = until.saturating_duration_since(now);
         if remaining.is_zero() {
-            return Err(airship_engine::host::tmux::Error::GateClosed);
-        }
-        if rendered {
-            return Ok(());
+            return Err(error(
+                "not_submitted",
+                format!("Input render deadline expired: {reason}"),
+            ));
         }
         std::thread::sleep(remaining.min(std::time::Duration::from_millis(100)));
     }
@@ -1483,76 +1514,124 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         .any(|message| Some(&message.id) == attempt.message.as_ref() && message.draft);
     let writer = service.writer.clone();
     let admitted_projection = projection.clone();
+    let effect_gate = context.gate.clone();
+    drop(_guard);
     let result = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
         use airship_engine::host::tmux::Error::GateClosed;
         use airship_engine::observations::{Reply as ObservationReply, Request as ObservationRequest};
+        let refused = |reason: &str| error("not_submitted", reason);
         let process = proof.process.managed().map_err(storage_error)?.process;
         let owned = server.own(&proof.pane, &saved.name, &proof.fence.launch, process.clone())
-            .map_err(|_| error("not_running", "input identity changed"))?;
-        let check = |pasted: bool| {
-            server.verify(&owned)?;
+            .map_err(|_| refused("Input pane or process ownership changed"))?;
+        let check = |pasted: bool| -> Result<RenderProbe, ErrorRecord> {
+            server.verify(&owned).map_err(|_| refused("Input pane or process ownership changed"))?;
             let storage::DbReply::Delivery(Reply::Attempt(Some(active))) = writer.submit_blocking(
-                storage::DbRequest::Delivery(Request::InputAttempt(proof.id.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
+                storage::DbRequest::Delivery(Request::InputAttempt(proof.id.clone())))
+                .map_err(|_| refused("Input attempt authority could not be revalidated"))? else {
+                    return Err(refused("Input attempt, policy or conversation ownership changed"));
+                };
             if active.pane != proof.pane || active.runtime != proof.runtime
                 || active.socket != proof.socket || active.text != proof.text
-                || active.process.managed().map_err(|_| GateClosed)?.process != process {
-                return Err(GateClosed);
+                || active.process.managed().map_err(storage_error)?.process != process {
+                return Err(refused("Input attempt identity changed"));
             }
             if let Some(source) = &active.source
                 && !std::fs::metadata(&source.path).is_ok_and(|metadata| metadata.is_file() && metadata.dev() == source.device && metadata.ino() == source.inode && metadata.len() >= source.offset) {
-                return Err(GateClosed);
+                return Err(refused("Native input source changed or became unavailable"));
             }
             if proof.message.is_some() {
                 let storage::DbReply::Delivery(Reply::Decisions(decisions)) = writer.submit_blocking(
-                    storage::DbRequest::Delivery(Request::Decisions)).map_err(|_| GateClosed)? else { return Err(GateClosed); };
+                    storage::DbRequest::Delivery(Request::Decisions)).map_err(|_| refused("Input decision ownership could not be revalidated"))? else {
+                        return Err(refused("Input decision ownership unavailable"));
+                    };
                 if decisions.iter().any(|decision| decision.status == "answered" && !decision.delivered
-                    && matches!(&decision.input.asker, Asker::Unit { unit } if unit == &proof.fence.unit)) { return Err(GateClosed); }
+                    && matches!(&decision.input.asker, Asker::Unit { unit } if unit == &proof.fence.unit)) {
+                    return Err(refused("A pending decision superseded this input"));
+                }
             }
             let storage::DbReply::Observations(ObservationReply::Projection(Some(mut latest))) = writer.submit_blocking(
-                storage::DbRequest::Observations(ObservationRequest::Read(proof.fence.unit.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
-            if latest.fence.launch != active.fence.launch { return Err(GateClosed); }
+                storage::DbRequest::Observations(ObservationRequest::Read(proof.fence.unit.clone()))).map_err(|_| refused("Input observation could not be revalidated"))? else {
+                    return Err(refused("Input observation unavailable"));
+                };
+            if latest.fence.launch != active.fence.launch { return Err(refused("Input observation launch changed")); }
             if active.first_input && admitted_projection.data["first_input_ready"] == true {
+                let native_state = latest.data["state"].as_str().unwrap_or_default().to_owned();
+                let live_observation = latest.data["observation"].clone();
                 latest = admitted_projection.clone();
+                if matches!(native_state.as_str(), "working" | "compacting" | "ended" | "waiting") {
+                    latest.data["observation"] = live_observation;
+                    latest.data["first_input_ready"] = json!(false);
+                }
                 latest.fence.session = active.fence.session.clone();
                 latest.data["observation"]["session_id"] = json!(active.fence.session);
             } else if latest.fence.session != active.fence.session {
-                return Err(GateClosed);
+                return Err(refused("Input observation session changed"));
             }
             let mut current = saved.clone();
             current.session_id = active.fence.session.clone();
-            let mut frame = server.read().capture_screen(&proof.pane, true)?;
-            let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone()).map_err(|_| GateClosed)?;
+            let mut frame = server.read().capture_screen(&proof.pane, true)
+                .map_err(|_| refused("Native input screen capture failed"))?;
+            let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone())
+                .map_err(|_| refused("Input observation is invalid"))?;
+            adapter.delivery_screen(&frame, &mut observed, now() as i64);
+            if observed.blocked.is_some() { return Err(refused("Input stopped because a native dialog opened")); }
             let mut rendered = !pasted;
             if pasted {
                 match adapter.input_render(&frame, &proof.text) {
                     airship_engine::runtimes::InputRender::Ready(clean) => { frame = clean; rendered = true; }
                     airship_engine::runtimes::InputRender::Pending(clean) => { frame = clean; }
-                    airship_engine::runtimes::InputRender::Mismatch => return Err(GateClosed),
+                    airship_engine::runtimes::InputRender::Mismatch => {
+                        return Ok(RenderProbe::Mismatch(if observed.draft.is_empty() { frame } else { observed.draft }));
+                    }
                 }
-            }
-            adapter.delivery_screen(&frame, &mut observed, now() as i64);
-            if pasted && rendered {
+                adapter.delivery_screen(&frame, &mut observed, now() as i64);
                 observed.draft.clear();
             }
-            if input_gate(adapter, &current, &latest, &observed, &frame, true).is_empty() { Ok(rendered) }
-            else { Err(GateClosed) }
-        };
-        server.send_literal(&owned, &proof.text, || check(false).map(|_| ()))
-            .map_err(|_| error("not_submitted", "input outcome unknown"))?;
-        std::thread::sleep(std::time::Duration::from_millis(50));
-        if draft {
-            wait_for_paste_render(std::time::Duration::from_secs(6), || check(true))
-                .map_err(|_| error("not_submitted", "placement outcome unknown"))?;
-        } else {
-            server.send_key_attempt(&owned, "Enter", || wait_for_paste_render(std::time::Duration::from_secs(6), || check(true)), || {
-                match writer.submit_blocking(storage::DbRequest::Delivery(Request::SubmitIntent(proof.id.clone()))) {
-                    Ok(storage::DbReply::Delivery(Reply::Updated(true))) => Ok(()),
-                    _ => Err(GateClosed),
+            let reason = input_gate(adapter, &current, &latest, &observed, &frame, true);
+            if !reason.is_empty() {
+                if pasted && matches!(reason.as_str(), "busy" | "starting") {
+                    Ok(RenderProbe::Pending(format!("native input gate: {reason}")))
+                } else {
+                    Err(refused(&format!("Native input gate closed: {reason}")))
                 }
-            })
-                .map_err(|_| error("not_submitted", "submit outcome unknown"))?;
+            } else if rendered {
+                Ok(RenderProbe::Ready)
+            } else {
+                Ok(RenderProbe::Pending("waiting for complete composer text".into()))
+            }
+        };
+        let failure = std::cell::RefCell::new(None);
+        let remember = |result: Result<(), ErrorRecord>| result.map_err(|reason| {
+            *failure.borrow_mut() = Some(reason);
+            GateClosed
+        });
+        {
+            let _effect = effect_gate.blocking_lock();
+            server.send_literal(&owned, &proof.text, || remember(check(false).and_then(|probe| {
+                if matches!(probe, RenderProbe::Ready) { Ok(()) }
+                else { Err(refused("Native input was not ready before paste")) }
+            }))).map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native paste outcome is unknown")))?;
         }
-        Ok(())
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            wait_for_paste_render(until.saturating_duration_since(std::time::Instant::now()), || check(true))?;
+            let _effect = effect_gate.blocking_lock();
+            if std::time::Instant::now() >= until {
+                return Err(refused("Input render deadline expired while waiting for final ownership check"));
+            }
+            if !matches!(check(true)?, RenderProbe::Ready) { continue; }
+            if !draft {
+                server.send_key_attempt(&owned, "Enter", || remember(
+                    if std::time::Instant::now() < until { Ok(()) }
+                    else { Err(refused("Input render deadline expired before Enter")) }
+                ), || remember(match writer.submit_blocking(storage::DbRequest::Delivery(Request::SubmitIntent(proof.id.clone()))) {
+                    Ok(storage::DbReply::Delivery(Reply::Updated(true))) => Ok(()),
+                    _ => Err(refused("Submit intent refused changed input ownership")),
+                })).map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native Enter outcome is unknown")))?;
+            }
+            return Ok(());
+        }
     }).await;
     if !draft
         && !matches!(result, Ok(Ok(())))
@@ -1566,9 +1645,10 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             service,
             Request::ReceiptIssue {
                 attempt: attempt.id.clone(),
-                reason:
-                    "Input stopped before the submit boundary; native receipt attribution is closed"
-                        .into(),
+                reason: match &result {
+                    Ok(Err(failure)) => format!("{}; native receipt attribution is closed", failure.message),
+                    _ => "Input worker stopped before the submit boundary; native receipt attribution is closed".into(),
+                },
                 terminal: true,
             },
         )
@@ -2141,8 +2221,7 @@ async fn new_interrupt_turn(
 
 #[cfg(test)]
 mod render_wait_tests {
-    use super::wait_for_paste_render;
-    use airship_engine::host::tmux::Error::GateClosed;
+    use super::{RenderProbe, error, wait_for_paste_render};
     use std::{cell::Cell, time::Duration};
 
     #[test]
@@ -2150,10 +2229,48 @@ mod render_wait_tests {
         assert!(
             wait_for_paste_render(Duration::from_millis(1), || {
                 std::thread::sleep(Duration::from_millis(2));
-                Ok(true)
+                Ok(RenderProbe::Ready)
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn one_torn_capture_and_busy_gate_can_recover() {
+        let polls = Cell::new(0);
+        assert!(
+            wait_for_paste_render(Duration::from_secs(1), || {
+                polls.set(polls.get() + 1);
+                Ok(match polls.get() {
+                    1 => RenderProbe::Mismatch("torn text".into()),
+                    2 => RenderProbe::Pending("busy".into()),
+                    _ => RenderProbe::Ready,
+                })
+            })
+            .is_ok()
+        );
+        assert_eq!(polls.get(), 3);
+    }
+
+    #[test]
+    fn stable_edit_refuses_and_changing_mismatches_keep_the_fixed_deadline() {
+        let started = std::time::Instant::now();
+        let failure = wait_for_paste_render(Duration::from_secs(1), || {
+            Ok(RenderProbe::Mismatch("edited text".into()))
+        })
+        .err()
+        .unwrap_or_else(|| panic!("persistent edit accepted"));
+        assert!(failure.message.contains("mismatch persisted"));
+        assert!(started.elapsed() >= Duration::from_millis(300));
+        let polls = Cell::new(0);
+        let failure = wait_for_paste_render(Duration::from_millis(350), || {
+            polls.set(polls.get() + 1);
+            Ok(RenderProbe::Mismatch(polls.get().to_string()))
+        })
+        .err()
+        .unwrap_or_else(|| panic!("changing mismatch accepted"));
+        assert!(failure.message.contains("deadline expired"));
+        assert!(polls.get() >= 4);
     }
 
     #[test]
@@ -2162,7 +2279,11 @@ mod render_wait_tests {
         assert!(
             wait_for_paste_render(Duration::from_secs(1), || {
                 polls.set(polls.get() + 1);
-                Ok(polls.get() == 2)
+                Ok(if polls.get() == 2 {
+                    RenderProbe::Ready
+                } else {
+                    RenderProbe::Pending("busy".into())
+                })
             })
             .is_ok()
         );
@@ -2172,9 +2293,9 @@ mod render_wait_tests {
             wait_for_paste_render(Duration::from_secs(1), || {
                 polls.set(polls.get() + 1);
                 if polls.get() == 1 {
-                    Ok(false)
+                    Ok(RenderProbe::Pending("busy".into()))
                 } else {
-                    Err(GateClosed)
+                    Err(error("not_submitted", "input ownership changed"))
                 }
             })
             .is_err()
@@ -2184,7 +2305,7 @@ mod render_wait_tests {
         assert!(
             wait_for_paste_render(Duration::ZERO, || {
                 polls.set(polls.get() + 1);
-                Ok(false)
+                Ok(RenderProbe::Pending("busy".into()))
             })
             .is_err()
         );
