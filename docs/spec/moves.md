@@ -85,7 +85,9 @@ and consumption while its new launch must authenticate its own native source. It
 incoming revision when that host retains a higher revision for the same immutable unit.
 Exact resume and authorized rollback retain the original conversation facts. Explicit fresh or
 handoff creates the next revision with distinct unused facts and the adapter's optional expected
-ID; replaying the same destination launch never advances revision again. Original facts remain
+ID. Allocation belongs to that adapter; an absent destination ID remains absent and never falls
+back to the source ID. Exact resume uses the original authenticated ID. Replaying the same
+destination launch never advances revision again. Original facts remain
 inspectable. Legacy records can acquire this snapshot only from the still-matching source unit,
 launch and session at a source transition; a destination cannot infer missing facts as fresh.
 
@@ -610,6 +612,10 @@ The **irreversible-command regex** (`freeze.IRREVERSIBLE`, replaceable) matches:
 - `kubectl (apply|delete|rollout)`, `helm (install|upgrade)`.
 
 ### 12.2 Freeze sequence
+
+Current unsent composer text is a hard wait, including multiline text below an empty first line.
+It retains the source and reports that Move is waiting for unsent text in the runtime input box.
+Authenticated turn-end evidence and `--when now` do not override this draft check.
 
 1. Fast re-check of D: reachable, capacity including its own reservation, disk, runtime login. If this fails the move is cancelled with exit 3, 6 or 7, and nothing has been touched.
 2. Set `remain-on-exit on` on the unit's pane.

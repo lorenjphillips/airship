@@ -1335,6 +1335,28 @@ fn destination_environment(
     }
 }
 
+fn destination_session(spec: &Value, original: Option<&str>, exact_resume: bool) -> Option<String> {
+    if exact_resume {
+        original.map(String::from)
+    } else {
+        spec.get("destination_session_id")
+            .and_then(Value::as_str)
+            .map(String::from)
+    }
+}
+
+fn allocate_destination_session(
+    saved: &airship_engine::units::Unit,
+    strategy: &str,
+    allocate: impl FnOnce() -> Result<Option<String>, ErrorRecord>,
+) -> Result<Option<String>, ErrorRecord> {
+    if saved.spec.runner.is_some() || saved.spec.oneshot || strategy == "resume" {
+        Ok(saved.session_id.clone())
+    } else {
+        allocate()
+    }
+}
+
 async fn launch_unit(
     service: &Service,
     source: &Record,
@@ -1476,16 +1498,7 @@ async fn launch_unit(
     let exact_resume = rollback
         || source.spec["strategy"].as_str().unwrap_or("resume") == "resume"
         || spec.runner.is_some();
-    let session = if rollback {
-        saved.session_id.clone()
-    } else {
-        source
-            .spec
-            .get("destination_session_id")
-            .and_then(Value::as_str)
-            .map(String::from)
-            .or(saved.session_id.clone())
-    };
+    let session = destination_session(&source.spec, saved.session_id.as_deref(), exact_resume);
     spec.launch.resume_id = exact_resume.then(|| session.clone()).flatten();
     spec.launch.session_id = session;
     let name = if rollback {
@@ -3811,19 +3824,14 @@ async fn admit_move(
                 None
             };
             let strategy = report["session"]["strategy"].as_str().unwrap_or("resume");
-            let destination_session =
-                if saved.spec.runner.is_some() || saved.spec.oneshot || strategy == "resume" {
-                    saved.session_id.clone()
-                } else {
-                    Some(format!(
-                        "{}-{}-{}-{}-{}",
-                        &key.random[..8],
-                        &key.random[8..12],
-                        &key.random[12..16],
-                        &key.random[16..20],
-                        &key.random[20..]
-                    ))
-                };
+            let destination_session = allocate_destination_session(&saved, strategy, || {
+                context
+                    .runtimes
+                    .get(&saved.spec.runtime)
+                    .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
+                    .allocate_session()
+                    .map_err(adapter_error)
+            })?;
             let handoff_path = service
                 .home
                 .join("units")
@@ -6107,6 +6115,97 @@ pub(super) async fn forward_live(
 mod tests {
     use super::*;
     use airship_engine::moves::{Binding, Driver, Phase};
+
+    fn session_unit(runtime: &str) -> Result<airship_engine::units::Unit, serde_json::Error> {
+        serde_json::from_value(json!({
+            "id":"u-session", "name":"session", "host":"local",
+            "launch_id":"source-launch", "session_id":"source-session", "pane":"%1",
+            "phase":"live", "revision":1, "started":1000, "operation_id":"op-source",
+            "spec":{
+                "role":"agent", "runtime":runtime, "cwd":"/fixture/work",
+                "permissions":"unattended", "framework":"none", "tags":{},
+                "capabilities":[], "oneshot":false,
+                "launch":{
+                    "unit":"session", "cwd":"/fixture/work", "unit_dir":"/fixture/unit",
+                    "mode":"tui", "permission":"unattended", "allow":[],
+                    "extra_dirs":[], "env":{}
+                }
+            }
+        }))
+    }
+
+    #[test]
+    fn move_allocation_uses_each_native_adapter_for_fresh_and_handoff() -> Result<(), ErrorRecord> {
+        use airship_engine::runtimes::{Runtime, claude, codex};
+        let adapters: [(&str, Box<dyn Runtime>); 2] = [
+            (
+                "claude",
+                Box::new(claude::Claude {
+                    capabilities: Default::default(),
+                    efforts: vec![],
+                    effort_source: claude::EffortSource::Explicit,
+                    hook_command: vec![],
+                    statusline_settings: Value::Null,
+                }),
+            ),
+            ("codex", Box::new(codex::Codex::default())),
+        ];
+        let mut failures = vec![];
+        for (name, adapter) in adapters {
+            let saved =
+                session_unit(name).map_err(|failure| error("internal", failure.to_string()))?;
+            for strategy in ["fresh", "handoff"] {
+                let allocated = std::cell::RefCell::new(None);
+                let calls = std::cell::Cell::new(0);
+                let selected = allocate_destination_session(&saved, strategy, || {
+                    calls.set(calls.get() + 1);
+                    let session = adapter.allocate_session().map_err(adapter_error)?;
+                    allocated.replace(Some(session.clone()));
+                    Ok(session)
+                })?;
+                if calls.get() != 1 || allocated.into_inner() != Some(selected.clone()) {
+                    failures.push(format!(
+                        "{name} {strategy} did not use its adapter allocation"
+                    ));
+                }
+                assert_ne!(selected, saved.session_id);
+                if selected.is_some() != (name == "claude") {
+                    failures.push(format!(
+                        "{name} {strategy} changed its optional ID semantics"
+                    ));
+                }
+                let persisted = json!({"destination_session_id":selected,"strategy":strategy});
+                assert_eq!(
+                    destination_session(&persisted, saved.session_id.as_deref(), false),
+                    selected,
+                    "{name} {strategy} must retain its allocated optional ID",
+                );
+            }
+            let exact = allocate_destination_session(&saved, "resume", || {
+                Err(error("internal", "exact resume must not allocate"))
+            })?;
+            assert_eq!(exact, saved.session_id);
+        }
+        assert!(failures.is_empty(), "{}", failures.join("; "));
+        Ok(())
+    }
+
+    #[test]
+    fn move_destination_preserves_explicit_absence_and_exact_source_identity() {
+        for strategy in ["fresh", "handoff"] {
+            for allocated in [None, Some("destination-session")] {
+                let persisted = json!({"strategy":strategy,"destination_session_id":allocated});
+                assert_eq!(
+                    destination_session(&persisted, Some("source-session"), false).as_deref(),
+                    allocated,
+                );
+                assert_eq!(
+                    destination_session(&persisted, Some("source-session"), true).as_deref(),
+                    Some("source-session"),
+                );
+            }
+        }
+    }
 
     #[test]
     fn permission_modes_accept_normalized_and_legacy_host_documents() {

@@ -6,6 +6,87 @@ use serde_json::json;
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn move_readiness_preserves_draft_after_authenticated_rollout_turn_end() -> TestResult {
+    use crate::host::process::{NativeStartIdentity, ProcessIdentity};
+    use crate::runtimes::{OpenFile, ReadAdapter, ReadInput};
+    use std::os::unix::fs::MetadataExt;
+
+    let root = std::env::temp_dir().join(format!(
+        "airship-move-rollout-{}",
+        crate::operations::random_hex(8)?
+    ));
+    std::fs::create_dir_all(root.join("sessions"))?;
+    let root = root.canonicalize()?;
+    let session = "87654321-4321-4321-8321-123456789abc";
+    let transcript = root
+        .join("sessions")
+        .join(format!("rollout-{session}.jsonl"));
+    let records = [
+        json!({"type":"session_meta","payload":{"id":session,"cwd":root,"source":"cli"}}),
+        json!({"type":"event_msg","payload":{"type":"task_complete","last_agent_message":"Synthetic turn ended"}}),
+    ];
+    std::fs::write(&transcript, format!("{}\n{}\n", records[0], records[1]))?;
+    let metadata = std::fs::metadata(&transcript)?;
+    let processes = [ProcessIdentity {
+        boot_id: "synthetic-boot".into(),
+        pid: 77,
+        start: NativeStartIdentity::LinuxTicks(1),
+        uid: 1000,
+    }];
+    let opened = [OpenFile {
+        process: processes[0].clone(),
+        path: transcript,
+        device: metadata.dev(),
+        inode: metadata.ino(),
+    }];
+    let input = ReadInput {
+        config: &root,
+        cwd: &root,
+        launch: "synthetic-launch",
+        pane: "%1",
+        pane_pid: 77,
+        processes: &processes,
+        opened: &opened,
+        expected_session: Some(session),
+        frame: "› \u{1b}[2mTry a synthetic prompt\u{1b}[0m",
+        running: true,
+        recent: true,
+        now: 1000,
+        state: &Value::Null,
+    };
+    let mut reader = ReadAdapter::Codex.reader(Some(session));
+    let turn = reader.poll(&input);
+    assert!(turn.complete && !turn.reconciliation);
+    assert_eq!(turn.observation.session_id.as_deref(), Some(session));
+    assert_eq!(turn.observation.turn_active, Some(false));
+    let state = json!({"complete":turn.complete,"observation":turn.observation});
+    let input = ReadInput {
+        state: &state,
+        ..input
+    };
+    assert_eq!(
+        ReadAdapter::Codex.session_ref(&input)?.id.as_deref(),
+        Some(session)
+    );
+    assert!(ReadAdapter::Codex.move_ready(&input)?);
+    for frame in [
+        "› unsent draft",
+        "› \n  unsent continuation\n? for shortcuts",
+    ] {
+        let failure = ReadAdapter::Codex
+            .move_ready(&ReadInput { frame, ..input })
+            .err()
+            .ok_or("authenticated turn end must retain the unsent composer draft")?;
+        assert_eq!(
+            failure.message,
+            "move waits for unsent text in the runtime input box"
+        );
+    }
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates() -> TestResult {
     use crate::host::process::{NativeStartIdentity, ProcessIdentity};
     use crate::runtimes::{ReadAdapter, ReadInput};
@@ -93,6 +174,19 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
     let reference = ReadAdapter::Claude.session_ref(&input)?;
     assert_eq!(reference.id.as_deref(), Some(session));
     assert!(ReadAdapter::Claude.move_ready(&input)?);
+    for frame in [
+        "❯ unsent draft",
+        "❯ \n  unsent continuation\n? for shortcuts",
+    ] {
+        let failure = ReadAdapter::Claude
+            .move_ready(&ReadInput { frame, ..input })
+            .err()
+            .ok_or("authenticated idle must retain the unsent composer draft")?;
+        assert_eq!(
+            failure.message,
+            "move waits for unsent text in the runtime input box"
+        );
+    }
     std::fs::write(
         &transcript,
         format!(
@@ -101,7 +195,7 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
         ),
     )?;
     assert!(!ReadAdapter::Claude.move_ready(&input)?);
-    assert!(!ready("❯ unsent draft")?);
+    assert!(ready("❯ unsent draft").is_err());
     assert!(ready("Do you want to proceed?\n❯ 1. Yes, proceed\n  2. No, cancel\nEnter to confirm · Esc to cancel").is_err());
     record["status"] = json!("busy");
     std::fs::write(&path, serde_json::to_vec(&record)?)?;
