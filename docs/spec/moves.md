@@ -1287,9 +1287,10 @@ A same-model native context observation overrides roster windows when deriving l
 unobserved carried percentages retain a known token limit or warn that the limit is unresolved.
 Carried Codex rollout metadata stays byte-identical. An exact resumed rollout whose original cwd
 differs is accepted only with a verified owned opener and its current native cwd at the landing
-workspace. Destination folder trust is prepared during reservation before source freeze, under
-§11.6's exact import-created directory rule. A later trust/login/picker dialog still reports its
-kind and rolls back before commit.
+workspace. Destination folder trust authority is prepared during reservation before source
+freeze, under §11.6's exact import-created directory rule. Its native dialog exception uses the
+shared durable control path during verification. Unresolved trust, login and picker dialogs
+still report their kind and roll back before commit.
 
 ## Work recovery while a source is unavailable
 
