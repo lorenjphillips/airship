@@ -397,6 +397,146 @@ async fn queued_count(service: &Service, unit: &str) -> TestResult<usize> {
     }
 }
 
+async fn remote_attachment_refusals(
+    a: &Service,
+    b: &Service,
+    channel: &mut AuthenticatedChannel<UnixStream>,
+    caller: &VerifiedCaller,
+    binary: &Path,
+    unit: &airship_engine::units::Unit,
+) -> TestResult {
+    let path = a.home.join("same-absolute.txt");
+    let origin = b"origin first line\norigin second line\n";
+    let peer = b"peer first line\npeer second line\n";
+    fs::write(&path, origin)?;
+    let draft = json!({"text":"","path":path,"line_start":1,"line_end":2,
+        "sha256":airship_engine::operations::hash(origin)});
+    let retained_draft = a.home.join("retained-draft.json");
+    let saved_draft = serde_json::to_vec(&draft)?;
+    fs::write(&retained_draft, &saved_draft)?;
+    let authorization =
+        || airship_engine::operations::Authorization::for_caller(caller, true, None);
+    let mut before = Vec::new();
+    for service in [a, b] {
+        let DbReply::Operations(rows) = service
+            .writer
+            .submit(DbRequest::ListOperations {
+                authorization: authorization()?,
+                state: airship_engine::storage::OperationState::All,
+                unit: None,
+            })
+            .await?
+        else {
+            return Err("operation list missing".into());
+        };
+        before.push(rows);
+    }
+    for dry_run in [false, true] {
+        for ranged in [false, true] {
+            for missing in [false, true] {
+                let selected = if missing {
+                    a.home.join("missing.txt")
+                } else {
+                    path.clone()
+                };
+                let value = if ranged {
+                    format!("{}:1:2", selected.display())
+                } else {
+                    selected.display().to_string()
+                };
+                let flag = if ranged { "--attach-range" } else { "--attach" };
+                fs::write(&path, origin)?;
+                let executable = binary.to_owned();
+                let home = a.home.clone();
+                let target = format!("box-b:{}", unit.id);
+                let argument = value.clone();
+                let result = tokio::task::spawn_blocking(move || {
+                    let mut args = vec!["send", &target, "--queue", "--text", "", flag, &argument];
+                    if dry_run {
+                        args.push("--dry-run");
+                    }
+                    cli(&executable, &home, &args)
+                })
+                .await??;
+                assert!(!result.ok, "unstaged remote file was accepted: {result:?}");
+                let refusal = result.error.ok_or("attachment refusal missing")?;
+                assert_eq!(refusal.code, "attachment_upload_failed");
+                assert!(refusal.hint.is_some());
+                assert!(refusal.details.get("operation_id").is_none());
+                assert_eq!(queued_count(b, &unit.id).await?, 0);
+                fs::write(&path, peer)?;
+                let mut arguments = json!({"target":unit.id,"queue":true,"text":""})
+                    .as_object()
+                    .ok_or("send arguments")?
+                    .clone();
+                arguments.insert(
+                    if ranged { "attach_range" } else { "attach" }.into(),
+                    json!([value]),
+                );
+                let key = airship_engine::operations::RequestKey::generate(now())?;
+                for _ in 0..2 {
+                    let request = ForwardRequest {
+                        invocation: Invocation {
+                            command: CommandId::Send,
+                            arguments: arguments.clone(),
+                            options: [("dry_run".into(), json!(dry_run))].into_iter().collect(),
+                        },
+                        body: None,
+                        request_key: RequestKey {
+                            random: key.random.clone(),
+                            issued_at: key.issued_at,
+                        },
+                        scope: TargetScope {
+                            host: "box-b".into(),
+                            unit: Some(unit.id.clone()),
+                        },
+                        remaining: Duration::from_secs(5),
+                        policy_revision: 0,
+                    };
+                    let Message::Reply { envelope, .. } = channel.forward(request, caller).await?
+                    else {
+                        return Err("remote attachment response missing".into());
+                    };
+                    assert!(
+                        !envelope.ok,
+                        "delegated unstaged path was accepted: {envelope:?}"
+                    );
+                    let refusal = envelope
+                        .error
+                        .ok_or("delegated attachment refusal missing")?;
+                    assert_eq!(refusal.code, "attachment_upload_failed");
+                    assert!(refusal.hint.is_some());
+                    assert!(refusal.details.get("operation_id").is_none());
+                    assert_eq!(queued_count(b, &unit.id).await?, 0);
+                }
+                assert_eq!(fs::read(&path)?, peer);
+                assert_eq!(fs::read(&retained_draft)?, saved_draft);
+            }
+        }
+    }
+    for (index, service) in [a, b].into_iter().enumerate() {
+        let DbReply::Operations(rows) = service
+            .writer
+            .submit(DbRequest::ListOperations {
+                authorization: authorization()?,
+                state: airship_engine::storage::OperationState::All,
+                unit: None,
+            })
+            .await?
+        else {
+            return Err("operation list missing".into());
+        };
+        assert_eq!(rows, before[index]);
+    }
+    fs::write(&path, origin)?;
+    assert_eq!(fs::read(&path)?, origin);
+    println!(
+        "remote attachment admission: 8 origin refusals, 16 authenticated peer refusals, 0 accepted operations or messages, unchanged retained fixture file"
+    );
+
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires contained cargo xtask test-transport"]
 fn cli_two_homes_and_live_trust() -> TestResult {
@@ -504,6 +644,7 @@ fn cli_two_homes_and_live_trust() -> TestResult {
         let caller=identity::verify_local(peer,&NativeProcessInspector,&scope("box-a",a.uid,&[]))?;
         let request=||ForwardRequest {invocation:Invocation { command:CommandId::Status,arguments:Default::default(),options:Default::default() },body:None,request_key:RequestKey{random:"c".repeat(32),issued_at:now()},scope:TargetScope{host:"box-b".into(),unit:None},remaining:Duration::from_secs(5),policy_revision:0};
         assert!(matches!(channel.forward(request(),&caller).await?,Message::Reply {exit:0,..}));
+        remote_attachment_refusals(&a, &b, &mut channel, &caller, &binary, &remote_original).await?;
         for target in [remote_original.id.clone(), format!("box-b:{}", remote_original.id)] {
             let mut scoped=request();
             scoped.invocation.command=CommandId::Send;
@@ -529,7 +670,7 @@ fn cli_two_homes_and_live_trust() -> TestResult {
         assert!(channel.forward(request(),&caller).await.is_err());
         let stream=UnixStream::connect(b.home.join("run/bridge.sock")).await?;
         let mut channel=AuthenticatedChannel::connect(stream,&ca.identity,&ca.trust,&cb.identity.endpoint().identity,&ca.pool).await?;
-        inventory::request(&b.writer,Request::Revoke(ea.endpoint.identity.clone())).await?;
+        revoked_upload_does_not_publish(&b, &ca, &cb, &caller, &ea).await?;
         assert!(channel.forward(request(),&caller).await.is_err());
         tasks.abort_all(); while tasks.join_next().await.is_some() {}
         drop(listeners);
@@ -538,12 +679,230 @@ fn cli_two_homes_and_live_trust() -> TestResult {
     })
 }
 
+async fn revoked_upload_does_not_publish(
+    service: &Service,
+    origin: &Context,
+    destination: &Context,
+    caller: &VerifiedCaller,
+    enrollment: &transport::Enrollment,
+) -> TestResult {
+    let source = service.home.join("revoked-source.txt");
+    fs::write(&source, b"retained upload bytes")?;
+    let mut file = super::session_cmds::upload::archive(&[source], &["revoked.txt".into()])
+        .map_err(|failure| failure.message)?;
+    let content =
+        super::session_cmds::upload::content(&mut file).map_err(|failure| failure.message)?;
+    let authorization = airship_engine::operations::Authorization::for_caller(caller, true, None)?;
+    let DbReply::Operations(before) = service
+        .writer
+        .submit(DbRequest::ListOperations {
+            authorization: authorization.clone(),
+            state: airship_engine::storage::OperationState::All,
+            unit: None,
+        })
+        .await?
+    else {
+        return Err("upload operation list".into());
+    };
+    let (inbound, outbound) = UnixStream::pair()?;
+    let (server, client) = tokio::join!(
+        AuthenticatedChannel::accept_enrolled(
+            inbound,
+            &destination.identity,
+            &destination.trust,
+            &destination.pool
+        ),
+        AuthenticatedChannel::connect(
+            outbound,
+            &origin.identity,
+            &origin.trust,
+            &destination.identity.endpoint().identity,
+            &origin.pool
+        ),
+    );
+    let mut server = server?;
+    let mut client = client?;
+    let key = airship_engine::operations::RequestKey::generate(now())?;
+    let request = ForwardRequest {
+        invocation: Invocation {
+            command: CommandId::InternalUpload,
+            arguments: Default::default(),
+            options: Default::default(),
+        },
+        body: None,
+        request_key: RequestKey {
+            random: key.random.clone(),
+            issued_at: key.issued_at,
+        },
+        scope: TargetScope {
+            host: service.host.clone(),
+            unit: None,
+        },
+        remaining: Duration::from_secs(5),
+        policy_revision: 0,
+    };
+    let receive = async move {
+        let request = server.receive_request().await?;
+        let mut verified = identity::verify_delegate(&request, &Restrictions::default())?;
+        super::session_cmds::upload::admit(service, &mut verified)
+            .await
+            .map_err(|failure| failure.message)?;
+        inventory::request(
+            &service.writer,
+            Request::Revoke(enrollment.endpoint.identity.clone()),
+        )
+        .await?;
+        let (mut sink, mut output) = UnixStream::pair()?;
+        super::session_cmds::upload::receive(
+            service,
+            &mut verified,
+            super::session_cmds::upload::UploadRequest {
+                key: RequestKey {
+                    random: key.random.clone(),
+                    issued_at: key.issued_at,
+                },
+                content,
+                dry_run: false,
+            },
+            file,
+            &mut ReplySink::Local(&mut sink),
+            key.random,
+        )
+        .await?;
+        let Message::Reply {
+            envelope,
+            operation_id,
+            ..
+        } = wire::receive(&mut output).await?
+        else {
+            return Err("revoked upload response missing".into());
+        };
+        assert!(!envelope.ok, "revoked upload published: {envelope:?}");
+        assert_eq!(
+            envelope.error.ok_or("revoked upload error")?.code,
+            "caller_unverified"
+        );
+        assert!(operation_id.is_none());
+        assert!(!service.home.join("uploads").exists());
+        let DbReply::Operations(after) = service
+            .writer
+            .submit(DbRequest::ListOperations {
+                authorization,
+                state: airship_engine::storage::OperationState::All,
+                unit: None,
+            })
+            .await?
+        else {
+            return Err("upload operation list".into());
+        };
+        assert_eq!(before, after);
+        server.close();
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    };
+    let (received, sent) = tokio::join!(receive, client.forward(request, caller));
+    received?;
+    assert!(sent.is_err());
+    println!(
+        "revoked upload: 1 authenticated admission, authority revoked, 0 accepted operations or published files"
+    );
+    Ok(())
+}
+
+fn staged_remote_attachment(binary: &Path, home: &Path, unit: &str) -> TestResult {
+    let path = home.join("staged-source.txt");
+    let origin = b"origin first line\norigin second line\n";
+    fs::write(&path, origin)?;
+    let mut descriptor =
+        airship_engine::delivery::attachments::local(&path, "box-a", Some((1, 2)))?;
+    let uploaded = cli(
+        binary,
+        home,
+        &["upload", &path.display().to_string(), "--host", "box-b"],
+    )?;
+    assert!(uploaded.ok, "{uploaded:?}");
+    assert_eq!(uploaded.data["host"], "box-b");
+    descriptor.host = "box-b".into();
+    descriptor.host_path = uploaded.data["paths"][0]
+        .as_str()
+        .ok_or("uploaded path missing")?
+        .into();
+    assert_eq!(fs::read(&descriptor.host_path)?, origin);
+    assert_eq!(descriptor.sha256, airship_engine::operations::hash(origin));
+    let valid = serde_json::to_value(&descriptor)?;
+    let mut wrong_host = valid.clone();
+    wrong_host["host"] = json!("box-a");
+    let mut wrong_hash = valid.clone();
+    wrong_hash["sha256"] = json!("0".repeat(64));
+    let target = format!("box-b:{unit}");
+    for (candidate, expected) in [
+        (wrong_host, Some("attachment_source_missing")),
+        (wrong_hash, Some("attachment_changed")),
+        (valid.clone(), None),
+    ] {
+        let result = cli(
+            binary,
+            home,
+            &[
+                "send",
+                &target,
+                "--queue",
+                "--text",
+                "",
+                "--attachment",
+                &candidate.to_string(),
+            ],
+        )?;
+        if let Some(code) = expected {
+            assert!(
+                !result.ok,
+                "invalid destination descriptor accepted: {result:?}"
+            );
+            assert_eq!(result.error.ok_or("descriptor refusal missing")?.code, code);
+        } else {
+            assert!(
+                result.ok,
+                "valid destination descriptor refused: {result:?}"
+            );
+            assert_eq!(result.data["attachments"], json!([valid]));
+            let queue = cli(binary, home, &["queue", "ls", &target])?;
+            assert!(queue.ok, "{queue:?}");
+            assert_eq!(
+                queue.data["messages"]
+                    .as_array()
+                    .ok_or("queue messages")?
+                    .len(),
+                1
+            );
+            assert_eq!(queue.data["messages"][0]["attachments"], json!([valid]));
+            let message = result.data["message_id"]
+                .as_str()
+                .ok_or("queued attachment id")?;
+            let revision = queue.data["revision"].to_string();
+            let cancelled = cli(
+                binary,
+                home,
+                &["queue", "cancel", &target, message, "--revision", &revision],
+            )?;
+            assert!(cancelled.ok, "{cancelled:?}");
+        }
+        let queue = cli(binary, home, &["queue", "ls", &target])?;
+        assert!(queue.ok, "{queue:?}");
+        assert_eq!(queue.data["messages"], json!([]));
+    }
+    assert_eq!(fs::read(&path)?, origin);
+    assert_eq!(fs::read(&descriptor.host_path)?, origin);
+    println!(
+        "remote staged descriptor: 1 actual upload, 2 invalid descriptors refused, 1 ranged attachment accepted and explicitly cancelled, source bytes unchanged"
+    );
+    Ok(())
+}
+
 #[test]
 #[ignore = "requires contained cargo xtask test-transport"]
 fn foreground_bridge_lifecycle_and_cli() -> TestResult {
     let (root, binary, _) = fixture()?;
     let runtime = crate::client::runtime().map_err(|e| e.message)?;
-    let (a, b) = runtime.block_on(async {
+    let (a, b, unit) = runtime.block_on(async {
         let a = make(&root.join("source-account/.airship"), "box-a").await?;
         let b = make(&root.join("destination-account/.airship"), "box-b").await?;
         let ca = context(&a).await.map_err(|e| e.message)?;
@@ -564,7 +923,30 @@ fn foreground_bridge_lifecycle_and_cli() -> TestResult {
             }),
         )
         .await?;
-        let homes = (a.home.clone(), b.home.clone());
+        let (unit, other) = collision_units(&b, "staged-attachment").await?;
+        for (saved, phase) in [(&unit, "stopped"), (&other, "closed")] {
+            airship_engine::units::request(
+                &b.writer,
+                airship_engine::units::Request::Transition {
+                    unit: saved.id.clone(),
+                    operation: saved.operation_id.clone(),
+                    phase: phase.into(),
+                    diagnostic: None,
+                },
+            )
+            .await?;
+            airship_engine::units::request(
+                &b.writer,
+                airship_engine::units::Request::Complete {
+                    unit: saved.id.clone(),
+                    operation: saved.operation_id.clone(),
+                    command: "start".into(),
+                    result: json!({"fixture":true}),
+                },
+            )
+            .await?;
+        }
+        let homes = (a.home.clone(), b.home.clone(), unit.id);
         Ok::<_, Box<dyn std::error::Error + Send + Sync>>(homes)
     })?;
     fs::write(root.join("cluster.json"), json!({"box-b":b}).to_string())?;
@@ -651,7 +1033,12 @@ fn foreground_bridge_lifecycle_and_cli() -> TestResult {
     );
     let unchanged = cli(&binary, &a, &["status", "--host", "box-b"])?;
     assert!(unchanged.ok, "{unchanged:?}");
-    assert_eq!(unchanged.data["hosts"][0]["units"], json!([]));
+    let retained = unchanged.data["hosts"][0]["units"]
+        .as_array()
+        .ok_or("retained fixture units")?;
+    assert_eq!(retained.len(), 1);
+    assert_eq!(retained[0]["unit_id"], unit);
+    staged_remote_attachment(&binary, &a, &unit)?;
     let mutation = cli(
         &binary,
         &a,

@@ -509,6 +509,7 @@ pub(super) async fn forward_with_context(
     } else {
         revalidate(service, caller, &invocation).await?;
     }
+    delivery::require_staged_remote_attachments(&invocation)?;
     let alternate_origin = alternate
         .as_ref()
         .map(|context| context.identity.endpoint().identity.host.clone());
@@ -766,6 +767,7 @@ pub(super) async fn route(
     }
     let result = async {
         revalidate(service, caller, &invocation).await?;
+        delivery::require_staged_remote_attachments(&invocation)?;
         if host != "all" && !Config::load(&service.home)?.hosts.contains(&host) {
             return Err(error("host_not_found", "host is absent from the inventory"));
         }

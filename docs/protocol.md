@@ -575,9 +575,12 @@ preferences, so paging, bounded history eviction and relaunch do not resurface d
 
 ### Send attachments
 
-`send --attach PATH` (repeatable) uploads controller-local regular files to the unit host before
-forwarding. `--attach-range PATH:START:END` requests an inclusive text range. `--file` still reads
-message text. `--attachment JSON` accepts a staged host descriptor, revalidated on that host.
+`send --attach PATH` (repeatable) accepts local regular files for a unit on the invoking host.
+`--attach-range PATH:START:END` requests an inclusive text range. Remote local-path attachments,
+including dry runs, refuse with `attachment_upload_failed` before file inspection or acceptance.
+Both the origin and authenticated destination enforce this boundary. Retain the draft and upload
+explicitly before using `--attachment JSON` with a staged destination descriptor, revalidated on
+that host. `--file` still reads message text.
 Limits: 10 files, 20 MiB each, 50 MiB total; directories and unknown binary types refuse.
 
 Optional `send.data.attachments[]`, queue `messages[].attachments[]` and native user transcript
@@ -596,7 +599,7 @@ host validation copies the same bytes it hashes into a private delivery snapshot
 and transcript receipts use that snapshot, so later source edits or replacements cannot change
 what native file tools read. Snapshots use 0700 directories, read-only files and the existing
 seven-day upload lifecycle. Local originals must remain available until delivery. Dry runs never
-upload or create snapshots, and remote plans retain source paths. Descriptor fields are unchanged.
+upload or create snapshots. Remote dry runs require staged destination descriptors. Descriptor fields are unchanged.
 
 Error registry additions: usage `attachment_source_missing`, `attachment_type_unsupported`,
 `attachment_range_invalid`, `attachment_changed`; refused `attachment_too_large`,

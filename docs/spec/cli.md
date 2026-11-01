@@ -1649,10 +1649,17 @@ message uses `--text ''`. `--attach-range PATH:START:END` requests an inclusive 
 line range; it may repeat. The composer exposes this through a file chip. Image/PDF ranges
 are refused. The path may contain colons; the last two components are the range.
 
-The invoking CLI validates every input and discovers the target runtime before uploading,
-then uses the existing `_upload` transport and forwards typed descriptors, never controller paths,
-to the unit host. Remote archives contain only the bytes retained during inspection; packing
-never reopens selected paths. Inspection resolves supported selection symlinks once, opens the
+The invoking CLI resolves local attachment paths; the local service validates their contents.
+Remote sends with `--attach` or `--attach-range`, including dry runs, refuse with
+`attachment_upload_failed` before forwarding, file inspection or queue acceptance. The destination
+also refuses these flags on authenticated delegated requests. Keep the original draft and use
+`upload` followed by a verified destination descriptor through `--attachment`; automatic local-file
+staging during remote Send is unavailable. An absolute path never establishes origin-file ownership.
+`upload` returns destination `host`, `dir` and `paths`, not attachment descriptors. Build a descriptor
+from the retained source name, byte size, kind and SHA-256, substitute the returned destination host
+and corresponding path, and preserve any line range. The destination revalidates host, contents and
+range before accepting Send; a wrong host or changed digest refuses without queue acceptance.
+Upload archives contain only the bytes retained during inspection; packing never reopens selected paths. Inspection resolves supported selection symlinks once, opens the
 resolved file without following a replacement final symlink, checks the open descriptor's regular
 type and dev/inode/size/mtime/ctime before and after reading, and hashes the same bytes it retains.
 Local pending descriptors retain the original absolute file path. `--attachment JSON`
@@ -1683,8 +1690,7 @@ receipts identify the delivery snapshot. Descriptor fields and schemas are uncha
 Edits/reorders preserve attachment descriptors. A missing/changed queued file keeps its pending row with `error` metadata
 and never touches the pane; cancel it and reattach to send a replacement. Unconfirmed submission
 retains the existing unknown-delivery behavior. Dry run validates local inputs, capabilities and
-the ready gate without uploading or writing; remote dry-run descriptors retain source paths
-as a plan, not delivered paths.
+the ready gate without uploading or writing; remote dry runs require already staged destination descriptors.
 
 The host retains at most 200 session-scoped attachment receipts. Transcript reads/follow join
 only an exact native user message and replace its generated reference suffix with the original

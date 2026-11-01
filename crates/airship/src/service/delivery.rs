@@ -8,6 +8,30 @@ use airship_engine::{
     units::Unit,
 };
 
+pub(super) fn require_staged_remote_attachments(
+    invocation: &Invocation,
+) -> Result<(), ErrorRecord> {
+    if invocation.command == CommandId::Send
+        && ["attach", "attach_range"].iter().any(|key| {
+            invocation
+                .arguments
+                .get(*key)
+                .and_then(Value::as_array)
+                .is_some_and(|values| !values.is_empty())
+        })
+    {
+        let mut failure = error(
+            "attachment_upload_failed",
+            "Remote send requires attachments staged on the destination host",
+        );
+        failure.hint = Some(
+            "Keep this draft. Upload the file to the destination, then send its verified host descriptor with --attachment.".into(),
+        );
+        return Err(failure);
+    }
+    Ok(())
+}
+
 fn wait_for_paste_render(
     limit: std::time::Duration,
     mut check: impl FnMut() -> airship_engine::host::tmux::Result<bool>,
@@ -556,6 +580,12 @@ pub async fn dispatch(
     }
     let action = match invocation.command {
         CommandId::Send => {
+            if matches!(
+                caller.verification_evidence(),
+                airship_engine::identity::VerificationEvidence::Delegated(_)
+            ) {
+                require_staged_remote_attachments(invocation)?;
+            }
             let unit = unit
                 .as_ref()
                 .ok_or_else(|| error("unit_not_found", "target unavailable"))?;

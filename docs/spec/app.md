@@ -427,7 +427,7 @@ macOS charges privacy checks in a pane to the process that started its tmux serv
 - Explorer uses the sidebar's 32 pt rows, 13 pt labels, 11 pt secondary text and semibold headers, neutral rounded selection, 16 pt child indent and trailing disclosures. Native panel material owns Tahoe's rounded corners and Increase Contrast outlines. The leading sidebar loses its extra 8 pt horizontal safe-area inset on Tahoe; filter, selection and headers retain a common native gutter and 8 pt top clearance. macOS 15 keeps the original inset.
 - The local tree starts at home (or `/` for a local unit outside home). Ancestors of the local unit's folder expand; its selected row carries the unit name when space permits (always available in help). Hidden ancestors remain visible; Show Hidden Files reveals other hidden items except `.git` and `.DS_Store`. Expanded folders refresh every 3 s while visible. Click a trailing disclosure or use left/right arrows to expand/collapse; double-click opens files or toggles folders. Multiple selection supports grouped drags within the app.
 - Every row exports a file URL, including folders. Finder files can be dropped onto Explorer, the conversation, the composer or Terminal; Terminal also accepts folders. Chat refuses directories explicitly. Explorer routes to the selected unit's visible mode. Its Insert Path in Session menu uses the same route. Explorer is a local file source; dropping onto it adds files to the unit rather than moving files into the tree.
-- Chat drops stage typed local attachment chips in the existing draft and upload only as part of `send --attach`. Terminal drops retain shell escaping and the existing paste path: remote files first go through `airship upload <files…> --host H --json`, and only a complete returned path list is inserted. Neither drop submits a message or Return. The batch keeps drag order. A selection/mode change keeps Chat attachments in the original draft; Terminal never pastes into another unit or a hidden terminal, and completed paths remain copyable for the original target.
+- Chat drops stage typed local attachment chips in the existing draft and send through `send --attach`; unsupported remote local-file staging retains the draft and inline error. Terminal drops retain shell escaping and the existing paste path: remote files first go through `airship upload <files…> --host H --json`, and only a complete returned path list is inserted. Neither drop submits a message or Return. The batch keeps drag order. A selection/mode change keeps Chat attachments in the original draft; Terminal never pastes into another unit or a hidden terminal, and completed paths remain copyable for the original target.
 - Drop targets show an accent outline and destination label (Terminal uses an outline). Inline progress and failures remain beside the composer, terminal and Explorer footer; failures include a message, hint and copyable command. Mock previews synthesize progress and errors without uploads or sessions.
 
 ---
@@ -1101,8 +1101,10 @@ windows. Increase Contrast uses shared token boundaries in all ten themes.
 
 `ConversationDrafts` persists attachment paths, thumbnails, line ranges and attachment failures
 per host/unit alongside text. Switching and relaunch restore them. Send captures the original
-attachments synchronously; completion clears only the original unchanged draft. CLI upload
-runs as part of Send with an indeterminate uploading state and a 660-second attachment timeout.
+attachments synchronously; completion clears only the original unchanged draft. Attachment Send
+uses an indeterminate progress state and a 660-second timeout. The CLI currently refuses remote
+local-path attachments with `attachment_upload_failed` before acceptance; keep every original chip,
+range and text on that refusal. Explicit upload and destination descriptors remain CLI operations.
 Failures remain inline with message, hint and a copyable command. The files remain removable
 and retryable. Pasted PNGs live in the app-owned Application Support/ComposerAttachments directory
 so drafts survive relaunch; queued local references may still require them. Removal does not

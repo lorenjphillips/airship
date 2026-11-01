@@ -2860,10 +2860,7 @@ pub(crate) mod upload {
             seconds % 60
         )
     }
-    pub(in crate::service) async fn admit(
-        service: &Service,
-        caller: &mut VerifiedCaller,
-    ) -> Result<(), ErrorRecord> {
+    fn allowed(service: &Service, caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
         if caller.restrictions().read_only
             || matches!(
                 caller.principal(),
@@ -2878,6 +2875,14 @@ pub(crate) mod upload {
         {
             return Err(error("busy", "maintenance stopped upload admission"));
         }
+        Ok(())
+    }
+
+    pub(in crate::service) async fn admit(
+        service: &Service,
+        caller: &mut VerifiedCaller,
+    ) -> Result<(), ErrorRecord> {
+        allowed(service, caller)?;
         if matches!(
             caller.verification_evidence(),
             identity::VerificationEvidence::Delegated(_)
@@ -2895,6 +2900,17 @@ pub(crate) mod upload {
         }
         .map_err(|failure| error(failure.code(), failure.to_string()))?;
         Ok(())
+    }
+
+    async fn revalidate(service: &Service, caller: &mut VerifiedCaller) -> Result<(), ErrorRecord> {
+        allowed(service, caller)?;
+        caller
+            .revalidate_with_helpers(
+                &NativeProcessInspector,
+                &scope(&service.host, service.uid, &service.current_roots().await?),
+                &framework::roots(service).await?,
+            )
+            .map_err(|failure| error(failure.code(), failure.to_string()))
     }
 
     pub(in crate::service) struct UploadRequest {
@@ -2918,7 +2934,7 @@ pub(crate) mod upload {
         } = request;
         let mut accepted = None;
         let result = async {
-            admit(service, caller).await?;
+            revalidate(service, caller).await?;
             let names = tokio::task::spawn_blocking(move || { let names = unpack(&mut file, None); (file, names) }).await.map_err(invalid)?;
             let (file, names) = names;
             let names = names.map_err(invalid)?;
@@ -2938,8 +2954,8 @@ pub(crate) mod upload {
             let receipt = units::receipt(service, operation.clone()).await?;
             accepted = Some(receipt.operation.clone());
             sink.send(Message::Accepted { id: id.clone(), operation_id: receipt.operation, cursor: receipt.cursor }).await.map_err(invalid)?;
-            admit(service, caller).await?;
-            session_ops::request(&service.writer, Request::Claim(operation.clone())).await.map_err(failure)?;
+            revalidate(service, caller).await?;
+            session_ops::request(&service.writer, Request::ClaimAtPolicy { operation: operation.clone(), policy }).await.map_err(failure)?;
             let host = service.host.clone();
             let data = tokio::task::spawn_blocking(move || -> io::Result<Value> {
                 match fs::symlink_metadata(&root) {

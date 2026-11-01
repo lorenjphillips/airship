@@ -100,6 +100,10 @@ pub enum Request {
     },
     Read(String),
     Claim(String),
+    ClaimAtPolicy {
+        operation: String,
+        policy: u64,
+    },
     WorkResult {
         operation: String,
         result: Value,
@@ -144,6 +148,7 @@ impl Request {
             | Self::AdoptionComplete { .. }
             | Self::Adopted { .. }
             | Self::Claim(_)
+            | Self::ClaimAtPolicy { .. }
             | Self::WorkResult { .. }
             | Self::Refresh { .. }
             | Self::Health { .. }
@@ -164,6 +169,7 @@ impl Request {
             Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
             Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
             Self::Read(unit) | Self::Claim(unit) => unit.len(),
+            Self::ClaimAtPolicy { operation, .. } => operation.len() + 8,
             Self::WorkResult { operation, result } => {
                 operation.len() + serde_json::to_vec(result)?.len()
             }
@@ -293,6 +299,10 @@ fn apply_action(
 }
 
 pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    let expected_policy = match &request {
+        Request::ClaimAtPolicy { policy, .. } => Some(*policy),
+        _ => None,
+    };
     if let Request::Read(unit) = request {
         return Ok(Reply::State(Box::new(state(connection, &unit)?)));
     }
@@ -373,7 +383,17 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             Reply::State(Box::new(saved))
         }
 
-        Request::Claim(operation) => {
+        Request::Claim(operation) | Request::ClaimAtPolicy { operation, .. } => {
+            if let Some(policy) = expected_policy {
+                let valid: bool = transaction.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM operations o JOIN meta m ON m.singleton=1 WHERE o.id=?1 AND o.policy_revision=?2 AND m.policy_revision=?2)",
+                    params![operation, db(policy)?],
+                    |row| row.get(0),
+                )?;
+                if !valid {
+                    return Err(Error::RevisionChanged);
+                }
+            }
             if transaction.execute("UPDATE unit_session_work SET phase='intended' WHERE operation=?1 AND phase='accepted'",[&operation])?!=1 {return Err(Error::InvalidRequest("session_outcome_unknown"));}
             let payload: String = transaction.query_row(
                 "SELECT payload FROM unit_session_work WHERE operation=?1",
@@ -938,6 +958,7 @@ mod transaction_tests {
         connection.execute_batch(storage::SCHEMA)?;
         connection.execute_batch(crate::notifications::SCHEMA)?;
         connection.execute_batch(super::super::store::SCHEMA)?;
+        connection.execute_batch(crate::delivery::store::SCHEMA)?;
         connection.execute_batch(super::super::move_hooks::SCHEMA)?;
         connection.execute(
             "INSERT INTO meta VALUES(1,2,'local','generation',0,0,0,1000,0)",
@@ -1187,6 +1208,88 @@ mod transaction_tests {
         ));
         Ok(())
     }
+    #[test]
+    fn upload_claim_refuses_changed_policy_without_consuming_intent() -> Result<()> {
+        let (mut db, unit) = database()?;
+        let mut change = mutation(&unit, Action::Work(serde_json::json!({"upload":"fixture"})))?;
+        change.command = "_upload".into();
+        change.unit = None;
+        let Reply::Intent(operation) = apply(&mut db, Request::Mutate(Box::new(change)), 1000)?
+        else {
+            return Err(Error::Closed);
+        };
+        db.execute("UPDATE meta SET policy_revision=1", [])?;
+        let before = db.total_changes();
+        assert!(matches!(
+            apply(
+                &mut db,
+                Request::ClaimAtPolicy {
+                    operation: operation.clone(),
+                    policy: 0
+                },
+                1001
+            ),
+            Err(Error::RevisionChanged)
+        ));
+        assert_eq!(db.total_changes(), before);
+        let phase: String = db.query_row(
+            "SELECT phase FROM unit_session_work WHERE operation=?1",
+            [&operation],
+            |row| row.get(0),
+        )?;
+        assert_eq!(phase, "accepted");
+        assert!(matches!(
+            apply(
+                &mut db,
+                Request::ClaimAtPolicy {
+                    operation,
+                    policy: 1
+                },
+                1001
+            ),
+            Err(Error::RevisionChanged)
+        ));
+        assert_eq!(db.total_changes(), before);
+        Ok(())
+    }
+
+    #[test]
+    fn upload_claim_at_current_policy_is_one_use() -> Result<()> {
+        let (mut db, unit) = database()?;
+        let payload = serde_json::json!({"upload":"fixture"});
+        let mut change = mutation(&unit, Action::Work(payload.clone()))?;
+        change.command = "_upload".into();
+        change.unit = None;
+        let Reply::Intent(operation) = apply(&mut db, Request::Mutate(Box::new(change)), 1000)?
+        else {
+            return Err(Error::Closed);
+        };
+        let Reply::Work(work) = apply(
+            &mut db,
+            Request::ClaimAtPolicy {
+                operation: operation.clone(),
+                policy: 0,
+            },
+            1001,
+        )?
+        else {
+            return Err(Error::Closed);
+        };
+        assert_eq!(work, payload);
+        assert!(matches!(
+            apply(
+                &mut db,
+                Request::ClaimAtPolicy {
+                    operation,
+                    policy: 0
+                },
+                1001
+            ),
+            Err(Error::InvalidRequest("session_outcome_unknown"))
+        ));
+        Ok(())
+    }
+
     #[test]
     fn external_intent_fences_unit_and_never_replays_automatically() -> Result<()> {
         let (mut db, unit) = database()?;

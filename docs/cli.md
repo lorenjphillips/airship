@@ -1115,8 +1115,8 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: send.
 | `--text` | false | message text |
 | `--file` | false | message from a file (- = stdin) |
 | `--stdin` | false | message from stdin |
-| `--attach` | false | local file to upload and reference (20 MiB each, 50 MiB total, 10 files) |
-| `--attach-range` | false | local text file and inclusive line range PATH:START:END |
+| `--attach` | false | local-host file reference (20 MiB each, 50 MiB total, 10 files) |
+| `--attach-range` | false | local-host text file and inclusive line range PATH:START:END |
 | `--attachment` | false | already staged host descriptor as JSON; validated on the unit host |
 | `--queue` | false | if not ready, deliver at the next ready point |
 | `--draft` | false | type without Return through the ready gate; cannot be queued |
