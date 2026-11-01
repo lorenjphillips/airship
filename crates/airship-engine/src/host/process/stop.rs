@@ -41,10 +41,10 @@ fn zombie(candidate: u32) -> bool {
         .is_ok_and(|info| info.kp_proc.p_pid == candidate as i32 && info.kp_proc.p_stat == 5)
 }
 
-fn inspect(value: u32) -> io::Result<Option<super::super::process::ProcessSnapshot>> {
+fn inspect(value: u32) -> io::Result<Option<super::super::process::ProcessMetadata>> {
     let until = Instant::now() + Duration::from_millis(100);
     loop {
-        match NativeProcessInspector.inspect(value) {
+        match NativeProcessInspector.inspect_metadata(value) {
             Ok(record) => return Ok(Some(record)),
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
             Err(error) => {
@@ -370,7 +370,9 @@ pub fn stop_tree_recorded(
     if grace > Duration::from_secs(5) || root.pid == std::process::id() {
         return Err(changed());
     }
-    let owner = NativeProcessInspector.inspect(std::process::id())?.identity;
+    let owner = NativeProcessInspector
+        .inspect_metadata(std::process::id())?
+        .identity;
     if owner.boot_id != root.boot_id || owner.uid != root.uid {
         return Err(changed());
     }
@@ -465,7 +467,9 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let identity = NativeProcessInspector.inspect(child.id())?.identity;
+        let identity = NativeProcessInspector
+            .inspect_metadata(child.id())?
+            .identity;
         stop_tree(&identity, Duration::from_millis(100))?;
         child.wait()?;
         let born: u32 = std::fs::read_to_string("/tmp/term-child")?
@@ -483,7 +487,9 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let identity = NativeProcessInspector.inspect(child.id())?.identity;
+        let identity = NativeProcessInspector
+            .inspect_metadata(child.id())?
+            .identity;
         let orphan: u32 = std::fs::read_to_string("/tmp/orphan-child")?
             .parse()
             .map_err(io::Error::other)?;
@@ -519,7 +525,9 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(5));
         }
-        let identity = NativeProcessInspector.inspect(child.id())?.identity;
+        let identity = NativeProcessInspector
+            .inspect_metadata(child.id())?
+            .identity;
         let group_child: u32 = std::fs::read_to_string("/tmp/group-child")?
             .parse()
             .map_err(io::Error::other)?;
@@ -576,7 +584,9 @@ mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        let identity = NativeProcessInspector.inspect(original.id())?.identity;
+        let identity = NativeProcessInspector
+            .inspect_metadata(original.id())?
+            .identity;
         let member = Member {
             identity: identity.clone(),
             parent: std::process::id(),
@@ -595,14 +605,18 @@ mod tests {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        let replacement_identity = NativeProcessInspector.inspect(replacement.id())?.identity;
+        let replacement_identity = NativeProcessInspector
+            .inspect_metadata(replacement.id())?
+            .identity;
         let outcome = (|| {
             assert_eq!(bound_pid(&fd)?, None);
             send_bound(&fd, false)?;
             send_bound(&fd, true)?;
             assert!(replacement.try_wait()?.is_none());
             assert_eq!(
-                NativeProcessInspector.inspect(replacement.id())?.identity,
+                NativeProcessInspector
+                    .inspect_metadata(replacement.id())?
+                    .identity,
                 replacement_identity
             );
             Ok(())
@@ -614,7 +628,8 @@ mod tests {
 }
 
 pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
-    if root.pid != std::process::id() || NativeProcessInspector.inspect(root.pid)?.identity != *root
+    if root.pid != std::process::id()
+        || NativeProcessInspector.inspect_metadata(root.pid)?.identity != *root
     {
         return Err(changed());
     }

@@ -133,7 +133,7 @@ impl ProcessInspector for Inspector {
             identity: process(),
             parent_pid: 1,
             gid: 501,
-            executable: "/fixture/caller".into(),
+            executable: Some("/fixture/caller".into()),
         })
     }
     fn inspect_boundary(&self, pid: u32) -> io::Result<BoundaryProcess> {

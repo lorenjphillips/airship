@@ -599,6 +599,13 @@ async fn native(
             }
             let executable = current
                 .executable
+                .as_deref()
+                .ok_or_else(|| {
+                    error(
+                        "preflight_failed",
+                        "runtime executable evidence unavailable",
+                    )
+                })?
                 .file_name()
                 .and_then(|value| value.to_str())
                 .unwrap_or_default();
@@ -736,7 +743,8 @@ async fn effect(
                         "{} (pid {})",
                         current
                             .executable
-                            .file_name()
+                            .as_deref()
+                            .and_then(Path::file_name)
                             .and_then(|name| name.to_str())
                             .unwrap_or("child"),
                         child.pid

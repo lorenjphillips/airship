@@ -379,7 +379,7 @@ mod discovery_tests {
             },
             parent_pid,
             gid: 1000,
-            executable: "/fixture/runtime".into(),
+            executable: Some("/fixture/runtime".into()),
         }
     }
 

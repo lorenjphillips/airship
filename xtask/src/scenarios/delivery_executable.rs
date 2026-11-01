@@ -18,12 +18,26 @@ pub(super) fn run(
         let copied = root.join(format!("bin/runtime-{runtime}"));
         let shim = root.join("bin").join(runtime);
         let original = fs::read(&shim)?;
+        let settings = root.join(format!("{name}-hooks.json"));
+        let callback = format!(
+            "{} delivery-scenario --replaced-callback {} {} {runtime}",
+            quote(&std::env::current_exe()?),
+            quote(&directory),
+            quote(executable)
+        );
+        fs::write(
+            &settings,
+            serde_json::to_vec(
+                &json!({"hooks":{"Stop":[{"hooks":[{"type":"command","command":callback}]}]}}),
+            )?,
+        )?;
         fs::write(
             &shim,
             format!(
-                "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --session-on-input --hooks-disabled \"$@\"\n",
+                "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --session-on-input \"$@\" --settings {}\n",
                 quote(&directory),
-                quote(&copied)
+                quote(&copied),
+                quote(&settings)
             ),
         )?;
         cli(
@@ -66,7 +80,7 @@ pub(super) fn run(
         .map_err(io::Error::other)?;
         let process = NativeProcessInspector.inspect(pid)?;
         require(
-            process.executable == copied,
+            process.executable.as_ref() == Some(&copied),
             "runtime did not execute the owned copy",
         )?;
         drop(daemon.take());
@@ -109,6 +123,20 @@ pub(super) fn run(
         let text = format!("@reply replaced {runtime} executable reply");
         let accepted = cli(executable, &["send", unit, "--text", &text, "--queue"])?;
         let row = idle_trust::delivered(executable, unit, &accepted, &text)?;
+        let callback = wait(|| {
+            let path = directory.join("replaced-callback.json");
+            if !path.exists() {
+                return Ok(None);
+            }
+            Ok(Some(serde_json::from_slice::<Value>(&fs::read(path)?)?))
+        })?;
+        require(
+            callback["unit"] == unit
+                && callback["launch"] == launch
+                && callback["verified"] == true
+                && callback["hook_committed"] == (runtime == "claude"),
+            "replaced process callback lost recorded authority",
+        )?;
         require(
             NativeProcessInspector.inspect(pid)?.identity == process.identity,
             "recorded launch recovery changed process identity",
@@ -153,8 +181,77 @@ pub(super) fn run(
         )?;
         fs::write(shim, original)?;
         println!(
-            "executable replacement {runtime}: same pid/start/uid/boot and launch/pane, recorded unknown launch recovered, 1input/receipt/public reply, authentic session persisted through restart, 0replays, exited process refused"
+            "executable replacement {runtime}: same pid/start/uid/boot and launch/pane, recorded unknown launch recovered, verified in-unit callback, supported hook committed={}, 1input/receipt/public reply, authentic session persisted through restart, 0replays, exited process refused",
+            runtime == "claude"
         );
     }
+    Ok(())
+}
+
+pub(super) fn callback(args: &[String]) -> io::Result<()> {
+    let [directory, executable, runtime] = args else {
+        return Err(io::Error::other("replacement callback arguments"));
+    };
+    let directory = Path::new(directory);
+    let executable = Path::new(executable);
+    let mut payload = String::new();
+    io::stdin().read_to_string(&mut payload)?;
+    let mut payload: Value = serde_json::from_str(&payload)?;
+    let who = cli(executable, &["whoami"])?;
+    require(
+        who["caller"]["verified"] == true && who["caller"]["kind"] == "unit",
+        "unlinked root callback is unverified",
+    )?;
+    let unit = who["caller"]["unit"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("callback unit"))?;
+    let shown = cli(executable, &["show", unit])?;
+    let launch = std::env::var("AIRSHIP_LAUNCH").map_err(io::Error::other)?;
+    require(
+        shown["unit"]["launch_id"] == launch,
+        "callback launch changed",
+    )?;
+    cli(executable, &["transcript", unit])?;
+    if runtime == "claude" {
+        payload["notification_type"] = json!("fixture_replaced_callback");
+        let input = directory.join("verified-hook.json");
+        fs::write(&input, serde_json::to_vec(&payload)?)?;
+        let mut command = Command::new(executable);
+        command
+            .args(["hook", runtime, "Stop"])
+            .stdin(fs::File::open(input)?)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        require(
+            OwnedChild::spawn(&mut command)?
+                .wait(Duration::from_secs(5))?
+                .success(),
+            "replacement hook failed",
+        )?;
+        let home =
+            std::env::var_os("AIRSHIP_HOME").ok_or_else(|| io::Error::other("callback home"))?;
+        let db = rusqlite::Connection::open_with_flags(
+            Path::new(&home).join("state/control.sqlite3"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )
+        .map_err(io::Error::other)?;
+        let data: String = db
+            .query_row(
+                "SELECT data FROM runtime_observations WHERE unit=?1 AND launch=?2",
+                [unit, &launch],
+                |row| row.get(0),
+            )
+            .map_err(io::Error::other)?;
+        require(
+            serde_json::from_str::<Value>(&data)?["notify_type"] == "fixture_replaced_callback",
+            "replacement hook was inert instead of committed",
+        )?;
+    }
+    fs::write(
+        directory.join("replaced-callback.json"),
+        serde_json::to_vec(
+            &json!({"verified":true,"unit":unit,"launch":launch,"hook_committed":runtime=="claude"}),
+        )?,
+    )?;
     Ok(())
 }

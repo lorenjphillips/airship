@@ -422,15 +422,19 @@ and after loading the roots. Native caller ancestry and PID/start identity are r
 independently on every admission; cached storage rows never substitute for that native proof.
 Audit and fallback identity checks read fresh boot/PID/start/UID and parent/group metadata
 without fetching executable paths that those checks do not consume. Caller and boundary
-inspection retains full executable-path resolution. Both paths share the same native liveness
-and start-identity validation.
-If macOS vnode path lookup fails for a live process, full inspection may recover the kernel-recorded
-exec path, never argv text, through the native process binding. Exact boot/PID/start/UID, parent
-and group metadata must agree before and after path inspection. Boundary fallback also requires
-the original native start identity. Unavailable or nonabsolute executable evidence keeps ancestry
-incomplete and cannot bypass system SSH refusal. Linux retains the kernel's deleted-executable
-suffix and the same identity checks; system SSH matching recognizes that suffix. Recorded launch
-ownership compares process identity, not the current filesystem entry or executable path string.
+inspection represent unreadable executable paths explicitly as unavailable. Mutable executable
+strings, including the first macOS KERN_PROCARGS2 string and argv, never establish executable
+evidence or runtime classification. Exact boot/PID/start/UID, parent and group metadata must
+agree around path inspection; exited or changed processes remain unverifiable.
+An unavailable executable may retain caller authority only at an exactly matching active recorded
+root, with full native ancestry to that root and onward to PID 1. Every other same-account ancestor
+still requires executable evidence; retained descendants alone do not grant this exception.
+Unreadable SSH ancestry remains refused, including SSH command records at a recorded root.
+Missing outside-account boundary evidence remains incomplete under the native platform contract.
+Root, pane, launch, conversation revision and receipt fences remain unchanged; replacement never
+creates another process or session. External callers with unavailable ancestry fail closed with
+a specific diagnostic. Linux retains kernel deleted-executable evidence and suffix-aware system
+SSH matching. Recorded launch ownership compares process identity, not a filesystem pathname.
 On macOS, runtime file discovery reads bounded native vnode descriptors through the safe process
 inspection binding. Both descriptor reads and path metadata must agree on device and inode;
 process start identity remains verified before and after discovery. No polling helper is spawned.

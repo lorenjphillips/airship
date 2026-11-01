@@ -195,7 +195,7 @@ impl AdoptedPane {
         if row.unit != self.unit
             || row.launch != self.launch
             || row.pid != self.identity.pid
-            || NativeProcessInspector.inspect(row.pid)?.identity != self.identity
+            || NativeProcessInspector.inspect_metadata(row.pid)?.identity != self.identity
         {
             return Err(Error::IdentityChanged);
         }
@@ -269,7 +269,10 @@ impl ForeignServer {
         if row.unit != unit
             || row.launch != launch
             || row.pid != identity.pid
-            || NativeProcessInspector.inspect(identity.pid)?.identity != identity
+            || NativeProcessInspector
+                .inspect_metadata(identity.pid)?
+                .identity
+                != identity
         {
             return Err(Error::IdentityChanged);
         }
@@ -694,7 +697,8 @@ impl ManagedServer {
             return Ok(());
         };
         if row.pid != adoption.pane_root.pid
-            || !row.dead && NativeProcessInspector.inspect(row.pid)?.identity != adoption.pane_root
+            || !row.dead
+                && NativeProcessInspector.inspect_metadata(row.pid)?.identity != adoption.pane_root
             || row.unit != unit
             || row.launch != launch
         {
@@ -728,7 +732,11 @@ impl ManagedServer {
                 if pane.pid != identity.pid || pane.dead {
                     return Err(Error::IdentityChanged);
                 }
-                if NativeProcessInspector.inspect(identity.pid)?.identity != *identity {
+                if NativeProcessInspector
+                    .inspect_metadata(identity.pid)?
+                    .identity
+                    != *identity
+                {
                     return Err(Error::IdentityChanged);
                 }
                 Ok(())
@@ -842,7 +850,7 @@ impl ManagedServer {
             .into_iter()
             .find(|row| row.session == name)
             .ok_or(Error::IdentityChanged)?;
-        let identity = NativeProcessInspector.inspect(row.pid)?.identity;
+        let identity = NativeProcessInspector.inspect_metadata(row.pid)?.identity;
         let owned = self.own(&row.id, name, launch, identity)?;
         self.0.invoke(vec![
             "set-option".into(),
@@ -1229,7 +1237,10 @@ impl ManagedServer {
         if row.pid != identity.pid
             || row.session != unit
             || self.launch_receipt(unit)? != launch
-            || NativeProcessInspector.inspect(identity.pid)?.identity != identity
+            || NativeProcessInspector
+                .inspect_metadata(identity.pid)?
+                .identity
+                != identity
         {
             return Err(Error::IdentityChanged);
         }
@@ -1284,7 +1295,7 @@ impl ManagedServer {
             || row.launch != owned.launch
             || row.session != owned.unit
             || self.launch_receipt(&owned.unit)? != owned.launch
-            || NativeProcessInspector.inspect(row.pid)?.identity != owned.identity
+            || NativeProcessInspector.inspect_metadata(row.pid)?.identity != owned.identity
         {
             return Err(Error::IdentityChanged);
         }

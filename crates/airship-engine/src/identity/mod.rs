@@ -55,6 +55,7 @@ pub struct PeerEvidence {
     pub ancestry: Vec<ProcessSnapshot>,
     pub boundary: Option<BoundaryProcess>,
     pub other_accounts: Vec<BoundaryProcess>,
+    pub unavailable_executables: Vec<BoundaryProcess>,
     pub coverage: Coverage,
 }
 
@@ -186,11 +187,20 @@ fn started_before(parent: &NativeStartIdentity, child: &NativeStartIdentity) -> 
 }
 
 pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector) -> PeerEvidence {
+    inspect_owned_ancestry(peer, inspector, &[])
+}
+
+fn inspect_owned_ancestry(
+    peer: PeerCredentials,
+    inspector: &impl ProcessInspector,
+    roots: &[ManagedRoot],
+) -> PeerEvidence {
     let mut evidence = PeerEvidence {
         peer,
         ancestry: Vec::new(),
         boundary: None,
         other_accounts: Vec::new(),
+        unavailable_executables: Vec::new(),
         coverage: Coverage::Incomplete,
     };
     let Some(mut pid) = peer.pid.filter(|pid| *pid > 0) else {
@@ -207,13 +217,18 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
         if metadata.identity.pid != pid
             || metadata.identity.boot_id.is_empty()
             || metadata.command.is_empty()
-            || (cfg!(target_os = "macos")
-                && !metadata
-                    .executable
-                    .as_ref()
-                    .is_some_and(|path| path.is_absolute()))
+            || metadata
+                .executable
+                .as_ref()
+                .is_some_and(|path| !path.is_absolute())
         {
             break;
+        }
+        if cfg!(target_os = "macos") && metadata.executable.is_none() {
+            evidence.unavailable_executables.push(metadata.clone());
+            if pid == 1 || metadata.identity.uid != peer.uid {
+                break;
+            }
         }
         let boot_matches = evidence
             .ancestry
@@ -240,7 +255,10 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
         };
         if PublicProcessIdentity::from(&snapshot.identity) != metadata.identity
             || snapshot.parent_pid != metadata.parent_pid
-            || !snapshot.executable.is_absolute()
+            || snapshot
+                .executable
+                .as_ref()
+                .is_some_and(|path| !path.is_absolute())
             || (evidence.ancestry.is_empty() && snapshot.gid != peer.gid)
         {
             break;
@@ -252,8 +270,21 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
             break;
         }
         let parent = snapshot.parent_pid;
+        let readable_or_recorded = snapshot.executable.is_some()
+            || (!matches!(
+                metadata.command.as_str(),
+                "sshd" | "sshd-session" | "sshd-auth"
+            ) && roots.iter().any(|root| root.process == snapshot.identity));
+        if snapshot.executable.is_none()
+            && !evidence
+                .unavailable_executables
+                .iter()
+                .any(|row| row.identity.pid == pid)
+        {
+            evidence.unavailable_executables.push(metadata);
+        }
         evidence.ancestry.push(snapshot);
-        if parent == 0 {
+        if parent == 0 || !readable_or_recorded {
             break;
         }
         pid = parent;
@@ -268,6 +299,7 @@ pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector
         .other_accounts
         .iter()
         .chain(evidence.boundary.iter())
+        .chain(evidence.unavailable_executables.iter())
     {
         match inspector.inspect_boundary(boundary.identity.pid) {
             Ok(current) if current == *boundary => {}
@@ -313,7 +345,7 @@ pub fn verify_local(
     if peer.uid != managed.owner_uid {
         return Err(CallerUnverified);
     }
-    let evidence = inspect_ancestry(peer, inspector);
+    let evidence = inspect_owned_ancestry(peer, inspector, managed.roots);
     let mut caller = VerifiedCaller {
         origin_host: managed.origin_host.into(),
         principal: Principal::Unverified {
@@ -330,7 +362,7 @@ pub fn verify_local(
             .evidence()?
             .ancestry
             .iter()
-            .any(|snapshot| is_system_ssh(&snapshot.executable))
+            .any(|snapshot| snapshot.executable.as_deref().is_some_and(is_system_ssh))
         || caller
             .evidence()?
             .other_accounts
@@ -439,6 +471,13 @@ pub fn verify_local(
 }
 
 impl VerifiedCaller {
+    pub fn unverified_reason(&self) -> Option<&'static str> {
+        (!self.verified()
+            && self
+                .evidence()
+                .is_ok_and(|evidence| !evidence.unavailable_executables.is_empty()))
+        .then_some("caller executable evidence unavailable outside verified recorded ownership")
+    }
     pub fn principal(&self) -> &Principal {
         &self.principal
     }

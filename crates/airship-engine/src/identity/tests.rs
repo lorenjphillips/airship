@@ -67,7 +67,7 @@ impl ProcessInspector for FakeInspector {
         let value = self.read(pid)?;
         Ok(BoundaryProcess {
             identity: PublicProcessIdentity::from(&value.identity),
-            executable: value.executable.is_absolute().then_some(value.executable),
+            executable: value.executable,
             parent_pid: value.parent_pid,
             command: self
                 .command_change
@@ -92,7 +92,7 @@ fn snapshot(pid: u32, parent_pid: u32) -> ProcessSnapshot {
         },
         parent_pid,
         gid: 20,
-        executable: "/usr/bin/test-process".into(),
+        executable: Some("/usr/bin/test-process".into()),
     }
 }
 
@@ -445,7 +445,7 @@ fn system_ssh_daemon_and_helpers_refuse_privileged_and_unit_identity()
     ] {
         let mut inspector = FakeInspector::normal();
         let mut ancestor = snapshot(10, 1);
-        ancestor.executable = executable.into();
+        ancestor.executable = Some(executable.into());
         inspector.processes.insert(10, ancestor);
         for roots in [vec![], vec![root(20, "unit-a")]] {
             let managed = managed(&roots);
@@ -474,7 +474,7 @@ fn non_system_ssh_names_do_not_match() -> Result<(), CallerUnverified> {
     ] {
         let mut inspector = FakeInspector::normal();
         let mut ancestor = snapshot(10, 1);
-        ancestor.executable = executable.into();
+        ancestor.executable = Some(executable.into());
         inspector.processes.insert(10, ancestor);
         let caller = verify_local(peer(), &inspector, &managed(&[]))?;
         assert!(
@@ -495,7 +495,7 @@ fn unreadable_ancestor_executable_is_incomplete() -> Result<(), CallerUnverified
         assert!(!caller.verified());
         let mut inspector = FakeInspector::normal();
         let mut ancestor = snapshot(10, 1);
-        ancestor.executable.clear();
+        ancestor.executable = None;
         inspector.processes.insert(10, ancestor);
         let caller = verify_local(peer(), &inspector, &managed(&roots))?;
         assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
@@ -505,10 +505,143 @@ fn unreadable_ancestor_executable_is_incomplete() -> Result<(), CallerUnverified
 }
 
 #[test]
+fn unavailable_executable_requires_exact_recorded_root() -> Result<(), CallerUnverified> {
+    let mut inspector = FakeInspector::normal();
+    inspector
+        .processes
+        .get_mut(&20)
+        .ok_or(CallerUnverified)?
+        .executable = None;
+    let mut caller = verify_local(peer(), &inspector, &managed(&[root(20, "unit-a")]))?;
+    assert!(matches!(caller.principal(), Principal::Unit { unit_id, .. } if unit_id == "unit-a"));
+    assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
+    assert_eq!(caller.evidence()?.unavailable_executables.len(), 1);
+    caller.admit_privileged_mutation(&inspector, &managed(&[root(20, "unit-a")]))?;
+    for field in ["start", "boot", "uid", "pid", "unit", "launch", "detached"] {
+        let mut wrong = root(20, "unit-a");
+        match field {
+            "start" => wrong.process.start = NativeStartIdentity::LinuxTicks(2001),
+            "boot" => wrong.process.boot_id = "other-boot".into(),
+            "uid" => wrong.process.uid += 1,
+            "pid" => wrong.process.pid += 1,
+            "unit" => wrong.unit_id.clear(),
+            "launch" => wrong.launch_id.clear(),
+            "detached" => {
+                wrong.known_descendants.push(wrong.process.clone());
+                wrong.process = snapshot(10, 1).identity;
+            }
+            _ => unreachable!(),
+        }
+        assert!(
+            !verify_local(peer(), &inspector, &managed(&[wrong]))?.verified(),
+            "{field}"
+        );
+    }
+    let unowned = verify_local(peer(), &inspector, &managed(&[]))?;
+    assert!(!unowned.verified());
+    assert_eq!(unowned.evidence()?.coverage, Coverage::Incomplete);
+    assert_eq!(
+        unowned.unverified_reason(),
+        Some("caller executable evidence unavailable outside verified recorded ownership")
+    );
+    assert!(caller.revalidate(&inspector, &managed(&[])).is_err());
+    Ok(())
+}
+
+#[test]
+fn unreadable_ssh_ancestry_never_uses_recorded_root_exception() -> Result<(), CallerUnverified> {
+    for pid in [10, 20, 30] {
+        for command in ["sshd", "sshd-session", "sshd-auth"] {
+            for roots in [vec![], vec![root(20, "unit-a")], vec![root(pid, "unit-a")]] {
+                let mut inspector = FakeInspector::normal();
+                inspector
+                    .processes
+                    .get_mut(&pid)
+                    .ok_or(CallerUnverified)?
+                    .executable = None;
+                inspector.commands.insert(pid, command.into());
+                let caller = verify_local(peer(), &inspector, &managed(&roots))?;
+                assert!(!caller.verified(), "{pid} {command}");
+                assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
+                assert!(caller.unverified_reason().is_some());
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn unavailable_root_revalidation_keeps_ancestry_and_ssh_fences() -> Result<(), CallerUnverified> {
+    let mut inspector = FakeInspector::normal();
+    inspector
+        .processes
+        .get_mut(&20)
+        .ok_or(CallerUnverified)?
+        .executable = None;
+    let roots = [root(20, "unit-a")];
+    let scope = managed(&roots);
+    for field in ["parent", "start", "ssh", "ancestor", "command"] {
+        let mut caller = verify_local(peer(), &inspector, &scope)?;
+        assert!(caller.verified());
+        let mut changed = FakeInspector::normal();
+        changed
+            .processes
+            .get_mut(&20)
+            .ok_or(CallerUnverified)?
+            .executable = None;
+        match field {
+            "parent" => {
+                changed
+                    .processes
+                    .get_mut(&20)
+                    .ok_or(CallerUnverified)?
+                    .parent_pid = 1
+            }
+            "start" => {
+                changed
+                    .processes
+                    .get_mut(&20)
+                    .ok_or(CallerUnverified)?
+                    .identity
+                    .start = NativeStartIdentity::LinuxTicks(2001)
+            }
+            "ssh" => {
+                changed
+                    .processes
+                    .get_mut(&10)
+                    .ok_or(CallerUnverified)?
+                    .executable = Some("/usr/sbin/sshd".into())
+            }
+            "ancestor" => {
+                changed
+                    .processes
+                    .get_mut(&10)
+                    .ok_or(CallerUnverified)?
+                    .executable = None
+            }
+            "command" => {
+                changed.commands.insert(20, "sshd-session".into());
+            }
+            _ => unreachable!(),
+        }
+        assert!(caller.revalidate(&changed, &scope).is_err(), "{field}");
+    }
+    let mut changed = FakeInspector::normal();
+    changed
+        .processes
+        .get_mut(&20)
+        .ok_or(CallerUnverified)?
+        .executable = None;
+    changed.command_change = Some((20, "sshd".into()));
+    assert!(!verify_local(peer(), &changed, &scope)?.verified());
+    Ok(())
+}
+
+#[test]
 fn executable_changes_invalidate_sample_and_existing_connection() -> Result<(), CallerUnverified> {
     let mut inspector = FakeInspector::normal();
     let mut ancestor = snapshot(10, 1);
-    ancestor.executable = "/usr/sbin/sshd".into();
+    ancestor.executable = Some("/usr/sbin/sshd".into());
     inspector.change = Some((10, ancestor.clone()));
     assert_eq!(
         verify_local(peer(), &inspector, &managed(&[]))?
@@ -529,7 +662,9 @@ fn root_login_continues_to_pid_one_without_full_inspection() -> Result<(), Calle
     let mut boundary = snapshot(10, 1);
     boundary.identity.uid = 0;
     #[cfg(target_os = "linux")]
-    boundary.executable.clear();
+    {
+        boundary.executable = None;
+    }
     inspector.processes.insert(10, boundary);
     inspector.commands.insert(10, "login".into());
     inspector.full_denied = Some(10);
@@ -681,7 +816,7 @@ fn other_account_system_executable_detects_ssh_with_generic_command() -> Result<
     let mut inspector = FakeInspector::normal();
     let ancestor = inspector.processes.get_mut(&20).ok_or(CallerUnverified)?;
     ancestor.identity.uid = 0;
-    ancestor.executable = "/usr/libexec/sshd-session".into();
+    ancestor.executable = Some("/usr/libexec/sshd-session".into());
     let caller = verify_local(peer(), &inspector, &managed(&[]))?;
     assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
     assert!(!caller.verified());
@@ -757,7 +892,7 @@ fn macos_missing_or_relative_public_executable_is_incomplete() -> Result<(), Cal
             let mut inspector = FakeInspector::normal();
             let ancestor = inspector.processes.get_mut(&pid).ok_or(CallerUnverified)?;
             ancestor.identity.uid = 0;
-            ancestor.executable = path.into();
+            ancestor.executable = Some(path.into());
             inspector.commands.insert(pid, "login".into());
             inspector.full_denied = Some(pid);
             let mut caller = verify_local(peer(), &inspector, &managed(&[]))?;

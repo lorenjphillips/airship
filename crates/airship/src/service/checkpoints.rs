@@ -432,7 +432,7 @@ mod tests {
                 },
                 parent_pid: 1,
                 gid: self.0,
-                executable: "/fixture/client".into(),
+                executable: Some("/fixture/client".into()),
             })
         }
         fn inspect_boundary(&self, pid: u32) -> io::Result<BoundaryProcess> {

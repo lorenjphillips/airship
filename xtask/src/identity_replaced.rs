@@ -59,7 +59,10 @@ pub(super) fn probe(args: &[String]) -> io::Result<()> {
     )?;
     let inspector = NativeProcessInspector;
     let before = inspector.inspect(std::process::id())?;
-    require(before.executable == copied, "initial process path mismatch")?;
+    require(
+        before.executable.as_ref() == Some(&copied),
+        "initial process path mismatch",
+    )?;
     let saved = root.join("process.json");
     fs::write(&saved, serde_json::to_vec(&before.identity)?)?;
     fs::remove_file(&copied)?;
@@ -84,9 +87,10 @@ pub(super) fn probe(args: &[String]) -> io::Result<()> {
         after.identity == before.identity,
         "unlink lost verified process identity",
     )?;
+    #[cfg(target_os = "macos")]
     require(
-        after.executable.is_absolute(),
-        "unlink lost kernel executable evidence",
+        after.executable.is_none(),
+        "unlink invented executable evidence",
     )?;
     let mut command = Command::new(executable);
     command
@@ -125,10 +129,15 @@ pub(super) fn child(args: &[String]) -> io::Result<()> {
         pid: Some(own.identity.pid),
     };
     let evidence = inspect_ancestry(peer, &inspector);
+    #[cfg(target_os = "macos")]
     require(
-        evidence.coverage == Coverage::Complete
-            && evidence.ancestry.iter().any(|row| row.identity == process),
-        "replaced root lost complete ancestry",
+        evidence.coverage == Coverage::Incomplete,
+        "unowned replaced ancestor granted complete coverage",
+    )?;
+    #[cfg(target_os = "linux")]
+    require(
+        evidence.coverage == Coverage::Complete,
+        "kernel deleted executable lost ancestry",
     )?;
     let mut root = ManagedRoot {
         process,
@@ -153,6 +162,14 @@ pub(super) fn child(args: &[String]) -> io::Result<()> {
         matches!(verify(&root)?.principal(), Principal::Unit { unit_id, launch_id, .. }
         if unit_id == "fixture-unit" && launch_id == "fixture-launch"),
         "replaced root lost managed callback authority",
+    )?;
+    require(
+        verify(&root)?
+            .evidence()
+            .map_err(io::Error::other)?
+            .coverage
+            == Coverage::Complete,
+        "recorded root lost complete native ownership",
     )?;
     match &mut root.process.start {
         NativeStartIdentity::LinuxTicks(ticks) => *ticks += 1,

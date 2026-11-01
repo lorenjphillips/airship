@@ -81,7 +81,7 @@ fn inspect_with(
                 } else {
                     "pid_reused_by_other_account"
                 };
-                evidence.executable = Some(snapshot.executable);
+                evidence.executable = snapshot.executable;
                 evidence.boot_id = Some(snapshot.identity.boot_id);
                 evidence.native_start = Some(format!("{:?}", snapshot.identity.start));
                 report.block("recorded_process_present", &unit.name);
@@ -140,7 +140,7 @@ mod tests {
                 },
                 parent_pid: 1,
                 gid: 123,
-                executable: "/fixture/runtime".into(),
+                executable: Some("/fixture/runtime".into()),
             })
         }
         fn inspect_boundary(&self, _: u32) -> io::Result<BoundaryProcess> {

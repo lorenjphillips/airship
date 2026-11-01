@@ -53,7 +53,12 @@ impl ReadAdapter {
             let tree = crate::observations::process::descendants(&pane_root)?;
             let mut matches = Vec::new();
             for process in tree {
-                let executable = NativeProcessInspector.inspect(process.pid)?.executable;
+                let executable = NativeProcessInspector
+                    .inspect(process.pid)?
+                    .executable
+                    .ok_or_else(|| {
+                        std::io::Error::other("runtime executable evidence unavailable")
+                    })?;
                 let runtime = match self {
                     Self::Claude => "claude",
                     Self::Codex => "codex",
@@ -217,7 +222,8 @@ impl ReadAdapter {
                 process.identity == *identity
                     && process
                         .executable
-                        .file_stem()
+                        .as_deref()
+                        .and_then(std::path::Path::file_stem)
                         .and_then(|name| name.to_str())
                         == Some(expected)
             })

@@ -1206,14 +1206,14 @@ fn execution_request(
             if step.is_none() && root != peer {
                 return Err(storage::Error::Refused);
             }
-            if NativeProcessInspector.inspect(peer.pid)?.identity != peer {
+            if NativeProcessInspector.inspect_metadata(peer.pid)?.identity != peer {
                 return Err(storage::Error::Refused);
             }
             if step.is_some() {
                 let mut pid = peer.pid;
                 let mut found = false;
                 for _ in 0..64 {
-                    let process = NativeProcessInspector.inspect(pid)?;
+                    let process = NativeProcessInspector.inspect_metadata(pid)?;
                     if process.identity == root {
                         found = true;
                         break;

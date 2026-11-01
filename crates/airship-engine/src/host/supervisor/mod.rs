@@ -181,7 +181,10 @@ impl Registry {
         let receipt: Receipt = serde_json::from_slice(&fs::read(path)?)?;
         if receipt.launch != launch
             || !crate::units::valid_name(&receipt.unit)
-            || NativeProcessInspector.inspect(receipt.owner.pid)?.identity != receipt.owner
+            || NativeProcessInspector
+                .inspect_metadata(receipt.owner.pid)?
+                .identity
+                != receipt.owner
         {
             return Err(invalid("supervisor identity changed"));
         }
@@ -310,7 +313,9 @@ impl Registry {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()?;
-        let identity = NativeProcessInspector.inspect(child.id())?.identity;
+        let identity = NativeProcessInspector
+            .inspect_metadata(child.id())?
+            .identity;
         if let Err(error) = record(identity) {
             drop(child.stdin.take());
             child.wait()?;

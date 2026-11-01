@@ -10,6 +10,9 @@ use crate::safety::{Fixture, OwnedChild};
 use airship_engine::host::process;
 use process::{NativeProcessInspector, NativeStartIdentity, ProcessInspector, ProcessSnapshot};
 
+#[cfg(target_os = "macos")]
+#[path = "identity_forged.rs"]
+mod forged;
 #[path = "identity_replaced.rs"]
 mod replaced;
 
@@ -48,6 +51,16 @@ fn guarded() -> io::Result<()> {
 
 pub fn run_suite() -> io::Result<()> {
     guarded()?;
+    #[cfg(target_os = "macos")]
+    forged::run()?;
+    if std::env::var("AIRSHIP_IDENTITY_CASE").as_deref() == Ok("forged") {
+        #[cfg(not(target_os = "macos"))]
+        return Err(io::Error::other(
+            "PENDING: executable string overwrite requires macOS",
+        ));
+        #[cfg(target_os = "macos")]
+        return Ok(());
+    }
     replaced::run()?;
     if std::env::var("AIRSHIP_IDENTITY_CASE").as_deref() == Ok("replaced") {
         return Ok(());
@@ -142,6 +155,10 @@ pub fn parent(receipt: &str) -> io::Result<()> {
 
 pub fn probe(args: &[String]) -> io::Result<()> {
     guarded()?;
+    #[cfg(target_os = "macos")]
+    if args.first().is_some_and(|arg| arg == "--forged") {
+        return forged::probe(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "--replaced") {
         return replaced::probe(&args[1..]);
     }
@@ -168,7 +185,7 @@ pub fn probe(args: &[String]) -> io::Result<()> {
         "kernel boot identity mismatch",
     )?;
     require(
-        own.executable == std::env::current_exe()?.canonicalize()?,
+        own.executable == Some(std::env::current_exe()?.canonicalize()?),
         "kernel self executable mismatch",
     )?;
     for snapshot in [&own, &parent] {
@@ -303,7 +320,8 @@ fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
                     seconds: native.pbi_start_tvsec,
                     microseconds: native.pbi_start_tvusec,
                 }
-            && snapshot.executable == Path::new(&pidpath(pid).map_err(io::Error::other)?),
+            && snapshot.executable.as_deref()
+                == Some(Path::new(&pidpath(pid).map_err(io::Error::other)?)),
         "libproc kernel values mismatch",
     )
 }
@@ -326,7 +344,7 @@ fn kernel_values(snapshot: &ProcessSnapshot) -> io::Result<()> {
             && boundary.parent_pid == snapshot.parent_pid
             && snapshot.identity.start == NativeStartIdentity::LinuxTicks(start_ticks)
             && snapshot.gid == gid
-            && snapshot.executable == fs::read_link(format!("{base}/exe"))?,
+            && snapshot.executable == Some(fs::read_link(format!("{base}/exe"))?),
         "proc kernel values mismatch",
     )
 }

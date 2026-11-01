@@ -383,6 +383,9 @@ pub fn run_suite() -> io::Result<()> {
 }
 
 pub fn scenario(args: &[String]) -> io::Result<()> {
+    if args.first().map(String::as_str) == Some("--replaced-callback") {
+        return executable_replacement::callback(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("--paste-gate") {
         return paste_recovery::transport(&args[1..]);
     }

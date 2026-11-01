@@ -1347,7 +1347,16 @@ async fn dispatch_secret(
     input: Option<&str>,
     secret_input: Option<airship_protocol::ipc::SecretInput>,
 ) -> ReplyResult {
-    let result = dispatch_inner(service, caller, invocation, key, input, secret_input).await;
+    let result = dispatch_inner(service, caller, invocation, key, input, secret_input)
+        .await
+        .map_err(|mut failure| {
+            if failure.code == "caller_unverified"
+                && let Some(reason) = caller.unverified_reason()
+            {
+                failure.message = reason.into();
+            }
+            failure
+        });
     let mut reply = DispatchReply::from_result(result)?;
     if framework_cmds::is_read(invocation.command) {
         let home = service.home.clone();
@@ -2408,7 +2417,7 @@ mod tests {
         fn inspect(&self, pid: u32) -> io::Result<ProcessSnapshot> {
             let mut process = NativeProcessInspector.inspect(pid)?;
             if pid == std::process::id() {
-                process.executable = "/usr/sbin/sshd".into();
+                process.executable = Some("/usr/sbin/sshd".into());
             }
             Ok(process)
         }

@@ -190,7 +190,7 @@ mod tests {
                 },
                 parent_pid: if pid == 2 { 1 } else { 0 },
                 gid: 1000,
-                executable: "/fixture/process".into(),
+                executable: Some("/fixture/process".into()),
             })
         }
         fn inspect_boundary(&self, pid: u32) -> std::io::Result<BoundaryProcess> {
@@ -199,7 +199,7 @@ mod tests {
                 identity: PublicProcessIdentity::from(&process.identity),
                 parent_pid: process.parent_pid,
                 command: "fixture-process".into(),
-                executable: Some(process.executable),
+                executable: process.executable,
             })
         }
     }

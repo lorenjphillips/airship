@@ -19,7 +19,7 @@ pub struct ProcessSnapshot {
     pub identity: ProcessIdentity,
     pub parent_pid: u32,
     pub gid: u32,
-    pub executable: PathBuf,
+    pub executable: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -153,41 +153,28 @@ fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
     } else {
         macos_public_record(pid)?
     };
+    let executable = libproc::proc_pid::pidpath(pid as i32)
+        .ok()
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute());
     if let Ok(current) = pidinfo::<BSDInfo>(pid as i32, 0) {
         validate_macos_start(current.pbi_start_tvsec, current.pbi_start_tvusec)?;
-        if current.pbi_pid != pid || current.pbi_ppid != parent_pid || current.pbi_uid != uid {
+        if current.pbi_pid != pid
+            || current.pbi_ppid != parent_pid
+            || current.pbi_uid != uid
+            || readable.as_ref().is_some_and(|before| {
+                before.pbi_start_tvsec != current.pbi_start_tvsec
+                    || before.pbi_start_tvusec != current.pbi_start_tvusec
+                    || before.pbi_gid != current.pbi_gid
+            })
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "process record changed",
             ));
         }
-    }
-    let executable = match libproc::proc_pid::pidpath(pid as i32) {
-        Ok(path) => PathBuf::from(path),
-        Err(failure) => {
-            let info = readable.as_ref().ok_or_else(|| io::Error::other(failure))?;
-            let snapshot = inspect_native(pid)?;
-            if snapshot.identity.uid != uid
-                || snapshot.parent_pid != parent_pid
-                || snapshot.gid != info.pbi_gid
-                || snapshot.identity.start
-                    != (NativeStartIdentity::MacOs {
-                        seconds: info.pbi_start_tvsec,
-                        microseconds: info.pbi_start_tvusec,
-                    })
-            {
-                return Err(io::Error::other(
-                    "process boundary changed during executable inspection",
-                ));
-            }
-            snapshot.executable
-        }
-    };
-    if !executable.is_absolute() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "invalid process executable path",
-        ));
+    } else if readable.is_some() {
+        return Err(io::Error::other("process boundary became unavailable"));
     }
     Ok(BoundaryProcess {
         identity: PublicProcessIdentity {
@@ -197,7 +184,7 @@ fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
         },
         parent_pid,
         command,
-        executable: Some(executable),
+        executable,
     })
 }
 
@@ -293,38 +280,19 @@ fn inspect_metadata_native(pid: u32) -> io::Result<ProcessMetadata> {
 fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
     let metadata = inspect_metadata_native(pid)?;
     let executable = libproc::proc_pid::pidpath(pid as i32)
+        .ok()
         .map(PathBuf::from)
-        .or_else(|failure| {
-            macos_recorded_executable(pid).map_err(|fallback| {
-                io::Error::other(format!(
-                    "read process executable path: {failure}; kernel exec path: {fallback}"
-                ))
-            })
-        })?;
+        .filter(|path| path.is_absolute());
     verified_snapshot(metadata, inspect_metadata_native(pid)?, executable)
-}
-
-#[cfg(target_os = "macos")]
-fn macos_recorded_executable(pid: u32) -> io::Result<PathBuf> {
-    use sysinfo::{Pid, ProcessRefreshKind, System, UpdateKind};
-    let mut system = System::new();
-    let pid = Pid::from_u32(pid);
-    system.refresh_process_specifics(pid, ProcessRefreshKind::new().with_exe(UpdateKind::Always));
-    system
-        .process(pid)
-        .and_then(|process| process.exe())
-        .filter(|path| path.is_absolute())
-        .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("kernel executable path unavailable"))
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 fn verified_snapshot(
     metadata: ProcessMetadata,
     current: ProcessMetadata,
-    executable: PathBuf,
+    executable: Option<PathBuf>,
 ) -> io::Result<ProcessSnapshot> {
-    if metadata != current || !executable.is_absolute() {
+    if metadata != current || executable.as_ref().is_some_and(|path| !path.is_absolute()) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "process identity or executable evidence changed",
@@ -383,7 +351,9 @@ fn inspect_metadata_native(pid: u32) -> io::Result<ProcessMetadata> {
 #[cfg(target_os = "linux")]
 fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
     let metadata = inspect_metadata_native(pid)?;
-    let executable = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+    let executable = std::fs::read_link(format!("/proc/{pid}/exe"))
+        .ok()
+        .filter(|path| path.is_absolute());
     verified_snapshot(metadata, inspect_metadata_native(pid)?, executable)
 }
 
@@ -495,7 +465,7 @@ mod tests {
         };
         for path in ["/fixture/runtime", "/fixture/runtime (deleted)"] {
             assert_eq!(
-                verified_snapshot(before.clone(), before.clone(), path.into())?.identity,
+                verified_snapshot(before.clone(), before.clone(), Some(path.into()))?.identity,
                 before.identity
             );
         }
@@ -510,11 +480,23 @@ mod tests {
                 "gid" => changed.gid += 1,
                 _ => unreachable!(),
             }
-            assert!(verified_snapshot(before.clone(), changed, "/fixture/runtime".into()).is_err());
+            assert!(
+                verified_snapshot(
+                    before.clone(),
+                    changed.clone(),
+                    Some("/fixture/runtime".into())
+                )
+                .is_err()
+            );
+            assert!(verified_snapshot(before.clone(), changed, None).is_err());
         }
         for path in ["", "runtime", "runtime (deleted)"] {
-            assert!(verified_snapshot(before.clone(), before.clone(), path.into()).is_err());
+            assert!(verified_snapshot(before.clone(), before.clone(), Some(path.into())).is_err());
         }
+        assert_eq!(
+            verified_snapshot(before.clone(), before, None)?.executable,
+            None
+        );
         Ok(())
     }
 
