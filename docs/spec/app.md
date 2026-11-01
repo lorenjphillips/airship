@@ -1001,6 +1001,11 @@ already present in the original composer.
 Recovering a lost Start response through its original operation uses that same captured unit
 binding and performs no automatic Send. It seeds only the original saved draft, even when a
 same-name replacement has an empty composer, attachments or pending receipts.
+Launch settings remain editable in local drafts. After a native session exists, launch-setting
+changes preserve the original unit, configuration and draft and offer New conversation with the
+requested settings. They issue neither preflight Stop nor replacement Start: a read cannot prove
+the session is still unused at the writer boundary. Explicit Stop remains a separate action.
+Direct Start resolution is cancellable and must still own the pending draft before issuing Start.
 
 Pending creation/failure has a finite viewport and vertically scrolling SessionBar; long commands
 must not enlarge the split view or hide the sidebar. New closes the old follower before awaiting

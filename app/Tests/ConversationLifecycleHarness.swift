@@ -15,6 +15,11 @@ import Foundation
     var holdStart = false
     var operationPending: CheckedContinuation<Envelope, Never>?
     var holdOperation = false
+    var showPending: CheckedContinuation<Envelope, Never>?
+    var showCancelled = 0
+    var configPending: CheckedContinuation<Envelope, Never>?
+    var holdConfig = false
+    var configCancelled = 0
     var movePending: CheckedContinuation<Envelope, Never>?
     var cancelledMoves = 0
     var holdActions = false
@@ -33,7 +38,13 @@ import Foundation
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(args)
         switch args.first {
-        case "config": return .success(.object(["config": .object(["defaults": .object(["orchestrator_runtime": .string(runtime)])])]))
+        case "config":
+            if holdConfig {
+                let result = await withCheckedContinuation { configPending = $0 }
+                if Task.isCancelled { configCancelled += 1 }
+                return result
+            }
+            return .success(.object(["config": .object(["defaults": .object(["orchestrator_runtime": .string(runtime)])])]))
         case "models":
             do { try await Task.sleep(for: .seconds(20)) }
             catch { modelsCancelled += 1 }
@@ -44,6 +55,10 @@ import Foundation
             if runtime == "claude" { unit["session_id"] = .string(session) }
             return .success(.object(["unit": .object(unit)]))
         case "send": return await withCheckedContinuation { pending = $0 }
+        case "show":
+            let result = await withCheckedContinuation { showPending = $0 }
+            if Task.isCancelled { showCancelled += 1 }
+            return result
         case "move":
             let result = await withCheckedContinuation { movePending = $0 }
             if Task.isCancelled { cancelledMoves += 1 }
@@ -771,6 +786,68 @@ import Foundation
                 check(recoveredStore.chat.draft == recoveredText && recoveredStore.sessions[recoveredTarget.id] === recoveredLaunch, "Explicit original reopen recovers inspected start text in its own session")
                 recoveredStore.shutdown()
             }
+
+            let configurationRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            configurationRunner.namespace = "configuration-"; configurationRunner.holdActions = true
+            let configurationStore = AirshipStore(env: [:], runner: configurationRunner, preferences: prefs)
+            configurationStore.chat = ChatSession(draftPreferences: prefs)
+            configurationStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [])
+            configurationStore.beginNew(host: "box-a", folder: "/workspace/project")
+            let configurationLaunch = configurationStore.pendingSession!
+            let configurationText = "  Unsent original configuration draft\nExact next line.  "
+            configurationLaunch.text = configurationText
+            await configurationLaunch.resolution?.value
+            await configurationStore.launchDraft(configurationLaunch, terminal: true)
+            let configurationTarget = configurationLaunch.target!
+            let configurationOwner = configurationLaunch.launchedUnit!
+            let configurationFile = DraftAttachment(path: "/synthetic/configuration.txt", name: "configuration.txt", size: 10, kind: "file")
+            configurationStore.chat.keepAttachment(configurationFile, target: configurationTarget)
+            var nextConfiguration = configurationLaunch.state; nextConfiguration.cwd = "/workspace/changed"
+            var configurationFinished = false
+            let configuring = Task {
+                await configurationStore.replaceSession(configurationLaunch, with: nextConfiguration)
+                configurationFinished = true
+            }
+            try await until("Configuration resolves or reaches the old preflight boundary", { configurationFinished || configurationRunner.showPending != nil })
+            var activeConfigurationOwner = configurationOwner
+            activeConfigurationOwner.queue = MessageQueue(revision: 1, messages: [QueuedMessage(id: "accepted-during-configuration", text: "  Concurrent accepted input  ", status: "pending", conversation_revision: configurationOwner.conversation_revision)])
+            configurationStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [activeConfigurationOwner]), ts: nil))
+            if configurationRunner.showPending != nil {
+                var staleUnusedOwner = configurationOwner; staleUnusedOwner.activity = "idle"
+                let staleData = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(staleUnusedOwner))
+                configurationRunner.showPending?.resume(returning: .success(.object(["unit": staleData]))); configurationRunner.showPending = nil
+                try await until("Old unused preflight completes or attempts Stop", { configurationFinished || configurationRunner.actionPending != nil })
+            }
+            check(!configurationRunner.calls.contains { $0.first == "stop" } && configurationRunner.calls.filter { $0.first == "start" }.count == 1, "Fresh configuration cannot Stop a launch using a stale unused read after concurrent input acceptance")
+            await configuring.value
+            check(configurationLaunch.state.cwd == "/workspace/project" && configurationLaunch.retryState?.cwd == nextConfiguration.cwd && configurationLaunch.failure?.code == "session_configuration_locked", "Launched settings stay intact with an explicit recoverable configuration refusal")
+            check(configurationStore.unitForDisplay(configurationTarget)?.unit_id == configurationOwner.unit_id && configurationStore.chat.draft == configurationText && configurationStore.chat.draftAttachments == [configurationFile] && configurationStore.unitForDisplay(configurationTarget)?.queue == activeConfigurationOwner.queue, "Configuration refusal preserves the selected original draft attachments and accepted queue")
+            configurationStore.newConfigurationDraft(configurationLaunch)
+            let localConfiguration = configurationStore.pendingSession!
+            await localConfiguration.resolution?.value
+            check(localConfiguration !== configurationLaunch && localConfiguration.target == nil && localConfiguration.state.cwd == nextConfiguration.cwd && localConfiguration.text.isEmpty, "Configuration recovery creates only a separate empty local draft with requested settings")
+            check(configurationRunner.calls.filter { ["start", "stop", "send"].contains($0.first ?? "") }.count == 1 && configurationLaunch.launchedUnit?.unit_id == configurationOwner.unit_id, "New configuration never stops sends or restarts the original launch")
+            configurationStore.openTerminal(configurationTarget.host, configurationTarget.target, unit: activeConfigurationOwner)
+            check(configurationStore.chat.draft == configurationText && configurationStore.chat.draftAttachments == [configurationFile] && configurationStore.sessions[configurationTarget.id] === configurationLaunch, "Reopening the original preserves its exact draft and launch metadata after local recovery")
+            configurationStore.shutdown()
+
+            let resolutionRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            resolutionRunner.holdConfig = true
+            let resolutionStore = AirshipStore(env: [:], runner: resolutionRunner, preferences: prefs)
+            let resolutionOwner = Unit(name: "resolution-replacement", role: "orchestrator", runtime: runtime, activity: "idle", unit_id: "resolution-replacement-" + runtime, launch_id: "resolution-launch")
+            resolutionStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [resolutionOwner])
+            let resolvingLaunch = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: runtime, cwd: "/workspace/project"))
+            resolvingLaunch.text = "Preserve the interrupted configuration draft"
+            resolutionStore.pendingSession = resolvingLaunch
+            let resolvingStart = Task { await resolutionStore.startSession(resolvingLaunch, resolve: true) }
+            try await until("Direct Start resolver is suspended before effects", { resolutionRunner.configPending != nil })
+            resolutionStore.openTerminal("box-a", resolutionOwner.displayName)
+            resolutionStore.chat.draft = "Selection during configuration"
+            resolutionRunner.configPending?.resume(returning: .success(.object(["config": .object([:])]))); resolutionRunner.configPending = nil
+            await resolvingStart.value
+            check(resolutionRunner.configCancelled == 1 && !resolutionRunner.calls.contains { $0.first == "start" }, "Selection change cancels direct Start resolution and prevents its late effect")
+            check(resolvingLaunch.text == "Preserve the interrupted configuration draft" && resolutionStore.chat.draft == "Selection during configuration", "Cancelled resolution preserves both original and selected drafts")
+            resolutionStore.shutdown()
 
             let lateStartRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             lateStartRunner.namespace = "late-start-"; lateStartRunner.holdStart = true

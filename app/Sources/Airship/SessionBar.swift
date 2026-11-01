@@ -76,7 +76,9 @@ struct SessionBar: View {
                                 store.settingsTab = "Hosts"; store.settingsOpen = true
                             }
                         }
-                        if !session.submitted && !session.startUncertain {
+                        if failure.code == "session_configuration_locked" {
+                            AButton("New conversation", kind: .secondary, size: .sm) { store.newConfigurationDraft(session) }
+                        } else if !session.submitted && !session.startUncertain {
                             if failure.code == "invalid_value" {
                                 AButton("Choose folder…", kind: .secondary, size: .sm, help: "Choose an existing folder on this machine") { openChooser("folder") }
                             }
@@ -213,11 +215,7 @@ struct SessionBar: View {
         Task {
             await session.resolution?.value
             await store.replaceSession(session, with: next)
-            if let target = session.target, session.failure == nil, !store.mock {
-                store.sessionPreferences.removeObject(forKey: "newDraft.v1")
-                store.chat.keepFirstDraft(session.text, target: target, store: store, unit: session.launchedUnit)
-                session.text = ""
-            }
+            if session.target != nil, session.failure == nil, !store.mock { session.text = "" }
         }
     }
     private func change(_ mutate: (inout CreateState) -> Void) {

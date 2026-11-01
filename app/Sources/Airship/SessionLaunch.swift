@@ -303,10 +303,12 @@ enum RecentFolders {
         draft.busy = true; draft.failure = nil; draft.message = "Starting…"
         defer { draft.busy = false }
         if resolve {
-            await resolveDraft(draft)
-            guard draft.failure == nil else { draft.message = ""; return }
+            scheduleDraftResolution(draft)
+            guard let read = draft.resolution else { draft.message = ""; return }
+            await read.value
+            guard !read.isCancelled, draft.failure == nil else { draft.message = ""; return }
         }
-        guard canMutate(draft.state.host) else { draft.message = ""; return }
+        guard active, pendingSession === draft, canMutate(draft.state.host) else { draft.message = ""; return }
         draft.message = "Starting " + RuntimeName.label(draft.state.runtime) + " on " + label(draft.state.host) + "…"
         draft.frameworkDispatch = draft.state.kind == "lane" && !plainSession
         draft.command = draft.state.argv(plainSession: plainSession)
@@ -430,44 +432,15 @@ enum RecentFolders {
 
     func replaceSession(_ draft: SessionLaunch, with next: CreateState) async {
         guard draft.editable, !mock, canMutate(next.host), canMutate(draft.target?.host ?? draft.state.host) else { return }
-        // Input observation is synchronous on the main actor; disable/detach the surface before awaiting stop.
-        draft.busy = true; draft.failure = nil; draft.message = "Changing session…"
-        if let target = draft.target {
-            if let unit = units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1,
-               unit.activity == "working" || unit.last_message?.isEmpty == false {
-                draft.markSubmitted(); draft.busy = false; draft.message = "Session underway"
-                openTerminal(target.host, target.target); return
-            }
-            if terminal == target { terminal = nil }
-            pendingSession = draft
-            let readArgs = ["show", target.target]
-            let observed = await cli.run(readArgs, host: target.host)
-            guard observed.succeeded else {
-                draft.command = CLIArgs.full(readArgs, host: target.host); draft.failure = observed
-                draft.message = ""; draft.busy = false; draft.retryState = next; return
-            }
-            if let unit = observed.data(as: StartSessionResult.self)?.unit,
-               unit.activity == "working" || unit.last_message?.isEmpty == false {
-                draft.markSubmitted(); draft.busy = false; draft.message = "Session underway"
-                openTerminal(target.host, target.target); return
-            }
-            guard canMutate(target.host), canMutate(next.host) else {
-                draft.message = ""; draft.busy = false; draft.retryState = next
-                openTerminal(target.host, target.target); return
-            }
-            let args = ["stop", target.target]
-            let stopped = await cli.run(args, host: target.host)
-            refresh()
-            guard stopped.succeeded else {
-                draft.command = CLIArgs.full(args, host: target.host); draft.failure = stopped
-                draft.message = ""; draft.busy = false
-                // Keep the original session identity and require stop to succeed before any retry.
-                draft.retryState = next
-                return
-            }
-            sessions.removeValue(forKey: target.id)
-            draft.target = nil
+        if draft.target != nil {
+            draft.retryState = next
+            draft.command = ["help", "start"]
+            draft.failure = .local("session_configuration_locked", "Started sessions keep their launch settings", hint: "Use New conversation for different settings. The original session and its draft are preserved; Stop remains available in session controls.")
+            draft.message = ""
+            return
         }
+        draft.busy = true; draft.failure = nil; draft.message = "Changing session…"
+        defer { draft.busy = false }
         let resolveDefaults = draft.state.host != next.host || draft.state.kind != next.kind || next.runtime.isEmpty
         draft.state = next; draft.state.name = ""
         draft.busy = false
@@ -475,6 +448,14 @@ enum RecentFolders {
             draft.laneOpen = true; draft.message = ""; return
         }
         await startSession(draft, resolve: resolveDefaults, plainSession: !draft.frameworkDispatch)
+    }
+
+    func newConfigurationDraft(_ original: SessionLaunch) {
+        var next = original.retryState ?? original.state
+        next.name = ""
+        beginNew(next.kind, host: next.host, folder: next.cwd)
+        guard let draft = pendingSession, draft !== original, draft.target == nil, draft.editable else { return }
+        editDraft(draft, next, folderChoice: next.cwd)
     }
 
     func retrySession(_ draft: SessionLaunch, host: String? = nil, runtime: String? = nil) {
