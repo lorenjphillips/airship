@@ -1531,7 +1531,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         turn.observation.activity = "stopped".into();
         turn.observation.turn_active = Some(false);
     }
-    turn.source_present |= projection.data["source_present"] == true && !turn.reset;
+    if conversation.transcript_bound && !turn.source_present && turn.input_error.is_none() {
+        turn.input_error = Some("Established native source is unavailable".into());
+    }
     if turn.input_error.is_none() && turn.source_present && !turn.complete && !turn.reset {
         turn.input_error = projection.data["input_error"].as_str().map(str::to_owned);
     }

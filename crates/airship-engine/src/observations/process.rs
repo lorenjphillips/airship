@@ -225,18 +225,50 @@ fn native_open_files(
             continue;
         };
         if before.is_file()
+            && descriptor_writable(pid, &descriptor, budget)?
             && path.metadata().is_ok_and(|metadata| {
                 metadata.dev() == before.dev() && metadata.ino() == before.ino()
             })
             && std::fs::metadata(&descriptor).is_ok_and(|metadata| {
                 metadata.dev() == before.dev() && metadata.ino() == before.ino()
             })
+            && descriptor_writable(pid, &descriptor, budget)?
         {
             budget.consume(path.as_os_str().as_encoded_bytes().len() + 24);
             paths.push((path, before.dev(), before.ino()));
         }
     }
     Ok(paths)
+}
+
+#[cfg(target_os = "linux")]
+fn descriptor_writable(
+    pid: u32,
+    descriptor: &std::path::Path,
+    budget: &mut crate::runtimes::ReadBudget,
+) -> io::Result<bool> {
+    use std::io::Read;
+    let name = descriptor
+        .file_name()
+        .ok_or_else(|| io::Error::other("descriptor unavailable"))?;
+    let file = match std::fs::File::open(PathBuf::from(format!("/proc/{pid}/fdinfo")).join(name)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error),
+    };
+    let mut text = String::new();
+    file.take(4097).read_to_string(&mut text)?;
+    budget.consume(text.len());
+    if text.len() > 4096 {
+        return Err(io::Error::other("descriptor flags exceeded bound"));
+    }
+    let flags = text
+        .lines()
+        .find_map(|line| line.strip_prefix("flags:"))
+        .and_then(|flags| i32::from_str_radix(flags.trim(), 8).ok())
+        .ok_or_else(|| io::Error::other("descriptor access flags unavailable"))?;
+    let access = flags & nix::fcntl::OFlag::O_ACCMODE.bits();
+    Ok(access == nix::fcntl::OFlag::O_WRONLY.bits() || access == nix::fcntl::OFlag::O_RDWR.bits())
 }
 
 #[cfg(target_os = "macos")]

@@ -1,5 +1,6 @@
 use libproc::{
     file_info::{ListFDs, PIDFDInfo, PIDFDInfoFlavor, pidfdinfo},
+    net_info::ProcFileInfo,
     proc_pid::listpidinfo,
 };
 use std::{
@@ -11,7 +12,7 @@ use std::{
 
 #[repr(C)]
 struct VnodePath {
-    file: [u64; 3],
+    file: ProcFileInfo,
     device: u32,
     mode: u16,
     links: u16,
@@ -24,7 +25,7 @@ struct VnodePath {
 impl Default for VnodePath {
     fn default() -> Self {
         Self {
-            file: [0; 3],
+            file: ProcFileInfo::default(),
             device: 0,
             mode: 0,
             links: 0,
@@ -64,7 +65,7 @@ pub(super) fn native_open_files(
         }
         budget.consume(1);
         let before = pidfdinfo::<VnodePath>(pid, descriptor.proc_fd).map_err(io::Error::other)?;
-        if before.mode & 0o170000 != 0o100000 {
+        if before.mode & 0o170000 != 0o100000 || before.file.fi_openflags & 2 == 0 {
             continue;
         }
         let Some(end) = before.path.iter().position(|byte| *byte == 0) else {
@@ -86,6 +87,7 @@ pub(super) fn native_open_files(
             && after.device == before.device
             && after.inode == inode
             && after.path == before.path
+            && after.file.fi_openflags & 2 != 0
         {
             budget.consume(end + 24);
             paths.push((path, device, inode));
@@ -97,6 +99,39 @@ pub(super) fn native_open_files(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn read_only_descriptors_do_not_prove_native_writer_ownership()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-writer-files-{}",
+            crate::operations::random_hex(16)?
+        ));
+        std::fs::create_dir(&root)?;
+        let path = root.canonicalize()?.join("neighbor.jsonl");
+        std::fs::write(&path, b"neighbor")?;
+        let reader = std::fs::File::open(&path)?;
+        let paths = native_open_files(
+            std::process::id(),
+            &mut crate::runtimes::ReadBudget::default(),
+        )?;
+        assert!(!paths.iter().any(|(found, _, _)| found == &path));
+        let writer = std::fs::OpenOptions::new().append(true).open(&path)?;
+        let paths = native_open_files(
+            std::process::id(),
+            &mut crate::runtimes::ReadBudget::default(),
+        )?;
+        assert!(paths.iter().any(|(found, _, _)| found == &path));
+        drop(writer);
+        let paths = native_open_files(
+            std::process::id(),
+            &mut crate::runtimes::ReadBudget::default(),
+        )?;
+        assert!(!paths.iter().any(|(found, _, _)| found == &path));
+        drop(reader);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn native_descriptors_preserve_inode_identity_after_path_replacement()

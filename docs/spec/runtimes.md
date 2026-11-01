@@ -398,8 +398,10 @@ Every session id that airship knows is exact. It is never guessed from recency.
 | stub | like claude | like claude | `stub-argv.json` |
 
 **Codex discovery (`codex/session.select`):**
-1. Find the codex pid in the pane's process tree. Its open files come from `lsof -a -p <pids> -Fn` on
-   macOS or `readlink /proc/<pid>/fd/*` on Linux. Keep the paths matching
+1. Find the codex pid in the verified pane process tree. Native descriptor inspection on macOS
+   and `/proc/<pid>/fd` plus bounded `fdinfo` reads on Linux require write access, stable process,
+   path and device/inode identities before and after discovery. Read-only neighboring rollouts
+   never prove conversation ownership. Keep the paths matching
    `$CODEX_HOME/sessions/**/rollout-*.jsonl` or `.jsonl.zst`.
 2. For each candidate, read the first line (`session_meta`). For `.zst` files, take the uuid from the
    filename and leave `thread_source` unknown. Keep the candidates where

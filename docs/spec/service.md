@@ -763,6 +763,10 @@ composer, no busy/startup discovery state or dialog, and no contradictory native
 open rollout. The service binds that evidence to the current owned launch, process and pane.
 Transcript absence does not prevent first input. Trust, login, pickers, drafts, stale roots and
 incomplete discovery close the gate. Both paste and submit revalidate the current viewport.
+Source presence describes the current bounded discovery, not a historical latch. An unselected
+partial source that disappears cannot permanently block the same still-unused fresh launch.
+Authenticated source binding and native history remain durable facts: losing an authenticated
+source refuses input, including an admitted first attempt, until that same conversation is readable.
 An in-flight first attempt may retain its admitted unused-launch permission after consuming that
 permission in storage. It cannot replace current source evidence with its admission snapshot:
 new native history, invalid identity or an observation failure stops before Enter; a present but
