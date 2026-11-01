@@ -1554,6 +1554,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                     return Err(refused("Input observation unavailable"));
                 };
             if latest.fence.launch != active.fence.launch { return Err(refused("Input observation launch changed")); }
+            let mut source_pending = false;
             if active.first_input && admitted_projection.data["first_input_ready"] == true {
                 if latest.data["input_unavailable"] == true {
                     return Err(refused("Native input source observation is unavailable"));
@@ -1564,10 +1565,8 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 if latest.data["history_seen"] == true {
                     return Err(refused("Native input source acquired history before submit"));
                 }
-                if latest.data["continuation"] == true
-                    || latest.data["source_present"] == true && (latest.data["complete"] != true || latest.data["reconciliation"] == true) {
-                    return Ok(RenderProbe::Pending("waiting for current native source observation".into()));
-                }
+                source_pending = latest.data["continuation"] == true
+                    || latest.data["source_present"] == true && (latest.data["complete"] != true || latest.data["reconciliation"] == true);
                 let native_state = latest.data["state"].as_str().unwrap_or_default().to_owned();
                 let live_observation = latest.data["observation"].clone();
                 latest = admitted_projection.clone();
@@ -1599,6 +1598,9 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 }
                 adapter.delivery_screen(&frame, &mut observed, now() as i64);
                 observed.draft.clear();
+            }
+            if source_pending {
+                return Ok(RenderProbe::Pending("waiting for current native source observation".into()));
             }
             let reason = input_gate(adapter, &current, &latest, &observed, &frame, true);
             if !reason.is_empty() {
