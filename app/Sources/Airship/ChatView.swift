@@ -591,7 +591,7 @@ struct ChatUnitMenu: View {
     @MainActor static func items(_ term: TermTarget, _ unit: Unit, _ store: AirshipStore, details: @escaping () -> Void) -> [AMenuItem] {
         [AMenuItem(store.explorerOpen ? "Hide Explorer" : "Show Explorer", key: Shortcuts.key(.toggleExplorer)) { store.toggleExplorer() },
          AMenuItem(Shortcuts.find(.details).title, key: Shortcuts.find(.details).menuEquivalent?.description) { details() },
-         AMenuItem(Shortcuts.find(.restart).title, key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.displayName], host: term.host) }]
+         AMenuItem(Shortcuts.find(.restart).title, key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.commandTarget], host: term.host) }]
         + store.hosts.filter { $0 != term.host && unit.isDraggable }.map { host in
             AMenuItem("Move to \(store.label(host))") { store.sheet = .move(PendingMove(source: MoveSource(host: term.host, name: unit.displayName), to: host)) }
         }

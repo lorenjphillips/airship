@@ -11,8 +11,11 @@ import AppKit
     static func visualUnits(_ s: AirshipStore) -> [(String, Unit)] { SidebarTree.visibleUnits(s) }
 
     static func currentUnit(_ s: AirshipStore) -> (String, Unit)? {
-        if case .unit(let host, let name)? = ShellState.shared.selection, let u = s.units.first(where: { $0.0 == host && $0.1.displayName == name }) { return u }
-        if let t = s.terminal, let u = s.units.first(where: { $0.0 == t.host && $0.1.displayName == t.target }) { return u }
+        if case .unit(let host, let name)? = ShellState.shared.selection {
+            if let target = s.terminal, target.host == host, target.target == name, let unit = s.unitForDisplay(target) { return (host, unit) }
+            if let unit = s.units.first(where: { $0.0 == host && $0.1.displayName == name }) { return unit }
+        }
+        if let target = s.terminal, let unit = s.unitForDisplay(target) { return (target.host, unit) }
         return nil
     }
     static func currentHost(_ s: AirshipStore) -> String? {
@@ -240,9 +243,9 @@ import AppKit
             if case .pane? = st.selection { st.detailsRequest = st.selection }
             else if let (h, u) = currentUnit(s) { st.selection = .unit(host: h, name: u.displayName); st.detailsRequest = .unit(host: h, name: u.displayName) }
         case .modelContext: if let (h, u) = currentUnit(s) { s.sheet = .models(h, u) }
-        case .refreshContext: if let (h, u) = currentUnit(s), u.caps?.refresh == true { s.perform(["refresh", u.displayName], host: h) }
-        case .autoNudges: if let (h, u) = currentUnit(s), u.caps?.refresh == true { s.perform(["auto", u.displayName, u.auto == true ? "off" : "on"], host: h) }
-        case .restart: if let (h, u) = currentUnit(s) { s.perform(["restart", u.displayName], host: h) }
+        case .refreshContext: if let (h, u) = currentUnit(s), u.caps?.refresh == true { s.perform(["refresh", u.commandTarget], host: h) }
+        case .autoNudges: if let (h, u) = currentUnit(s), u.caps?.refresh == true { s.perform(["auto", u.commandTarget, u.auto == true ? "off" : "on"], host: h) }
+        case .restart: if let (h, u) = currentUnit(s) { s.perform(["restart", u.commandTarget], host: h) }
         case .rename: if let (h, u) = currentUnit(s) { s.sheet = .rename(h, u) }
         case .move: if let (h, u) = currentUnit(s), let to = s.hosts.first(where: { $0 != h }) { s.sheet = .move(PendingMove(source: MoveSource(host: h, name: u.displayName), to: to)) }
         case .copyName: if let (h, u) = currentUnit(s) { copyText("\(h):\(u.displayName)") }

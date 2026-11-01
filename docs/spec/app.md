@@ -1047,6 +1047,11 @@ Acknowledgment requires the exact native event ID and session from the service r
 host/app timestamps never identify a delivered message. Older receipts without native event IDs
 remain visibly delivered instead of guessing which native event they represent.
 
+Lifecycle commands retain the captured immutable unit selector independently of their display
+label. A delayed Close response cannot close a newly selected unit. Stop undo restarts the
+original unit; Close undo uses the returned archive identity and mounts only an authenticated
+returned unit when the selection has remained unchanged during the request.
+
 ### File and image attachments
 
 The native composer accepts Finder/Explorer drops, file-URL paste, PNG/TIFF clipboard images,

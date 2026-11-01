@@ -8,6 +8,8 @@ import Foundation
     var pending: CheckedContinuation<Envelope, Never>?
     var queuePending: CheckedContinuation<Envelope, Never>?
     var transcriptPending: CheckedContinuation<Envelope, Never>?
+    var actionPending: CheckedContinuation<Envelope, Never>?
+    var holdActions = false
     var holdQueue = false
     var queue = MessageQueue()
     var operation = JSONValue.object([:])
@@ -33,6 +35,9 @@ import Foundation
             if runtime == "claude" { unit["session_id"] = .string(session) }
             return .success(.object(["unit": .object(unit)]))
         case "send": return await withCheckedContinuation { pending = $0 }
+        case "stop", "close", "restart", "history":
+            if holdActions { return await withCheckedContinuation { actionPending = $0 } }
+            return .success()
         case "transcript": return await withCheckedContinuation { transcriptPending = $0 }
         case "queue":
             if holdQueue, args.count > 1, args[1] != "ls" { return await withCheckedContinuation { queuePending = $0 } }
@@ -642,6 +647,80 @@ import Foundation
                 check(messageRunner.calls.count == beforeOffline && offlineMessage.text == "Preserve offline sheet text\t  " && offlineMessage.receipt == nil && staleStore.chat.messageDraft(messageTarget, unit: messageReplacement, store: staleStore) == offlineMessage.text, "Host refusal preserves exact separate sheet draft and issues zero CLI calls")
             }
             staleStore.shutdown()
+            let actionRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            actionRunner.namespace = "action-"; actionRunner.holdActions = true
+            let actionStore = AirshipStore(env: [:], runner: actionRunner, preferences: prefs)
+            actionStore.chat = ChatSession(draftPreferences: prefs)
+            let actionUnit = Unit(name: actionRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: actionRunner.unitID, launch_id: actionRunner.launchID, conversation_revision: 0)
+            let actionTarget = TermTarget(host: "box-a", target: actionUnit.displayName, title: actionUnit.displayName)
+            var actionReplacement = actionUnit
+            actionReplacement.unit_id = "action-replacement-" + runtime; actionReplacement.launch_id = "replacement-launch"
+            actionStore.frames[actionTarget.host] = HostStatus(id: actionTarget.host, reachable: true, units: [actionUnit])
+            actionStore.openTerminal(actionTarget.host, actionTarget.target)
+            ShellState.shared.selection = .unit(host: actionTarget.host, name: actionTarget.target)
+            let closing = Task { await UnitActions.run(actionTarget.host, actionUnit, actionStore, closing: true) }
+            try await until("Close awaits its original action result", { actionRunner.actionPending != nil })
+            let closeRequest = actionRunner.calls.last!
+            actionStore.apply(.host(id: actionTarget.host, status: HostStatus(id: actionTarget.host, reachable: true, units: [actionReplacement]), ts: nil))
+            let pinnedAction = ShellActions.currentUnit(actionStore)?.1.unit_id
+            actionStore.openTerminal(actionTarget.host, actionTarget.target)
+            actionStore.chat.draft = "Replacement action draft"
+            actionRunner.actionPending?.resume(returning: .success(.object(["history": .object(["id": .string("original-archive")])]))); actionRunner.actionPending = nil
+            await closing.value
+            check(actionStore.terminal?.id == actionTarget.id && actionStore.unitForDisplay(actionTarget)?.unit_id == actionReplacement.unit_id && actionStore.chat.draft == "Replacement action draft", "Held Close cannot close a newly selected same-name immutable owner")
+            check(closeRequest == ["close", actionUnit.unit_id!] && pinnedAction == actionUnit.unit_id, "Lifecycle commands and keyboard actions keep the displayed original immutable owner across feed name reuse")
+            actionStore.toast?.undo?()
+            try await until("Bring back uses the original archive", { actionRunner.actionPending != nil })
+            check(actionRunner.calls.last == ["history", "resume", "original-archive"], "Close undo retains the original archive identity")
+            let otherAction = Unit(name: "other-action-" + runtime, role: "agent", runtime: runtime, activity: "idle", unit_id: "other-action-" + runtime, launch_id: "other-launch")
+            actionStore.apply(.host(id: actionTarget.host, status: HostStatus(id: actionTarget.host, reachable: true, units: [actionReplacement, otherAction]), ts: nil))
+            actionStore.openTerminal(actionTarget.host, otherAction.displayName)
+            actionStore.chat.draft = "Other selected work"
+            let restoredUnit = Unit(name: actionUnit.displayName, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: "restored-action-" + runtime, launch_id: "restored-launch")
+            let restoredData = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(restoredUnit))
+            actionRunner.actionPending?.resume(returning: .success(.object(["unit": restoredData]))); actionRunner.actionPending = nil
+            try await until("Undo action completes without changing newer selection", { actionStore.toast?.undo == nil })
+            check(actionStore.terminal?.target == otherAction.displayName && actionStore.chat.draft == "Other selected work", "Held undo completion cannot replace a newer selected conversation")
+            actionStore.frames[actionTarget.host]?.units = [actionUnit]
+            actionStore.openTerminal(actionTarget.host, actionTarget.target)
+            let stopping = Task { await UnitActions.run(actionTarget.host, actionUnit, actionStore, closing: false) }
+            try await until("Stop awaits its original action result", { actionRunner.actionPending != nil })
+            check(actionRunner.calls.last == ["stop", actionUnit.unit_id!], "Stop uses the captured immutable unit")
+            actionRunner.actionPending?.resume(returning: .success()); actionRunner.actionPending = nil
+            await stopping.value
+            actionStore.apply(.host(id: actionTarget.host, status: HostStatus(id: actionTarget.host, reachable: true, units: [actionReplacement]), ts: nil))
+            actionStore.openTerminal(actionTarget.host, actionTarget.target)
+            actionStore.toast?.undo?()
+            try await until("Stop undo awaits the original restart", { actionRunner.actionPending != nil })
+            check(actionRunner.calls.last == ["restart", actionUnit.unit_id!], "Stop undo cannot restart a same-name replacement")
+            actionRunner.actionPending?.resume(returning: .success()); actionRunner.actionPending = nil
+            try await until("Stop undo settles", { actionStore.toast?.undo == nil })
+            check(actionStore.unitForDisplay(actionTarget)?.unit_id == actionReplacement.unit_id, "Stop undo does not steal the current selection")
+            actionStore.frames[actionTarget.host]?.units = [actionUnit]
+            actionStore.openTerminal(actionTarget.host, actionTarget.target)
+            let capturedRestart = Palette.commands(actionStore).first { $0.id == "restart-" + actionTarget.host + ":" + actionTarget.target }!
+            actionStore.apply(.host(id: actionTarget.host, status: HostStatus(id: actionTarget.host, reachable: true, units: [actionReplacement]), ts: nil))
+            capturedRestart.run()
+            try await until("Captured palette restart reaches its original owner", { actionRunner.actionPending != nil })
+            check(actionRunner.calls.last == ["restart", actionUnit.unit_id!], "A captured palette action cannot retarget a reused display name")
+            actionRunner.actionPending?.resume(returning: .success()); actionRunner.actionPending = nil
+            try await until("Palette restart settles", { actionStore.toast?.undo == nil })
+            ShellActions.perform(.restart, actionStore)
+            try await until("Keyboard restart reaches its displayed owner", { actionRunner.actionPending != nil })
+            check(actionRunner.calls.last == ["restart", actionUnit.unit_id!], "Keyboard restart keeps the mounted original unit across name reuse")
+            actionRunner.actionPending?.resume(returning: .success()); actionRunner.actionPending = nil
+            await Task.yield()
+            let closeAgain = Task { await UnitActions.run(actionTarget.host, actionUnit, actionStore, closing: true) }
+            try await until("Original close is captured again", { actionRunner.actionPending != nil })
+            actionRunner.actionPending?.resume(returning: .success(.object(["history": .object(["id": .string("returned-archive")])]))); actionRunner.actionPending = nil
+            await closeAgain.value
+            actionStore.openTerminal(actionTarget.host, actionTarget.target)
+            actionStore.toast?.undo?()
+            try await until("Bring back retains its unchanged selection", { actionRunner.actionPending != nil })
+            actionRunner.actionPending?.resume(returning: .success(.object(["unit": restoredData]))); actionRunner.actionPending = nil
+            try await until("Returned immutable unit mounts before a late feed row", { actionStore.unitForDisplay(actionTarget)?.unit_id == restoredUnit.unit_id })
+            check(actionStore.chat.history.items.isEmpty && actionStore.unitForDisplay(actionTarget)?.launch_id == restoredUnit.launch_id, "Undo mounts the authenticated returned unit without switching to a stale same-name feed row or fabricating history")
+            actionStore.shutdown(); ShellState.shared.selection = nil
         }
         print("Conversation lifecycle harness: \(checks) checks passed")
     }

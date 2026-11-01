@@ -69,7 +69,7 @@ struct UnitTextSheet: View {
                     AButton("Inspect message", kind: .quiet, size: .sm, loading: message.inspecting) { Task { await message.inspect(store: store) } }
                 }
             }
-            if rename, let error { ErrorBlock(message: error.error?.message ?? "Rename failed", hint: error.error?.hint, command: "airship " + Shell.join(CLIArgs.full(["rename", unit.displayName, text], host: host))) }
+            if rename, let error { ErrorBlock(message: error.error?.message ?? "Rename failed", hint: error.error?.hint, command: "airship " + Shell.join(CLIArgs.full(["rename", unit.commandTarget, text], host: host))) }
         } footer: {
             // ⌘⏎ is never a no-op: renaming to the current name stays disabled (§6.8).
             ASheetActions(primary: rename ? "Rename" : "Send", disabled: rename ? text.isEmpty || busy || sameName : !message.canSubmit, loading: rename ? busy : message.busy,
@@ -89,7 +89,7 @@ struct UnitTextSheet: View {
         guard !text.isEmpty, !busy, !sameName else { return }
         busy = true
         Task {
-            let e = await store.action(["rename", unit.displayName, text], host: host)
+            let e = await store.action(["rename", unit.commandTarget, text], host: host)
             busy = false
             if e.succeeded { dismiss() } else { error = e }
         }

@@ -451,10 +451,10 @@ struct UnitSidebarRow: View {
                      AMenuItem("Details", key: Shortcuts.find(.details).menuEquivalent?.description) { details = true },
                      AMenuItem("Model & Context…", key: Shortcuts.key(.modelContext)) { store.sheet = .models(host, unit) }]
         if unit.caps?.refresh == true {
-            items.append(AMenuItem("Refresh Context", key: Shortcuts.key(.refreshContext)) { store.perform(["refresh", unit.displayName], host: host) })
-            items.append(AMenuItem("Auto Nudges", key: Shortcuts.key(.autoNudges), checked: unit.auto == true) { store.perform(["auto", unit.displayName, unit.auto == true ? "off" : "on"], host: host) })
+            items.append(AMenuItem("Refresh Context", key: Shortcuts.key(.refreshContext)) { store.perform(["refresh", unit.commandTarget], host: host) })
+            items.append(AMenuItem("Auto Nudges", key: Shortcuts.key(.autoNudges), checked: unit.auto == true) { store.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
         }
-        items.append(AMenuItem("Restart", key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.displayName], host: host) })
+        items.append(AMenuItem("Restart", key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.commandTarget], host: host) })
         items.append(AMenuItem("Rename…", key: Shortcuts.key(.rename)) { store.sheet = .rename(host, unit) })
         return items
     }
@@ -483,25 +483,36 @@ struct UnitSidebarRow: View {
     static func run(_ host: String, _ unit: Unit, _ s: AirshipStore, closing: Bool) async {
         // Mock actions only reach the injected runner; never construct a live CLI here.
         let name = unit.displayName
-        let result = await s.action([closing ? "close" : "stop", name], host: host, silent: true)
+        let selection = s.terminal.map { s.chat.projectionIdentity($0, store: s) }
+        let generation = s.termGeneration
+        let result = await s.action([closing ? "close" : "stop", unit.commandTarget], host: host, silent: true)
         guard result.succeeded else { return }
         let undoArgs: [String]
         if closing {
-            if s.terminal?.host == host && s.terminal?.target == name { s.closeTerminal() }
+            if let target = s.terminal, target.host == host, target.target == name,
+               s.unitForDisplay(target)?.conversationBinding == unit.conversationBinding,
+               s.chat.projectionIdentity(target, store: s) == selection, s.termGeneration == generation { s.closeTerminal() }
             guard let id = result.data?["history"]?["id"]?.string else {
                 s.setToast(Toast(message: "Closed \(name) to History", hint: "Open History to resume this session", error: false))
                 return
             }
             undoArgs = ["history", "resume", id]
         } else {
-            undoArgs = ["restart", name]
+            undoArgs = ["restart", unit.commandTarget]
         }
         s.setToast(Toast(message: closing ? "Closed \(name) to History" : "Stopped \(name)",
                          hint: closing ? "History → Resume brings it back" : "Unit kept · Restart resumes it",
                          error: false, undo: {
+            let selection = s.terminal.map { s.chat.projectionIdentity($0, store: s) }
+            let generation = s.termGeneration
+            let pending = s.pendingSession
             Task {
                 let restored = await s.action(undoArgs, host: host)
-                if restored.succeeded, closing { s.openTerminal(host, name) }
+                if restored.succeeded, closing, s.active, s.termGeneration == generation,
+                   s.pendingSession === pending, s.terminal.map({ s.chat.projectionIdentity($0, store: s) }) == selection,
+                   let unit = restored.data?["unit"]?.decode(Unit.self), unit.unit_id != nil {
+                    s.openTerminal(host, unit.displayName, unit: unit)
+                }
             }
         }, undoLabel: closing ? "Bring back" : "Restart", undoTakesFocus: true), duration: 30)
     }

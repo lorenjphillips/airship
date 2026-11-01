@@ -406,6 +406,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var launch_id: String?
     var conversation_revision: UInt64?
     var conversationBinding: ConversationBinding { ConversationBinding(unitID: unit_id, launchID: launch_id, revision: conversation_revision) }
+    var commandTarget: String { unit_id ?? displayName }
 
     var displayName: String { name ?? id?.split(separator: ":").last.map(String.init) ?? "?" }
     var roleName: String { role ?? "agent" }

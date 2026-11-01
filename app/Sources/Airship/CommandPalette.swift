@@ -125,12 +125,12 @@ enum PaletteLayout {
                 ShellState.shared.detailsRequest = .unit(host: host, name: name)
             })
             c.append(PaletteCommand(id: "send-\(host):\(name)", group: "Units", title: "Send message — \(name)", subtitle: label, keywords: "message prompt", searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.sheet = .send(host, unit) })
-            c.append(PaletteCommand(id: "restart-\(host):\(name)", group: "Units", title: "Restart — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.restart)) { s.perform(["restart", name], host: host) })
+            c.append(PaletteCommand(id: "restart-\(host):\(name)", group: "Units", title: "Restart — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.restart)) { s.perform(["restart", unit.commandTarget], host: host) })
             c.append(PaletteCommand(id: "rename-\(host):\(name)", group: "Units", title: "Rename — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.rename)) { s.sheet = .rename(host, unit) })
             c.append(PaletteCommand(id: "models-\(host):\(name)", group: "Units", title: "Model & context — \(name)", subtitle: label, keywords: "effort model context", searchOnly: true, key: Shortcuts.key(.modelContext)) { s.sheet = .models(host, unit) })
             if unit.caps?.refresh == true {
-                c.append(PaletteCommand(id: "refresh-\(host):\(name)", group: "Units", title: "Refresh context — \(name)", subtitle: label, keywords: "handoff clear", searchOnly: true, key: Shortcuts.key(.refreshContext)) { s.perform(["refresh", name], host: host) })
-                c.append(PaletteCommand(id: "auto-\(host):\(name)", group: "Units", title: "Auto nudges \(unit.auto == true ? "off" : "on") — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.autoNudges)) { s.perform(["auto", name, unit.auto == true ? "off" : "on"], host: host) })
+                c.append(PaletteCommand(id: "refresh-\(host):\(name)", group: "Units", title: "Refresh context — \(name)", subtitle: label, keywords: "handoff clear", searchOnly: true, key: Shortcuts.key(.refreshContext)) { s.perform(["refresh", unit.commandTarget], host: host) })
+                c.append(PaletteCommand(id: "auto-\(host):\(name)", group: "Units", title: "Auto nudges \(unit.auto == true ? "off" : "on") — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.autoNudges)) { s.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
             }
             if unit.isDraggable, let to = s.hosts.first(where: { $0 != host }) {
                 c.append(PaletteCommand(id: "move-\(host):\(name)", group: "Units", title: "Move — \(name)", subtitle: "\(label) → \(s.label(to))", searchOnly: true, key: Shortcuts.key(.move)) { s.sheet = .move(PendingMove(source: MoveSource(host: host, name: name), to: to)) })

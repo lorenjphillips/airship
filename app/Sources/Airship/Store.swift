@@ -515,11 +515,11 @@ enum ConnectionPhase: String {
             controller.window?.makeKeyAndOrderFront(nil)
         }
     }
-    func openTerminal(_ host: String, _ target: String, title: String? = nil) {
+    func openTerminal(_ host: String, _ target: String, title: String? = nil, unit: Unit? = nil) {
         let id = host + "|" + target
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         let previous = terminal.flatMap { unitForDisplay($0) }
-        let next = units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 ?? retainedUnits[id]
+        let next = unit ?? units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 ?? retainedUnits[id]
         if terminal?.id != id || previous?.conversationBinding != next?.conversationBinding {
             fileDropSurface = UUID()
             if let prior = terminal { cancelDraftReads(sessions[prior.id]) }

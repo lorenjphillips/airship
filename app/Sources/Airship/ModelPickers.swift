@@ -214,7 +214,7 @@ struct ModelPickers: View {
                        info: "Restarts on the same conversation. Context applies \(runtime == "codex" ? "at restart" : "now") for \(RuntimeName.label(runtime)).")
                 if let error {
                     ErrorBlock(message: error.error?.message ?? "Could not apply", hint: error.error?.hint,
-                               command: "airship " + Shell.join(CLIArgs.full(selection.unitArgv(unit.displayName, apply: apply, previous: original), host: host)))
+                               command: "airship " + Shell.join(CLIArgs.full(selection.unitArgv(unit.commandTarget, apply: apply, previous: original), host: host)))
                 }
             }
         } footer: {
@@ -232,7 +232,7 @@ struct ModelPickers: View {
     private func save() async {
         guard changed, !busy else { return }
         busy = true
-        let e = await store.action(selection.unitArgv(unit.displayName, apply: apply, previous: original), host: host)
+        let e = await store.action(selection.unitArgv(unit.commandTarget, apply: apply, previous: original), host: host)
         busy = false
         if e.succeeded { dismiss() } else { error = e }
     }
