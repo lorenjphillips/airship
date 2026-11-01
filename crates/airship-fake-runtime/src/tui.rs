@@ -37,6 +37,7 @@ pub struct Tui {
     last_output: Option<PathBuf>,
     startup_trust: bool,
     header_on_trust: bool,
+    header_on_navigation: bool,
     startup_login: bool,
     session_on_input: bool,
     delayed_start: bool,
@@ -183,6 +184,7 @@ impl Tui {
         let mut resume = false;
         let mut startup_trust = false;
         let mut header_on_trust = false;
+        let mut header_on_navigation = false;
         let mut startup_login = false;
         let mut session_on_input = false;
         let mut hooks_disabled = false;
@@ -232,6 +234,7 @@ impl Tui {
                 }
                 "--startup-trust" => startup_trust = true,
                 "--header-on-trust" => header_on_trust = true,
+                "--header-on-navigation" => header_on_navigation = true,
                 "--startup-login" => startup_login = true,
                 "--session-on-input" => session_on_input = true,
                 "--hooks-disabled" => hooks_disabled = true,
@@ -399,7 +402,11 @@ impl Tui {
             settings,
             state,
             dialog: None,
-            selected: 1,
+            selected: if header_on_navigation && emulation == Emulation::Codex {
+                2
+            } else {
+                1
+            },
             nosubmit: false,
             exit: None,
             held: Vec::new(),
@@ -410,6 +417,7 @@ impl Tui {
             last_output,
             startup_trust,
             header_on_trust,
+            header_on_navigation,
             startup_login,
             session_on_input,
             delayed_start,
@@ -1159,6 +1167,20 @@ impl Tui {
         Ok(())
     }
 
+    fn trust_header(&mut self) -> io::Result<()> {
+        self.activate()?;
+        self.state["trust_header"] = json!(true);
+        self.save()?;
+        let until = Instant::now() + Duration::from_secs(20);
+        while !self.directory.join("trust-header-release").exists() {
+            if Instant::now() >= until {
+                return Err(io::Error::other("trust header release timed out"));
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Ok(())
+    }
+
     pub fn run(&mut self, input: &Receiver<u8>, output: &mut impl Write) -> io::Result<u8> {
         if self.startup_login {
             self.dialog = Some("login".into());
@@ -1189,9 +1211,19 @@ impl Tui {
                 if byte == 27 || !escape.is_empty() {
                     escape.push(byte);
                     if escape == b"\x1b[A" || escape == b"\x1b[B" {
+                        append(
+                            &self.directory.join("stub-trust-navigation.jsonl"),
+                            &json!({"key":if byte==b'A' {"Up"} else {"Down"}}),
+                        )?;
                         self.selected = if byte == b'A' { 1 } else { 2 };
                         escape.clear();
+                        if self.header_on_navigation {
+                            self.header_on_navigation = false;
+                            self.trust_header()?;
+                        }
                         self.draw(output)?;
+                        self.state["trust_navigation_ready"] = json!(true);
+                        self.save()?;
                     }
                     if escape.len() > 3 {
                         return Err(io::Error::other("unsupported trust key"));
@@ -1212,16 +1244,7 @@ impl Tui {
                         return Ok(0);
                     }
                     if self.header_on_trust {
-                        self.activate()?;
-                        self.state["trust_header"] = json!(true);
-                        self.save()?;
-                        let until = Instant::now() + Duration::from_secs(20);
-                        while !self.directory.join("trust-header-release").exists() {
-                            if Instant::now() >= until {
-                                return Err(io::Error::other("trust header release timed out"));
-                            }
-                            std::thread::sleep(Duration::from_millis(10));
-                        }
+                        self.trust_header()?;
                     }
                     self.dialog = None;
                     self.startup_trust = false;

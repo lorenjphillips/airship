@@ -2074,7 +2074,6 @@ async fn run_control(
         };
         let source = source(&projection);
         let startup_trust = kind == "dialog"
-            && source.is_none()
             && observation
                 .blocked
                 .as_ref()

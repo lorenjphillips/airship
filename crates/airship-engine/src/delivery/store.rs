@@ -3889,11 +3889,15 @@ mod tests {
 
     #[test]
     fn startup_trust_acknowledges_before_queued_delivery() -> Result<()> {
-        for session in [None, Some("session")] {
+        for (session, has_source) in [
+            (None, false),
+            (Some("session"), false),
+            (Some("session"), true),
+        ] {
             let mut db = database()?;
             db.execute("UPDATE units SET session_id=?1", [session])?;
             db.execute("UPDATE runtime_observations SET session=?1,data=?2", params![session,
-                json!({"complete":false,"observation":{"blocked":{"kind":"trust"},"transcript":null}}).to_string()])?;
+                json!({"complete":has_source,"observation":{"blocked":{"kind":"trust"},"transcript":has_source.then_some("/fixture/native.jsonl")}}).to_string()])?;
             let id = enqueue(&mut db, "after-trust")?;
             let Reply::Accepted { operation, .. } = mutate(
                 &mut db,
@@ -3927,7 +3931,7 @@ mod tests {
                 pane: proof.pane,
                 confirmed: false,
                 created_at: 1000,
-                source: None,
+                source: if has_source { proof.source } else { None },
                 turn_token: None,
                 startup_trust: true,
                 conversation_revision: None,

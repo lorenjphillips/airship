@@ -681,17 +681,20 @@ expose the same reason. Unchanged diagnostics emit no event. A later valid recei
 transient diagnostic and settles the original operation without another terminal effect.
 
 Startup trust key receipts can fence an absent session; the indexed session uses an empty
-sentinel while the receipt retains null. A verified trust screen without a transcript marks the
-receipt as startup trust. Until its Enter closure is confirmed, automatic messages wait and a
+sentinel while the receipt retains null. A verified trust screen marks the receipt as startup
+trust even when an authentic transcript is already present. This marker orders key confirmation
+before queued input; it grants no first-input or session-binding permission. Until its Enter
+closure is confirmed, automatic messages wait and a
 native kickoff advances the turn token without replacing that key receipt. Generic dialog and
 interrupt supersession remains unchanged. The writer captures the conversation revision at key
-intent. An authenticated first transcript binding may associate the active startup trust Enter
+intent. An authenticated first transcript binding may associate the active startup trust key
 with the newly discovered session, preserving its original absent-session fence. This association
 requires the original launch, process, pane, unit revision, conversation revision, policy and
 input token. Lookup then finds the same persisted receipt by the authentic session. Confirmation
 accepts its original or associated session only while that conversation, process, pane and token
 remain current. Replacement, clear, superseded keys and legacy unknown receipts receive no such
-association. Service restart preserves the receipt; observing closure can confirm it without
+association. Navigation requires its observed target position; Enter and Escape require observed
+closure. Session binding alone confirms neither. Service restart preserves the receipt; observing closure can confirm it without
 another keypress. Closure polling refreshes the current unit before reading its observation,
 retaining launch, pane, runtime and conversation revision fences across the first binding.
 Queued delivery waits fairly for the unit gate rather

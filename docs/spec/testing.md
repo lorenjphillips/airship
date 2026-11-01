@@ -122,6 +122,9 @@ operation, joins its native user receipt to the same public conversation and ord
 then resumes that exact conversation and delivers one continued message. Raw paste, submit and
 trust-key counts reject duplicates; rejected or still-blocked recovery must preserve queued work
 without native input. `idle-trust-codex-header` selects the first-binding interleaving alone.
+`idle-trust-navigation` verifies both adapters preserve an uncertain navigation key across native
+binding and service restart without repeating it while its target position has not rendered;
+`idle-trust-codex-navigation` selects the initially unassigned native-ID case.
 
 ## 2. Unit tests
 

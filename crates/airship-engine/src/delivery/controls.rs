@@ -80,7 +80,7 @@ pub(crate) fn bind_startup_trust(
     let mut step: Step = serde_json::from_str(&payload)?;
     if !step.startup_trust
         || step.kind != "dialog"
-        || step.key != "Enter"
+        || !matches!(step.key.as_str(), "Enter" | "Escape" | "Up" | "Down")
         || step.fence.session.is_some()
         || step.bound_session.is_some()
         || step.source.is_some()
@@ -128,7 +128,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND revision=?4 AND closed IS NULL AND phase='live')",params![fence.unit,fence.launch,fence.session,integer(fence.unit_revision)?],|row|row.get(0))?;
             let authorized:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN delivery_jobs j ON j.operation=o.id JOIN meta m ON m.singleton=1 WHERE o.id=?1 AND j.armed=1 AND o.policy_revision=m.policy_revision)",[&step.operation],|row|row.get(0))?;
             let startup_observed = !step.startup_trust || tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS ?3 AND revision=?4 AND json_extract(data,'$.observation.blocked.kind')='trust' AND coalesce(json_extract(data,'$.complete'),0)=0 AND json_extract(data,'$.observation.transcript') IS NULL)",
+                "SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS ?3 AND revision=?4 AND json_extract(data,'$.observation.blocked.kind')='trust')",
                 params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get::<_,bool>(0),
             )?;
             if !valid

@@ -582,7 +582,9 @@ the screen before publishing idle. Dialog key receipts preserve an absent sessio
 fence, so initial trust choices do not require an existing transcript or native session. A
 pending startup trust Enter holds automatic delivery until closure is confirmed; a native kickoff
 submission updates the turn identity without superseding that pending dialog receipt.
-If the native header appears after trust Enter but before its closure receipt, the authenticated
+The hold still applies when a native header is already present before Enter, so queued input
+cannot supersede the pending trust receipt in the interval between screen closure and confirmation.
+If the native header appears after a startup trust key but before its position or closure receipt, the authenticated
 first binding associates that original receipt with the native session within the same launch
 and conversation revision. It does not replay the key or infer a submitted user message. A
 transcript deferred until the first user input requires no association; trust closure still

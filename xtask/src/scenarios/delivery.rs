@@ -167,6 +167,8 @@ pub fn run_suite() -> io::Result<()> {
                     | "paste-boundary"
                     | "idle-trust"
                     | "idle-trust-codex-header"
+                    | "idle-trust-navigation"
+                    | "idle-trust-codex-navigation"
                     | "paste-source-claude"
                     | "paste-source-codex"
                     | "clear-command"

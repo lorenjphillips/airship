@@ -6,6 +6,10 @@ use crate::{
 use serde_json::json;
 
 fn intent() -> Result<(Connection, Unit, controls::Step)> {
+    intent_key("Enter")
+}
+
+fn intent_key(key: &str) -> Result<(Connection, Unit, controls::Step)> {
     let mut db = database()?;
     let mut unit = live(&mut db, "idle-trust")?;
     db.execute(
@@ -66,7 +70,7 @@ fn intent() -> Result<(Connection, Unit, controls::Step)> {
         kind: "dialog".into(),
         fingerprint: "trust".into(),
         choice: Some(1),
-        key: "Enter".into(),
+        key: key.into(),
         position: Some(1),
         process: root,
         pane: "%1".into(),
@@ -87,6 +91,34 @@ fn intent() -> Result<(Connection, Unit, controls::Step)> {
         return Err(Error::NotFound);
     };
     Ok((db, unit, serde_json::from_value(saved)?))
+}
+
+#[test]
+fn first_binding_preserves_uncertain_startup_navigation_without_replay() -> Result<()> {
+    for key in ["Up", "Down", "Escape"] {
+        let (mut db, unit, step) = intent_key(key)?;
+        apply(&mut db, binding(&unit, &step), 1003)?;
+        assert_eq!(
+            find(&mut db, &unit, Some("authentic-session"))?["id"],
+            step.id,
+            "{key}"
+        );
+        assert!(
+            matches!(
+                delivery_store::apply(
+                    &mut db,
+                    delivery::Request::Control(controls::Request::Confirm {
+                        id: step.id,
+                        fence: step.fence
+                    }),
+                    1004
+                )?,
+                delivery::Reply::Updated(true)
+            ),
+            "{key}"
+        );
+    }
+    Ok(())
 }
 
 fn binding(unit: &Unit, step: &controls::Step) -> Request {
@@ -196,7 +228,7 @@ fn trust_binding_refuses_stale_launch_identity_and_ownership() -> Result<()> {
         assert_eq!(find(&mut db, &unit, None)?["bound_session"], Value::Null);
         assert_eq!(snapshot(&db)?.units[0].session_id, None);
     }
-    for stale in ["token", "policy", "conversation", "legacy", "navigation"] {
+    for stale in ["token", "policy", "conversation", "legacy", "non_startup"] {
         let (mut db, unit, step) = intent()?;
         match stale {
             "token" => {
@@ -213,7 +245,7 @@ fn trust_binding_refuses_stale_launch_identity_and_ownership() -> Result<()> {
             }
             _ => {
                 db.execute(
-                    "UPDATE delivery_controls SET payload=json_set(payload,'$.key','Down')",
+                    "UPDATE delivery_controls SET payload=json_set(payload,'$.startup_trust',json('false'))",
                     [],
                 )?;
             }

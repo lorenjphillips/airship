@@ -76,6 +76,7 @@ pub(super) fn run(
         .join("airship-fake-runtime");
     let only_header =
         std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("idle-trust-codex-header");
+    let selection = std::env::var("AIRSHIP_DELIVERY_CASE").unwrap_or_default();
     for runtime in ["claude", "codex"] {
         for mode in [
             "deferred-enabled",
@@ -85,8 +86,14 @@ pub(super) fn run(
             "recover",
             "reject",
             "login",
+            "navigate",
         ] {
             if only_header && (runtime != "codex" || mode != "header-disabled") {
+                continue;
+            }
+            if selection.ends_with("navigation")
+                && (mode != "navigate" || selection.contains("codex") && runtime != "codex")
+            {
                 continue;
             }
             let name = format!("idle-trust-{runtime}-{mode}");
@@ -95,7 +102,7 @@ pub(super) fn run(
             fs::create_dir_all(&workspace)?;
             let shim = root.join("bin").join(runtime);
             let saved = fs::read(&shim)?;
-            let header = mode.starts_with("header") || mode == "recover";
+            let header = mode.starts_with("header") || matches!(mode, "recover" | "navigate");
             let hooks = if mode.ends_with("enabled") {
                 ""
             } else {
@@ -115,7 +122,9 @@ pub(super) fn run(
                         } else {
                             "--startup-trust"
                         },
-                        if startup && header {
+                        if startup && mode == "navigate" {
+                            "--header-on-navigation"
+                        } else if startup && header {
                             "--header-on-trust"
                         } else {
                             ""
@@ -269,10 +278,48 @@ pub(super) fn run(
                 })?;
                 no_input(&directory)?;
                 require(
-                    counter(&directory, "stub-trust-keys.jsonl")? == 1,
+                    counter(&directory, "stub-trust-keys.jsonl")?
+                        == usize::from(mode != "navigate"),
                     "trust key repeated before binding",
                 )?;
-                if mode == "recover" {
+                if mode == "navigate" {
+                    require(
+                        !child.wait(Duration::from_secs(10))?.success(),
+                        "held navigation reported a receipt before rendering",
+                    )?;
+                    restart_fixture_service(root, executable, daemon)?;
+                    let refused = envelope(executable, &args)?;
+                    require(
+                        refused["ok"] == false && refused["error"]["code"] == "dialog_unconfirmed",
+                        format!("unknown navigation was not retained: {refused}"),
+                    )?;
+                    no_input(&directory)?;
+                    require(
+                        counter(&directory, "stub-trust-navigation.jsonl")? == 1
+                            && counter(&directory, "stub-trust-keys.jsonl")? == 0,
+                        "uncertain startup navigation replayed before rendering",
+                    )?;
+                    fs::write(directory.join("trust-header-release"), b"release")?;
+                    wait(|| {
+                        let state: Value =
+                            serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+                        Ok((state["trust_navigation_ready"] == true).then_some(()))
+                    })?;
+                    require(
+                        cli(executable, &args)?["cleared"] == true,
+                        "original navigation receipt did not permit trust closure",
+                    )?;
+                    let db = rusqlite::Connection::open_with_flags(
+                        root.join("home/.airship/state/control.sqlite3"),
+                        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+                    )
+                    .map_err(io::Error::other)?;
+                    let count:i64 = db.query_row("SELECT count(*) FROM delivery_controls WHERE unit=?1 AND confirmed=1 AND json_extract(payload,'$.key') IN ('Up','Down')",[unit],|row|row.get(0)).map_err(io::Error::other)?;
+                    require(
+                        count == 1 && counter(&directory, "stub-trust-navigation.jsonl")? == 1,
+                        "startup navigation lost its original receipt or repeated its key",
+                    )?;
+                } else if mode == "recover" {
                     drop(daemon.take());
                     let _ = child.wait(Duration::from_secs(10))?;
                     restart_fixture_service(root, executable, daemon)?;
