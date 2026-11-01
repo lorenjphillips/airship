@@ -715,8 +715,8 @@ to native resume on restart.
 Queue admission optionally compares the captured launch and conversation revision under the same writer transaction;
 immutable unit IDs prevent name reuse from redirecting acceptance. Delivered rows retain the
 verified native user event ID. Prompt hooks never synthesize an attempt proof from matching text.
-Close and source-move lease admission atomically refuse unresolved delivery state; concurrent
-acceptance cannot cross either fence. Stop retains the inspectable queue and unknown attempts.
+Source-move lease admission atomically refuses unresolved delivery state; concurrent acceptance
+cannot cross its fence. Stop and explicit Close retain the inspectable queue and unknown attempts.
 Move-list rows retain the original immutable source `unit_id` from the move binding. Historical
 retry targets that identity on the original source host; a reused display name is not ownership proof.
 The same identity remains available as `src_record.binding.unit` in move inspection.

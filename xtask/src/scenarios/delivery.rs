@@ -1872,7 +1872,7 @@ fn unsupported_manual_clear_scenario(
         .as_str()
         .ok_or_else(|| io::Error::other("history"))?;
     require(
-        envelope(executable, &["resume", history])?["error"]["code"] == "busy",
+        envelope(executable, &["history", "resume", history])?["error"]["code"] == "busy",
         "history detached uncertain input into another unit",
     )?;
     restart_fixture_service(root, executable, daemon)?;
