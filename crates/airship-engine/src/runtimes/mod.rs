@@ -841,7 +841,10 @@ impl Reader {
                             batch.events,
                             batch.pending,
                             batch.reconcile,
-                            batch.diagnostics.first().cloned(),
+                            batch.diagnostics.first().cloned().or_else(|| {
+                                (reader.parser.reconcile || reader.parser.usage.reconcile)
+                                    .then(|| "rollout state requires reconciliation".into())
+                            }),
                         )
                     })
                     .unwrap_or((
@@ -1067,6 +1070,7 @@ mod budget_tests {
                         let turn = reader.poll(&input);
                         assert!(!turn.complete && !turn.first_input_ready);
                     }
+                    assert!(reader.poll(&input).diagnostic.is_some());
                     fs::OpenOptions::new()
                         .append(true)
                         .open(&path)?

@@ -412,6 +412,20 @@ impl Tui {
             .open(&self.transcript)?;
         if self.emulation == Emulation::Codex {
             self.held.push(file);
+        } else if self.emulation == Emulation::Claude && !self.resume {
+            for record in [
+                json!({"type":"custom-title","sessionId":self.session,"customTitle":"synthetic title"}),
+                json!({"type":"agent-name","sessionId":self.session,"agentName":"synthetic agent"}),
+                json!({"type":"mode","sessionId":self.session,"mode":"synthetic"}),
+                json!({"type":"permission-mode","sessionId":self.session,"permissionMode":"synthetic"}),
+                json!({"type":"atis-latch","sessionId":self.session,"atis":"synthetic-latch"}),
+                json!({"type":"bridge-session","sessionId":self.session,"bridgeSessionId":"synthetic-bridge","lastSequenceNum":0,"ownerAccountUuid":"synthetic-account","ownerOrganizationUuid":"synthetic-organization"}),
+                json!({"type":"file-history-snapshot","messageId":"synthetic-snapshot","snapshot":{},"isSnapshotUpdate":false}),
+                json!({"type":"api-request-blob","sessionId":self.session,"hash":"synthetic-context","message":{"role":"user","content":"synthetic bootstrap snapshot"}}),
+                json!({"type":"future-setting","sessionId":self.session,"enabled":true}),
+            ] {
+                append(&self.transcript, &record)?;
+            }
         }
         self.save()
     }
@@ -459,10 +473,26 @@ impl Tui {
             )?;
             self.event("event_msg", json!({"type":"item_completed","turn_id":turn,"item":{"type":"UserMessage","content":[{"type":"text","text":text}]}}))
         } else {
+            let content = if role == "user" && self.emulation == Emulation::Claude {
+                json!(text)
+            } else {
+                json!([{"type":"text","text":text}])
+            };
             append(
                 &self.transcript,
-                &json!({"type":role,"sessionId":self.session,"timestamp":timestamp(),"uuid":format!("{}-{}-{role}",self.session,SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()),"message":{"role":role,"content":[{"type":"text","text":text}],"usage":{"input_tokens":self.state["tokens"]}}}),
-            )
+                &json!({"type":role,"sessionId":self.session,"timestamp":timestamp(),"uuid":format!("{}-{}-{role}",self.session,SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_nanos()),"isSidechain":false,"parentUuid":null,"promptId":"synthetic-prompt","promptSource":"synthetic","turnOrigin":"synthetic","turnPosition":self.state["received"],"message":{"role":role,"content":content,"usage":{"input_tokens":self.state["tokens"]}}}),
+            )?;
+            if role == "user" && self.emulation == Emulation::Claude {
+                append(
+                    &self.transcript,
+                    &json!({"type":"api-request-blob","sessionId":self.session,"hash":"synthetic-context-after","message":{"role":"user","content":"synthetic context snapshot"}}),
+                )?;
+                append(
+                    &self.transcript,
+                    &json!({"type":"attachment","sessionId":self.session,"uuid":"synthetic-context","attachment":{},"renderedRole":"user"}),
+                )?;
+            }
+            Ok(())
         }
     }
 

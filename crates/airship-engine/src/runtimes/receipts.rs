@@ -66,6 +66,40 @@ fn same_source(metadata: &Metadata, source: &Source, minimum: u64) -> bool {
         && metadata.len() >= minimum
 }
 
+fn scalar_metadata(record: &Value, kind: &str) -> bool {
+    !kind.is_empty()
+        && !kind
+            .to_ascii_lowercase()
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .any(|part| matches!(part, "user" | "input" | "message" | "prompt" | "submit"))
+        && record.as_object().is_some_and(|fields| {
+            fields.iter().all(|(key, value)| {
+                !value.is_object()
+                    && !value.is_array()
+                    && !matches!(
+                        key.as_str(),
+                        "message"
+                            | "messages"
+                            | "content"
+                            | "text"
+                            | "prompt"
+                            | "body"
+                            | "input"
+                            | "payload"
+                            | "role"
+                            | "uuid"
+                            | "parentUuid"
+                            | "promptId"
+                            | "turnOrigin"
+                            | "turnPosition"
+                            | "turn_id"
+                            | "input_id"
+                            | "event_id"
+                    )
+            })
+        })
+}
+
 fn submitted_user(record: &Value) -> Result<bool, ReceiptIssue> {
     let payload = &record["payload"];
     let blocks = payload["content"]
@@ -160,9 +194,9 @@ impl ReadAdapter {
         let kind = record["type"].as_str().ok_or(ReceiptIssue::InvalidRecord)?;
         match self {
             Self::Claude => {
-                if record["sessionId"]
-                    .as_str()
-                    .is_some_and(|value| value != session)
+                if record
+                    .get("sessionId")
+                    .is_some_and(|value| value.as_str() != Some(session))
                 {
                     return Err(ReceiptIssue::SessionChanged);
                 }
@@ -183,8 +217,14 @@ impl ReadAdapter {
                         "custom-title",
                         "agent-name",
                         "agent-color",
+                        "attachment",
+                        "api-request-shape",
+                        "api-request-blob",
+                        "api-request",
+                        "cost-state",
                     ]
                     .contains(&kind)
+                        || scalar_metadata(record, kind)
                     {
                         Ok(false)
                     } else {
@@ -196,6 +236,12 @@ impl ReadAdapter {
                 }
                 if record["isCompactSummary"] == true || record["isApiErrorMessage"] == true {
                     return Ok(false);
+                }
+                if record["message"]
+                    .get("role")
+                    .is_some_and(|role| role.as_str() != Some("user"))
+                {
+                    return Err(ReceiptIssue::UnsupportedRecord);
                 }
                 let content = &record["message"]["content"];
                 if content.is_string() {
@@ -456,6 +502,68 @@ mod tests {
         assert_eq!(read.issue, Some(issue));
         assert!(read.events.is_empty());
         fs::remove_file(source.path)?;
+        Ok(())
+    }
+    #[test]
+    fn native_metadata_prefix_does_not_close_first_input_attribution()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::io::Write;
+        let metadata = [
+            json!({"type":"custom-title","sessionId":"session","customTitle":"synthetic title"}),
+            json!({"type":"agent-name","sessionId":"session","agentName":"synthetic agent"}),
+            json!({"type":"mode","sessionId":"session","mode":"synthetic"}),
+            json!({"type":"permission-mode","sessionId":"session","permissionMode":"synthetic"}),
+            json!({"type":"atis-latch","sessionId":"session","atis":"synthetic-latch"}),
+            json!({"type":"bridge-session","sessionId":"session","bridgeSessionId":"synthetic-bridge","lastSequenceNum":0,"ownerAccountUuid":"synthetic-account","ownerOrganizationUuid":"synthetic-organization"}),
+            json!({"type":"file-history-snapshot","messageId":"snapshot","snapshot":{},"isSnapshotUpdate":false}),
+            json!({"type":"api-request-blob","sessionId":"session","hash":"synthetic-hash","message":{"role":"user","content":"context snapshot, not a submitted event"}}),
+            json!({"type":"future-setting","sessionId":"session","enabled":true}),
+        ].into_iter().map(|record| format!("{record}\n")).collect::<String>();
+        let source = source(&metadata)?;
+        let pending = ReadAdapter::Claude.receipt_events(&source, "session")?;
+        assert!(
+            pending.events.is_empty() && pending.issue.is_none(),
+            "{:?}",
+            pending.issue
+        );
+        let native = json!({"type":"user","uuid":"native","sessionId":"session","isSidechain":false,"parentUuid":null,"promptId":"prompt","promptSource":"synthetic","turnOrigin":"synthetic","turnPosition":0,"message":{"role":"user","content":"actual plain input"}});
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&source.path)?
+            .write_all(format!("{native}\n{metadata}").as_bytes())?;
+        let read = ReadAdapter::Claude.receipt_events(&source, "session")?;
+        assert!(read.issue.is_none(), "{:?}", read.issue);
+        assert_eq!(read.events.len(), 1);
+        assert_eq!(read.events[0].event.text, "actual plain input");
+        fs::remove_file(source.path)?;
+        Ok(())
+    }
+
+    #[test]
+    fn unknown_input_shapes_cannot_hide_before_a_matching_native_input()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for record in [
+            json!({"type":"future-event","message":{"role":"user","content":"different input"}}),
+            json!({"type":"future-event","payload":{"text":"different input"}}),
+            json!({"type":"future-event","content":"different input"}),
+            json!({"type":"future-event","uuid":"native-input","body":"different input"}),
+            json!({"type":"future-user-submit","body":"different input"}),
+            json!({"type":"user","sessionId":"session","message":{"role":"assistant","content":"matching input"}}),
+            json!({"type":"","setting":true}),
+        ] {
+            check(
+                &format!("{record}\n{}", user("matching input")),
+                ReceiptIssue::UnsupportedRecord,
+            )?;
+        }
+        check(
+            &format!(
+                "{}\n{}",
+                json!({"type":"future-setting","sessionId":"different","enabled":true}),
+                user("matching input")
+            ),
+            ReceiptIssue::SessionChanged,
+        )?;
         Ok(())
     }
     #[test]

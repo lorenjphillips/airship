@@ -772,6 +772,16 @@ submission mirror requires an earlier whole user record with identical native te
 known turn identity; an orphan mirror cannot hide an intervening input. Supported world-state,
 turn and token-usage records are non-input evidence.
 
+Native input classification distinguishes submission nodes from configuration and request snapshots.
+The line-oriented adapter accepts its canonical string or single-text user message; API request
+snapshots and attachment/context records are not submissions. Unknown scalar metadata may pass only
+without recognized input/content fields, conversation-node identity or an input-shaped type. This
+field/type classification covers the adapter's canonical submission format; it does not prove that
+every future schema uses the same signals. Unfamiliar formats may require an adapter update.
+Recognized unknown input-bearing structures remain a barrier. Session contradictions always refuse,
+including metadata.
+A metadata-only prefix can be read before the first user arrives without closing its receipt window.
+
 Receipt inspection is bounded to 1024 records, 4 MiB and 512 KiB per complete record from the
 saved baseline. Complete user text is independent of the display's text cap. Multi-block or
 unsupported whole inputs, invalid records, source/session contradictions and exhausted budgets

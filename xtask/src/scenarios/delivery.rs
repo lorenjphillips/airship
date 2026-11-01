@@ -3017,7 +3017,11 @@ fn first_message_scenario(
         let unbound =
             mode == "receipt-unbound" || mode == "receipt-late-limit" && runtime == "claude";
         let expected = if unbound {
-            "Native receipt source is not authenticated:"
+            if runtime == "claude" {
+                "Native receipt source is not authenticated: transcript state bound reached; reconciliation required"
+            } else {
+                "Native receipt source is not authenticated: rollout state requires reconciliation"
+            }
         } else {
             match mode {
                 "receipt-mismatch" => "differs from the attempted input",
@@ -3032,8 +3036,11 @@ fn first_message_scenario(
             let queue = cli(executable, &["queue", "ls", immutable])?;
             let row = &queue["messages"][0];
             Ok((row["status"] == "delivery_unknown"
-                && row["error"]["details"]["receipt_closed"] == !unbound)
-                .then_some(queue))
+                && row["error"]["details"]["receipt_closed"] == !unbound
+                && row["error"]["message"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains(expected)))
+            .then_some(queue))
         })?;
         require(
             saved["messages"][0]["error"]["message"]
@@ -3085,11 +3092,32 @@ fn first_message_scenario(
         for _ in 0..3 {
             cli(executable, &["tick", "--fast"])?;
         }
-        let after = cli(executable, &["queue", "ls", immutable])?;
+        let after = if unbound {
+            wait(|| {
+                let queue = cli(executable, &["queue", "ls", immutable])?;
+                Ok(queue["messages"][0]["error"]["message"]
+                    .as_str()
+                    .is_some_and(|reason| reason.contains(expected))
+                    .then_some(queue))
+            })?
+        } else {
+            cli(executable, &["queue", "ls", immutable])?
+        };
         require(
-            saved == after,
-            "closed receipt changed across service restart",
+            if unbound {
+                saved["messages"] == after["messages"]
+            } else {
+                saved == after
+            },
+            "receipt attribution or accepted input changed across service restart",
         )?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+            require(
+                cli(executable, &["queue", "ls", immutable])? == after,
+                "unchanged receipt diagnostic churned the queue",
+            )?;
+        }
         require(
             after["messages"][0]["text"] == text
                 && after["messages"][0]["id"] == message
