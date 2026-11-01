@@ -123,7 +123,7 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         let original = ConversationInput(text: "/clear", command: ["send", "unit", "--queue"], session: "original", messageID: "control", operationID: "operation", unitID: "unit", launchID: "launch", conversationRevision: 0, phase: .unknown)
         var input = original
         input.observe(row, revision: 1)
-        check(!input.fenced && input.phase.rawValue == "controlled" && input.transcriptEvent == nil && input.nativeEventID == nil)
+        check(!input.fenced && input.isControlled && input.transcriptEvent == nil && input.nativeEventID == nil)
         check(input.session == "original" && input.conversationRevision == 0 && input.text == original.text && input.id == original.id)
         let queue = MessageQueue(revision: 1, messages: [row])
         check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "original", conversationRevision: 0) == ["control"])
@@ -133,7 +133,10 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "next", conversationRevision: 0).isEmpty)
         check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "original").isEmpty)
         input = try JSONDecoder().decode(ConversationInput.self, from: JSONEncoder().encode(input))
-        check(input.phase.rawValue == "controlled" && input.transcriptEvent == nil)
+        check(input.isControlled && input.transcriptEvent == nil)
+        let encoded = try JSONEncoder().encode(input)
+        let stored = try JSONSerialization.jsonObject(with: encoded) as! [String: Any]
+        check(stored["phase"] as? String == "delivered" && stored["controlReceipt"] != nil)
         for field in ["message", "operation", "revision"] {
             var legacy = original
             switch field {
@@ -142,7 +145,7 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
             default: legacy.conversationRevision = nil
             }
             legacy.observe(row, revision: 2)
-            check(legacy.phase == .controlled && legacy.messageID == "control" && legacy.operationID == "operation" && legacy.conversationRevision == 0)
+            check(legacy.isControlled && legacy.messageID == "control" && legacy.operationID == "operation" && legacy.conversationRevision == 0)
         }
         var unowned = original; unowned.unitID = nil; unowned.conversationRevision = nil
         unowned.observe(row, revision: 2)
@@ -168,7 +171,7 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         }
         var operation = original
         operation.complete(.success(.object(["result": .string("sent"), "control_receipt": .object(["kind": .string("clear"), "session_id": .string("next"), "conversation_revision": .number(1)])])))
-        check(operation.phase.rawValue == "controlled" && operation.transcriptEvent == nil && operation.session == "original")
+        check(operation.isControlled && operation.transcriptEvent == nil && operation.session == "original")
         var wrongOperation = original
         wrongOperation.complete(.success(.object(["result": .string("sent"), "operation_id": .string("other"), "control_receipt": .object(["kind": .string("clear"), "session_id": .string("next"), "conversation_revision": .number(1)])])))
         check(wrongOperation.phase == .unknown && wrongOperation.operationID == "operation")

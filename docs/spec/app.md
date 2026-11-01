@@ -1076,6 +1076,9 @@ requires the selected original or next session/revision pair, and persists in th
 even while another conversation is selected or its transcript is absent. Malformed or contradictory
 control evidence cannot settle an uncertain input. Confirmed controls join the bounded settled-input
 retention set. Receipt processing never changes the selected native binding or sends another message.
+The shared draft store encodes controls with the existing delivered phase and additive receipt data;
+control-specific display and eligibility derive from that receipt. Older readers must still decode
+all saved drafts, including unrelated unsent text and attachments.
 
 Native Chat sends ordinary text through `send --queue`. The shared status feed’s `unit.queue`
 drives `ChatQueue.swift`: 28 pt single-line rows above the composer, at most four visible before

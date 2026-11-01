@@ -16,7 +16,7 @@ import Observation
     private var boundSession: String?
     var awaitingFirstTranscript: Bool {
         ["session_unknown", "transcript_missing"].contains(unavailableReason ?? "") && boundSession == nil
-            && history.items.isEmpty && !inputs.contains { $0.phase == .delivered && !$0.placesDraft && $0.binding.sameConversation(as: draftBinding) }
+            && history.items.isEmpty && !inputs.contains { $0.phase == .delivered && !$0.isControlled && !$0.placesDraft && $0.binding.sameConversation(as: draftBinding) }
             && !(queue(nil).messages ?? []).contains { $0.status == "delivered" && $0.control_receipt == nil && !isDraftPlacement($0) && isCurrentConversation($0) }
     }
     var ended = false
@@ -676,7 +676,7 @@ import Observation
         let users = Set(history.items.filter { $0.event.kind == "user" }.map(\.id))
         let acknowledged = queue(nil).acknowledgedIDs(known: deliveredQueueIDs, nativeEventIDs: users, session: transcriptSession ?? draftSession, conversationRevision: draftBinding.revision)
         if acknowledged != deliveredQueueIDs { deliveredQueueIDs = acknowledged; persistDraft() }
-        for index in inputs.indices where inputs[index].phase == .delivered && !inputs[index].placesDraft && inputs[index].transcriptEvent == nil {
+        for index in inputs.indices where inputs[index].phase == .delivered && !inputs[index].isControlled && !inputs[index].placesDraft && inputs[index].transcriptEvent == nil {
             guard inputs[index].binding.sameConversation(as: draftBinding) else { continue }
             guard let session = transcriptSession, let nativeEvent = inputs[index].nativeEventID, inputs[index].session == session else { continue }
             if let event = history.items.first(where: { $0.event.kind == "user" && $0.id == nativeEvent }) {
