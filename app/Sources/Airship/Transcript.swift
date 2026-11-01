@@ -47,33 +47,114 @@ struct TranscriptPage: Decodable, Sendable {
         }
     }
 }
+
+private extension KeyedDecodingContainer {
+    func transcriptValue<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
+        guard contains(key), try !decodeNil(forKey: key) else { return nil }
+        return try decode(type, forKey: key)
+    }
+}
+
+extension TranscriptEvent {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        id = try values.decode(String.self, forKey: .id)
+        guard !id.isEmpty else { throw DecodingError.dataCorruptedError(forKey: .id, in: values, debugDescription: "Missing transcript event identity") }
+        ts = try values.transcriptValue(Double.self, forKey: .ts)
+        kind = try values.transcriptValue(String.self, forKey: .kind)
+        text = try values.transcriptValue(String.self, forKey: .text)
+        truncated = try values.transcriptValue(Bool.self, forKey: .truncated)
+        model = try values.transcriptValue(String.self, forKey: .model)
+        tool = try values.transcriptValue(TranscriptTool.self, forKey: .tool)
+        attachments = try values.transcriptValue([ChatAttachment].self, forKey: .attachments)
+        unit_id = try values.transcriptValue(String.self, forKey: .unit_id)
+        launch_id = try values.transcriptValue(String.self, forKey: .launch_id)
+        conversation_revision = try values.transcriptValue(UInt64.self, forKey: .conversation_revision)
+        session_id = try values.transcriptValue(String.self, forKey: .session_id)
+    }
+}
+
+extension TranscriptPage {
+    private enum CodingKeys: String, CodingKey { case session_id, events, before, cursor, reason, unit_id, launch_id, conversation_revision }
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        session_id = try values.transcriptValue(String.self, forKey: .session_id)
+        events = try values.transcriptValue([TranscriptEvent].self, forKey: .events)
+        before = try values.transcriptValue(String.self, forKey: .before)
+        cursor = try values.transcriptValue(String.self, forKey: .cursor)
+        reason = try values.transcriptValue(String.self, forKey: .reason)
+        unit_id = try values.transcriptValue(String.self, forKey: .unit_id)
+        launch_id = try values.transcriptValue(String.self, forKey: .launch_id)
+        conversation_revision = try values.transcriptValue(UInt64.self, forKey: .conversation_revision)
+    }
+}
+
+extension TranscriptTool {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        call_id = try values.transcriptValue(String.self, forKey: .call_id)
+        name = try values.transcriptValue(String.self, forKey: .name)
+        category = try values.transcriptValue(String.self, forKey: .category)
+        title = try values.transcriptValue(String.self, forKey: .title)
+        status = try values.transcriptValue(String.self, forKey: .status)
+        result = try values.transcriptValue(Result.self, forKey: .result)
+    }
+}
+
+extension TranscriptTool.Result {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        text = try values.transcriptValue(String.self, forKey: .text)
+        diff = try values.transcriptValue(String.self, forKey: .diff)
+        exit = try values.transcriptValue(Int.self, forKey: .exit)
+    }
+}
 enum TranscriptLine: Sendable {
     case page(TranscriptPage), event(TranscriptEvent), reset(TranscriptPage?), failure(Envelope), ended
 }
 enum TranscriptParser {
     private struct Frame: Decodable {
-        var schema: String?
+        var schema: JSONValue?
+        var ok: JSONValue?
         var event: Event?
         struct Event: Decodable { var type: String?; var data: JSONValue? }
     }
     static func parse(_ data: Data) -> TranscriptLine? {
-        if let final = try? JSONDecoder().decode(Envelope.self, from: data), final.ok != nil {
-            guard final.schema == nil || final.schema == Schema.id else {
-                return .failure(.local("version_skew", "The conversation stream uses an incompatible schema", hint: "Update the CLI and reconnect."))
+        guard let frame = try? JSONDecoder().decode(Frame.self, from: data) else { return .failure(lostRecord()) }
+        guard frame.schema == nil || frame.schema == .null || frame.schema?.string == Schema.id else {
+            return .failure(lostRecord("version_skew", message: "The conversation stream uses an incompatible schema", hint: "Update the CLI and reconnect to reload history."))
+        }
+        if frame.ok != nil {
+            guard let final = try? JSONDecoder().decode(Envelope.self, from: data), final.ok != nil else { return .failure(lostRecord()) }
+            if ["resync_required", "cursor_expired"].contains(final.code ?? "") {
+                var failure = final
+                var details = failure.error?.details?.object ?? [:]; details["resync"] = .bool(true)
+                failure.error?.details = .object(details)
+                return .failure(failure)
             }
-            if ["resync_required", "cursor_expired"].contains(final.code ?? "") { return .reset(nil) }
             if !final.succeeded { return .failure(final) }
-            if final.data?["events"] != nil, let page = final.data(as: TranscriptPage.self) { return .page(page) }
+            if final.data?["events"] != nil {
+                guard let page = final.data(as: TranscriptPage.self) else { return .failure(lostRecord()) }
+                return .page(page)
+            }
             return nil
         }
-        guard let frame = try? JSONDecoder().decode(Frame.self, from: data),
-              frame.schema == nil || frame.schema == Schema.id else { return nil }
-        switch frame.event?.type {
-        case "transcript": return frame.event?.data?.decode(TranscriptEvent.self).map(TranscriptLine.event)
-        case "resync_required": return .reset(nil)
-        case "transcript_reset": return .reset(frame.event?.data?.decode(TranscriptPage.self))
+        guard let type = frame.event?.type, !type.isEmpty else { return .failure(lostRecord()) }
+        switch type {
+        case "transcript":
+            guard let event = frame.event?.data?.decode(TranscriptEvent.self) else { return .failure(lostRecord()) }
+            return .event(event)
+        case "resync_required": return .failure(lostRecord("resync_required", message: "Conversation history needs to be reloaded"))
+        case "transcript_reset":
+            guard let page = frame.event?.data?.decode(TranscriptPage.self) else { return .failure(lostRecord()) }
+            return .reset(page)
         default: return nil
         }
+    }
+    static func lostRecord(_ code: String = "internal", message: String = "Conversation stream lost a record", hint: String = "Reconnect to reload native history. If this repeats, update the CLI or use Terminal. No input was retried.") -> Envelope {
+        var failure = Envelope.local(code, message, hint: hint)
+        failure.error?.details = .object(["resync": .bool(true)])
+        return failure
     }
 }
 
@@ -189,6 +270,7 @@ final class Transcript: @unchecked Sendable {
     private func finishIfDrained(generation gen: Int) {
         guard eofSeen, let status = exitedStatus else { return }
         if !buffer.isEmpty { consume(Data([10]), generation: gen) }
+        guard !stopped else { return }
         let follow = readingTail && status == 0 && receivedPage && !reportedFailure
         let missingPage = readingTail && status == 0 && !receivedPage
         teardown()
@@ -203,19 +285,29 @@ final class Transcript: @unchecked Sendable {
         buffer.append(data)
         var lines: [TranscriptLine] = []
         var bytes = 0
+        let limit = readingTail ? 64 * 1_048_576 : 1_048_576
         while let newline = buffer.firstIndex(of: 10) {
+            guard buffer.distance(from: buffer.startIndex, to: newline) <= limit else {
+                failRecordLimit(generation: generation); return
+            }
             let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
             if let parsed = TranscriptParser.parse(line) {
                 if case .page = parsed { receivedPage = true }
-                if case .failure = parsed { reportedFailure = true }
+                if case .failure = parsed {
+                    reportedFailure = true; stopped = true; self.generation += 1; teardown()
+                    deliver(lines + [parsed, .ended], generation: generation, bytes: bytes + line.count)
+                    return
+                }
                 lines.append(parsed)
                 bytes += line.count
             }
         }
-        // Contract records are bounded; discard malformed unbounded lines.
-        let limit = readingTail ? 64 * 1_048_576 : 1_048_576
-        if buffer.count > limit { buffer.removeAll() }
+        guard buffer.count <= limit else { failRecordLimit(generation: generation); return }
         if !lines.isEmpty { deliver(lines, generation: generation, bytes: bytes) }
+    }
+    private func failRecordLimit(generation gen: Int) {
+        reportedFailure = true; stopped = true; generation += 1; teardown()
+        deliver([.failure(TranscriptParser.lostRecord("store_busy", message: "Conversation record exceeded the display limit")), .ended], generation: gen)
     }
     private func deliver(_ lines: [TranscriptLine], generation gen: Int, bytes: Int = 1024) {
         pendingLines += lines; pendingBytes += bytes

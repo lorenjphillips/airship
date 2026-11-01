@@ -5,6 +5,7 @@ import Foundation
     let root: URL
     let runtime: String
     var calls: [[String]] = []
+    var callHosts: [String?] = []
     var pending: CheckedContinuation<Envelope, Never>?
     var queuePending: CheckedContinuation<Envelope, Never>?
     var transcriptPending: CheckedContinuation<Envelope, Never>?
@@ -39,6 +40,7 @@ import Foundation
     }
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(args)
+        callHosts.append(host)
         switch args.first {
         case "config":
             if holdConfig {
@@ -593,15 +595,46 @@ import Foundation
             recoveryStore.chat.draft = ""; recoveryStore.chat.draftAttachments = [nextFile]
             check(!recoveryStore.chat.recoverDraft(recovered, store: recoveryStore) && recoveryStore.chat.draftAttachments == [nextFile], "Attachment-only destination drafts refuse replacement")
             recoveryStore.chat.draftAttachments = []
+            check(!recoveryStore.chat.canRecoverDraft(recovered, store: recoveryStore), "Saved Drafts disables cross-host attachment recovery")
+            check(!recoveryStore.chat.recoverDraft(recovered, store: recoveryStore) && recoveryStore.chat.draft.isEmpty && recoveryStore.chat.draftAttachments.isEmpty, "Cross-host saved draft recovery cannot retarget attachment paths")
+            recoveryStore.chat.send(recoveryDestination, store: recoveryStore)
+            check(runner.calls.filter { $0.first == "send" }.count == recoverySends && recoveryStore.chat.inputs.isEmpty, "Refused cross-host recovery cannot submit origin files on the destination host")
+            let refusedSaved = ConversationDrafts(defaults: prefs); refusedSaved.configure(durable: true)
+            check(refusedSaved.get(recovered.id).text == recoveryText && refusedSaved.get(recovered.id).attachments == [recoveryFile] && refusedSaved.get(recovered.id).inputs?.first?.id == recoveryInput.id, "Cross-host refusal preserves exact source text, file ranges and original uncertainty")
+            recoveryStore.frames[recoverySource.host] = HostStatus(id: recoverySource.host, reachable: true, units: [sourceUnit])
+            recoveryStore.openTerminal(recoverySource.host, recoverySource.target)
+            recoveryStore.chat.draft = ""
+            recoveryStore.openTerminal(recoveryDestination.host, recoveryDestination.target)
+            let attachmentOnly = recoveryStore.chat.savedDrafts(store: recoveryStore).first { $0.id == recovered.id }!
+            check(!recoveryStore.chat.recoverDraft(attachmentOnly, store: recoveryStore) && recoveryStore.chat.draftAttachments.isEmpty, "Attachment-only saved drafts refuse cross-host recovery")
+            recoveryStore.chat.draftAttachments = [recoveryFile]
+            check(!recoveryStore.chat.recoverDraft(attachmentOnly, store: recoveryStore) && recoveryStore.chat.draftAttachments == [recoveryFile], "Identical paths on different hosts never imply shared attachment ownership")
+            recoveryStore.chat.draftAttachments = []
+            recoveryStore.openTerminal(recoverySource.host, recoverySource.target)
+            check(recoveryStore.chat.draft.isEmpty && recoveryStore.chat.draftAttachments == [recoveryFile] && recoveryStore.chat.inputs.first?.id == recoveryInput.id, "Attachment-only origin survives cross-host attempts and reopen")
+            recoveryStore.chat.draft = recoveryText
+            let recoveryPeer = TermTarget(host: recoverySource.host, target: recoveryDestination.target, title: recoveryDestination.title)
+            recoveryStore.frames[recoverySource.host]?.units = [sourceUnit, destinationUnit]
+            recoveryStore.openTerminal(recoveryPeer.host, recoveryPeer.target)
+            check(!recoveryStore.chat.recoverDraft(attachmentOnly, store: recoveryStore), "A stale attachment-only sheet cannot consume newly edited source text")
             check(recoveryStore.chat.recoverDraft(recovered, store: recoveryStore) && recoveryStore.chat.draft == recoveryText && recoveryStore.chat.draftAttachments == [recoveryFile], "Explicit recovery moves exact unsent text and local file descriptors into an empty composer")
-            check(recoveryStore.chat.inputs.isEmpty && recoveryStore.chat.sessionIdentity(recoveryDestination, store: recoveryStore) == destinationUnit.session_id && runner.calls.filter { $0.first == "send" }.count == recoverySends, "Draft recovery neither sends input nor transfers native history or operation ownership")
+            check(recoveryStore.chat.inputs.isEmpty && recoveryStore.chat.sessionIdentity(recoveryPeer, store: recoveryStore) == destinationUnit.session_id && runner.calls.filter { $0.first == "send" }.count == recoverySends, "Draft recovery neither sends input nor transfers native history or operation ownership")
             let recoverySaved = ConversationDrafts(defaults: prefs); recoverySaved.configure(durable: true)
             let sourceSaved = recoverySaved.get(recoverySource.host + "|unit:" + sourceUnit.unit_id!)
-            let destinationSaved = recoverySaved.get(recoveryDestination.host + "|unit:" + destinationUnit.unit_id!)
+            let destinationSaved = recoverySaved.get(recoveryPeer.host + "|unit:" + destinationUnit.unit_id!)
             check(sourceSaved.text.isEmpty && (sourceSaved.attachments ?? []).isEmpty && sourceSaved.inputs?.first?.id == recoveryInput.id && sourceSaved.inputs?.first?.queuedAttachments == recoveryInput.queuedAttachments && sourceSaved.binding?.revision == 4, "Source accepted input and remote attachment receipts stay in their original binding")
             check(destinationSaved.attachments == [recoveryFile] && destinationSaved.inputs?.isEmpty != false && destinationSaved.binding?.unitID == destinationUnit.unit_id && destinationSaved.binding?.revision == 0, "Destination retains local attachment origin and its own conversation binding")
             recoveryStore.closeTerminal()
             check(recoveryStore.chat.savedDrafts(store: recoveryStore).contains { $0.draft.text == recoveryText }, "Closing the current conversation leaves its draft accessible without a mounted unit")
+            recoveryStore.openTerminal(recoveryPeer.host, recoveryPeer.target)
+            recoveryStore.chat.send(recoveryPeer, store: recoveryStore)
+            try await until("Same-host recovered draft reaches explicit Send", { runner.pending != nil })
+            let recoveredSend = runner.calls.last!
+            check(runner.callHosts.last == recoverySource.host && recoveredSend[1] == destinationUnit.unit_id && recoveredSend.contains("/synthetic/origin/notes.md:2:5") && recoveryStore.chat.inputs.last?.text == recoveryText && recoveryStore.chat.inputs.last?.attachments == [recoveryFile], "Recovered Send preserves exact text and attachment origin on the original host")
+            recoveryStore.chat.draft = "Next edit after recovery\n\t  "
+            runner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("recovered-message"), "operation_id": .string("recovered-operation")]))); runner.pending = nil
+            try await until("Recovered Send acceptance settles independently", { !recoveryStore.chat.sending })
+            check(recoveryStore.chat.draft == "Next edit after recovery\n\t  " && recoveryStore.chat.inputs.last?.phase == .queued, "Recovered Send keeps the next edit separate from accepted input")
             recoveryStore.shutdown()
             let messageRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             messageRunner.namespace = "message-sheet-"
@@ -1174,6 +1207,43 @@ import Foundation
             try await until("Returned immutable unit mounts before a late feed row", { actionStore.unitForDisplay(actionTarget)?.unit_id == restoredUnit.unit_id })
             check(actionStore.chat.history.items.isEmpty && actionStore.unitForDisplay(actionTarget)?.launch_id == restoredUnit.launch_id, "Undo mounts the authenticated returned unit without switching to a stale same-name feed row or fabricating history")
             actionStore.shutdown(); ShellState.shared.selection = nil
+            let lossRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            lossRunner.namespace = "loss-"
+            try FileManager.default.createDirectory(at: lossRunner.directory, withIntermediateDirectories: true)
+            let lossUnit = Unit(name: lossRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", session_id: lossRunner.session, unit_id: lossRunner.unitID, launch_id: lossRunner.launchID, conversation_revision: 0)
+            let lossStore = AirshipStore(env: [:], runner: lossRunner, preferences: prefs)
+            lossStore.chat = ChatSession(draftPreferences: prefs)
+            lossStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [lossUnit])
+            lossStore.openTerminal("box-a", lossRunner.name)
+            let lossTarget = lossStore.terminal!
+            let lossPage: [String: Any] = ["unit_id": lossRunner.unitID, "launch_id": lossRunner.launchID, "conversation_revision": 0, "session_id": lossRunner.session, "events": [["id": "before-loss", "kind": "assistant", "text": "Earlier reply"]]]
+            let lossPageBytes = try JSONSerialization.data(withJSONObject: lossPage)
+            try lossPageBytes.write(to: lossRunner.transcript)
+            await lossStore.chat.open(lossTarget, store: lossStore)
+            try await until("Loss test reads its original page and single follower", { lossStore.chat.history.items.contains { $0.id == "before-loss" } && lossRunner.callsOnDisk().count == 2 })
+            lossStore.chat.draft = "Next ordinary text\n\t  "
+            lossStore.chat.draftAttachments = [nextFile]
+            lossStore.chat.inputs = [ConversationInput(text: "Original unknown input", command: ["send", lossRunner.unitID], operationID: "loss-original", unitID: lossRunner.unitID, launchID: lossRunner.launchID, conversationRevision: 0, phase: .unknown)]
+            let lossInput = lossStore.chat.inputs[0]
+            let heldLossPage = Task { await lossStore.chat.latest(lossTarget, store: lossStore) }
+            try await until("Optional tail read is held before stream loss", { lossRunner.transcriptPending != nil })
+            let damaged = #"{"schema":"airship/v1","event":{"type":"transcript","data":{"text":"Missing required identity"}}}"# + "\n" + #"{"schema":"airship/v1","event":{"type":"transcript","data":{"id":"after-loss","kind":"assistant","text":"Later reply"}}}"# + "\n"
+            try Data(damaged.utf8).write(to: lossRunner.directory.appendingPathComponent("stream-loss"))
+            try await until("Known stream loss is visible while an optional read remains held", { lossStore.chat.failure?.error?.details?["resync"]?.bool == true && lossStore.chat.ended })
+            check(lossStore.chat.history.items.isEmpty && !lossStore.chat.loading && lossStore.chat.draft == "Next ordinary text\n\t  " && lossStore.chat.draftAttachments == [nextFile] && lossStore.chat.inputs.first?.id == lossInput.id && lossStore.chat.inputs.first?.phase == .unknown, "Stream loss clears incomplete history while preserving exact next draft and original uncertainty")
+            lossRunner.transcriptPending?.resume(returning: .success(try JSONDecoder().decode(JSONValue.self, from: lossPageBytes))); lossRunner.transcriptPending = nil
+            await heldLossPage.value
+            check(lossStore.chat.history.items.isEmpty && lossStore.chat.failure != nil, "Late optional page cannot erase stream loss or repopulate incomplete history")
+            try await until("Stream loss retires every original owned child", { lossRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
+            lossStore.chat.reconnect(lossTarget, store: lossStore)
+            try await Task.sleep(for: .milliseconds(100))
+            check(lossRunner.callsOnDisk().count == 2 && lossRunner.calls.filter { $0.first == "send" }.isEmpty, "Loss does not trigger automatic follower retries or input replay")
+            try FileManager.default.removeItem(at: lossRunner.directory.appendingPathComponent("stream-loss"))
+            await lossStore.chat.open(lossTarget, store: lossStore)
+            try await until("Explicit reconnect reloads authoritative history with one new follower", { lossStore.chat.failure == nil && lossStore.chat.history.items.contains { $0.id == "before-loss" } && lossRunner.callsOnDisk().count == 4 })
+            check(lossStore.chat.inputs.first?.id == lossInput.id && lossStore.chat.inputs.first?.phase == .unknown && lossStore.chat.draft == "Next ordinary text\n\t  ", "Explicit history resync never retries or rewrites input")
+            lossStore.shutdown()
+            try await until("Loss recovery shutdown releases all owned children", { lossRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
         }
         print("Conversation lifecycle harness: \(checks) checks passed")
     }

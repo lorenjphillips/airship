@@ -82,8 +82,8 @@ final class NativeChecks {
         let protocolSources = sources(["Model", "CLI", "Feed", "CLIInstall"])
         try compile("protocol", sources: protocolSources + sources(["ModelDisplay"]) + [labels, harness("ProtocolHarness")])
         try compile("installer", sources: protocolSources + [labels, harness("CLIInstallHarness")])
-        try compile("transcript", sources: protocolSources + sources(["Transcript", "ChatHistory"]) + [labels, harness("TranscriptHarness")], arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
-        try compile("drafts", sources: sources(["Model", "ConversationDrafts"]) + [harness("DraftHarness")])
+        try transcript()
+        try drafts()
         try compile("programmatic", sources: sources(["Model", "ProgrammaticSessions"]) + [labels, harness("ProgrammaticHarness")])
         try compile("composer", sources: sources(["ComposerCommand"]) + [harness("ComposerCommandsHarness")])
         try compile("project-folders", sources: protocolSources + sources(["ProjectFolders"]) + [labels, harness("ProjectFoldersHarness")])
@@ -184,6 +184,16 @@ final class NativeChecks {
         }
     }
 
+    func drafts() throws {
+        try compile("drafts", sources: ["Sources/Airship/Model.swift", "Sources/Airship/ConversationDrafts.swift", "Tests/DraftHarness.swift"].map { app.appendingPathComponent($0).path })
+    }
+
+    func transcript() throws {
+        let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    /// The mark's colour") + "}\n")
+        let sources = ["Model", "CLI", "Feed", "CLIInstall", "Transcript", "ChatHistory"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
+        try compile("transcript", sources: sources + [labels, app.appendingPathComponent("Tests/TranscriptHarness.swift").path], arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
+    }
+
     func fullHarness() throws {
         let root = work.appendingPathComponent("full-harness"), sources = root.appendingPathComponent("Sources/Airship")
         try FileManager.default.createDirectory(at: sources.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -194,10 +204,10 @@ final class NativeChecks {
         let launcher = sources.appendingPathComponent("AirshipApp.swift")
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
-        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness"] {
+        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness"] {
             try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
         }
-        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
+        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         let package = try text("Package.swift")
         guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
         try (String(package[..<end.lowerBound]) + "    ]\n)\n").write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -225,6 +235,8 @@ struct NativeChecksMain {
         let mode = CommandLine.arguments.dropFirst(2).first ?? "harnesses"
         switch mode {
         case "harnesses": try checks.harnesses()
+        case "drafts": try checks.drafts()
+        case "transcript": try checks.transcript()
         case "overlay": try checks.compilerOverlay()
         case "moves": try checks.moves()
         case "full": try checks.fullHarness()

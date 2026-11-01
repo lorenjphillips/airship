@@ -103,6 +103,71 @@ struct TermTarget: Equatable, Sendable { var host: String; var target: String; v
         let burstProcess = Int32(try String(contentsOf: burstPID, encoding: .utf8))!
         bounded.stop(); try await Task.sleep(for: .milliseconds(1100))
         precondition(kill(burstProcess, 0) == -1, "Overflow left an owned reader alive")
+        var lossFailures = 0
+        func lossCheck(_ condition: Bool, _ message: String) {
+            FileHandle.standardOutput.write(Data("\(condition ? "PASS" : "FAIL") \(message)\n".utf8))
+            if !condition { lossFailures += 1 }
+        }
+        let invalidFrames = [
+            #"{"schema":"airship/v999","event":{"type":"transcript","data":{"id":"wrong-version"}}}"#,
+            #"{"schema":"airship/v1","event":{"type":"transcript","data":{"kind":"assistant","text":"Lost"}}}"#,
+            #"{"schema":"airship/v1","event":{"type":"transcript_reset","data":{"events":"invalid"}}}"#,
+            #"{"schema":"airship/v1","ok":true,"data":{"events":[{"text":"Missing identity"}]}}"#,
+            #"{"schema":"airship/v1","event":false}"#,
+            #"{"schema":"airship/v1","event":{"data":{"id":"lost","text":"Lost"}}}"#,
+            #"{"schema":"airship/v1","event":{"type":"","data":{"id":"lost"}}}"#,
+            #"{}"#,
+            #"{"schema":"airship/v1","ok":true,"data":{"events":[{"id":"","text":"Lost"},{"id":"","text":"Collapsed"}]}}"#,
+            #"{"schema":"airship/v1","event":{"type":"transcript_reset","data":{"session_id":"original","events":[{"id":""}]}}}"#,
+            #"{"schema":7,"event":{"type":"transcript","data":{"id":"lost"}}}"#,
+            #"{"schema":"airship/v1","event":{"type":"transcript","data":{"id":"lost","text":false}}}"#,
+            #"{"schema":"airship/v1","event":{"type":"transcript","data":{"id":"lost","tool":{"result":{"text":false}}}}}"#
+        ]
+        for (index, frame) in invalidFrames.enumerated() {
+            if case .failure(let error) = TranscriptParser.parse(Data(frame.utf8)) {
+                lossCheck(error.error?.details?["resync"]?.bool == true, "Invalid known frame \(index) requires visible resync")
+            } else { lossCheck(false, "Invalid known frame \(index) cannot disappear") }
+        }
+        let optional = #"{"schema":"airship/v1","event":{"type":"future_optional","data":{"new":true}}}"#
+        lossCheck(TranscriptParser.parse(Data(optional.utf8)) == nil, "Unknown optional event stays forward compatible")
+        let extended = #"{"schema":"airship/v1","event":{"type":"transcript","data":{"id":"extended","kind":"future_kind","text":"  Exact\n\ttext  ","future":true}}}"#
+        if case .event(let event) = TranscriptParser.parse(Data(extended.utf8)) {
+            lossCheck(event.id == "extended" && event.text == "  Exact\n\ttext  ", "Unknown fields and kinds preserve ordinary text")
+        } else { lossCheck(false, "Valid extended event remains readable") }
+        if case .event(let event) = TranscriptParser.parse(Data(#"{"event":{"type":"transcript","data":{"id":"legacy"}}}"#.utf8)) {
+            lossCheck(event.id == "legacy", "Missing optional schema and event fields remain compatible")
+        } else { lossCheck(false, "Legacy event remains readable") }
+        let oversized = String(repeating: "x", count: 1_048_577)
+        let lossCases = invalidFrames.map { (Data(($0 + "\n").utf8), false) }
+            + [(Data((oversized + "\n").utf8), false), (Data(oversized.utf8), false), (Data((invalidFrames[3] + "\n").utf8), true)]
+        let partialIndex = invalidFrames.count + 1
+        for (index, item) in lossCases.enumerated() {
+            let executable = dir.appendingPathComponent("loss-\(index)"), payload = dir.appendingPathComponent("loss-data-\(index)"), calls = dir.appendingPathComponent("loss-pid-\(index)")
+            var bytes = Data((eventLine + "\n" + optional + "\n").utf8)
+            bytes.append(item.0)
+            if index != partialIndex { bytes.append(Data((eventLine.replacingOccurrences(of: "live", with: "after-loss") + "\n").utf8)) }
+            try bytes.write(to: payload)
+            let later = index == partialIndex ? "\n/bin/sleep 0.1\nprintf '%s\\n' '' " + Shell.q(eventLine.replacingOccurrences(of: "live", with: "after-loss")) : ""
+            let script = "#!/bin/sh\nprintf '%s\\n' $$ >> " + Shell.q(calls.path) + "\n/bin/cat " + Shell.q(payload.path) + later + "\nwhile IFS= read -r line; do :; done\n"
+            try script.write(to: executable, atomically: true, encoding: .utf8)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: executable.path)
+            var failures = 0, endings = 0, afterLoss = false, resync = false
+            let reader = Transcript(path: executable.path, target: TermTarget(host: "box-a", target: "synthetic", title: "Synthetic"), loadTail: item.1) { lines in
+                for line in lines {
+                    if case .failure(let error) = line { failures += 1; resync = error.error?.details?["resync"]?.bool == true }
+                    if case .ended = line { endings += 1 }
+                    if case .event(let event) = line, event.id == "after-loss" { afterLoss = true }
+                }
+            }
+            reader.start()
+            for _ in 0..<100 where endings == 0 { try await Task.sleep(for: .milliseconds(10)) }
+            lossCheck(failures == 1 && endings == 1 && resync && !afterLoss, "Stream loss \(index) stops once with visible resync and no later event")
+            let pids = try String(contentsOf: calls, encoding: .utf8).split(separator: "\n").compactMap { Int32($0) }
+            for _ in 0..<100 where pids.contains(where: { kill($0, 0) == 0 }) { try await Task.sleep(for: .milliseconds(10)) }
+            lossCheck(pids.count == 1 && pids.allSatisfy { kill($0, 0) != 0 }, "Stream loss \(index) terminates its owned process without another follower")
+            reader.stop()
+        }
+        if lossFailures != 0 { throw NSError(domain: "TranscriptLoss", code: lossFailures) }
         print("Owned 1.6 MB initial page transitions without overlap; close during initial load also ends its process.")
         print("Eight immediate-exit streams retained their final reset before EOF.")
         print(String(format: "Follower close: process ended; idle CPU %.4f s / 0.5 s; transcript regressions passed", idle))

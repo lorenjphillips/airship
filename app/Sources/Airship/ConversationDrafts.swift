@@ -137,6 +137,7 @@ struct ConversationInput: Codable, Identifiable {
         let draft: Draft
         var host: String { String(id.prefix { $0 != "|" }) }
         var title: String { draft.title ?? "Previous conversation" }
+        func canRecover(on host: String) -> Bool { self.host == host || (draft.attachments ?? []).isEmpty }
     }
     private let defaults: UserDefaults
     init(defaults: UserDefaults = .standard) { self.defaults = defaults }
@@ -157,6 +158,7 @@ struct ConversationInput: Codable, Identifiable {
     func recover(_ entry: Recovery, into key: String) -> Bool {
         guard entry.id != key, var source = values[entry.id], var destination = values[key],
               source.text == entry.draft.text, source.attachments == entry.draft.attachments,
+              entry.canRecover(on: String(key.prefix { $0 != "|" })),
               destination.text.isEmpty, (destination.attachments ?? []).isEmpty else { return false }
         destination.text = source.text; destination.attachments = source.attachments
         destination.attachmentFailure = nil; destination.attachmentCommand = []

@@ -36,6 +36,11 @@ import Foundation
         var ownership = try page().map { data in ["unit_id", "launch_id", "conversation_revision", "session_id"].map { String(describing: data[$0] ?? "") } }
         let deadline = Date().addingTimeInterval(25)
         while Date() < deadline, ended.wait(timeout: .now() + 0.02) == .timedOut {
+            if let damaged = try? Data(contentsOf: directory.appendingPathComponent("stream-loss")) {
+                FileHandle.standardOutput.write(damaged)
+                _ = ended.wait(timeout: .now() + 5)
+                return
+            }
             guard let data = try page() else { continue }
             let currentOwnership = ["unit_id", "launch_id", "conversation_revision", "session_id"].map { String(describing: data[$0] ?? "") }
             if !bound || ownership != currentOwnership {

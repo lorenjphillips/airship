@@ -483,10 +483,10 @@ import AppKit
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "conversation-saved-drafts", kind: .sheet(.wide), note: "Explicit recovery of local unsent text and attachments", prepare: { s in
                 await freshSession(s)
-                let original = s.terminal?.id
+                let originalHost = s.terminal?.host
                 s.chat.draft = "Keep the exact unsent notes after moving the conversation.\n\tReview the attached section.  "
                 s.chat.draftAttachments = [DraftAttachment(path: "/synthetic/notes.md", name: "notes.md", size: 2048, kind: "file", lineStart: 2, lineEnd: 5)]
-                if let (host, destination) = s.units.first(where: { $0.0 + "|" + $0.1.displayName != original && $0.1.runtime != nil }) {
+                if let (host, destination) = s.units.first(where: { $0.0 != originalHost && $0.1.runtime != nil }) {
                     s.openTerminal(host, destination.displayName)
                     if let target = s.terminal { s.takenOver.insert(s.takeoverKey(target)) }
                 } else { s.closeTerminal() }

@@ -126,14 +126,15 @@ import Observation
         persistDraft()
         return drafts.recoverable(excluding: store.terminal?.id == draftTarget ? draftKey : nil)
     }
-    func canRecoverDraft(store: AirshipStore) -> Bool {
+    func canRecoverDraft(_ entry: ConversationDrafts.Recovery? = nil, store: AirshipStore) -> Bool {
         guard let target = store.terminal, !target.isPane, store.terminalModes[target.id] != true else { return false }
+        guard entry?.canRecover(on: target.host) != false else { return false }
         return store.canCompose(target) && store.historyHit == nil && contextSession == nil && draftTarget == target.id
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
             && draft.isEmpty && draftAttachments.isEmpty
     }
     func recoverDraft(_ entry: ConversationDrafts.Recovery, store: AirshipStore) -> Bool {
-        guard canRecoverDraft(store: store), let scope = draftKey else { return false }
+        guard canRecoverDraft(entry, store: store), let scope = draftKey else { return false }
         persistDraft()
         guard drafts.recover(entry, into: scope) else { return false }
         let saved = drafts.get(scope)
@@ -171,6 +172,7 @@ import Observation
     private var transcriptSession: String?
     private var followingIdentity: String?
     private var deferred: [TranscriptLine] = []
+    private var automaticResets = 0
     private var reads: [UUID: Task<Envelope, Never>] = [:]
     private var queueRevisions: [String: Int] = [:]
     private var queueSnapshots: [String: MessageQueue] = [:]
@@ -191,6 +193,7 @@ import Observation
 
     func reconnect(_ target: TermTarget, store: AirshipStore) {
         guard stream == nil, !loading, contextSession == nil, store.active, store.chatVisible,
+              failure?.error?.details?["resync"]?.bool != true,
               store.terminal?.id == target.id, store.terminalModes[target.id] != true else { return }
         Task { await open(target, store: store, restarting: false) }
     }
@@ -214,6 +217,8 @@ import Observation
         let expected = sessionIdentity(target, store: store)
         let changedSession = transcriptSession.map { !expected.isEmpty && $0 != expected } == true
         if !restarting, followingIdentity == identity, stream != nil, !changedSession, store.chatVisible { return }
+        if restarting || currentProjection != projection || changedSession { automaticResets = 0 }
+        if !restarting, failure?.error?.details?["resync"]?.bool == true { return }
         close()
         if currentProjection != projection || changedSession { history.reset(); transcriptSession = nil; find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
         currentTarget = target.id; currentProjection = projection
@@ -228,7 +233,7 @@ import Observation
             guard active == token, store.terminal?.id == target.id, store.chatVisible else { return }
             loading = false
             if result.succeeded, let page = result.data(as: TranscriptPage.self) { apply(page, target: target, store: store) }
-            else { failure = result }
+            else { rejectRead(result) }
             return
         }
         guard let path = store.cli.path else {
@@ -236,10 +241,13 @@ import Observation
         }
         let follower = Transcript(path: path, target: target, selector: requestTarget(target, store: store), loadTail: true) { [weak self, weak store] lines in
             guard let self, let store, active == self.token, store.chatVisible else { return }
+            if let loss = lines.first(where: { if case .failure(let error) = $0 { return error.error?.details?["resync"]?.bool == true }; return false }) {
+                self.consume([loss], target: target, store: store); return
+            }
             if self.loadingTail {
                 guard self.deferred.count + lines.count <= ChatDeliveryLimit.events else {
                     self.close(); self.history.reset(); self.transcriptSession = nil; self.ended = true
-                    self.failure = .local("store_busy", "Conversation display fell behind", hint: "Reconnect to load the latest native conversation.")
+                    self.failure = TranscriptParser.lostRecord("store_busy", message: "Conversation display fell behind")
                     return
                 }
                 self.deferred += lines; return
@@ -301,15 +309,26 @@ import Observation
                 events.append(event)
             case .reset(let page):
                 if let page, !accepts(page, target: target, store: store, requiresSession: false) { return }
+                if let previous = transcriptSession, let replacement = page?.session_id,
+                   replacement != previous, replacement == sessionIdentity(target, store: store) { automaticResets = 0 }
+                guard automaticResets < 1 else {
+                    command = ["transcript", requestTarget(target, store: store), "--tail", "200"]
+                    loseHistory(TranscriptParser.lostRecord(message: "Conversation history repeatedly requested a reload"))
+                    return
+                }
+                automaticResets += 1
                 close()
                 history.reset()
                 transcriptSession = nil
                 let reset = token
-                Task { if reset == token { await open(target, store: store) } }
+                Task { if reset == token { await open(target, store: store, restarting: false) } }
                 return
             case .failure(let error):
-                if error.error?.details?["resync"]?.bool == true { history.reset(); transcriptSession = nil }
                 command = ["transcript", requestTarget(target, store: store), "--tail", "200"] + (loading ? [] : ["--follow"])
+                if error.error?.details?["resync"]?.bool == true {
+                    loseHistory(error)
+                    return
+                }
                 loading = false; failure = error
             case .ended:
                 loading = false
@@ -323,6 +342,15 @@ import Observation
         if wouldOverflow { Task { await latest(target, store: store) } }
         else { history.apply(events); observeInputs(target: target) }
     }
+    private func loseHistory(_ error: Envelope) {
+        close(); history.reset(); transcriptSession = nil; find.close()
+        unavailable = nil; unavailableReason = nil; ended = true; failure = error
+    }
+    private func rejectRead(_ result: Envelope) {
+        if result.succeeded {
+            loseHistory(TranscriptParser.lostRecord(message: "Conversation response could not be decoded"))
+        } else { loading = false; failure = result }
+    }
     func showHit(_ hit: HistoryHit, target: TermTarget, store: AirshipStore) async {
         close(); history.reset(); currentTarget = target.id; loading = true; failure = nil; ended = false
         contextSession = hit.session_id; contextAnchor = hit.event_id
@@ -334,7 +362,7 @@ import Observation
         if result.succeeded, let page = result.data(as: TranscriptPage.self) {
             history.replace(page); history.browsing = true; find.update(history.items)
             find.selected = find.matches.firstIndex { $0.event == hit.event_id } ?? 0; find.revision += 1
-        } else { failure = result }
+        } else { rejectRead(result) }
     }
     func latest(_ target: TermTarget, store: AirshipStore) async {
         if contextSession != nil { store.historyHit = nil; await open(target, store: store); return }
@@ -345,7 +373,7 @@ import Observation
         guard active == token else { return }
         loadingTail = false
         if result.succeeded, let page = result.data(as: TranscriptPage.self) { failure = nil; apply(page, target: target, store: store) }
-        else { failure = result; command = args }
+        else { rejectRead(result); command = args }
         let queued = deferred; deferred = []; consume(queued, target: target, store: store)
     }
     func earlier(_ target: TermTarget, store: AirshipStore) async {
@@ -358,19 +386,21 @@ import Observation
         if result.succeeded, let page = result.data(as: TranscriptPage.self) {
             guard accepts(page, target: target, store: store) else { return }
             history.apply(page.events ?? [], earlier: true); history.before = page.before; failure = nil
-        } else { failure = result; command = args }
+        } else { rejectRead(result); command = args }
     }
     func full(_ event: TranscriptEvent, target: TermTarget, store: AirshipStore) async {
         let active = token, args = ["transcript", requestTarget(target, store: store), "--full", event.id] + ((contextSession ?? transcriptSession).map { ["--session", $0] } ?? [])
         let result = await read(args, host: target.host, store: store)
         guard active == token else { return }
         if result.succeeded {
-            failure = nil
-            if let event = result.data(as: TranscriptEvent.self) {
+            if result.data?["events"] == nil, let event = result.data(as: TranscriptEvent.self) {
                 guard accepts(TranscriptPage(session_id: event.session_id, unit_id: event.unit_id, launch_id: event.launch_id, conversation_revision: event.conversation_revision), target: target, store: store, requiresSession: false) else { return }
-                history.apply([event])
+                failure = nil; history.apply([event])
             }
-            else if let page = result.data(as: TranscriptPage.self), accepts(page, target: target, store: store) { history.apply(page.events ?? []) }
+            else if result.data?["events"] != nil, let page = result.data(as: TranscriptPage.self) {
+                guard accepts(page, target: target, store: store) else { return }
+                failure = nil; history.apply(page.events ?? [])
+            } else { rejectRead(result); command = args }
         }
         else { failure = result; command = args }
     }
