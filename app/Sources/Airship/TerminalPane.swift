@@ -20,11 +20,13 @@ struct TerminalPane: View {
     private var fontSize: Double { ZoomState.shared.terminalFontSize }
 
     var body: some View {
+        let attachment = store.terminalAttachment(term)
+        let dropOwnership = store.fileDropOwnership(term)
         VStack(spacing: 0) {
             if let session = store.sessions[term.id] { SessionBar(session: session).zIndex(1) }
-            if let unit = store.frames[term.host]?.units?.first(where: { $0.name == term.target }),
+            if let unit = store.unitForDisplay(term),
                unit.blocked?.kind == "login", let runtime = unit.runtime {
-                RuntimeSignInView(host: term.host, runtime: runtime, target: term.target, loginBlocked: true, blockedSince: unit.blocked?.since, blockedFingerprint: unit.blocked?.fingerprint)
+                RuntimeSignInView(host: term.host, runtime: runtime, target: unit.commandTarget, loginBlocked: true, blockedSince: unit.blocked?.since, blockedFingerprint: unit.blocked?.fingerprint)
                     .padding(Space.x12)
             }
             if store.termEnded {
@@ -40,11 +42,11 @@ struct TerminalPane: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             FileTransferFeedback(target: term).padding(.horizontal, 12)
-            TerminalHost(term: term, freshRuntime: store.sessions[term.id]?.state.runtime, underway: store.sessions[term.id]?.submitted == true, cli: store.cli.path, mock: store.mock, fontSize: fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
-                         onEnded: { if store.terminal == term { store.termEnded = true } },
-                         onDrop: { store.dropFiles($0) },
-                         onSubmit: { store.sessions[term.id]?.markSubmitted() })
-                .id("\(term.id)#\(store.termGeneration)")
+            TerminalHost(term: term, attachment: attachment, reader: store.terminalReader, runner: store.cli, isCurrent: { store.ownsTerminalAttachment(attachment) }, freshRuntime: store.sessions[term.id]?.state.runtime, underway: store.sessions[term.id]?.submitted == true, cli: store.cli.path, mock: store.mock, fontSize: fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
+                         onEnded: { if store.ownsTerminalAttachment(attachment) { store.termEnded = true } },
+                         onDrop: { urls in Task { await store.insertFiles(urls, target: term, destination: .terminal, ownership: dropOwnership) } },
+                         onSubmit: { if store.ownsTerminalAttachment(attachment) { store.sessions[term.id]?.markSubmitted() } })
+                .id(attachment.id)
                 .padding(.leading, 10).padding(.top, 6).padding(.bottom, 4)
         }
         .task(id: term.id) {
@@ -183,6 +185,10 @@ final class AirshipGhosttyView: AppTerminalView {
 
 private struct TerminalHost: NSViewRepresentable {
     let term: TermTarget
+    let attachment: TerminalAttachment
+    let reader: TerminalAttachmentReader
+    let runner: any CLIRunner
+    let isCurrent: () -> Bool
     let freshRuntime: String?
     let underway: Bool
     let cli: String?
@@ -206,15 +212,22 @@ private struct TerminalHost: NSViewRepresentable {
             let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
             context.coordinator.mockSession = session
             view.configuration = TerminalSurfaceOptions(backend: .inMemory(session))
-        } else if let cli {
+        } else if cli != nil {
             let coordinator = context.coordinator
+            guard isCurrent() else { return view }
+            let token = reader.begin { [weak view, weak coordinator] in
+                coordinator?.attachTask?.cancel()
+                coordinator?.stopWatchingExit()
+                view?.controller = nil
+            }
+            coordinator.cancelAttachment = { reader.cancel(token) }
             coordinator.attachTask = Task { @MainActor [weak view, weak coordinator] in
-                let result = await CLI(path: cli).run(AttachPlan.arguments(for: term), host: term.host)
-                guard !Task.isCancelled, let view, let coordinator else { return }
+                guard isCurrent(), let result = await reader.read(attachment, token: token, runner: runner),
+                      !Task.isCancelled, isCurrent(), let view, let coordinator else { return }
                 guard result.succeeded, let command = result.data(as: AttachPlan.self)?.command else {
                     let message = result.error?.message ?? "The CLI returned an invalid terminal attachment"
                     let hint = result.error?.hint ?? "Reconnect to request a fresh attachment plan."
-                    let recovery = "airship " + Shell.join(CLIArgs.full(AttachPlan.arguments(for: term), host: term.host))
+                    let recovery = "airship " + Shell.join(CLIArgs.full(attachment.arguments, host: term.host))
                     let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
                     coordinator.mockSession = session
                     view.controller = nil
@@ -278,6 +291,7 @@ private struct TerminalHost: NSViewRepresentable {
         if let monitor = coordinator.keyMonitor { NSEvent.removeMonitor(monitor) }
         coordinator.attachTask?.cancel()
         coordinator.attachTask = nil
+        coordinator.cancelAttachment?(); coordinator.cancelAttachment = nil
         coordinator.stopWatchingExit()
         if let o = coordinator.focusObserver { NotificationCenter.default.removeObserver(o) }
         if let o = coordinator.pasteObserver { NotificationCenter.default.removeObserver(o) }
@@ -294,6 +308,7 @@ private struct TerminalHost: NSViewRepresentable {
         var keyMonitor: Any?
         var mockSession: InMemoryTerminalSession?
         var attachTask: Task<Void, Never>?
+        var cancelAttachment: (() -> Void)?
         var onEnded: () -> Void
         var focusObserver: Any?
         var pasteObserver: Any?
@@ -363,7 +378,7 @@ private struct TerminalHost: NSViewRepresentable {
         self.onClose = onClose
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 520),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Shell · \(term.target) · \(store.label(term.host))"
+        window.title = "Shell · \(term.title) · \(store.label(term.host))"
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(rootView: PlainShellPane(term: term).environment(store))
         super.init(window: window)
@@ -379,21 +394,23 @@ struct PlainShellPane: View {
     let term: TermTarget
     @State private var ended = false
     @State private var generation = 0
+    @State private var reader = TerminalAttachmentReader()
     var body: some View {
+        let attachment = TerminalAttachment(target: term, generation: generation)
         VStack(spacing: 0) {
             if ended {
                 HStack {
                     Text("Shell ended").foregroundStyle(.secondary)
                     Spacer()
-                    AButton("Open Again", kind: .secondary, size: .sm) { ended = false; generation += 1 }
+                    AButton("Open Again", kind: .secondary, size: .sm) { reader.cancel(); ended = false; generation += 1 }
                 }.padding(12)
                 Text("airship " + Shell.join(["attach", term.host + ":" + term.target, "--shell"]))
                     .font(.caption.monospaced()).textSelection(.enabled).padding(.bottom, 8)
             }
-            TerminalHost(term: term, freshRuntime: nil, underway: false, cli: store.cli.path, mock: store.mock,
+            TerminalHost(term: term, attachment: attachment, reader: reader, runner: store.cli, isCurrent: { store.active && attachment.generation == generation }, freshRuntime: nil, underway: false, cli: store.cli.path, mock: store.mock,
                          fontSize: ZoomState.shared.terminalFontSize, themeRevision: ThemeState.shared.revision,
                          onEnded: { ended = true }, onDrop: { _ in }, onSubmit: {})
                 .id(generation).padding(8)
-        }.background(P.sidebar)
+        }.background(P.sidebar).onDisappear { reader.cancel() }
     }
 }

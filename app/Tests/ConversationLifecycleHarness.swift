@@ -9,6 +9,8 @@ import Foundation
     var queuePending: CheckedContinuation<Envelope, Never>?
     var transcriptPending: CheckedContinuation<Envelope, Never>?
     var actionPending: CheckedContinuation<Envelope, Never>?
+    var attachPending: CheckedContinuation<Envelope, Never>?
+    var attachCancelled = 0
     var holdActions = false
     var holdQueue = false
     var queue = MessageQueue()
@@ -35,6 +37,10 @@ import Foundation
             if runtime == "claude" { unit["session_id"] = .string(session) }
             return .success(.object(["unit": .object(unit)]))
         case "send": return await withCheckedContinuation { pending = $0 }
+        case "attach":
+            let result = await withCheckedContinuation { attachPending = $0 }
+            if Task.isCancelled { attachCancelled += 1 }
+            return result
         case "stop", "close", "restart", "history":
             if holdActions { return await withCheckedContinuation { actionPending = $0 } }
             return .success()
@@ -647,6 +653,54 @@ import Foundation
                 check(messageRunner.calls.count == beforeOffline && offlineMessage.text == "Preserve offline sheet text\t  " && offlineMessage.receipt == nil && staleStore.chat.messageDraft(messageTarget, unit: messageReplacement, store: staleStore) == offlineMessage.text, "Host refusal preserves exact separate sheet draft and issues zero CLI calls")
             }
             staleStore.shutdown()
+            let terminalRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            let terminalStore = AirshipStore(env: [:], runner: terminalRunner, preferences: prefs)
+            let terminalOriginal = Unit(name: "terminal-shared", runtime: runtime, started: 100, unit_id: "terminal-original", launch_id: "terminal-launch", conversation_revision: 2)
+            var terminalReplacement = terminalOriginal; terminalReplacement.unit_id = "terminal-replacement"
+            terminalStore.frames["box-a"] = HostStatus(id: "box-a", units: [terminalOriginal])
+            terminalStore.openTerminal("box-a", "terminal-shared")
+            let terminalTarget = terminalStore.terminal!
+            let originalAttachment = terminalStore.terminalAttachment(terminalTarget)
+            var releasedAttachment = false
+            let oldAttachToken = terminalStore.terminalReader.begin { releasedAttachment = true }
+            let oldAttachRead = Task { await terminalStore.terminalReader.read(originalAttachment, token: oldAttachToken, runner: terminalRunner) }
+            try await until("Old attachment plan read is suspended", { terminalRunner.attachPending != nil })
+            check(terminalRunner.calls.last == ["attach", terminalOriginal.unit_id!, "--dry-run"], "Managed attachment resolves the captured immutable unit")
+            let terminalGeneration = terminalStore.termGeneration
+            terminalStore.frames["box-a"]?.units = [terminalReplacement]
+            terminalStore.openTerminal("box-a", "terminal-shared")
+            check(terminalStore.termGeneration != terminalGeneration, "Explicit same-name owner selection invalidates Terminal attachment synchronously")
+            check(releasedAttachment && !terminalStore.terminalReader.owns(oldAttachToken) && !terminalStore.ownsTerminalAttachment(originalAttachment), "Replacement synchronously releases the old surface and held attachment ownership")
+            terminalRunner.attachPending?.resume(returning: .success(.object(["argv": .array([.string("/synthetic/old-attach")])]))); terminalRunner.attachPending = nil
+            let oldAttachResult = await oldAttachRead.value
+            check(oldAttachResult == nil && terminalRunner.attachCancelled == 1, "Late old attachment result is rejected and its owned CLI task cancelled")
+            let replacementAttachment = terminalStore.terminalAttachment(terminalTarget)
+            let replacementToken = terminalStore.terminalReader.begin()
+            terminalStore.terminalReader.cancel(oldAttachToken)
+            check(terminalStore.terminalReader.owns(replacementToken), "Late old dismantle cannot cancel a new attachment owner")
+            terminalReplacement.session_id = "late-terminal-native"
+            terminalStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [terminalReplacement]), ts: nil))
+            check(terminalStore.terminalAttachment(terminalTarget) == replacementAttachment && terminalStore.terminalReader.owns(replacementToken), "First native ID binding preserves the Terminal process and held read")
+            terminalReplacement.conversation_revision = 3
+            terminalStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [terminalReplacement]), ts: nil))
+            check(terminalStore.terminalAttachment(terminalTarget) == replacementAttachment && terminalStore.terminalReader.owns(replacementToken), "Same-process clear preserves Terminal continuity independently of Chat history")
+            terminalReplacement.launch_id = "new-terminal-launch"
+            terminalStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [terminalReplacement]), ts: nil))
+            check(!terminalStore.terminalReader.owns(replacementToken) && terminalStore.terminalAttachment(terminalTarget) != replacementAttachment, "Launch change synchronously invalidates the prior attachment process")
+            let reconnectAttachment = terminalStore.terminalAttachment(terminalTarget)
+            terminalStore.reconnectTerminal()
+            check(terminalStore.terminalAttachment(terminalTarget).selector == terminalReplacement.unit_id && !terminalStore.ownsTerminalAttachment(reconnectAttachment), "Reconnect retains immutable target and invalidates prior attachment work")
+            let rawTarget = TermTarget(host: "box-a", target: "%41", title: "Raw")
+            check(TerminalAttachment(target: rawTarget, unit: terminalReplacement, generation: 0).arguments == ["attach", "%41", "--dry-run"], "Raw pane routing remains compatible")
+            let shellTarget = TermTarget(host: "box-a", target: terminalOriginal.unit_id!, title: terminalOriginal.displayName, isShell: true)
+            check(TerminalAttachment(target: shellTarget, generation: 0).arguments == ["attach", terminalOriginal.unit_id!, "--shell", "--dry-run"], "Independent shell retains its captured managed selector")
+            let shutdownToken = terminalStore.terminalReader.begin()
+            terminalStore.apply(.hostError(id: "box-a", error: BriefError(code: "offline", message: "Synthetic disconnection"), ts: nil))
+            check(!terminalStore.terminalReader.owns(shutdownToken), "Host disconnection synchronously cancels attachment reads")
+            let finalToken = terminalStore.terminalReader.begin()
+            terminalStore.shutdown()
+            check(!terminalStore.terminalReader.owns(finalToken), "Shutdown releases attachment ownership")
+
             let actionRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             actionRunner.namespace = "action-"; actionRunner.holdActions = true
             let actionStore = AirshipStore(env: [:], runner: actionRunner, preferences: prefs)

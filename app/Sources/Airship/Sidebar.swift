@@ -446,7 +446,7 @@ struct UnitSidebarRow: View {
 
     private var menuHead: [AMenuItem] {
         var items = [AMenuItem("Open Terminal", key: Shortcuts.find(.openTerminal).menuEquivalent?.description) { ShellState.shared.activate(rowID.key, store, focusTerminal: true) },
-                     AMenuItem(Shortcuts.find(.openShell).title) { store.openShell(host, unit.displayName) },
+                     AMenuItem(Shortcuts.find(.openShell).title) { store.openShell(host, unit.commandTarget, title: unit.displayName) },
                      AMenuItem("Send Message…", key: Shortcuts.key(.sendMessage)) { store.sheet = .send(host, unit) },
                      AMenuItem("Details", key: Shortcuts.find(.details).menuEquivalent?.description) { details = true },
                      AMenuItem("Model & Context…", key: Shortcuts.key(.modelContext)) { store.sheet = .models(host, unit) }]

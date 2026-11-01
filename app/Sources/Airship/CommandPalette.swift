@@ -119,7 +119,7 @@ enum PaletteLayout {
             let name = unit.displayName, label = s.label(host)
             let mark = PaletteMark.status(ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: s.isStale(host) ? "Host not reporting" : nil))
             c.append(PaletteCommand(id: "attach-\(host):\(name)", group: "Units", title: name, subtitle: label, keywords: "\(unit.roleName) open terminal attach \(unit.activity ?? "")", key: Shortcuts.digitKey(.unitN, i + 1), mark: mark) { s.openTerminal(host, name) })
-            c.append(PaletteCommand(id: "shell-\(host):\(name)", group: "Units", title: "Open Shell — \(name)", subtitle: label, keywords: "login shell working directory", searchOnly: true) { s.openShell(host, name) })
+            c.append(PaletteCommand(id: "shell-\(host):\(name)", group: "Units", title: "Open Shell — \(name)", subtitle: label, keywords: "login shell working directory", searchOnly: true) { s.openShell(host, unit.commandTarget, title: name) })
             c.append(PaletteCommand(id: "details-\(host):\(name)", group: "Units", title: "Details — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.details)) {
                 ShellState.shared.selection = .unit(host: host, name: name)
                 ShellState.shared.detailsRequest = .unit(host: host, name: name)

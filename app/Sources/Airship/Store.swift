@@ -90,10 +90,13 @@ enum ConnectionPhase: String {
     var launchQueued = false
     var pendingSession: SessionLaunch?
     var sessions: [String: SessionLaunch] = [:]
-    var terminal: TermTarget? { didSet { if oldValue?.id != terminal?.id { fileDropSurface = UUID() } } }
+    var terminal: TermTarget? {
+        willSet { if terminal?.id != newValue?.id { invalidateTerminalAttachment() } }
+        didSet { if oldValue?.id != terminal?.id { fileDropSurface = UUID() } }
+    }
     var terminalModes: [String: Bool] = [:] {
         didSet {
-            if let target = terminal, (oldValue[target.id] == true) != (terminalModes[target.id] == true) { fileDropSurface = UUID() }
+            if let target = terminal, (oldValue[target.id] == true) != (terminalModes[target.id] == true) { fileDropSurface = UUID(); invalidateTerminalAttachment() }
             // Stop the follower before SwiftUI schedules the replacement workspace task.
             if let target = terminal, terminalModes[target.id] == true,
                oldValue[target.id] != true { chat.close() }
@@ -120,7 +123,7 @@ enum ConnectionPhase: String {
     func canSend(_ target: TermTarget) -> Bool {
         canMutate(target.host) && units.contains { $0.0 == target.host && $0.1.displayName == target.target && $0.1.unit_id == unitForDisplay(target)?.unit_id }
     }
-    var chatVisible = true { didSet { if oldValue != chatVisible { fileDropSurface = UUID() } } }
+    var chatVisible = true { didSet { if oldValue != chatVisible { fileDropSurface = UUID(); invalidateTerminalAttachment() } } }
     let historySearch = HistorySearch()
     var historyHit: HistoryHit? { didSet { if oldValue?.id != historyHit?.id { fileDropSurface = UUID() } } }
     var findPreview: String?
@@ -130,6 +133,14 @@ enum ConnectionPhase: String {
     var chat: ChatSession
     var termEnded = false
     var termGeneration = 0
+    let terminalReader = TerminalAttachmentReader()
+    func terminalAttachment(_ target: TermTarget) -> TerminalAttachment {
+        TerminalAttachment(target: target, unit: unitForDisplay(target), generation: termGeneration)
+    }
+    func ownsTerminalAttachment(_ attachment: TerminalAttachment) -> Bool {
+        active && chatVisible && terminal?.id == attachment.target.id && terminalAttachment(attachment.target) == attachment
+    }
+    func invalidateTerminalAttachment() { terminalReader.cancel(); termGeneration += 1 }
     var sheet: AppSheet?
     var settingsOpen = false
     var settingsTab = "General"
@@ -401,6 +412,7 @@ enum ConnectionPhase: String {
                 }
                 if let unit = visible.units?.first(where: { $0.displayName == target.target && ($0.unit_id == nil || previous?.unit_id == nil || $0.unit_id == previous?.unit_id) }) ?? previous {
                     if previous?.conversationBinding != unit.conversationBinding {
+                        if TerminalAttachment.processIdentity(previous) != TerminalAttachment.processIdentity(unit) { invalidateTerminalAttachment() }
                         fileDropSurface = UUID()
                         cancelDraftReads(sessions[target.id]); chat.invalidateProjection()
                     }
@@ -436,7 +448,7 @@ enum ConnectionPhase: String {
             if frames[id] == nil { frames[id] = HostStatus(id: id) }
             frames[id]?.reachable = error.reachable ?? false; frames[id]?.error = error
             if lastSeen[id] == nil { lastSeen[id] = Date() }
-            if terminal?.host == id { chat.close(); chat.ended = true }
+            if terminal?.host == id { invalidateTerminalAttachment(); chat.close(); chat.ended = true }
             if pendingSession?.state.host == id { cancelDraftReads(pendingSession) }
         case .resync:
             frameTimes.removeAll()
@@ -499,15 +511,16 @@ enum ConnectionPhase: String {
         if !value.error { Task { try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)); if generation == toastGeneration { toast = nil } } }
     }
     private var shellWindows: [UUID: PlainShellWindow] = [:]
-    func openShell(_ host: String, _ target: String) {
+    func openShell(_ host: String, _ target: String, title: String? = nil) {
         guard !mock else { return }
         Task {
             let args = ["attach", target, "--shell", "--dry-run"]
             let result = await cli.run(args, host: host)
+            guard active else { return }
             guard result.succeeded else { show(result, args: args, host: host); return }
             // ASSUMED(Open Shell creates an independent window so Chat and agent attachment stay available.)
             let id = UUID()
-            let controller = PlainShellWindow(term: TermTarget(host: host, target: target, title: target, isShell: true), store: self) { [weak store = self] in
+            let controller = PlainShellWindow(term: TermTarget(host: host, target: target, title: title ?? target, isShell: true), store: self) { [weak store = self] in
                 store?.shellWindows.removeValue(forKey: id)
             }
             shellWindows[id] = controller
@@ -520,6 +533,7 @@ enum ConnectionPhase: String {
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         let previous = terminal.flatMap { unitForDisplay($0) }
         let next = unit ?? units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 ?? retainedUnits[id]
+        if terminal?.id == id, TerminalAttachment.processIdentity(previous) != TerminalAttachment.processIdentity(next) { invalidateTerminalAttachment() }
         if terminal?.id != id || previous?.conversationBinding != next?.conversationBinding {
             fileDropSurface = UUID()
             if let prior = terminal { cancelDraftReads(sessions[prior.id]) }
@@ -549,7 +563,7 @@ enum ConnectionPhase: String {
         guard let target = terminal else { return }
         stageFiles(urls, target: target, destination: .terminal)
     }
-    func reconnectTerminal() { termGeneration += 1; termEnded = false }
+    func reconnectTerminal() { invalidateTerminalAttachment(); termEnded = false }
     func revealDecision(_ id: String) { focusedDecision = id; if !mock { NSApp.activate(ignoringOtherApps: true) } }
     func focus(host: String, unit: String?) { if let unit { openTerminal(host, unit) }; NSApp.activate(ignoringOtherApps: true) }
     func chooseDialog(host: String, target: String, blocked: Blocked, choice: Int, adoptFirst: Bool = false) async {
@@ -652,5 +666,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { active = false; saveNewDraft(pendingSession); cancelDraftReads(pendingSession); for session in sessions.values { cancelDraftReads(session) }; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { active = false; invalidateTerminalAttachment(); saveNewDraft(pendingSession); cancelDraftReads(pendingSession); for session in sessions.values { cancelDraftReads(session) }; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); PowerWatch.releaseAssertion() }
 }

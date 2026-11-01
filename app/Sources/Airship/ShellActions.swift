@@ -231,7 +231,7 @@ import AppKit
         case .tour: GuidedTour.shared.start(s)
         case .snoozeEvacuate: if s.evacuateOffer != nil { PowerWatch.snooze(store: s) }
         case .appearance: if n >= 1, n <= Appearance.allCases.count { Appearance.current = Appearance.allCases[n - 1] }
-        case .openShell: if let (h, u) = currentUnit(s) { s.openShell(h, u.displayName) }
+        case .openShell: if let (h, u) = currentUnit(s) { s.openShell(h, u.commandTarget, title: u.displayName) }
         case .openTerminal:
             if case .pane? = st.selection, let key = st.panel.id { st.activate(key, s, focusTerminal: true) }
             else if let (h, u) = currentUnit(s) { st.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: true) }

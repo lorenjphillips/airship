@@ -1137,6 +1137,12 @@ in the main window. The app preflights `attach UNIT --shell --dry-run`, retains 
 errors/hints/copyable commands, then runs only `airship attach HOST:UNIT --shell`.
 Closing the window closes its shell; the agent keeps running. An ended shell offers
 Open Again and a selectable recovery command. Mock mode starts no shell or window.
+Managed attachment and shell requests capture the immutable unit selector. Terminal process
+identity includes unit and launch, independently of native conversation ID and revision. Unit or
+launch replacement synchronously cancels the old plan read and releases its surface before a
+replacement view can mount. Late plans and old teardown callbacks cannot acquire a newer surface.
+Reconnect retains the selected immutable unit. First native-ID binding and same-process clear
+preserve the existing Terminal; raw pane and independent shell routing remain compatible.
 
 ## 26. Programmatic sessions
 
