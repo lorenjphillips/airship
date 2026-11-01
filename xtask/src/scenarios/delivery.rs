@@ -721,7 +721,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("move-ready") {
-        for runtime in ["codex", "claude"] {
+        for runtime in ["claude", "codex"] {
             first_message_scenario(root, executable, tmux, runtime, "move-ready", &mut daemon)?;
         }
         return Ok(());

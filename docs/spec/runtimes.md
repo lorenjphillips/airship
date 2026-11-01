@@ -741,6 +741,10 @@ uncertain conversation never silently becomes fresh.
    layout. Persisted and pasted payload bytes remain unchanged. Known collapsed-paste summaries
    belong to each adapter. A footer-shaped input line or embedded prompt marker cannot hide edits
    or select an older composer. Revalidate readiness and send Enter once after display equivalence.
+   Codex status chrome requires blank separation, indentation, nonempty model and path segments,
+   and nonempty additional segments separated by ` · `, including truncated task summaries.
+   Its following hint may combine shortcuts with the complete warning-count and key hint grammar.
+   Additional input, malformed hints and footer-shaped lines before the final footer remain draft.
    An empty composer, dim placeholder, proper expected-text prefix or busy gate with matching text
    may wait under one fixed 30-second bound, checked every 100 ms after an initial 50 ms delay.
    A visual mismatch stops only when the same extracted text persists across captures at least

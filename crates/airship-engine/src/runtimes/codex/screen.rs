@@ -519,6 +519,24 @@ fn warning_footer(line: &str) -> bool {
         && hint.eq_ignore_ascii_case("f2 to view")
 }
 
+fn shortcut_footer(line: &str) -> bool {
+    line.trim()
+        .strip_prefix("? for shortcuts")
+        .is_some_and(|tail| {
+            tail.is_empty()
+                || (tail.starts_with("  ")
+                    && (warning_footer(tail)
+                        || tail
+                            .trim()
+                            .strip_suffix("% context left")
+                            .is_some_and(|percent| {
+                                !percent.is_empty()
+                                    && percent.bytes().all(|byte| byte.is_ascii_digit())
+                                    && percent.parse::<u8>().is_ok_and(|value| value <= 100)
+                            })))
+        })
+}
+
 pub(crate) fn composer_footer(lines: &[&str]) -> bool {
     let Some((index, first)) = lines
         .iter()
@@ -527,7 +545,7 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
     else {
         return true;
     };
-    if first.trim_start().starts_with("? for shortcuts")
+    if shortcut_footer(first)
         || first
             .trim()
             .chars()
@@ -540,13 +558,16 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
     if index == 0 || !first.starts_with("  ") {
         return false;
     }
-    let Some((model, location)) = first.trim().split_once(" · ") else {
+    let mut segments = first.trim().split(" · ");
+    let (Some(model), Some(location)) = (segments.next(), segments.next()) else {
         return false;
     };
     if model.trim().is_empty()
         || !["/", "~/", "./", "../"]
             .iter()
             .any(|prefix| location.starts_with(prefix))
+        || segments.any(|segment| segment.trim().is_empty())
+        || first.trim_end().ends_with(" ·")
     {
         return false;
     }
@@ -554,7 +575,7 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
         .iter()
         .filter(|line| !line.trim().is_empty());
     remaining.next().is_none_or(|line| {
-        warning_footer(line) || matches!(line.trim(), "tab to queue message" | "? for shortcuts")
+        warning_footer(line) || shortcut_footer(line) || line.trim() == "tab to queue message"
     }) && remaining.next().is_none()
 }
 

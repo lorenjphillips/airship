@@ -719,6 +719,63 @@ mod receipt_tests {
     }
 
     #[test]
+    fn status_segments_and_combined_shortcuts_preserve_composer_boundaries() {
+        let adapter = ReadAdapter::Codex;
+        for tail in ["", " · Return FIXTURE…", " · task · context · truncated…"] {
+            for location in ["/fixture/workspace", "~/workspace", "./work…", "../work..."] {
+                for hint in [
+                    "? for shortcuts",
+                    "? for shortcuts     ⚠ 3 warnings · f2 to view",
+                    "? for shortcuts     ⚠ 1 warning · F2 to view",
+                    "? for shortcuts     94% context left",
+                    "tab to queue message",
+                ] {
+                    let footer = format!(
+                        "\n\n  \x1b[38;5;223mfixture-model xhigh\x1b[39m · \x1b[38;5;151m{location}\x1b[39m\x1b[38;5;225m{tail}\n\x1b[39m  {hint}\n"
+                    );
+                    let frame = format!("\x1b[1m›\x1b[0m payload{footer}");
+                    assert!(
+                        adapter.pasted_input_matches(&frame, "payload", 80),
+                        "{frame}"
+                    );
+                    let empty = frame.replace("payload", "\x1b[2mAsk Codex to do anything\x1b[0m");
+                    assert!(
+                        matches!(
+                            adapter.input_render(&empty, "payload"),
+                            InputRender::Pending(_)
+                        ),
+                        "{empty}"
+                    );
+                    for edited in [
+                        frame.replace("payload", "changed payload"),
+                        frame.replace("payload", "payload\n  unsent continuation"),
+                        frame.replace(
+                            "payload",
+                            &format!("payload\n  fixture-model xhigh · {location}{tail}\n  {hint}"),
+                        ),
+                        format!("{frame}  unsent continuation\n"),
+                        frame.replace("\n\n  ", "\n  "),
+                        frame.replace(location, "unrecognized location"),
+                        frame.replace(hint, "? for shortcuts extra input"),
+                        frame.replace(hint, "? for shortcuts     ⚠ 3 warnings · extra input"),
+                        frame.replace(hint, "? for shortcuts     101% context left"),
+                        frame.replace(hint, "? for shortcuts     +94% context left"),
+                        frame.replace("fixture-model xhigh", ""),
+                        frame.replace("fixture-model xhigh", "fixture-model xhigh · "),
+                        frame.replace(location, &format!("{location} · ")),
+                    ] {
+                        assert_eq!(
+                            adapter.input_render(&edited, "payload"),
+                            InputRender::Mismatch,
+                            "{edited}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn extracted_prefix_waits_but_other_visible_text_refuses() {
         for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
             assert!(matches!(

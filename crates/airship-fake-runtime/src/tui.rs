@@ -776,6 +776,11 @@ impl Tui {
                         output,
                         "\r\n  fixture-model high · /fixture/workspace\r\n  tab to queue message\r\n"
                     )?;
+                } else if self.state["received"].as_u64().unwrap_or(0) > 0 && self.columns >= 60 {
+                    write!(
+                        output,
+                        "\r\n  \x1b[38;5;223mfixture-model xhigh\x1b[39m · \x1b[38;5;151m~/workspace\x1b[39m · \x1b[38;5;225mReturn FIXTURE…\r\n\x1b[39m  \x1b[1m?\x1b[0m for shortcuts     ⚠ \x1b[38;5;179m3 warnings\x1b[39m · \x1b[1mf2\x1b[0m to view\r\n"
+                    )?;
                 } else if draft.is_empty() {
                     write!(
                         output,

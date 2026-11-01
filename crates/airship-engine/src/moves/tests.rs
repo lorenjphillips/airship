@@ -74,6 +74,7 @@ fn move_readiness_preserves_draft_after_authenticated_rollout_turn_end() -> Test
     for frame in [
         input.frame,
         "› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  fixture-model xhigh · /fixture/workspace\n  ? for shortcuts",
+        "\x1b[1m›\x1b[0m \x1b[2mAsk Codex to do anything\x1b[0m\n\n  \x1b[38;5;223mfixture-model xhigh\x1b[39m · \x1b[38;5;151m~/workspace\x1b[39m · \x1b[38;5;225mReturn FIXTURE…\n\x1b[39m  \x1b[1m?\x1b[0m for shortcuts     ⚠ \x1b[38;5;179m3 warnings\x1b[39m · \x1b[1mf2\x1b[0m to view",
         "› \x1b[2mTry a synthetic prompt\n› continued placeholder\x1b[0m\n\n  ? for shortcuts",
     ] {
         assert!(ReadAdapter::Codex.move_ready(&ReadInput { frame, ..input })?);
@@ -83,6 +84,8 @@ fn move_readiness_preserves_draft_after_authenticated_rollout_turn_end() -> Test
         "› \n  unsent continuation\n? for shortcuts",
         "› Ask Codex to do anything\n\n  fixture-model xhigh · /fixture/workspace\n  ? for shortcuts",
         "› \x1b[2mAsk Codex to do anything\x1b[0m\n  unsent continuation\n\n  fixture-model xhigh · /fixture/workspace\n  ? for shortcuts",
+        "› unsent draft\n\n  fixture-model xhigh · ~/workspace · Return FIXTURE…\n  ? for shortcuts     ⚠ 3 warnings · f2 to view",
+        "› \n  fixture-model xhigh · ~/workspace · Return FIXTURE…\n  ? for shortcuts\n\n  fixture-model xhigh · ~/workspace · Return FIXTURE…\n  ? for shortcuts     ⚠ 3 warnings · f2 to view",
     ] {
         let failure = ReadAdapter::Codex
             .move_ready(&ReadInput { frame, ..input })
@@ -188,6 +191,7 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
     for frame in [
         input.frame,
         "❯ \x1b[2mTry a synthetic prompt\x1b[0m\n────────────\n? for shortcuts",
+        "❯ \x1b[2mTry a synthetic prompt\x1b[0m\n────────────\n  ● high · /effort",
         "❯ \x1b[2mTry a synthetic prompt\n❯ continued placeholder\x1b[0m\n────────────\n? for shortcuts",
     ] {
         assert!(ReadAdapter::Claude.move_ready(&ReadInput { frame, ..input })?);
@@ -197,6 +201,7 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
         "❯ \n  unsent continuation\n? for shortcuts",
         "❯ Try a synthetic prompt\n────────────\n? for shortcuts",
         "❯ \x1b[2mTry a synthetic prompt\x1b[0m\n  unsent continuation\n────────────\n? for shortcuts",
+        "❯ \n  fixture-model xhigh · ~/workspace · Return FIXTURE…\n  ? for shortcuts     ⚠ 3 warnings · f2 to view\n────────────\n? for shortcuts",
     ] {
         let failure = ReadAdapter::Claude
             .move_ready(&ReadInput { frame, ..input })
