@@ -368,7 +368,7 @@ struct UnitSidebarRow: View {
     @State private var details = false
 
     private var rowID: RowID { .unit(host: host, name: unit.displayName) }
-    private var source: MoveSource { MoveSource(host: host, name: unit.displayName) }
+    private var source: MoveSource { MoveSource(host: host, name: unit.displayName, unitID: unit.unit_id) }
 
     var body: some View {
         let stale = store.isStale(host)

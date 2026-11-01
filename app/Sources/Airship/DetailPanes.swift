@@ -208,17 +208,7 @@ struct MovesPane: View {
         if let id = move.id {
             switch move.state {
             case "rolled_back":
-                HStack(spacing: 2) {
-                    AButton("Retry", size: .sm, help: "Move it again to \(store.label(move.to ?? "the same host"))") { retry(move) }
-                    AIconMenu(width: 24, help: "Move options") {
-                        Menu("Another Host") {
-                            ForEach(store.hosts.filter { $0 != move.from }, id: \.self) { h in
-                                Button(store.label(h)) { store.drop(MoveSource(host: move.from ?? "", name: Self.name(move)), to: h) }
-                            }
-                        }
-                        Button("Details") { store.sheet = .details(id) }
-                    }
-                }
+                AButton("Details", size: .sm, help: "Inspect the original move, then select its unit to move again") { store.sheet = .details(id) }
             case "frozen":
                 HStack(spacing: 2) {
                     AButton("Retry", size: .sm, help: "Retry the move") { store.perform(["move", "resume", id]) }
@@ -235,16 +225,11 @@ struct MovesPane: View {
         }
     }
 
-    private func retry(_ move: MoveRecord) {
-        if let from = move.from, let to = move.to { store.sheet = .move(PendingMove(source: MoveSource(host: from, name: Self.name(move)), to: to)) }
-    }
-
     private func menuItems(_ move: MoveRecord) -> [AMenuItem] {
         var items: [AMenuItem] = []
         if let id = move.id {
             items.append(AMenuItem("Details") { store.sheet = .details(id) })
             switch move.state {
-            case "rolled_back": items.append(AMenuItem("Retry", separatorBefore: true) { retry(move) })
             case "frozen":
                 items.append(AMenuItem("Retry", separatorBefore: true) { store.perform(["move", "resume", id]) })
                 items.append(AMenuItem("Bring Back…") { rollback = move })

@@ -67,6 +67,18 @@ struct MoveHarness {
         state.leave = ["dest.path"]
         check(!state.canMove, "Destination safety failure cannot be left behind")
         check(MoveSource.decode(pending.source.payload) == pending.source, "Move payload round trip")
+        let captured = MoveSource(host: "box-a", name: "worker", unitID: "immutable-original")
+        check(MoveSource.decode(captured.payload) == captured, "Captured immutable Move payload round trip")
+        check(captured.target == "box-a:immutable-original" && captured.name == "worker", "Move selector remains separate from its label")
+        let raw = MoveSource(host: "box-a", name: "%42")
+        check(MoveSource.decode(raw.payload) == raw && raw.target == "box-a:%42", "Raw pane payload remains compatible")
+        check(MoveSource.decode("airship-move\tbox-a\tworker\t") == nil, "Empty explicit owner is rejected")
+        var capturedState = MoveSheetState(pending: PendingMove(source: captured, to: "box-b"))
+        let capturedRequest = capturedState.request
+        let capturedID = capturedState.beginCheck()
+        capturedState.pending.source.unitID = "immutable-replacement"
+        capturedState.completeCheck(capturedID, request: capturedRequest, report: report)
+        check(!capturedState.checked && capturedState.report == nil, "Same-label owner replacement rejects an old preflight")
         print("Move checks passed: \(count)")
     }
 }

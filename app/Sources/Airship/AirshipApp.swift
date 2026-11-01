@@ -105,7 +105,7 @@ struct ShellMenus: Commands {
                 let current = ShellActions.currentUnit(store)
                 ForEach(store.hosts.filter { $0 != current?.0 }, id: \.self) { h in
                     Button(store.label(h)) {
-                        if let (host, u) = current { store.sheet = .move(PendingMove(source: MoveSource(host: host, name: u.displayName), to: h)) }
+                        if let (host, u) = current { store.sheet = .move(PendingMove(source: MoveSource(host: host, name: u.displayName, unitID: u.unit_id), to: h)) }
                     }
                 }
             }.disabled(!ShellActions.enabled(.move, store))

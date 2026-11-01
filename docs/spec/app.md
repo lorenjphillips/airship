@@ -362,7 +362,7 @@ A "Moves" strip appears above the hosts only while a terminal-state move exists:
 
 | `move.state` | Copy | Actions |
 |---|---|---|
-| `rolled_back` | amber: "Move failed at verify: codex not logged in on box-b. Still on box-a, work intact." (`failed_phase`, `error`) | Try again · Try another host · Details |
+| `rolled_back` | amber: "Move failed at verify: codex not logged in on box-b. Still on box-a, work intact. Select the original session to move again." (`failed_phase`, `error`) | Details |
 | `frozen` | red: "Not running anywhere. Work is safe on box-a. box-b can't be reached to confirm it stopped." Before the fence it adds "box-a brings itself back at 14:32" (`self_heal_at`). | Retry now (`move resume <id>`) · Bring back on box-a… |
 | `release_pending` | amber: "Running on box-b. Cleanup on box-a didn't finish." | Finish (`move resume <id>`) |
 
@@ -371,6 +371,12 @@ A "Moves" strip appears above the hosts only while a terminal-state move exists:
   - button: "box-b is down — bring back on box-a";
   - it runs `move rollback <id> --dest-down=box-b --operator --json`.
 - **Details** opens `move show` in a sheet: events, phases, and the recovery commands, each with Copy.
+
+Managed Move entries capture the optional immutable unit ID separately from the display label.
+Drag serialization, destination preflight and final dispatch retain the same selector across
+feed changes. Legacy and raw-pane payloads remain compatible. Historical move records currently
+lack an immutable source binding; rolled-back rows offer inspection rather than reconstructing a
+new Move from their old display name. Select the original current unit explicitly to move again.
 
 ### 9.5 Evacuate
 - Host menu → "Evacuate box-a…" opens a sheet with the `--dry-run` plan (unit → host, or "stays: <reason>"), an "Include orchestrators" toggle, and When. The button "Evacuate N units" runs `evacuate box-a [--include-orchestrators] --when idle|now --json` detached (`--when now` is operator-only, so the app adds `--operator` to it).

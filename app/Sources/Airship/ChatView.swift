@@ -586,7 +586,7 @@ struct ChatUnitMenu: View {
          AMenuItem(Shortcuts.find(.details).title, key: Shortcuts.find(.details).menuEquivalent?.description) { details() },
          AMenuItem(Shortcuts.find(.restart).title, key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.commandTarget], host: term.host) }]
         + store.hosts.filter { $0 != term.host && unit.isDraggable }.map { host in
-            AMenuItem("Move to \(store.label(host))") { store.sheet = .move(PendingMove(source: MoveSource(host: term.host, name: unit.displayName), to: host)) }
+            AMenuItem("Move to \(store.label(host))") { store.sheet = .move(PendingMove(source: MoveSource(host: term.host, name: unit.displayName, unitID: unit.unit_id), to: host)) }
         }
         + [AMenuItem(Shortcuts.find(.stop).title, key: Shortcuts.key(.stop), destructive: true, separatorBefore: true) { UnitActions.stop(term.host, unit, store) },
            AMenuItem(Shortcuts.find(.closeToHistory).title, key: Shortcuts.key(.closeToHistory), destructive: true) { UnitActions.close(term.host, unit, store) }]

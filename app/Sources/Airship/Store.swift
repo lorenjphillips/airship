@@ -152,7 +152,8 @@ enum ConnectionPhase: String {
     var paletteQuery = ""
     var paletteIndex = 0
     var toast: Toast?
-    var drag: MoveSource?
+    var drag: MoveSource? { willSet { if drag != newValue { dragRead?.cancel(); dragRead = nil } } }
+    private var dragRead: Task<Void, Never>?
     var dropChecks: [String: HostCheck] = [:]
     var evacuateOffer: String?
     var showNumbers = false
@@ -633,10 +634,11 @@ enum ConnectionPhase: String {
         }
     }
     func beginDrag(_ source: MoveSource) {
+        dragRead?.cancel()
         drag = source; dropChecks = [:]
-        Task {
+        dragRead = Task {
             let e = await cli.run(["move", "check", source.target, "--to", "all"])
-            guard drag == source else { return }
+            guard active, !Task.isCancelled, drag == source else { return }
             if e.succeeded {
                 let report = e.data(as: MoveCheckAll.self)
                 dropChecks = (report?.hosts ?? [:]).mapValues { host in
@@ -672,5 +674,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { active = false; invalidateTerminalAttachment(); saveNewDraft(pendingSession); cancelDraftReads(pendingSession); for session in sessions.values { cancelDraftReads(session) }; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { active = false; dragRead?.cancel(); dragRead = nil; invalidateTerminalAttachment(); saveNewDraft(pendingSession); cancelDraftReads(pendingSession); for session in sessions.values { cancelDraftReads(session) }; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); PowerWatch.releaseAssertion() }
 }

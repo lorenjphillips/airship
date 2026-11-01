@@ -4,12 +4,14 @@ import AppKit
 struct MoveSource: Equatable {
     var host: String
     var name: String
-    var target: String { host + ":" + name }
-    var payload: String { "airship-move\t\(host)\t\(name)" }
+    var unitID: String? = nil
+    var target: String { host + ":" + (unitID ?? name) }
+    var payload: String { "airship-move\t\(host)\t\(name)" + (unitID.map { "\t" + $0 } ?? "") }
     static func decode(_ text: String) -> MoveSource? {
         let pieces = text.split(separator: "\t", omittingEmptySubsequences: false)
-        guard pieces.count == 3, pieces[0] == "airship-move", !pieces[1].isEmpty, !pieces[2].isEmpty else { return nil }
-        return MoveSource(host: String(pieces[1]), name: String(pieces[2]))
+        guard [3, 4].contains(pieces.count), pieces[0] == "airship-move", !pieces[1].isEmpty, !pieces[2].isEmpty else { return nil }
+        if pieces.count == 4, pieces[3].isEmpty { return nil }
+        return MoveSource(host: String(pieces[1]), name: String(pieces[2]), unitID: pieces.count == 4 ? String(pieces[3]) : nil)
     }
 }
 struct PendingMove: Equatable { var source: MoveSource; var to: String }
@@ -80,7 +82,7 @@ enum MovePhase {
     static func explanation(_ m: MoveRecord) -> String {
         if m.state == "frozen" { return "Not running anywhere. Work is safe on \(m.from ?? "source"). \(m.to ?? "Destination") can't be reached to confirm it stopped." }
         if m.state == "release_pending" { return "Running on \(m.to ?? "destination"). Cleanup on \(m.from ?? "source") didn't finish." }
-        return "Move failed at \(m.failed_phase ?? m.phase ?? "unknown"): \(m.error ?? "see details"). Still on \(m.from ?? "source"), work intact."
+        return "Move failed at \(m.failed_phase ?? m.phase ?? "unknown"): \(m.error ?? "see details"). Still on \(m.from ?? "source"), work intact. Select the original session to move again."
     }
     static func stateChip(_ state: String?) -> (text: String, tone: Tone) {
         switch state {

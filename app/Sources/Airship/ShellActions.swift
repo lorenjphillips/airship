@@ -247,7 +247,7 @@ import AppKit
         case .autoNudges: if let (h, u) = currentUnit(s), u.caps?.refresh == true { s.perform(["auto", u.commandTarget, u.auto == true ? "off" : "on"], host: h) }
         case .restart: if let (h, u) = currentUnit(s) { s.perform(["restart", u.commandTarget], host: h) }
         case .rename: if let (h, u) = currentUnit(s) { s.sheet = .rename(h, u) }
-        case .move: if let (h, u) = currentUnit(s), let to = s.hosts.first(where: { $0 != h }) { s.sheet = .move(PendingMove(source: MoveSource(host: h, name: u.displayName), to: to)) }
+        case .move: if let (h, u) = currentUnit(s), let to = s.hosts.first(where: { $0 != h }) { s.sheet = .move(PendingMove(source: MoveSource(host: h, name: u.displayName, unitID: u.unit_id), to: to)) }
         case .copyName: if let (h, u) = currentUnit(s) { copyText("\(h):\(u.displayName)") }
         case .stop: if let (h, u) = currentUnit(s) { UnitActions.stop(h, u, s) }
         case .closeToHistory: if let (h, u) = currentUnit(s) { UnitActions.close(h, u, s) }

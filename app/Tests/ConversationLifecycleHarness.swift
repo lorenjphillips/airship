@@ -13,6 +13,8 @@ import Foundation
     var attachCancelled = 0
     var startPending: CheckedContinuation<Envelope, Never>?
     var holdStart = false
+    var movePending: CheckedContinuation<Envelope, Never>?
+    var cancelledMoves = 0
     var holdActions = false
     var holdQueue = false
     var queue = MessageQueue()
@@ -40,6 +42,10 @@ import Foundation
             if runtime == "claude" { unit["session_id"] = .string(session) }
             return .success(.object(["unit": .object(unit)]))
         case "send": return await withCheckedContinuation { pending = $0 }
+        case "move":
+            let result = await withCheckedContinuation { movePending = $0 }
+            if Task.isCancelled { cancelledMoves += 1 }
+            return result
         case "attach":
             let result = await withCheckedContinuation { attachPending = $0 }
             if Task.isCancelled { attachCancelled += 1 }
@@ -783,6 +789,42 @@ import Foundation
             let finalToken = terminalStore.terminalReader.begin()
             terminalStore.shutdown()
             check(!terminalStore.terminalReader.owns(finalToken), "Shutdown releases attachment ownership")
+
+            let moveRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            let moveStore = AirshipStore(env: [:], runner: moveRunner, preferences: prefs)
+            let moveOriginal = Unit(name: "move-owner", role: "orchestrator", runtime: runtime, activity: "idle", unit_id: "move-original-" + runtime, launch_id: "move-launch")
+            var moveReplacement = moveOriginal; moveReplacement.unit_id = "move-replacement-" + runtime
+            moveStore.frames = ["box-a": HostStatus(id: "box-a", reachable: true, units: [moveOriginal]), "box-b": HostStatus(id: "box-b", reachable: true, units: [])]
+            let capturedMove = Palette.commands(moveStore).first { $0.id == "move-box-a:move-owner" }!
+            moveStore.frames["box-a"]?.units = [moveReplacement]
+            capturedMove.run()
+            guard case .move(let capturedPending) = moveStore.sheet else { preconditionFailure("Captured Move opens its sheet") }
+            let draggedSource = MoveSource.decode(capturedPending.source.payload)!
+            var moveState = MoveSheetState(pending: PendingMove(source: draggedSource, to: "box-b"))
+            let moveRequest = moveState.request
+            let moveCheckID = moveState.beginCheck()
+            let moveCheck = Task { await moveRunner.run(moveRequest.arguments(check: true), host: nil) }
+            try await until("Captured Move preflight is suspended", { moveRunner.movePending != nil })
+            check(moveRunner.calls.last?.prefix(3) == ["move", "check", "box-a:" + moveOriginal.unit_id!], "Held Move preflight retains immutable source through captured menu and drag serialization")
+            moveStore.frames["box-a"]?.units = []
+            let moveReport = MoveReport(verdict: "ok", checks: [])
+            moveRunner.movePending?.resume(returning: .success(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(moveReport)))); moveRunner.movePending = nil
+            let moveChecked = await moveCheck.value
+            moveState.completeCheck(moveCheckID, request: moveRequest, report: moveChecked.data(as: MoveReport.self))
+            check(moveState.checked && moveState.canMove && moveState.pending.source.name == moveOriginal.displayName, "Held preflight keeps the captured request and original human label despite missing feed row")
+            let finalMove = Task { await moveStore.action(moveState.argv()) }
+            try await until("Captured Move dispatch is suspended", { moveRunner.movePending != nil })
+            check(moveRunner.calls.last?.prefix(2) == ["move", "box-a:" + moveOriginal.unit_id!], "Final Move dispatch retains the same original immutable source")
+            moveRunner.movePending?.resume(returning: .success()); moveRunner.movePending = nil
+            _ = await finalMove.value
+            moveStore.beginDrag(draggedSource)
+            try await until("Dragged original Move source checks destinations", { moveRunner.movePending != nil })
+            check(moveRunner.calls.last == ["move", "check", "box-a:" + moveOriginal.unit_id!, "--to", "all"], "Host drag preflight also preserves immutable source ownership")
+            moveStore.shutdown()
+            let moveToast = moveStore.toast?.message
+            moveRunner.movePending?.resume(returning: .local("late_move_check", "Late failed preflight")); moveRunner.movePending = nil
+            try await until("Shutdown cancels the owned drag preflight", { moveRunner.cancelledMoves == 1 })
+            check(moveStore.toast?.message == moveToast && moveStore.dropChecks.isEmpty, "Late drag preflight cannot publish after shutdown")
 
             let actionRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             actionRunner.namespace = "action-"; actionRunner.holdActions = true
