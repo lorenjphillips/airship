@@ -711,3 +711,70 @@ fn claude_prefix_verification_spans_polls() -> Result {
     assert_eq!(reader.parser.events[0].text, "Modified");
     Ok(())
 }
+
+#[test]
+fn native_paste_wrapper_is_removed_only_from_a_complete_user_message() -> Result {
+    let body = "fixture input\n    code with trailing spaces  \nλ界🙂";
+    let wrapped =
+        format!("\n\n<pasted_content id=\"a721\">\n{body}\n</pasted_content id=\"a721\">\n");
+    let parse = |kind: &str, content: Value| {
+        let mut parser = transcript::Parser::new("session");
+        parser.feed(&json!({"type":kind,"uuid":"event","sessionId":"session","message":{"content":content}}), 0)
+    };
+    let events = parse("user", json!(&wrapped));
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].text, body);
+    for literal in [
+        format!("prefix{wrapped}"),
+        format!("{wrapped}suffix"),
+        wrapped.replace(
+            "</pasted_content id=\"a721\">",
+            "</pasted_content id=\"b721\">",
+        ),
+        wrapped.trim_start_matches('\n').to_owned(),
+        wrapped.trim_end_matches('\n').to_owned(),
+        "typed <pasted_content id=\"a721\">example</pasted_content id=\"a721\">".to_owned(),
+    ] {
+        assert_eq!(parse("user", json!(&literal))[0].text, literal);
+    }
+    assert_eq!(parse("assistant", json!(&wrapped))[0].text, wrapped);
+    let events = parse(
+        "user",
+        json!([{"type":"text","text":wrapped},{"type":"text","text":"outside body"}]),
+    );
+    assert_eq!(events[0].text, wrapped);
+    assert_eq!(events[1].text, "outside body");
+    let nested =
+        format!("\n\n<pasted_content id=\"outer\">\n{wrapped}\n</pasted_content id=\"outer\">\n");
+    assert_eq!(parse("user", json!(nested))[0].text, wrapped);
+    Ok(())
+}
+
+#[test]
+fn native_paste_wrapper_keeps_raw_receipt_bytes_and_event_identity() -> Result {
+    use std::os::unix::fs::MetadataExt;
+    let root = std::env::temp_dir().join(airship_engine::operations::random_hex(12)?);
+    fs::create_dir(&root)?;
+    let path = root.join("source.jsonl");
+    let native =
+        "\n\n<pasted_content id=\"c123\">\nfixture body  \n</pasted_content id=\"c123\">\n";
+    let record = json!({"type":"user","uuid":"native-event","sessionId":"session","message":{"content":native}});
+    fs::write(&path, format!("{record}\n"))?;
+    let metadata = fs::metadata(&path)?;
+    let source = airship_engine::delivery::Source {
+        path: path.to_string_lossy().into_owned(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        offset: 0,
+    };
+    let receipts = runtimes::ReadAdapter::Claude.receipt_events(&source, "session")?;
+    let mut parser = transcript::Parser::new("session");
+    let public = parser.feed(&record, 0);
+    assert_eq!(receipts.len(), 1);
+    assert_eq!(receipts[0].1.text, native);
+    assert_eq!(public[0].text, "fixture body  ");
+    assert_eq!(public[0].id, receipts[0].1.id);
+    assert_eq!(receipts[0].0.offset, 0);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}

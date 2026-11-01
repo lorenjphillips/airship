@@ -478,7 +478,7 @@ impl ReadAdapter {
         let mut line = Vec::new();
         let mut offset = source.offset;
         let mut events = Vec::new();
-        let mut claude = claude::transcript::Parser::new(session);
+        let mut claude = claude::transcript::Parser::for_receipts(session);
         let mut codex = codex::transcript::Parser::new(session);
         if let Some(header) = session_header {
             let _ = codex.feed(&header, 0);

@@ -10,10 +10,35 @@ use sha2::{Digest, Sha256};
 use super::super::TranscriptEvent;
 use super::{session, string, text, usage};
 
+pub(crate) fn native_body(text: &str) -> &str {
+    let Some(rest) = text.strip_prefix("\n\n<pasted_content id=\"") else {
+        return text;
+    };
+    let Some((id, rest)) = rest.split_once("\">\n") else {
+        return text;
+    };
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return text;
+    }
+    let Some((body, closing)) = rest.rsplit_once("\n</pasted_content id=\"") else {
+        return text;
+    };
+    if closing.strip_suffix("\">\n") != Some(id) {
+        return text;
+    }
+    body
+}
+
 #[derive(Clone, Debug)]
 pub struct Parser {
     session_id: String,
     full: bool,
+    raw_user_text: bool,
     pub events: Vec<TranscriptEvent>,
     calls: BTreeMap<String, String>,
     index: BTreeMap<String, usize>,
@@ -28,6 +53,7 @@ impl Parser {
         Self {
             session_id: session_id.into(),
             full: false,
+            raw_user_text: false,
             events: Vec::new(),
             calls: BTreeMap::new(),
             index: BTreeMap::new(),
@@ -40,6 +66,12 @@ impl Parser {
     pub fn for_transcript(session_id: &str) -> Self {
         Self {
             full: true,
+            ..Self::new(session_id)
+        }
+    }
+    pub(crate) fn for_receipts(session_id: &str) -> Self {
+        Self {
+            raw_user_text: true,
             ..Self::new(session_id)
         }
     }
@@ -209,6 +241,15 @@ impl Parser {
                             "thinking" => text(&block["thinking"]),
                             "redacted_thinking" => "Thinking is unavailable.".into(),
                             _ => text(&block["text"]),
+                        };
+                        let value = if !self.raw_user_text
+                            && kind == "user"
+                            && typ == "text"
+                            && content.len() == 1
+                        {
+                            native_body(&value).to_owned()
+                        } else {
+                            value
                         };
                         let mut event = self.event(
                             record,

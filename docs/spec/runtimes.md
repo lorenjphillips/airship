@@ -434,6 +434,13 @@ after a complete bounded read verifies the absence of prior history. A partially
 gets that readiness, including after adoption or resume. Source identity and input history remain
 distinct durable facts for each conversation revision.
 
+Claude displays the body of a single user text block when its complete native value has the form
+`\n\n<pasted_content id="TOKEN">\nBODY\n</pasted_content id="TOKEN">\n`, with equal nonempty
+tokens of at most 64 ASCII letters, digits, hyphens or underscores. Remove one outer wrapper only;
+preserve the body bytes, native event ID and source position. Prefixes, suffixes, mismatched tokens,
+multiple content blocks, assistant text and near-matching literal tags remain unchanged. The receipt
+reader retains the complete native value, independently of this public display projection.
+
 **Transcript paths:**
 - **claude:** `<config>/projects/<slug(realpath(cwd))>/<sid>.jsonl`, where `slug` replaces every
   non-alphanumeric character with `-`. The fixtures cover a `/tmp` → `/private/tmp` symlink and long paths.
