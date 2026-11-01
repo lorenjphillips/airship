@@ -1581,7 +1581,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                     airship_engine::runtimes::InputRender::Ready(clean) => { frame = clean; rendered = true; }
                     airship_engine::runtimes::InputRender::Pending(clean) => { frame = clean; }
                     airship_engine::runtimes::InputRender::Mismatch => {
-                        return Ok(RenderProbe::Mismatch(if observed.draft.is_empty() { frame } else { observed.draft }));
+                        return Ok(RenderProbe::Mismatch(adapter.input_render_key(&frame)));
                     }
                 }
                 adapter.delivery_screen(&frame, &mut observed, now() as i64);
@@ -1633,8 +1633,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             return Ok(());
         }
     }).await;
-    if !draft
-        && !matches!(result, Ok(Ok(())))
+    if !matches!(result, Ok(Ok(())))
         && let Some(active) = attempts(service, &unit.id)
             .await?
             .into_iter()
@@ -2253,13 +2252,13 @@ mod render_wait_tests {
     }
 
     #[test]
-    fn stable_edit_refuses_and_changing_mismatches_keep_the_fixed_deadline() {
+    fn stable_edit_refuses_and_changing_mismatches_keep_the_fixed_deadline() -> Result<(), String> {
         let started = std::time::Instant::now();
         let failure = wait_for_paste_render(Duration::from_secs(1), || {
             Ok(RenderProbe::Mismatch("edited text".into()))
         })
         .err()
-        .unwrap_or_else(|| panic!("persistent edit accepted"));
+        .ok_or("persistent edit accepted")?;
         assert!(failure.message.contains("mismatch persisted"));
         assert!(started.elapsed() >= Duration::from_millis(300));
         let polls = Cell::new(0);
@@ -2268,9 +2267,10 @@ mod render_wait_tests {
             Ok(RenderProbe::Mismatch(polls.get().to_string()))
         })
         .err()
-        .unwrap_or_else(|| panic!("changing mismatch accepted"));
+        .ok_or("changing mismatch accepted")?;
         assert!(failure.message.contains("deadline expired"));
         assert!(polls.get() >= 4);
+        Ok(())
     }
 
     #[test]

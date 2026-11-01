@@ -149,6 +149,7 @@ pub fn run_suite() -> io::Result<()> {
                     | "load-busy"
                     | "load-torn"
                     | "load-hook"
+                    | "load-negative"
                     | "render"
                     | "render-claude"
                     | "render-codex"
@@ -664,12 +665,24 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     if let Ok(selection) = std::env::var("AIRSHIP_DELIVERY_CASE")
         && selection.starts_with("load")
     {
+        let modes: &[&str] = if selection == "load-negative" {
+            &[
+                "render-edit",
+                "render-timeout",
+                "render-stale",
+                "draft-timeout",
+            ]
+        } else {
+            &["render-busy", "render-torn", "render-hook"]
+        };
         for runtime in ["codex", "claude"] {
-            for mode in ["render-busy", "render-torn", "render-hook"] {
-                if mode == "render-hook" && runtime != "claude" {
+            for mode in modes {
+                if *mode == "render-hook" && runtime != "claude" {
                     continue;
                 }
-                if selection == "load" || selection == mode.replace("render", "load") {
+                if matches!(selection.as_str(), "load" | "load-negative")
+                    || selection == mode.replace("render", "load")
+                {
                     first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
                 }
             }
@@ -2461,6 +2474,32 @@ fn first_message_scenario(
             Ok((state["busy_drawn"] == true).then_some(()))
         })?;
         parallel_render_probe(root, executable, &directory)?;
+        wait(|| {
+            let connection = rusqlite::Connection::open_with_flags(
+                root.join("home/.airship/state/control.sqlite3"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(io::Error::other)?;
+            let data: String = connection
+                .query_row(
+                    "SELECT data FROM runtime_observations WHERE unit=?1",
+                    [immutable],
+                    |row| row.get(0),
+                )
+                .map_err(io::Error::other)?;
+            let data: Value = serde_json::from_str(&data)?;
+            let state: Value =
+                serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+            require(
+                state["received"] == 0 && state["enter_count"].as_u64().unwrap_or(0) == 0,
+                "input crossed the authenticated busy hook",
+            )?;
+            Ok((data["notify_type"] == "synthetic_render_ready"
+                && data["session_id"] == state["session_id"]
+                && state["busy_hook_completed"] == true)
+                .then_some(()))
+        })?;
+        fs::write(directory.join("release-ready"), [])?;
     }
     if mode == "receipt-unbound" {
         wait(|| {
@@ -2795,8 +2834,26 @@ fn first_message_scenario(
                 )?;
                 thread::sleep(Duration::from_millis(100));
             }
+        } else if matches!(
+            mode,
+            "edit" | "render-edit" | "draft-edit" | "recovery-unknown"
+        ) {
+            wait(|| {
+                let queue = cli(executable, &["queue", "ls", &name])?;
+                Ok(queue["messages"][0]
+                    .to_string()
+                    .contains("mismatch persisted")
+                    .then_some(()))
+            })?;
         } else {
             thread::sleep(Duration::from_secs(1));
+        }
+        if matches!(mode, "render-timeout" | "draft-timeout") {
+            require(
+                acceptance_started.elapsed() >= Duration::from_secs(30)
+                    && acceptance_started.elapsed() < Duration::from_secs(40),
+                "render deadline was not observed within its bounded interval",
+            )?;
         }
         require(
             !directory.join("stub-received.jsonl").exists(),
@@ -2821,6 +2878,7 @@ fn first_message_scenario(
                 && queue["messages"][0]["status"] == "delivery_unknown"
                 && state["draft"] == expected_draft
                 && state["received"] == 0
+                && state["enter_count"].as_u64().unwrap_or(0) == 0
                 && !directory.join("stub-received.jsonl").exists(),
             "edited draft or unknown attempt lost across restart",
         )?;
@@ -3276,7 +3334,7 @@ fn first_message_scenario(
     let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
     if matches!(mode, "render-busy" | "render-torn" | "render-hook") {
         require(
-            state[if mode == "render-busy" {
+            state[if mode != "render-torn" {
                 "busy_drawn"
             } else {
                 "torn_drawn"

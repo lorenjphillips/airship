@@ -164,6 +164,15 @@ pub fn busy(frame: &str) -> bool {
         .filter(|s| !s.trim().is_empty())
         .take(12)
         .any(|s| s.to_lowercase().contains("esc to interrupt"))
+        || composer_input(frame).is_some_and(|composer| {
+            composer
+                .cleared
+                .lines()
+                .rev()
+                .filter(|line| !line.trim().is_empty())
+                .take(3)
+                .any(|line| line.trim() == "tab to queue message")
+        })
 }
 
 pub fn fingerprint(kind: &str, text: &str, options: &[String]) -> String {

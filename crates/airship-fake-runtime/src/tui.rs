@@ -532,6 +532,7 @@ impl Tui {
         let output_path = self.directory.join("stub-hook-output.json");
         fs::write(&input_path, serde_json::to_vec(&payload)?)?;
         let mut response = None;
+        let mut successful = 0u64;
         for command in self.settings["hooks"][event]
             .as_array()
             .into_iter()
@@ -568,6 +569,7 @@ impl Tui {
                 }
             };
             if success {
+                successful += 1;
                 let mut bytes = Vec::new();
                 File::open(&output_path)?
                     .take(1_048_577)
@@ -577,6 +579,8 @@ impl Tui {
                 }
             }
         }
+        self.state["hook_successes"][event] =
+            json!(self.state["hook_successes"][event].as_u64().unwrap_or(0) + successful);
         Ok(response)
     }
 
@@ -663,7 +667,7 @@ impl Tui {
                     }
                 )?;
             }
-            if self.render_busy {
+            if self.render_busy && self.emulation != Emulation::Codex {
                 writeln!(output, "• Working (esc to interrupt)\r")?;
             }
             let draft: String = if self.render_torn {
@@ -1234,6 +1238,9 @@ impl Tui {
                                 json!(true);
                             self.save()?;
                             self.draw(output)?;
+                            if busy && self.paste_busy_hook {
+                                self.hook("PreCompact", json!({"trigger":"manual"}))?;
+                            }
                             let until = Instant::now() + duration;
                             while Instant::now() < until {
                                 while let Ok(byte) = input.try_recv() {
@@ -1246,12 +1253,58 @@ impl Tui {
                                 std::thread::sleep(Duration::from_millis(10));
                             }
                             if busy && self.paste_busy_hook {
-                                if self.hook("Stop", json!({}))?.is_none() {
+                                self.render_busy = false;
+                                self.state["status"] = json!("idle");
+                                self.draw(output)?;
+                                let until = Instant::now() + Duration::from_millis(350);
+                                while Instant::now() < until {
+                                    while let Ok(byte) = input.try_recv() {
+                                        self.state["transition_input_bytes"] = json!(
+                                            self.state["transition_input_bytes"]
+                                                .as_u64()
+                                                .unwrap_or(0)
+                                                + 1
+                                        );
+                                        self.queued.push_back(byte);
+                                    }
+                                    std::thread::sleep(Duration::from_millis(10));
+                                }
+                                self.render_busy = true;
+                                self.state["status"] = json!("busy");
+                                self.draw(output)?;
+                                let before =
+                                    self.state["hook_successes"]["Stop"].as_u64().unwrap_or(0);
+                                self.hook(
+                                    "Stop",
+                                    json!({"notification_type":"synthetic_render_ready"}),
+                                )?;
+                                if self.state["hook_successes"]["Stop"].as_u64().unwrap_or(0)
+                                    <= before
+                                {
                                     return Err(io::Error::other(
-                                        "busy readiness hook was not authenticated",
+                                        "busy readiness hook did not complete",
                                     ));
                                 }
                                 self.state["busy_hook_completed"] = json!(true);
+                                self.save()?;
+                                let until = Instant::now() + Duration::from_secs(10);
+                                while !self.directory.join("release-ready").exists() {
+                                    while let Ok(byte) = input.try_recv() {
+                                        self.state["transition_input_bytes"] = json!(
+                                            self.state["transition_input_bytes"]
+                                                .as_u64()
+                                                .unwrap_or(0)
+                                                + 1
+                                        );
+                                        self.queued.push_back(byte);
+                                    }
+                                    if Instant::now() >= until {
+                                        return Err(io::Error::other(
+                                            "readiness hook evidence was not released",
+                                        ));
+                                    }
+                                    std::thread::sleep(Duration::from_millis(10));
+                                }
                             }
                             self.render_busy = false;
                             self.render_torn = false;

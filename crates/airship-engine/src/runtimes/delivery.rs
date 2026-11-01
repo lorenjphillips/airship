@@ -151,6 +151,21 @@ impl ReadAdapter {
         }
     }
 
+    pub fn input_render_key(self, frame: &str) -> String {
+        use sha2::Digest;
+        let composer = match self {
+            Self::Claude => claude::screen::composer_input(frame),
+            Self::Codex => codex::screen::composer_input(frame),
+        };
+        let text = composer
+            .map(|composer| display_characters(&composer.text))
+            .unwrap_or_else(|| frame.to_owned());
+        sha2::Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
     pub fn input_render(self, frame: &str, text: &str) -> InputRender {
         let composer = match self {
             Self::Claude => claude::screen::composer_input(frame),
@@ -596,6 +611,21 @@ mod receipt_tests {
     }
 
     #[test]
+    fn mismatch_key_covers_the_entire_wrapped_composer() {
+        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+            let frame = "❯ unchanged first line\n  changing tail\n";
+            assert_ne!(
+                adapter.input_render_key(frame),
+                adapter.input_render_key(&frame.replace("changing tail", "other tail"))
+            );
+            assert_eq!(
+                adapter.input_render_key(frame),
+                adapter.input_render_key(&frame.replace("changing tail", "changing  tail"))
+            );
+        }
+    }
+
+    #[test]
     fn busy_native_footer_preserves_exact_composer_text() {
         let adapter = ReadAdapter::Codex;
         let frame = "• Working (esc to interrupt)\n› exact input\n\n  fixture-model high · /fixture/workspace\n  tab to queue message\n";
@@ -603,6 +633,17 @@ mod receipt_tests {
             adapter.input_render(frame, "exact input"),
             InputRender::Ready(_)
         ));
+        assert!(codex::screen::busy(
+            &frame.replace("• Working (esc to interrupt)\n", "")
+        ));
+        assert!(!codex::screen::busy(
+            "› tab to queue message\n\n  fixture-model high · /fixture/workspace\n"
+        ));
+        assert!(codex::screen::busy(&format!(
+            "{}{}",
+            frame.replace("• Working (esc to interrupt)\n", ""),
+            "\n".repeat(32)
+        )));
         assert_eq!(
             adapter.input_render(&frame.replace("exact input", "edited input"), "exact input"),
             InputRender::Mismatch
