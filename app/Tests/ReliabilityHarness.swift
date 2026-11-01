@@ -187,7 +187,7 @@ import Foundation
         for runtime in ["claude", "codex"] {
             let runner = ReliabilityRunner()
             runner.suspendSend = true
-            let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+            let store = AirshipStore(env: [:], runner: runner)
             defer { store.shutdown() }
             var unit = Unit(name: "worker", runtime: runtime, activity: "idle")
             unit.unit_id = "unit"; unit.launch_id = "launch"; unit.conversation_revision = 0

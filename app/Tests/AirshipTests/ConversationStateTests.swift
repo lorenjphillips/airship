@@ -6,7 +6,7 @@ import XCTest
         for runtime in ["claude", "codex"] {
             let cli = MockCLI(fixtures: nil)
             cli.useChatResponse("send", .success(.object(["result": .string("queued"), "message_id": .string("message"), "operation_id": .string("operation")])))
-            let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
+            let store = AirshipStore(env: [:], runner: cli)
             defer { store.shutdown() }
             var unit = Unit(name: "worker", runtime: runtime, activity: "idle")
             unit.unit_id = "unit"; unit.launch_id = "launch"; unit.conversation_revision = 0
