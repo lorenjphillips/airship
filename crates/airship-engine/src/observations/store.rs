@@ -237,25 +237,30 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             if current.map_or(0, |saved| saved.fence.revision) != fence.revision {
                 return Err(Error::RevisionChanged);
             }
-            if current.is_some_and(|saved| saved.fence.launch == fence.launch && saved.data["complete"] == true)
-                || projection.data["complete"] == true
-                || !events.is_empty()
-                || transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)", params![fence.unit, fence.launch], |row| row.get::<_,bool>(0))?
+            if current.is_some_and(|saved| saved.data["history_seen"] == true)
+                || projection.data["history_seen"] == true
+                || events.iter().any(|event| event.kind != "notice")
+                || current.is_some() && transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND json_extract(payload,'$.kind')<>'notice')", params![fence.unit, fence.launch], |row| row.get::<_,bool>(0))?
             {
-                transaction.execute("INSERT OR IGNORE INTO unit_conversation_transcripts VALUES(?1)", [&fence.launch])?;
+                crate::units::conversation::record_history(&transaction, &fence.launch)?;
             }
-            if transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND json_extract(payload,'$.kind')='user')", params![fence.unit, fence.launch], |row| row.get::<_,bool>(0))?
+            if current.is_some() && transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND json_extract(payload,'$.kind')='user')", params![fence.unit, fence.launch], |row| row.get::<_,bool>(0))?
                 || !projection.data["submitted_at"].is_null()
                 || events.iter().any(|event| event.kind == "user")
             {
                 crate::units::conversation::record_input(&transaction, &fence.launch)?;
                 projection.data["first_input_ready"] = json!(false);
             }
-            if projection.data["first_input_ready"] == true
-                && !crate::units::conversation::read(&transaction, &fence.unit, &fence.launch)?
-                    .first_input()
-            {
-                projection.data["first_input_ready"] = json!(false);
+            if projection.data["first_input_ready"] == true {
+                let conversation =
+                    crate::units::conversation::read(&transaction, &fence.unit, &fence.launch)?;
+                if !conversation.first_input()
+                    || conversation.transcript_bound
+                        && (projection.data["complete"] != true
+                            || !projection.data["observation"]["transcript"].is_string())
+                {
+                    projection.data["first_input_ready"] = json!(false);
+                }
             }
             let mut changed = current.is_none_or(|saved| {
                 saved.data != projection.data || saved.runtime != projection.runtime
@@ -346,6 +351,34 @@ mod tests {
             read(&connection, "unit")?.ok_or(Error::NotFound)?.data["first_input_ready"],
             false
         );
+        Ok(())
+    }
+
+    #[test]
+    fn bound_header_requires_complete_source_observation() -> Result<()> {
+        for (complete, source, continuation, expected) in [
+            (false, true, false, false),
+            (true, false, false, false),
+            (true, true, true, false),
+            (true, true, false, true),
+        ] {
+            let mut connection = database()?;
+            crate::units::conversation::initialize(&connection, "launch", 0, None)?;
+            crate::units::conversation::record_source(&connection, "launch")?;
+            let mut observed = commit(0, "unused");
+            if let Request::Commit {
+                projection, events, ..
+            } = &mut observed
+            {
+                projection.data = json!({"complete":complete,"continuation":continuation,"first_input_ready":true,"observation":{"transcript":source.then_some("/fixture/native.jsonl")}});
+                events.clear();
+            }
+            apply(&mut connection, observed, 1000)?;
+            assert_eq!(
+                read(&connection, "unit")?.ok_or(Error::NotFound)?.data["first_input_ready"],
+                expected
+            );
+        }
         Ok(())
     }
 

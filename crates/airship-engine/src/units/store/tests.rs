@@ -1516,6 +1516,88 @@ fn retired_terminal_reference_is_fenced_and_repeatable_without_losing_history() 
 }
 
 #[test]
+fn conversation_epoch_header_binding_does_not_invent_native_history() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "header")?;
+    connection.execute("DELETE FROM unit_session_bindings", [])?;
+    let root = snapshot(&connection)?.launches[0]
+        .root
+        .clone()
+        .ok_or(Error::NotFound)?;
+    apply(
+        &mut connection,
+        Request::BindSession {
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            revision: unit.revision,
+            expected: unit.session_id.clone(),
+            session: "session-fixture".into(),
+            runtime: unit.spec.runtime.clone(),
+            pane: "%1".into(),
+            root,
+            evidence: SessionEvidence::StartingTranscript {
+                path: "/fixture/header.jsonl".into(),
+                device: 1,
+                inode: 2,
+            },
+        },
+        1002,
+    )?;
+    let state = super::super::conversation::read(&connection, &unit.id, &unit.launch_id)?;
+    assert!(state.transcript_bound);
+    assert!(!state.input_seen);
+    assert!(state.first_input());
+    assert_eq!(snapshot(&connection)?.units[0].conversation_revision, 0);
+    connection.execute_batch(SCHEMA)?;
+    assert!(
+        super::super::conversation::read(&connection, &unit.id, &unit.launch_id)?.first_input()
+    );
+    Ok(())
+}
+
+#[test]
+fn conversation_epoch_clear_does_not_import_prior_input_or_source() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "cleared")?;
+    super::super::conversation::record_input(&connection, &unit.launch_id)?;
+    connection.execute("INSERT INTO runtime_observations VALUES(?1,?2,?3,'fixture',?4,0,'{\"complete\":true,\"submitted_at\":1001}')", params![unit.id, unit.launch_id, unit.session_id, db(unit.revision)?])?;
+    connection.execute("INSERT INTO runtime_transcript_events VALUES(?1,?2,'original-user','{\"kind\":\"user\",\"text\":\"preserve original history\"}',0)", params![unit.id, unit.launch_id])?;
+    let root = snapshot(&connection)?.launches[0]
+        .root
+        .clone()
+        .ok_or(Error::NotFound)?;
+    apply(
+        &mut connection,
+        Request::BindSession {
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            revision: unit.revision,
+            expected: unit.session_id.clone(),
+            session: "cleared-session".into(),
+            runtime: unit.spec.runtime.clone(),
+            pane: "%1".into(),
+            root,
+            evidence: SessionEvidence::ClearingHook,
+        },
+        1002,
+    )?;
+    let state = super::super::conversation::read(&connection, &unit.id, &unit.launch_id)?;
+    assert!(state.first_input());
+    assert!(!state.input_seen);
+    assert!(!state.transcript_bound);
+    assert_eq!(snapshot(&connection)?.units[0].conversation_revision, 1);
+    connection.execute_batch(SCHEMA)?;
+    assert!(
+        super::super::conversation::read(&connection, &unit.id, &unit.launch_id)?.first_input()
+    );
+    super::super::conversation::record_input(&connection, &unit.launch_id)?;
+    assert!(
+        !super::super::conversation::read(&connection, &unit.id, &unit.launch_id)?.first_input()
+    );
+    Ok(())
+}
+
+#[test]
 fn fresh_conversation_boundary_survives_input_and_excludes_resumes() -> Result<()> {
     let mut connection = database()?;
     let request = begin_request("fixture")?;
@@ -1589,6 +1671,7 @@ fn unused_launch_restart_preserves_assigned_identity_without_resume() -> Result<
 fn old_launch_proof_and_observed_history_fail_closed_when_absent() -> Result<()> {
     let mut connection = database()?;
     let unit = live(&mut connection, "legacy")?;
+    connection.execute("DELETE FROM unit_conversation_facts", [])?;
     connection.execute("DELETE FROM unit_session_bindings", [])?;
     connection.execute("DELETE FROM unit_fresh_launches", [])?;
     let state = |connection: &Connection| {
@@ -1596,7 +1679,8 @@ fn old_launch_proof_and_observed_history_fail_closed_when_absent() -> Result<()>
     };
     assert!(state(&connection)?.first_input());
     connection.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES('observed','runtime.observed',?1,2,'public',?2,1001)", params![unit.id, serde_json::json!({"launch":unit.launch_id,"complete":true,"events":0}).to_string()])?;
-    assert!(state(&connection)?.transcript_bound);
+    assert!(state(&connection)?.history_seen);
+    assert!(!state(&connection)?.transcript_bound);
     assert!(!state(&connection)?.first_input());
     connection.execute("DELETE FROM events", [])?;
     assert!(!state(&connection)?.fresh_launch);

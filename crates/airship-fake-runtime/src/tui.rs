@@ -615,7 +615,7 @@ impl Tui {
             } else {
                 marker.to_string()
             };
-            if self.collapse_paste && !draft.is_empty() {
+            if self.collapse_paste && !draft.is_empty() && self.render_prefix.is_none() {
                 let summary = if self.emulation == Emulation::Codex {
                     format!("[Pasted Content {} chars]", draft.chars().count())
                 } else {
@@ -662,11 +662,14 @@ impl Tui {
                     )?;
                 }
             } else if self.emulation == Emulation::Claude {
-                write!(
-                    output,
-                    "{}\r\n? for shortcuts\r\n",
-                    "─".repeat(self.columns)
-                )?;
+                let hint = if self.collapse_paste && !draft.is_empty() {
+                    "  paste again to expand"
+                } else if self.collapse_paste && self.placeholder_version > 0 {
+                    "  ● high · /effort"
+                } else {
+                    "? for shortcuts"
+                };
+                write!(output, "{}\r\n{hint}\r\n", "─".repeat(self.columns))?;
             }
         }
         output.flush()
@@ -1127,6 +1130,11 @@ impl Tui {
                 break;
             } else if !pasted && matches!(byte, 8 | 127) {
                 pending.pop();
+                while std::str::from_utf8(&pending).is_err() {
+                    pending.pop();
+                }
+                self.state["draft"] = json!(String::from_utf8_lossy(&pending));
+                self.draw(output)?;
             } else {
                 if pending.len() >= 16 * 1024 * 1024 {
                     return Err(io::Error::other("TUI input exceeds bound"));

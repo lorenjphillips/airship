@@ -99,9 +99,7 @@ pub fn first_input_ready(
     input_gate(
         running,
         phase,
-        observation.activity == "idle"
-            && observation.turn_active != Some(true)
-            && observation.transcript.is_none(),
+        observation.activity == "idle" && observation.turn_active != Some(true),
         observation,
     )
 }

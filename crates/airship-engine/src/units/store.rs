@@ -13,6 +13,7 @@ CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFER
 CREATE TABLE IF NOT EXISTS unit_job_origins(operation TEXT PRIMARY KEY REFERENCES operations(id),phase TEXT NOT NULL,prior_operation TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_session_bindings(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),session TEXT NOT NULL,evidence TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_conversation_generations(unit TEXT PRIMARY KEY REFERENCES units(id),revision INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS unit_conversation_facts(launch TEXT NOT NULL REFERENCES unit_launches(id),revision INTEGER NOT NULL,cleared INTEGER NOT NULL,input_seen INTEGER NOT NULL,history_seen INTEGER NOT NULL,source_bound INTEGER NOT NULL,PRIMARY KEY(launch,revision));
 CREATE INDEX IF NOT EXISTS unit_conversation_events ON events(entity_id,kind,revision);
 CREATE TABLE IF NOT EXISTS unit_conversation_transcripts(launch TEXT PRIMARY KEY REFERENCES unit_launches(id));
 CREATE TABLE IF NOT EXISTS unit_conversation_inputs(launch TEXT PRIMARY KEY REFERENCES unit_launches(id));
@@ -523,12 +524,17 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         }
     }
     if request.command == "restart" {
-        job_spec.launch.resume_id =
-            if super::conversation::read(&transaction, &unit.id, &unit.launch_id)?.first_input() {
-                None
-            } else {
-                unit.session_id.clone()
-            };
+        job_spec.launch.resume_id = if super::conversation::read(
+            &transaction,
+            &unit.id,
+            &unit.launch_id,
+        )?
+        .unused_launch()
+        {
+            None
+        } else {
+            unit.session_id.clone()
+        };
         job_spec.launch.session_id = unit.session_id.clone();
     }
     transaction.execute(
@@ -569,6 +575,12 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         transaction.execute(
             "INSERT INTO unit_launches(id,unit_id,phase,created_at,operation_id) VALUES(?1,?2,'intent',?3,?4)",
             params![unit.launch_id, unit.id, db(now)?,operation_id],
+        )?;
+        super::conversation::initialize(
+            &transaction,
+            &unit.launch_id,
+            unit.conversation_revision,
+            None,
         )?;
     } else {
         if request.command == "restart" {
@@ -774,12 +786,17 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             crate::delivery::store::bind_first_input(&transaction, &root, &runtime, &pane, &session, &evidence)?;
             match &evidence {
                 SessionEvidence::ClearingHook => {
+                    super::conversation::preserve(&transaction, &launch)?;
                     let revision = super::conversation::revision(&transaction, &unit)?;
                     crate::delivery::store::bind_queue_generation(&transaction, &unit, revision, true, now)?;
                     transaction.execute("INSERT INTO unit_conversation_generations VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET revision=excluded.revision", params![unit, db(revision.checked_add(1).ok_or(Error::StoreBusy)?)?])?;
+                    super::conversation::clear(&transaction, &unit, &launch, revision.checked_add(1).ok_or(Error::StoreBusy)?)?;
                 },
-                SessionEvidence::StartingTranscript {..} => crate::delivery::store::bind_queue_generation(&transaction, &unit, saved.conversation_revision, false, now)?,
-                SessionEvidence::Adopted {..} => {},
+                SessionEvidence::StartingTranscript {..} => {
+                    crate::delivery::store::bind_queue_generation(&transaction, &unit, saved.conversation_revision, false, now)?;
+                    super::conversation::record_source(&transaction, &launch)?;
+                },
+                SessionEvidence::Adopted {..} => super::conversation::record_source(&transaction, &launch)?,
             }
             let mut spec=saved.spec;
             spec.launch.session_id=Some(session.clone());
@@ -862,9 +879,11 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             let mut spec: Spec=serde_json::from_str(&payload)?;
             if spec.permissions != permissions {return Err(Error::RevisionChanged);}
             spec.launch.prompt=None;
-            if spec.launch.resume_id.is_none() && super::conversation::read(&transaction, &unit, &saved.launch_id)?.first_input() {
+            let prior_conversation = super::conversation::read(&transaction, &unit, &saved.launch_id)?;
+            if spec.launch.resume_id.is_none() && prior_conversation.unused_launch() {
                 transaction.execute("INSERT INTO unit_fresh_launches VALUES(?1)", [&launch])?;
             }
+            super::conversation::initialize(&transaction, &launch, saved.conversation_revision, Some(&prior_conversation))?;
             transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2)",params![launch,serde_json::to_string(&spec)?])?;
             transaction.execute("UPDATE units SET launch_id=?1,phase='launch_intent',revision=revision+1,spec=?3 WHERE id=?2",params![launch,unit,serde_json::to_string(&spec)?])?;
             transaction.execute("UPDATE unit_jobs SET phase='prepared' WHERE operation=?1",[&operation])?;

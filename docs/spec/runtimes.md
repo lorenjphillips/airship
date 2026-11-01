@@ -429,7 +429,10 @@ An unused launch may restart without native resume while retaining its assigned 
 requires its durable fresh boundary, stops the owned original process, and asks the adapter for
 bounded native-storage absence evidence. A matching file, symlink, inaccessible tree or exhausted
 scan budget refuses the restart. Once authentic transcript binding occurs, only exact-session
-resume is permitted.
+resume is permitted. A source containing only native session metadata may accept its first input
+after a complete bounded read verifies the absence of prior history. A partially read source never
+gets that readiness, including after adoption or resume. Source identity and input history remain
+distinct durable facts for each conversation revision.
 
 **Transcript paths:**
 - **claude:** `<config>/projects/<slug(realpath(cwd))>/<sid>.jsonl`, where `slug` replaces every
@@ -1106,9 +1109,11 @@ and simple shell command wrappers, never arbitrary mentions in echo/editor argum
 Fresh-input evidence is adapter-owned. Claude accepts its empty composer with the assigned
 ID before the transcript file exists, including when startup hooks are absent or delayed.
 Contradictory PID/session records, native busy state, startup tool discovery and live dialogs
-prevent that evidence. Codex accepts its empty initial composer only after open-file discovery
-finds no rollout or earlier native output. The service separately verifies unused fresh-launch
-eligibility; these screen rules cannot relax resume or established-session checks. The
+prevent that evidence. Codex accepts its empty initial composer after open-file discovery finds
+no rollout or earlier native output, or after a complete read of the authentic rollout finds only
+session metadata. Claude likewise accepts a completely read empty or metadata-only source.
+The service separately verifies the unused fresh boundary or the complete authentic source;
+these screen rules cannot replace the exact conversation on resume. The
 20-second recency fence remains for later turns and ambiguous output; active turns and busy
 markers always close the gate.
 

@@ -186,7 +186,7 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
             || (line.trim_start().starts_with("⏵") && line.contains("shift+tab"))
     };
     if rule(first) {
-        rows.next().is_none_or(|line| hint(line)) && rows.next().is_none()
+        rows.all(|line| line.starts_with("  ") || hint(line))
     } else {
         hint(first) && rows.next().is_none()
     }

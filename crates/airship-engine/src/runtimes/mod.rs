@@ -251,6 +251,7 @@ pub struct ReadTurn {
     pub continuation: bool,
     pub complete: bool,
     pub first_input_ready: bool,
+    pub history_seen: bool,
     pub reconciliation: bool,
     pub reset: bool,
     pub diagnostic: Option<String>,
@@ -673,7 +674,7 @@ impl Reader {
                     && budget.available()
                     && input.running
                     && !input.processes.is_empty()
-                    && selected.is_none()
+                    && (selected.is_none() || complete && !reader.parser.history_seen)
                     && !matches!(
                         input.state["state"].as_str(),
                         Some("working" | "compacting" | "ended")
@@ -684,7 +685,9 @@ impl Reader {
                 if first_input_ready {
                     observation.activity = "idle".into();
                     observation.reason = "Ready for first message".into();
-                    observation.turn_active = Some(false);
+                    if selected.is_none() {
+                        observation.turn_active = Some(false);
+                    }
                     observation.last_message.clear();
                 }
                 observation.ctx_tokens = complete.then_some(*context).flatten();
@@ -730,6 +733,7 @@ impl Reader {
                     ));
                 ReadTurn {
                     first_input_ready,
+                    history_seen: reader.parser.history_seen,
                     observation,
                     events: if complete {
                         reader.parser.events.clone()
@@ -807,16 +811,26 @@ impl Reader {
                     && reader.buffered_bytes() == 0
                     && !reader.parser.reconcile
                     && !reader.parser.usage.reconcile;
+                let empty_source = complete && !reader.parser.history_seen;
+                if empty_source
+                    && codex::screen::first_input_ready(input.frame)
+                    && observation.blocked.is_none()
+                    && observation.draft.is_empty()
+                {
+                    observation.activity = "idle".into();
+                    observation.reason = "Ready for first message".into();
+                }
                 let first_input_ready = input.running
                     && !input.processes.is_empty()
-                    && input.expected_session.is_none()
-                    && input.state["session_id"].is_null()
                     && budget.available()
-                    && selected.is_none()
-                    && !input
-                        .opened
-                        .iter()
-                        .any(|file| file.path.starts_with(input.config.join("sessions")))
+                    && (empty_source
+                        || input.expected_session.is_none()
+                            && input.state["session_id"].is_null()
+                            && selected.is_none()
+                            && !input
+                                .opened
+                                .iter()
+                                .any(|file| file.path.starts_with(input.config.join("sessions"))))
                     && ReadAdapter::Codex.first_input_ready(input.frame, &observation);
                 let reset = batch.as_ref().is_some_and(|batch| batch.reset);
                 let (events, continuation, reconciliation, diagnostic) = batch
@@ -849,6 +863,7 @@ impl Reader {
                 };
                 ReadTurn {
                     first_input_ready,
+                    history_seen: reader.parser.history_seen,
                     observation,
                     events: if complete {
                         reader.parser.snapshot()
@@ -983,6 +998,99 @@ mod budget_tests {
     use super::*;
     use serde_json::json;
     use std::{fs, io, time::Duration};
+
+    #[test]
+    fn bound_headers_require_complete_history_before_first_input()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::env::temp_dir().join(format!(
+            "airship-header-read-{}",
+            crate::operations::random_hex(8)?
+        ));
+        fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let session = "12345678-1234-4234-8234-123456789abc";
+            let process = crate::host::process::ProcessIdentity {
+                pid: 900001,
+                uid: 501,
+                boot_id: "fixture".into(),
+                start: crate::host::process::NativeStartIdentity::LinuxTicks(42),
+            };
+            let processes = [process.clone()];
+            fs::create_dir(root.join("sessions"))?;
+            for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+                let path = root.join("sessions").join(match adapter {
+                    ReadAdapter::Claude => format!("{session}.jsonl"),
+                    ReadAdapter::Codex => format!("rollout-{session}.jsonl"),
+                });
+                let header = match adapter {
+                    ReadAdapter::Claude => {
+                        json!({"type":"system","subtype":"session_start","uuid":"header","sessionId":session})
+                    }
+                    ReadAdapter::Codex => {
+                        json!({"type":"session_meta","payload":{"id":session,"cwd":root,"source":"cli"}})
+                    }
+                };
+                let prior = match adapter {
+                    ReadAdapter::Claude => {
+                        json!({"type":"user","uuid":"prior","sessionId":session,"message":{"content":"existing native history ".repeat(1024)}})
+                    }
+                    ReadAdapter::Codex => {
+                        json!({"type":"event_msg","payload":{"type":"user_message","message":"existing native history ".repeat(1024)}})
+                    }
+                };
+                let header = format!("{header}\n");
+                fs::write(&path, format!("{header}{prior}\n"))?;
+                let metadata = fs::metadata(&path)?;
+                let opened = [OpenFile {
+                    process: process.clone(),
+                    path: path.clone(),
+                    device: metadata.dev(),
+                    inode: metadata.ino(),
+                }];
+                let state = json!({"transcript":path,"session_id":session});
+                let input = ReadInput {
+                    config: &root,
+                    cwd: &root,
+                    launch: "resumed-or-adopted",
+                    pane: "%1",
+                    pane_pid: 900001,
+                    processes: &processes,
+                    opened: &opened,
+                    expected_session: Some(session),
+                    frame: "❯ \u{1b}[2mType a message\u{1b}[0m\n",
+                    running: true,
+                    recent: true,
+                    now: 1000,
+                    state: &state,
+                };
+                let mut reader = adapter.reader(Some(session));
+                let mut budget = ReadBudget::new(8192 + header.len() + 2, Duration::from_secs(1));
+                let partial = reader.poll_with_budget(&input, &mut budget);
+                assert!(!partial.complete);
+                assert!(!partial.first_input_ready);
+                assert_eq!(partial.offset, header.len() as u64);
+                assert!(!partial.history_seen);
+                let complete = reader.poll(&input);
+                assert!(complete.complete, "{:?}", complete.diagnostic);
+                assert!(complete.history_seen);
+                assert!(!complete.first_input_ready);
+                fs::write(&path, &header)?;
+                let mut reader = adapter.reader(Some(session));
+                let empty = reader.poll(&input);
+                assert!(empty.complete, "{:?}", empty.diagnostic);
+                assert!(!empty.history_seen);
+                assert!(empty.first_input_ready);
+                assert_eq!(empty.observation.session_id.as_deref(), Some(session));
+                assert_eq!(empty.observation.transcript.as_deref(), path.to_str());
+                fs::remove_file(path)?;
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
 
     #[test]
     fn deferred_context_requests_followup_after_transcript_changes()

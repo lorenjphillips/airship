@@ -192,16 +192,13 @@ impl ReadAdapter {
         }
         match self {
             Self::Claude => {
-                observation.transcript.is_none()
-                    && observation.turn_active != Some(true)
+                observation.turn_active != Some(true)
                     && observation.activity == "idle"
                     && observation.blocked.is_none()
                     && claude::screen::first_input_ready(frame)
             }
             Self::Codex => {
-                observation.session_id.is_none()
-                    && observation.transcript.is_none()
-                    && observation.turn_active.is_none()
+                observation.turn_active != Some(true)
                     && observation.last_message.is_empty()
                     && observation.activity == "idle"
                     && observation.blocked.is_none()
@@ -585,6 +582,37 @@ mod receipt_tests {
             "/fixture/abcdefghijklmnopqrstuvwxyz",
             24
         ));
+    }
+
+    #[test]
+    fn collapsed_paste_accepts_native_transient_footer_without_discarding_input()
+    -> Result<(), String> {
+        let text = "first\nsecond\nthird\nfourth\nfifth\nsixth";
+        for hint in [
+            "  paste again to expand",
+            "  ● high · /effort",
+            "  Updated synthetic status",
+        ] {
+            let frame =
+                format!("❯\u{a0}[Pasted text #1 +5 lines]\n────────────────────────\n\n{hint}\n");
+            let InputRender::Ready(clean) = ReadAdapter::Claude.input_render(&frame, text) else {
+                return Err(format!("native footer refused: {frame}"));
+            };
+            assert!(claude::screen::first_input_ready(&clean));
+            assert_eq!(
+                ReadAdapter::Claude.input_render(&frame, "wrong\ncount"),
+                InputRender::Mismatch
+            );
+            let edited = frame.replace(
+                "\n────────────────────────",
+                "\n  unexpected input\n────────────────────────",
+            );
+            assert_eq!(
+                ReadAdapter::Claude.input_render(&edited, text),
+                InputRender::Mismatch
+            );
+        }
+        Ok(())
     }
 
     #[test]

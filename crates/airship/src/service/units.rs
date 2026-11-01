@@ -1399,7 +1399,7 @@ pub async fn dispatch(
         if units::conversation::state(&service.writer, &current.id, &current.launch_id)
             .await
             .map_err(unit_error)?
-            .first_input()
+            .unused_launch()
         {
             unused_native_session(service, &current).await?;
         }
@@ -1658,7 +1658,7 @@ pub(super) async fn execute_job(service: &Service, operation: &str) -> Result<Va
                 if !units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
                     .await
                     .map_err(unit_error)?
-                    .first_input()
+                    .unused_launch()
                 {
                     return Err(error(
                         "busy",

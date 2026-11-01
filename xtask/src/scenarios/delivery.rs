@@ -129,6 +129,11 @@ pub fn run_suite() -> io::Result<()> {
                     | "draft"
                     | "draft-claude"
                     | "draft-codex"
+                    | "draft-cleared"
+                    | "header"
+                    | "header-claude"
+                    | "header-codex"
+                    | "collapsed"
             )
         }),
         "unsupported delivery case selection",
@@ -536,9 +541,38 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         }
         return Ok(());
     }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("collapsed") {
+        for runtime in ["claude", "codex"] {
+            first_message_scenario(root, executable, tmux, runtime, "collapsed", &mut daemon)?;
+        }
+        return Ok(());
+    }
+    if let Ok(selection) = std::env::var("AIRSHIP_DELIVERY_CASE")
+        && selection.starts_with("header")
+    {
+        for runtime in ["claude", "codex"] {
+            if selection == "header" || selection == format!("header-{runtime}") {
+                first_message_scenario(root, executable, tmux, runtime, "header", &mut daemon)?;
+            }
+        }
+        return Ok(());
+    }
     if let Ok(selection) = std::env::var("AIRSHIP_DELIVERY_CASE")
         && selection.starts_with("draft")
     {
+        if selection == "draft-cleared" {
+            for runtime in ["claude", "codex"] {
+                first_message_scenario(
+                    root,
+                    executable,
+                    tmux,
+                    runtime,
+                    "draft-cleared",
+                    &mut daemon,
+                )?;
+            }
+            return Ok(());
+        }
         for runtime in ["claude", "codex"] {
             if selection != "draft" && selection != format!("draft-{runtime}") {
                 continue;
@@ -611,6 +645,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         ("codex", "draft-edit"),
         ("claude", "draft-timeout"),
         ("codex", "draft-timeout"),
+        ("claude", "draft-cleared"),
+        ("codex", "draft-cleared"),
+        ("claude", "header"),
+        ("codex", "header"),
     ] {
         first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
     }
@@ -1857,8 +1895,10 @@ fn first_message_scenario(
     fs::create_dir_all(&workspace)?;
     let shim = root.join(format!("bin/{runtime}"));
     let previous_shim = fs::read(&shim)?;
+    let header = mode == "header";
+    let session_option = if header { "" } else { "--session-on-input" };
     let options = match mode {
-        "render" | "draft" => "--hooks-disabled --paste-render-delay-ms=3000",
+        "render" | "draft" | "draft-cleared" => "--hooks-disabled --paste-render-delay-ms=3000",
         "render-narrow" => "--hooks-disabled --paste-render-delay-ms=3000 --columns=32",
         "render-edit" | "draft-edit" => {
             "--hooks-disabled --paste-render-delay-ms=3000 --edit-on-paste"
@@ -1867,18 +1907,18 @@ fn first_message_scenario(
             "--hooks-disabled --paste-render-delay-ms=3000 --never-render-paste"
         }
         "render-stale" => "--hooks-disabled --paste-render-delay-ms=3000",
-        "disabled" => "--hooks-disabled",
+        "disabled" | "header" => "--hooks-disabled",
         "delayed" => "--startup-hook-delayed",
         "crash" => "--crash-on-input",
         "edit" => "--edit-on-paste",
-        "collapsed" => "--collapse-paste",
+        "collapsed" => "--collapse-paste --paste-render-delay-ms=3000",
         "held" => "--hold-receipt --hooks-disabled",
         _ => "",
     };
     fs::write(
         &shim,
         format!(
-            "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --session-on-input {options} \"$@\"\n",
+            "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} {session_option} {options} \"$@\"\n",
             quote(&directory),
             quote(&fake)
         ),
@@ -1909,7 +1949,7 @@ fn first_message_scenario(
         ],
     )?;
     require(
-        started["unit"]["session_id"].is_null() == (runtime == "codex"),
+        header || started["unit"]["session_id"].is_null() == (runtime == "codex"),
         "fresh start invented a session",
     )?;
     let mut resize = Command::new(tmux);
@@ -1938,6 +1978,9 @@ fn first_message_scenario(
     )?;
 
     let absent_before_input = || -> io::Result<()> {
+        if header {
+            return Ok(());
+        }
         if runtime == "claude" {
             let session = started["unit"]["session_id"]
                 .as_str()
@@ -1979,30 +2022,47 @@ fn first_message_scenario(
             "move preflight changed unused launch",
         )?;
     }
-    require(
-        shown["unit"]["session_id"] == started["unit"]["session_id"]
-            && shown["unit"]["observation_complete"] == false,
-        "ready invented a session or complete transcript",
-    )?;
+    if header {
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        require(
+            shown["unit"]["observation_complete"] == true
+                && shown["unit"]["session_id"] == state["session_id"]
+                && state["received"] == 0,
+            "header source was not authentically bound before input",
+        )?;
+    } else {
+        require(
+            shown["unit"]["session_id"] == started["unit"]["session_id"]
+                && shown["unit"]["observation_complete"] == false,
+            "ready invented a session or complete transcript",
+        )?;
+    }
     require(
         !directory.join("stub-received.jsonl").exists(),
         "runtime received input before send",
     )?;
     let absent = cli(executable, &["transcript", &name])?;
     require(
-        absent["events"].as_array().is_some_and(Vec::is_empty)
-            && matches!(
-                absent["reason"].as_str(),
-                Some("session_unknown" | "transcript_missing")
-            ),
+        if header {
+            absent["events"]
+                .as_array()
+                .is_some_and(|events| events.iter().all(|event| event["kind"] == "notice"))
+                && absent["session_id"] == shown["unit"]["session_id"]
+        } else {
+            absent["events"].as_array().is_some_and(Vec::is_empty)
+                && matches!(
+                    absent["reason"].as_str(),
+                    Some("session_unknown" | "transcript_missing")
+                )
+        },
         "first transcript exists before input",
     )?;
     restart_fixture_service(root, executable, daemon)?;
+    let initial_native = shown["unit"]["session_id"].clone();
     let restarted = cli(executable, &["restart", &name])?;
     shown = cli(executable, &["show", &name])?;
     require(
-        restarted["resumed"] == false
-            && shown["unit"]["session_id"] == started["unit"]["session_id"],
+        restarted["resumed"] == header && shown["unit"]["session_id"] == initial_native,
         "unused restart changed identity or claimed native resume",
     )?;
     cli(
@@ -2304,6 +2364,153 @@ fn first_message_scenario(
                 .is_some_and(Vec::is_empty),
             "draft invented transcript content",
         )?;
+        if mode == "draft-cleared" {
+            let mut clear = Command::new(tmux);
+            clear
+                .arg("-S")
+                .arg(root.join("run/tmux.sock"))
+                .args([
+                    "send-keys",
+                    "-N",
+                    &text.chars().count().to_string(),
+                    "-t",
+                    pane,
+                    "BSpace",
+                ])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            require(
+                OwnedChild::spawn(&mut clear)?
+                    .wait(Duration::from_secs(5))?
+                    .success(),
+                "synthetic operator draft clear failed",
+            )?;
+            wait(|| {
+                let state: Value =
+                    serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+                Ok((state["draft"] == "" && state["received"] == 0).then_some(()))
+            })?;
+            cli(
+                executable,
+                &["wait", immutable, "--until", "ready", "--timeout", "5"],
+            )?;
+            let replacement = "@reply replacement native reply\nreplacement after discarded draft";
+            let accepted = cli(
+                executable,
+                &["send", immutable, "--text", replacement, "--queue"],
+            )?;
+            let replacement_id = accepted["message_id"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("replacement message ID"))?;
+            wait(|| {
+                let queue = cli(executable, &["queue", "ls", immutable])?;
+                Ok(queue["messages"]
+                    .as_array()
+                    .is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row["id"] == replacement_id
+                                && row["status"] == "delivered"
+                                && row["native_event_id"].is_string()
+                        })
+                    })
+                    .then_some(()))
+            })?;
+            let transcript = wait(|| {
+                let value = cli(executable, &["transcript", immutable])?;
+                Ok(value["events"]
+                    .as_array()
+                    .is_some_and(|events| {
+                        events.iter().any(|event| {
+                            event["kind"] == "assistant"
+                                && event["text"] == "replacement native reply"
+                        })
+                    })
+                    .then_some(value))
+            })?;
+            require(
+                transcript["events"].as_array().is_some_and(|events| {
+                    events
+                        .iter()
+                        .filter(|event| event["kind"] == "user")
+                        .count()
+                        == 1
+                        && events
+                            .iter()
+                            .any(|event| event["kind"] == "user" && event["text"] == replacement)
+                }),
+                "discarded draft appeared as native user input",
+            )?;
+            let native_event = transcript["events"]
+                .as_array()
+                .and_then(|events| {
+                    events
+                        .iter()
+                        .find(|event| event["kind"] == "user" && event["text"] == replacement)
+                })
+                .and_then(|event| event["id"].as_str())
+                .ok_or_else(|| io::Error::other("replacement native user event ID"))?;
+            let state: Value =
+                serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+            let session = state["session_id"].clone();
+            require(
+                state["received"] == 1
+                    && state["paste_count"] == 2
+                    && transcript["session_id"] == session
+                    && (initial_native.is_null() || initial_native == session),
+                "replacement input changed native identity or input count",
+            )?;
+            drop(follow_input);
+            require(
+                follower.wait(Duration::from_secs(5))?.success(),
+                "draft clear follower EOF",
+            )?;
+            restart_fixture_service(root, executable, daemon)?;
+            for _ in 0..3 {
+                cli(executable, &["tick", "--fast"])?;
+            }
+            let queue = cli(executable, &["queue", "ls", immutable])?;
+            require(
+                queue["messages"].as_array().is_some_and(|rows| {
+                    rows.len() == 2
+                        && rows.iter().any(|row| {
+                            row["id"] == message
+                                && row["operation"] == sent["data"]["operation_id"]
+                                && row["draft"] == true
+                                && row["text"] == text
+                                && row["status"] == "delivered"
+                                && row["native_event_id"].is_null()
+                        })
+                        && rows.iter().any(|row| {
+                            row["id"] == replacement_id
+                                && row["native_event_id"] == native_event
+                                && row["operation"] == accepted["operation_id"]
+                                && row["draft"] == false
+                        })
+                }),
+                "draft or replacement receipt changed after service restart",
+            )?;
+            let state: Value =
+                serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+            require(
+                state["received"] == 1
+                    && state["draft"] == ""
+                    && state["session_id"] == session
+                    && cli(executable, &["show", immutable])?["unit"]["session_id"] == session
+                    && fs::read_to_string(directory.join("stub-received.jsonl"))?
+                        .lines()
+                        .count()
+                        == 1,
+                "cleared draft replayed or identity changed after service restart",
+            )?;
+            cli(executable, &["close", immutable])?;
+            fs::write(&shim, previous_shim)?;
+            fs::remove_dir_all(&directory)?;
+            println!(
+                "first message {runtime} draft-cleared: 1 native input, 1 exact receipt, 1 public reply, 1 retained placement without native event, 0 draft replays across service restart"
+            );
+            return Ok(());
+        }
         let mut command = Command::new(tmux);
         command
             .arg("-S")

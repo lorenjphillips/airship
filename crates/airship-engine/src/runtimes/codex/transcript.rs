@@ -36,6 +36,7 @@ pub struct Parser {
     pub state: RolloutState,
     pub usage: super::usage::Snapshot,
     pub reconcile: bool,
+    pub history_seen: bool,
 }
 impl Parser {
     pub fn new(sid: &str) -> Self {
@@ -48,6 +49,7 @@ impl Parser {
             state: RolloutState::default(),
             usage: super::usage::Snapshot::default(),
             reconcile: false,
+            history_seen: false,
         }
     }
     pub fn for_transcript(sid: &str) -> Self {
@@ -143,6 +145,7 @@ impl Parser {
         if self.state.session_id.is_none() && outer != "session_meta" {
             return Vec::new();
         }
+        self.history_seen |= outer != "session_meta";
         if outer == "turn_context" {
             if let Some(provider) = p["model_provider"].as_str() {
                 self.state.provider = Some(provider.into());

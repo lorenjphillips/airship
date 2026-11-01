@@ -575,6 +575,7 @@ fn deferred(
     }
     airship_engine::runtimes::ReadTurn {
         first_input_ready: false,
+        history_seen: state["history_seen"] == true,
         observation,
         events: vec![],
         retained: None,
@@ -999,7 +1000,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .next
         .store(index + 1, std::sync::atomic::Ordering::Relaxed);
     let mut unit = live[index].clone();
-    let conversation =
+    let mut conversation =
         airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
             .await
             .map_err(storage_error)?;
@@ -1499,6 +1500,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .find(|saved| saved.id == unit.id)
             .ok_or_else(|| error("unit_not_found", "unit missing after session binding"))?;
         projection = self::projection(service, &unit).await?;
+        conversation =
+            airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
+                .await
+                .map_err(storage_error)?;
         turn.reset = true;
     }
     if turn.reset {
@@ -1525,13 +1530,16 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let first_input_ready = turn.first_input_ready
         && !dead
         && conversation.first_input()
+        && (!conversation.transcript_bound
+            || turn.complete && turn.observation.transcript.is_some())
         && unit.spec.runner.is_none()
         && projection.data["degraded"].is_null()
         && !turn.continuation
-        && super::session_cmds::state(service, &unit.id)
-            .await?
-            .adoption
-            .is_none();
+        && (conversation.transcript_bound
+            || super::session_cmds::state(service, &unit.id)
+                .await?
+                .adoption
+                .is_none());
     if turn.first_input_ready && !first_input_ready && !dead {
         let reason = if conversation.input_seen {
             "Input was already attempted; inspect the queue and operation before further input"
@@ -1550,6 +1558,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     projection.data["observation"] = observation;
     projection.data["complete"] = json!(turn.complete);
     projection.data["first_input_ready"] = json!(first_input_ready);
+    projection.data["history_seen"] = json!(turn.history_seen);
     projection.data["continuation"] = json!(turn.continuation);
     projection.data["reconciliation"] = json!(turn.reconciliation);
     projection.data["diagnostic"] = json!(turn.diagnostic);

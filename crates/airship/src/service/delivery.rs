@@ -230,14 +230,17 @@ async fn ready_projection(
     .map_err(|_| error("internal", "ready gate failed"))??;
     adapter.delivery_screen(&frame, &mut observation, now() as i64);
     let mut reason = input_gate(adapter, unit, &projection, &observation, &frame, running);
-    if reason.is_empty()
-        && projection.data["first_input_ready"] == true
-        && !airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
-            .await
-            .map_err(storage_error)?
-            .first_input()
-    {
-        reason = "busy".into();
+    if reason.is_empty() && projection.data["first_input_ready"] == true {
+        let conversation =
+            airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
+                .await
+                .map_err(storage_error)?;
+        if !conversation.first_input()
+            || conversation.transcript_bound
+                && (projection.data["complete"] != true || source(&projection).is_none())
+        {
+            reason = "busy".into();
+        }
     }
     Ok((reason, projection))
 }
@@ -1402,6 +1405,10 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             if active.pane != proof.pane || active.runtime != proof.runtime
                 || active.socket != proof.socket || active.text != proof.text
                 || active.process.managed().map_err(|_| GateClosed)?.process != process {
+                return Err(GateClosed);
+            }
+            if let Some(source) = &active.source
+                && !std::fs::metadata(&source.path).is_ok_and(|metadata| metadata.is_file() && metadata.dev() == source.device && metadata.ino() == source.inode && metadata.len() >= source.offset) {
                 return Err(GateClosed);
             }
             if proof.message.is_some() {

@@ -647,8 +647,12 @@ preserving ordinary bounded history capture.
 A fresh owned runtime may expose a ready composer before creating its native conversation.
 Process launch, input readiness, assigned identity, native transcript binding, durable message
 acceptance, terminal attempt and native receipt are distinct facts. The service derives fresh
-eligibility from its original idle TUI launch job, excluding adoption, resume, runner execution,
-initial prompts and any recorded input or transcript binding. An unused launch may explicitly
+eligibility without a source from its original idle TUI launch job, excluding adoption, resume,
+runner execution, initial prompts and any recorded input or native history. Authentic source
+binding is distinct from native history: an empty or metadata-only source permits first input
+only after a bounded, fully consumed observation proves no prior native history. Partial reads,
+source loss and incomplete reconciliation cannot grant this eligibility to an adopted or resumed
+conversation. A bound source always requires exact-session resume. An unused launch may explicitly
 restart without native resume, preserving any assigned ID, only after the owned process stops
 and bounded adapter discovery proves no native session file exists. Ambiguous or incomplete
 discovery refuses. An uncertain input without an authentic ID cannot restart fresh. These boundaries
@@ -658,9 +662,10 @@ Absence of cached input or session facts is insufficient. These boundaries
 survive service restart. An assigned ID is an expectation, not transcript or delivery evidence.
 New launches persist their fresh boundary. Legacy launches require their original start job and
 retained launch-intent event; missing proof produces a visible diagnostic and preserves pending
-input without attempting it. Observed transcript existence and input consumption are separately
-latched before observation replacement so transcript loss and event retention cannot reopen a
-known conversation. An assigned but unbound ID cannot be passed to native resume on restart.
+input without attempting it. Source binding, native history and input consumption are separately
+latched per launch and conversation revision before observation replacement. Transcript loss and
+event retention cannot reopen a known conversation. An assigned but unbound ID cannot be passed
+to native resume on restart.
 Queue admission optionally compares the captured launch and conversation revision under the same writer transaction;
 immutable unit IDs prevent name reuse from redirecting acceptance. Delivered rows retain the
 verified native user event ID. Prompt hooks never synthesize an attempt proof from matching text.
@@ -672,7 +677,9 @@ The same identity remains available as `src_record.binding.unit` in move inspect
 
 Initial native binding retains conversation revision zero. An authenticated same-launch clear
 increments the revision atomically with binding. Accepted input retains its original revision;
-old pending and unknown input never transfers to the replacement conversation. Legacy rows with
+the new revision receives distinct input, history and source facts. Prior native files and delivery
+records remain intact, while current observation caches cannot import the previous conversation.
+Old pending and unknown input never transfers to the replacement conversation. Legacy rows with
 no revision remain unassigned after retained clear evidence, with a visible refusal. Native
 attempts persist their conversation and policy revisions with the original session and source fences.
 Before paste and Enter, the writer reloads the active unconfirmed attempt and validates the input
@@ -711,6 +718,9 @@ Verified placement atomically settles its attempt and draft operation; it has no
 receipt and cannot later be relabeled as a submitted send. Same-conversation native source
 binding may update a pending placement fence; changed conversation, token, policy or process
 prevents confirmation. Failed or uncertain placement preserves the original draft and never replays.
+Settled placement alone does not record native input. If the operator clears that composer without
+submitting it, a later explicit send may use verified first-input readiness. Unsettled placement,
+native submit hooks and authentic user events still consume that eligibility.
 Late startup hooks preserve already-verified fresh native composer observations without copying
 an expected file path into an authentic transcript field. The current screen and durable unused
 boundary are rechecked; consumed input clears fresh readiness in the writer transaction. A hook

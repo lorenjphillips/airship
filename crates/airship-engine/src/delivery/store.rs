@@ -545,9 +545,15 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     {
         return Err(Error::RevisionChanged);
     }
-    let first_input = intent.source.is_none()
+    let conversation = crate::units::conversation::read(&tx, &fence.unit, &fence.launch)?;
+    if conversation.transcript_bound
+        && intent.source.is_none()
         && matches!(intent.channel.as_str(), "terminal" | "tick" | "draft")
-        && crate::units::conversation::read(&tx, &fence.unit, &fence.launch)?.first_input()
+    {
+        return Ok(Reply::Attempt(None));
+    }
+    let first_input = matches!(intent.channel.as_str(), "terminal" | "tick" | "draft")
+        && conversation.first_input()
         && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session IS ?3 AND revision=?4 AND json_extract(data,'$.first_input_ready')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1)", params![fence.unit,fence.launch,fence.session,integer(fence.revision)?], |row| row.get::<_,bool>(0))?;
     let observation = first_input || fence.session.is_some() && tx.query_row("SELECT EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND session=?3 AND revision=?4 AND json_extract(data,'$.complete')=1 AND coalesce(json_extract(data,'$.continuation'),0)<>1 AND coalesce(json_extract(data,'$.reconciliation'),0)<>1)",params![fence.unit,fence.launch,fence.session,integer(fence.revision)?],|row|row.get::<_,bool>(0))?;
     if !observation {
@@ -688,7 +694,9 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         )?),
         first_input,
     };
-    crate::units::conversation::record_input(&tx, &attempt.fence.launch)?;
+    if attempt.channel != "draft" {
+        crate::units::conversation::record_input(&tx, &attempt.fence.launch)?;
+    }
     tx.execute(
         "INSERT INTO delivery_attempts VALUES(?1,?2,?3,?4,0,?5)",
         params![

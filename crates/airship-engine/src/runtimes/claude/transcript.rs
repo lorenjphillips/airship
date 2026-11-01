@@ -20,6 +20,7 @@ pub struct Parser {
     retained_bytes: usize,
     pub reconciliation_required: bool,
     pub usage: usage::TokenUsage,
+    pub history_seen: bool,
 }
 
 impl Parser {
@@ -33,6 +34,7 @@ impl Parser {
             retained_bytes: 0,
             reconciliation_required: false,
             usage: usage::TokenUsage::default(),
+            history_seen: false,
         }
     }
     pub fn for_transcript(session_id: &str) -> Self {
@@ -149,6 +151,7 @@ impl Parser {
             return Vec::new();
         }
         let kind = string(&record["type"]);
+        self.history_seen |= kind != "system" || record["subtype"] != "session_start";
         let key = record["uuid"]
             .as_str()
             .map(String::from)
