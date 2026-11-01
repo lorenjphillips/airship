@@ -1,6 +1,75 @@
 use super::*;
 
 #[test]
+fn folder_trust_frame_preserves_native_bytes_and_reverse_video_selection() -> Result<()> {
+    use airship_engine::runtimes::codex::screen;
+    let fixture = include_str!("fixtures/codex-folder-trust.txt").replace("<E>", "\x1b");
+    let path = format!("/fixture/moves/{}/workspace", "m".repeat(56));
+    assert_eq!(tui::folder_trust_frame(&path, 1), fixture);
+    let dialog = screen::detect(&fixture, 0).ok_or_else(|| io::Error::other("trust menu"))?;
+    assert_eq!(dialog.kind, "trust");
+    assert_eq!(dialog.options, ["Trust and continue", "Quit"]);
+    assert_eq!(screen::dialog_key(&fixture, 1), Some("Enter"));
+    assert_eq!(screen::dialog_key(&fixture, 2), Some("Down"));
+    Ok(())
+}
+
+#[test]
+fn folder_trust_move_reads_heading_padding_and_embedded_spaces() -> Result<()> {
+    use airship_engine::runtimes::codex::screen;
+    let root = std::env::temp_dir().join(format!("tf-{}", std::process::id()));
+    fs::create_dir_all(&root)?;
+    let root = root.canonicalize()?;
+    let padding = 75usize
+        .checked_sub(root.as_os_str().len() + 1)
+        .ok_or_else(|| io::Error::other("fixture path cannot place a space at the wrap boundary"))?;
+    for path in [
+        root.join("workspace with spaces"),
+        root.join(format!("{} next part", "a".repeat(padding))),
+        root.join(format!("{} next part", "b".repeat(padding + 1))),
+        root.join(format!("{}  next part", "c".repeat(padding))),
+    ] {
+        fs::create_dir_all(&path)?;
+        let path = path.canonicalize()?;
+        let raw = path
+            .to_str()
+            .ok_or_else(|| io::Error::other("path encoding"))?;
+        let frame = tui::folder_trust_frame(raw, 1);
+        assert_eq!(screen::move_trust_choice(&frame, &path), Some(1), "{frame}");
+        assert_eq!(
+            screen::move_trust_choice(&screen::visible(&frame, false), &path),
+            Some(1)
+        );
+        for refused in [
+            format!("unrelated heading\n{frame}"),
+            frame.replace("Folder access", "Other access"),
+            frame.replace("Folder access", "Folder access extra"),
+            frame.replace("  Folder access", "  Folder access\n  Folder access"),
+            frame.replacen("\x1b[0m\n", "\x1b[0m\nother\n", 1),
+            tui::folder_trust_frame(
+                root.to_str()
+                    .ok_or_else(|| io::Error::other("root encoding"))?,
+                1,
+            ),
+            tui::folder_trust_frame(&format!("{raw}/missing"), 1),
+            tui::folder_trust_frame(&format!("{raw}…"), 1),
+            tui::folder_trust_frame(raw, 2),
+            frame.replace("Trust this folder?", "Select a session to resume"),
+            frame.replace("Trust this folder?", "Sign in with device code"),
+            frame.replace("  decision will be saved.", ""),
+        ] {
+            assert_eq!(
+                screen::move_trust_choice(&refused, &path),
+                None,
+                "{refused}"
+            );
+        }
+    }
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
 fn input_preserves_multiline_paste_as_one_submission() -> Result<()> {
     let mut input = io::Cursor::new(b"\x1b[200~first line\n\nlast line\x1b[201~\r\nnext\n");
     assert_eq!(read_input(&mut input)?, "first line\n\nlast line");

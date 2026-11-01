@@ -372,13 +372,23 @@ pub fn move_trust_choice(frame: &str, directory: &std::path::Path) -> Option<usi
         .copied()
         .filter(|line| !line.trim().is_empty())
         .collect();
+    let headed = path_rows.first() == Some(&"  Folder access");
+    let path_rows = if headed { &path_rows[1..] } else { &path_rows };
     if path_rows.is_empty() || path_rows.len() > 64 || !path_rows[0].trim_start().starts_with('/') {
         return None;
     }
     let indent = &path_rows[0][..path_rows[0].len() - path_rows[0].trim_start().len()];
     let path = path_rows
         .iter()
-        .map(|row| row.strip_prefix(indent).unwrap_or(row))
+        .enumerate()
+        .map(|(index, row)| {
+            let row = row.strip_prefix(indent).unwrap_or(row);
+            if headed && index + 1 == path_rows.len() {
+                row.trim_end_matches(' ')
+            } else {
+                row
+            }
+        })
         .collect::<String>();
     if path.len() > 4096 || path.contains("...") || path.chars().any(char::is_control) {
         return None;

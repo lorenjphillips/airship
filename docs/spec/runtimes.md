@@ -383,8 +383,11 @@ An accepted launch override does not prove that the runtime honors folder trust.
 that override. Its reservation records exclusive creation of the exact directory; an existing
 folder must already have exact native trust. During destination verification the adapter reads
 the native trust dialog's complete path, including wrapped lines, and canonicalizes it against
-that directory. Only the already-selected `Trust and continue` option in the recognized trust
-menu may receive one Enter through the shared durable control path. Move, launch, pane, process,
+that directory. The exact `Folder access` heading may precede the indented path; no other heading
+is skipped. Final-row display padding is removed while embedded spaces, including spaces at
+the end of a full wrapped row, are preserved. ANSI styling, including reverse-video selection,
+does not change menu identity or the selected option. Only the already-selected `Trust and continue`
+option in the recognized trust menu may receive one Enter through the shared durable control path. Move, launch, pane, process,
 directory, policy and conversation fences remain current on every observation and before input.
 Incomplete or different paths and every other dialog refuse. The runtime saves its own decision;
 Airship never writes its config. The control receipt and exact path are recorded in `created[]`

@@ -95,6 +95,23 @@ fn composer_rows(text: &str, columns: usize) -> Vec<String> {
     rows
 }
 
+pub(crate) fn folder_trust_frame(path: &str, selected: usize) -> String {
+    let mut frame = "\x1b[1m  Folder access\x1b[0m\n".to_owned();
+    for row in composer_rows(path, 78) {
+        frame.push_str(&format!("  \x1b[2m{row:76}\x1b[0m\n"));
+    }
+    frame.push_str("\n  Trust this folder? Codex can read, edit, and run files here, subject to your\n  permission settings. Folder settings can run code automatically, even\n  without a model request. Continue only if you trust these files. Your trust\n  decision will be saved.\n\n");
+    for (index, label) in ["Trust and continue", "Quit"].into_iter().enumerate() {
+        if selected == index + 1 {
+            frame.push_str(&format!("\x1b[1;7m› {}. {label}\n", index + 1));
+        } else {
+            frame.push_str(&format!("\x1b[0m  {}. {label}\n", index + 1));
+        }
+    }
+    frame.push_str("\n  \x1b[1menter\x1b[0;2m continue · \x1b[0;1mesc\x1b[0;2m quit\x1b[0m\n");
+    frame
+}
+
 fn append(path: &Path, value: &Value) -> io::Result<()> {
     let mut file = OpenOptions::new().create(true).append(true).open(path)?;
     serde_json::to_writer(&mut file, value)?;
@@ -678,10 +695,12 @@ impl Tui {
                     .trust_path
                     .clone()
                     .unwrap_or_else(|| self.cwd.display().to_string());
-                for row in composer_rows(&path, 48) {
-                    writeln!(output, "{row}\r")?;
-                }
-                writeln!(output, "\r")?;
+                output.write_all(
+                    folder_trust_frame(&path, self.selected)
+                        .replace('\n', "\r\n")
+                        .as_bytes(),
+                )?;
+                return output.flush();
             }
             let title = match kind.as_str() {
                 "permission" => "Do you want to proceed?",
@@ -696,9 +715,6 @@ impl Tui {
                 _ => kind,
             };
             writeln!(output, "{title}\r")?;
-            if kind == "trust" && self.emulation == Emulation::Codex && self.workspace_trust {
-                writeln!(output, "Your trust decision will be saved.\r")?;
-            }
             let labels = if self.startup_trust && self.emulation == Emulation::Claude {
                 ["No, exit", "Yes, I trust this folder"]
             } else if self.emulation == Emulation::Codex && kind == "trust" {
