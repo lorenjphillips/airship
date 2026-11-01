@@ -73,7 +73,9 @@ pub(super) fn release(db: &mut Connection, id: &str, reason: &str, now: u64) -> 
         let Some(message) = queue.messages.iter_mut().find(|message| {
             &message.id == id
                 && message.status == "delivering"
-                && message.conversation_revision == attempt.conversation_revision
+                && (message.conversation_revision == attempt.conversation_revision
+                    || message.conversation_revision.is_none()
+                        && attempt.conversation_revision == Some(0))
                 && message.text == attempt.original
                 && Some(&message.operation) == attempt.operation.as_ref()
         }) else {

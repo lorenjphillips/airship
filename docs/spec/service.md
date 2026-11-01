@@ -827,6 +827,11 @@ fresh-input eligibility atomically. A refusal or service crash while still reser
 and returns the same row to pending with its specific gate reason. Edited text retains its original
 operation identity. This recovery never resets observed input, native history or source binding and
 cannot retry a persisted paste request. Missing legacy stages provide no no-effect proof.
+An unversioned pending row may bind only to the unchanged initial conversation, in the same
+transaction that reserves it. A previously reserved initial-conversation attempt can release its
+unversioned row as not-attempted after worker refusal or service restart, retaining the accepted
+message, operation and text. This release does not assign the row to a later conversation; the
+normal gate still refuses ambiguous unversioned input after a conversation replacement.
 Hook submissions and authentic native user observations also consume eligibility permanently. A crash after paste or Enter
 leaves delivery unknown; no hook, tick, queued retry or service restart replays that attempt.
 The attempt retains its expected ID, which may be absent, until authentic observation pins its

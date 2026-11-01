@@ -153,6 +153,9 @@ pub fn run_suite() -> io::Result<()> {
             matches!(
                 case,
                 "first"
+                    | "upgrade"
+                    | "upgrade-reserved"
+                    | "upgrade-launch-unknown"
                     | "load"
                     | "load-busy"
                     | "load-torn"
@@ -210,8 +213,19 @@ pub fn run_suite() -> io::Result<()> {
         "unsupported delivery case selection",
     )?;
     require(
-        selection.is_none() || baseline.is_none(),
+        selection.is_none()
+            || baseline.is_none()
+            || selection
+                .as_deref()
+                .is_some_and(|case| case.starts_with("upgrade")),
         "selected case cannot include upgrade baseline",
+    )?;
+    require(
+        !selection
+            .as_deref()
+            .is_some_and(|case| case.starts_with("upgrade"))
+            || baseline.is_some(),
+        "upgrade selection requires an old-service baseline",
     )?;
     let mut executables = vec![
         airship.clone(),
@@ -611,7 +625,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     let mut daemon = Some(OwnedChild::spawn(&mut command)?);
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
     if let Some(baseline) = baseline {
-        upgrade_first_message(root, executable, baseline, &mut daemon)?;
+        upgrade_first_message(root, executable, baseline, tmux, &mut daemon)?;
+        if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("upgrade")) {
+            return Ok(());
+        }
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("observer-failure"))
     {
@@ -4769,8 +4786,10 @@ fn upgrade_first_message(
     root: &Path,
     executable: &Path,
     baseline: &Path,
+    tmux: &Path,
     daemon: &mut Option<OwnedChild>,
 ) -> io::Result<()> {
+    let selection = std::env::var("AIRSHIP_DELIVERY_CASE").unwrap_or_default();
     let directory = root.join("upgrade-first");
     let shim = root.join("bin/claude");
     let saved_shim = fs::read(&shim)?;
@@ -4808,6 +4827,11 @@ fn upgrade_first_message(
         &["send", "upgrade-first", "--text", text, "--queue"],
     )?;
     let before = cli(baseline, &["queue", "ls", "upgrade-first"])?;
+    let original_operation = before["messages"][0]["operation"].clone();
+    require(
+        original_operation.is_string(),
+        "old queue operation identity missing",
+    )?;
     require(
         before["messages"].as_array().is_some_and(|rows| {
             rows.len() == 1
@@ -4857,6 +4881,7 @@ fn upgrade_first_message(
         .ok_or_else(|| io::Error::other("closed history"))?
         .to_owned();
     let database = root.join("home/.airship/state/control.sqlite3");
+    let original_unit;
     {
         let connection = rusqlite::Connection::open_with_flags(
             &database,
@@ -4874,6 +4899,26 @@ fn upgrade_first_message(
             !exists,
             "upgrade fixture was already initialized by the candidate",
         )?;
+        let payload: String = connection.query_row(
+            "SELECT q.payload FROM delivery_queues q JOIN units u ON u.id=q.unit WHERE u.name='upgrade-first'",
+            [],
+            |row| row.get(0),
+        ).map_err(io::Error::other)?;
+        let payload: Value = serde_json::from_str(&payload)?;
+        original_unit = payload["unit"]
+            .as_str()
+            .ok_or_else(|| io::Error::other("old queue unit identity"))?
+            .to_owned();
+        require(
+            payload["messages"][0]
+                .get("conversation_revision")
+                .is_none(),
+            "upgrade baseline must seed the original unversioned queue row",
+        )?;
+        fs::write(
+            root.join("upgrade-old-queue.json"),
+            serde_json::to_vec(&payload)?,
+        )?;
     }
     drop(daemon.take());
     let closed_unit;
@@ -4883,6 +4928,9 @@ fn upgrade_first_message(
             .map_err(io::Error::other)?;
         let _owner = paths.acquire_owner().map_err(io::Error::other)?;
         let connection = rusqlite::Connection::open(&database).map_err(io::Error::other)?;
+        if selection == "upgrade-launch-unknown" {
+            connection.execute("UPDATE units SET phase='launch_unknown',diagnostic='Launch evidence is incomplete' WHERE name='upgrade-first'", []).map_err(io::Error::other)?;
+        }
         connection.execute("DELETE FROM events WHERE entity_id=(SELECT id FROM units WHERE name='upgrade-pruned')", []).map_err(io::Error::other)?;
         closed_unit = connection
             .query_row(
@@ -4892,7 +4940,77 @@ fn upgrade_first_message(
             )
             .map_err(io::Error::other)?;
     }
+    let wrapper = root.join("bin/tmux");
+    let saved_wrapper = fs::read(&wrapper)?;
+    if selection == "upgrade-reserved" {
+        fs::write(
+            &wrapper,
+            format!(
+                "#!/bin/sh\nexec {} delivery-scenario --paste-gate {} {} \"$@\"\n",
+                quote(&std::env::current_exe()?),
+                quote(root),
+                quote(tmux)
+            ),
+        )?;
+        fs::write(
+            root.join("paste-gate.json"),
+            serde_json::to_vec(&json!({
+                "unit":original_unit, "mode":"before"
+            }))?,
+        )?;
+    }
     restart_fixture_service(root, executable, daemon)?;
+    if selection == "upgrade-reserved" {
+        wait(|| Ok(root.join("paste-gate-reached").exists().then_some(())))?;
+        let reserved: Value = serde_json::from_slice(&fs::read(root.join("paste-gate-reached"))?)?;
+        require(
+            reserved["input_stage"] == "reserved" && reserved["submit_intended"] == false,
+            "upgrade restart did not stop before the native paste boundary",
+        )?;
+        fs::write(directory.join("prepaste-busy"), b"busy")?;
+        wait(|| {
+            Ok(fs::read(directory.join("stub-state.json"))
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .filter(|state| state["prepaste_busy"] == true)
+                .map(|_| ()))
+        })?;
+        drop(daemon.take());
+        fs::write(root.join("paste-gate-abort"), b"abort")?;
+        wait(|| Ok(root.join("paste-gate-ended").exists().then_some(())))?;
+        fs::remove_file(root.join("paste-gate.json"))?;
+        fs::write(&wrapper, &saved_wrapper)?;
+        require(
+            paste_recovery::received(&directory)?.is_empty(),
+            "reserved upgrade attempted input",
+        )?;
+        {
+            let home = root.join("home/.airship");
+            let paths = airship_engine::paths::Paths::resolve(&home, fs::metadata(&home)?.uid())
+                .map_err(io::Error::other)?;
+            let _owner = paths.acquire_owner().map_err(io::Error::other)?;
+            let connection = rusqlite::Connection::open(&database).map_err(io::Error::other)?;
+            connection.execute("UPDATE delivery_queues SET payload=json_remove(payload,'$.messages[0].conversation_revision') WHERE unit=?1", [&original_unit]).map_err(io::Error::other)?;
+            connection.execute("UPDATE delivery_attempts SET payload=json_set(payload,'$.receipt_closed',json('true'),'$.receipt_diagnostic','Paste intent refused changed input ownership; native receipt attribution is closed') WHERE id=?1", [reserved["id"].as_str()]).map_err(io::Error::other)?;
+        }
+        restart_fixture_service(root, executable, daemon)?;
+        let recovered = cli(executable, &["queue", "ls", "upgrade-first"])?;
+        let row = &recovered["messages"][0];
+        require(
+            row["id"] == accepted["message_id"]
+                && row["operation"] == original_operation
+                && row["status"] == "pending"
+                && row["error"]["details"]["input_outcome"] == "not_attempted"
+                && row["error"]["message"] == "Service stopped before any native paste request"
+                && paste_recovery::received(&directory)?.is_empty(),
+            "reserved upgrade did not visibly recover the original unattempted row",
+        )?;
+        fs::write(
+            root.join("upgrade-recovered-queue.json"),
+            serde_json::to_vec(&recovered)?,
+        )?;
+        fs::remove_file(directory.join("prepaste-busy"))?;
+    }
     wait(|| {
         let queue = cli(executable, &["queue", "ls", "upgrade-first"])?;
         let transcript = cli(executable, &["transcript", "upgrade-first"])?;
@@ -4908,7 +5026,8 @@ fn upgrade_first_message(
     })?;
     let after = cli(executable, &["show", "upgrade-first"])?;
     require(
-        after["unit"]["session_id"] == session
+        after["unit"]["unit_id"] == original_unit
+            && after["unit"]["session_id"] == session
             && after["unit"]["launch_id"] == launch
             && after["unit"]["pane"] == pane,
         "upgrade replaced the owned conversation",
@@ -4927,14 +5046,32 @@ fn upgrade_first_message(
     let events = transcript["events"]
         .as_array()
         .ok_or_else(|| io::Error::other("upgrade transcript"))?;
+    let delivered = cli(executable, &["queue", "ls", "upgrade-first"])?;
+    let row = &delivered["messages"][0];
     require(
-        events
-            .iter()
-            .filter(|event| event["kind"] == "user" && event["text"] == text)
-            .count()
-            == 1,
-        "upgrade input receipt missing or duplicated",
+        row["operation"] == original_operation
+            && paste_recovery::joined(
+                events,
+                &row["native_event_id"],
+                text,
+                "upgraded native reply",
+            ),
+        "upgrade input receipt or public reply missing or duplicated",
     )?;
+    let connection = rusqlite::Connection::open_with_flags(
+        &database,
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(io::Error::other)?;
+    let receipts: i64 = connection
+        .query_row(
+            "SELECT count(*) FROM delivery_native_receipts WHERE unit=?1",
+            [&original_unit],
+            |row| row.get(0),
+        )
+        .map_err(io::Error::other)?;
+    require(receipts == 1, "upgrade receipt missing or duplicated")?;
+    drop(connection);
     let refused = wait(|| {
         let shown = cli(executable, &["show", "upgrade-pruned"])?;
         Ok((shown["unit"]["reason"]
@@ -5004,6 +5141,14 @@ fn upgrade_first_message(
         ],
     )?;
     restart_fixture_service(root, executable, daemon)?;
+    let after_restart = cli(executable, &["show", "upgrade-first"])?;
+    require(
+        after_restart["unit"]["session_id"] == session
+            && after_restart["unit"]["launch_id"] == launch
+            && after_restart["unit"]["pane"] == pane
+            && paste_recovery::received(&directory)?.len() == 1,
+        "completed upgrade changed identity or replayed input after restart",
+    )?;
     let inspected = cli(executable, &["operation", "show", &operation])?;
     require(
         inspected["operation"]["phase"] == "cancelled"
@@ -5021,7 +5166,7 @@ fn upgrade_first_message(
     cli(executable, &["close", "upgrade-first"])?;
     fs::write(shim, saved_shim)?;
     println!(
-        "installed-service upgrade: 1 preserved pending row, 1 native input, 1 receipt, 1 reply, same launch/pane/session, 0 duplicates"
+        "installed-service {selection}: 1 preserved unversioned pending row, 1 native input, 1 receipt, 1 reply, same launch/pane/session through service restart, 0 duplicates"
     );
     Ok(())
 }

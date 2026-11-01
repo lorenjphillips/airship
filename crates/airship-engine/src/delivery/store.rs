@@ -625,6 +625,7 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
             return Ok(Reply::Attempt(None));
         }
         forbid_forgery(&head.text)?;
+        head.conversation_revision = Some(current_conversation);
         original = head.text.clone();
         head.status = if reserved {
             "delivering"
@@ -2210,6 +2211,94 @@ mod tests {
         assert!(attempts(&db, "unit")?.is_empty());
         Ok(())
     }
+    #[test]
+    fn unversioned_pending_input_reserves_and_pastes_in_the_original_conversation() -> Result<()> {
+        for expected in [None, Some("session")] {
+            let mut db = database()?;
+            own_input(&db)?;
+            db.execute("INSERT INTO unit_fresh_launches VALUES('launch')", [])?;
+            db.execute("INSERT INTO unit_jobs VALUES('start','unit','start','launch','{\"launch\":{\"mode\":\"tui\"}}','finished')", [])?;
+            db.execute("UPDATE units SET session_id=?1", [expected])?;
+            db.execute("UPDATE runtime_observations SET session=?1,data='{\"first_input_ready\":true,\"complete\":false}'", [expected])?;
+            crate::units::conversation::initialize(&db, "launch", 0, None)?;
+            let id = enqueue(&mut db, "original unversioned input")?;
+            db.execute("UPDATE delivery_queues SET payload=json_remove(payload,'$.messages[0].conversation_revision')", [])?;
+            let original = queue(&db, "unit")?.messages.remove(0);
+            let mut request = intent_request(Some(id.clone()), "terminal");
+            request.fence.session = expected.map(String::from);
+            request.source = None;
+            let Reply::Attempt(Some(attempt)) = super::intent(&mut db, request, 1000)? else {
+                return Err(Error::NotFound);
+            };
+            assert_eq!(attempt.input_stage, Some(InputStage::Reserved));
+            assert!(matches!(
+                apply(&mut db, Request::PasteIntent(attempt.id.clone()), 1001)?,
+                Reply::Updated(true)
+            ));
+            let row = queue(&db, "unit")?.messages.remove(0);
+            assert_eq!(row.id, id);
+            assert_eq!(row.operation, original.operation);
+            assert_eq!(row.text, original.text);
+            assert_eq!(row.conversation_revision, Some(0));
+            assert_eq!(row.status, "delivery_unknown");
+            assert!(matches!(
+                apply(&mut db, Request::PasteIntent(attempt.id), 1002)?,
+                Reply::Updated(false)
+            ));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn unversioned_reserved_input_recovers_without_reassigning_a_changed_conversation() -> Result<()>
+    {
+        for revision in [0, 1] {
+            let mut db = database()?;
+            own_input(&db)?;
+            let id = enqueue(&mut db, "original reserved input")?;
+            let original = queue(&db, "unit")?.messages.remove(0);
+            let Reply::Attempt(Some(attempt)) =
+                super::intent(&mut db, intent_request(Some(id.clone()), "terminal"), 1000)?
+            else {
+                return Err(Error::NotFound);
+            };
+            db.execute("UPDATE delivery_queues SET payload=json_remove(payload,'$.messages[0].conversation_revision')", [])?;
+            db.execute("UPDATE delivery_attempts SET payload=json_set(payload,'$.receipt_closed',json('true'),'$.receipt_diagnostic','Paste intent refused changed input ownership; native receipt attribution is closed') WHERE id=?1", [&attempt.id])?;
+            db.execute(
+                "INSERT INTO unit_conversation_generations VALUES('unit',?1)",
+                [revision],
+            )?;
+            reservation::recover(&mut db, 1001)?;
+            let row = queue(&db, "unit")?.messages.remove(0);
+            assert_eq!(row.status, "pending");
+            assert_eq!(row.id, id);
+            assert_eq!(row.operation, original.operation);
+            assert_eq!(row.text, original.text);
+            assert_eq!(
+                row.error.ok_or(Error::NotFound)?["details"]["input_outcome"],
+                "not_attempted"
+            );
+            assert!(attempts(&db, "unit")?.is_empty());
+            assert!(matches!(
+                apply(&mut db, Request::PasteIntent(attempt.id), 1002)?,
+                Reply::Updated(false)
+            ));
+            let next = begin(&mut db, Some(id), "terminal")?;
+            if revision == 0 {
+                let next = next.ok_or(Error::NotFound)?;
+                submit(&mut db, &next)?;
+                assert!(confirmed(&mut db, evidence(&next))?);
+            } else {
+                assert!(next.is_none());
+                assert_ne!(
+                    queue(&db, "unit")?.messages[0].conversation_revision,
+                    Some(1)
+                );
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn no_effect_recovery_reuses_the_original_row_without_erasing_native_facts() -> Result<()> {
         for native_history in [false, true] {
