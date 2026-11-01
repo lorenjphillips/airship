@@ -1906,7 +1906,10 @@ fn unsupported_manual_clear_scenario(
                 == 1,
         "lifecycle recovery added an Enter or replayed a paste",
     )?;
-    let transcript = cli(executable, &["transcript", immutable, "--session", &session])?;
+    let transcript = cli(
+        executable,
+        &["transcript", immutable, "--session", &session],
+    )?;
     require(
         transcript["events"].as_array().is_some_and(|events| {
             events
