@@ -552,11 +552,6 @@ enum ConnectionPhase: String {
     func reconnectTerminal() { termGeneration += 1; termEnded = false }
     func revealDecision(_ id: String) { focusedDecision = id; if !mock { NSApp.activate(ignoringOtherApps: true) } }
     func focus(host: String, unit: String?) { if let unit { openTerminal(host, unit) }; NSApp.activate(ignoringOtherApps: true) }
-    func send(host: String, unit: String, text: String, queue: Bool = false) async {
-        let args = ["send", unit, "--text", text] + (queue ? ["--queue"] : [])
-        let e = await action(args, host: host)
-        if e.code == "not_ready" { toast?.retryLabel = "Send when ready"; toast?.retry = { [weak self] in Task { await self?.send(host: host, unit: unit, text: text, queue: true) } } }
-    }
     func chooseDialog(host: String, target: String, blocked: Blocked, choice: Int, adoptFirst: Bool = false) async {
         guard let fingerprint = blocked.fingerprint, !blocked.terminalOnly else { return }
         let key = host + "|" + target

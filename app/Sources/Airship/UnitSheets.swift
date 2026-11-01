@@ -42,32 +42,56 @@ struct UnitTextSheet: View {
     @State private var text = ""
     @State private var busy = false
     @State private var error: Envelope?
+    @State private var message: UnitMessageDraft
+    @MainActor init(host: String, unit: Unit, rename: Bool) {
+        self.host = host; self.unit = unit; self.rename = rename
+        _message = State(initialValue: UnitMessageDraft(host: host, unit: unit))
+    }
     var body: some View {
-        ASheet(rename ? "Rename \(unit.displayName)" : "Send to \(unit.displayName)", subtitle: store.label(host), width: .narrow, busy: busy, onCancel: { dismiss() }) {
+        ASheet(rename ? "Rename \(unit.displayName)" : "Send to \(unit.displayName)", subtitle: store.label(host), width: .narrow, busy: rename ? busy : message.busy, onCancel: { dismiss() }) {
             // The prefilled name opens selected, so typing replaces it (§6.8).
             if rename { AField("Name", text: $text, placeholder: unit.displayName, selectAllOnFocus: true, autofocus: true, onSubmit: submit) }
-            else { ATextArea("Message", text: $text, placeholder: "What should it do next?", lines: 3...8) }
-            if let error { ErrorBlock(message: error.error?.message ?? "Rename failed", hint: error.error?.hint, command: "airship " + Shell.join(CLIArgs.full(["rename", unit.displayName, text], host: host))) }
+            else {
+                if let receipt = message.receipt {
+                    VStack(alignment: .leading, spacing: Space.x4) {
+                        Text(receipt.text).textStyle(.small).textSelection(.enabled)
+                        Text(message.receiptLabel ?? receipt.label).textStyle(.caption).foregroundStyle(P.text2)
+                    }
+                } else if let sending = message.sendingText {
+                    VStack(alignment: .leading, spacing: Space.x4) {
+                        Text(sending).textStyle(.small).textSelection(.enabled)
+                        Text("Sending…").textStyle(.caption).foregroundStyle(P.text2)
+                    }
+                }
+                ATextArea("Message", text: $message.text, placeholder: "What should it do next?", lines: 3...8)
+                if let failure = message.failure { ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint, command: message.inspectCommand) }
+                if message.receipt?.fenced == true {
+                    AButton("Inspect message", kind: .quiet, size: .sm, loading: message.inspecting) { Task { await message.inspect(store: store) } }
+                }
+            }
+            if rename, let error { ErrorBlock(message: error.error?.message ?? "Rename failed", hint: error.error?.hint, command: "airship " + Shell.join(CLIArgs.full(["rename", unit.displayName, text], host: host))) }
         } footer: {
             // ⌘⏎ is never a no-op: renaming to the current name stays disabled (§6.8).
-            ASheetActions(primary: rename ? "Rename" : "Send", disabled: text.isEmpty || busy || sameName, loading: busy,
-                          disabledReason: sameName ? "Same name" : rename ? "Type the new name" : "Type a message", onCancel: { dismiss() }, onPrimary: submit)
+            ASheetActions(primary: rename ? "Rename" : "Send", disabled: rename ? text.isEmpty || busy || sameName : !message.canSubmit, loading: rename ? busy : message.busy,
+                          disabledReason: sameName ? "Same name" : rename ? "Type the new name" : message.receipt?.fenced == true ? "Inspect the previous message before sending again" : "Type a message", onCancel: { dismiss() }, onPrimary: submit)
         }
-        .onAppear { if rename { text = unit.displayName } }
+        .onAppear { if rename { text = unit.displayName } else { message.load(store: store) } }
     }
     private var sameName: Bool { rename && text == unit.displayName }
     private func submit() {
+        if !rename {
+            Task {
+                await message.send(store: store)
+                if message.failure == nil, message.receipt != nil, message.text.isEmpty { dismiss() }
+            }
+            return
+        }
         guard !text.isEmpty, !busy, !sameName else { return }
         busy = true
         Task {
-            if rename {
-                let e = await store.action(["rename", unit.displayName, text], host: host)
-                busy = false
-                if e.succeeded { dismiss() } else { error = e }
-            } else {
-                await store.send(host: host, unit: unit.displayName, text: text)
-                busy = false; dismiss()
-            }
+            let e = await store.action(["rename", unit.displayName, text], host: host)
+            busy = false
+            if e.succeeded { dismiss() } else { error = e }
         }
     }
 }

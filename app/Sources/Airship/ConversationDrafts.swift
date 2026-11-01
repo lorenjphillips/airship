@@ -22,6 +22,7 @@ struct ConversationInput: Codable, Identifiable {
     var launchID: String?
     var conversationRevision: UInt64?
     var draftKey: String?
+    var restoresDraft: Bool?
     var phase = Phase.submitting
     var failure: Envelope?
     var transcriptEvent: String?
@@ -34,7 +35,7 @@ struct ConversationInput: Codable, Identifiable {
         case .attempted: "Checking delivery…"
         case .delivered: "Sent"
         case .unknown: "Delivery uncertain"
-        case .notAttempted: "Not sent · draft preserved"
+        case .notAttempted: restoresDraft == false ? "Not sent" : "Not sent · draft preserved"
         case .drafted: "Placed in Terminal · press Return there"
         case .cancelled: "Cancelled before input"
         }
@@ -151,9 +152,12 @@ struct ConversationInput: Codable, Identifiable {
         if durable, let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: "conversationDrafts.v1") }
         return key
     }
-    func put(_ value: Draft, key: String) {
+    func put(_ value: Draft, key: String, consumingTextFrom source: String? = nil, matchingText: String? = nil) {
         var saved = value
         if let inputs = saved.inputs { saved.inputs = ConversationInput.retained(inputs) }
+        if let source, source != key, var draft = values[source], draft.text == matchingText, (draft.attachments ?? []).isEmpty {
+            draft.text = ""; values[source] = draft
+        }
         values[key] = saved
         if durable, let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: "conversationDrafts.v1") }
     }

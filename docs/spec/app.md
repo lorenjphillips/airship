@@ -1081,6 +1081,14 @@ surface change. First native-ID binding at the same revision leaves that ownersh
 Completed paths remain copyable across subsequent uploads and failures, grouped by their original
 conversation projection. A file drop never sends input.
 
+The Send message sheet uses the same captured unit/launch/conversation revision and persisted
+input receipts as Chat. Its unsent text has a separate local draft scope; submission atomically
+consumes only that text and records the input, preserving an equal or independently edited Chat
+draft. Next sheet edits survive completion, reopening and relaunch and remain available in Saved
+Drafts. Unknown outcomes retain exact text and operation inspection, fence another send, and never
+dismiss as success. A confirmed unaccepted refusal keeps the sheet text available for an explicit
+retry with the same local input identity. Optional ownership fields stay optional for older services.
+
 Mock mode never reads selected files, saves pasted images, opens file panels or invokes upload/send
 processes. Preview fixtures create synthetic in-memory thumbnails and paths only. Render
 `chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range` through the standard

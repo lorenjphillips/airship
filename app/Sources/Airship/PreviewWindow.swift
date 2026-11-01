@@ -506,6 +506,14 @@ import AppKit
             Screen(name: "move-failure", kind: .sheet(.wide), note: "Move details of a frozen move") { s in sheet(MoveDetailView(id: "mv-frozen").environment(s)) },
             Screen(name: "evacuate", kind: .sheet(.standard), note: "Evacuate this Mac") { s in sheet(EvacuateSheet(host: firstHost(s)).environment(s)) },
             Screen(name: "send", kind: .sheet(.narrow), note: "Send a message to a unit") { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(UnitTextSheet(host: h, unit: u, rename: false).environment(s)) },
+            Screen(name: "send-unknown", kind: .sheet(.narrow), note: "Unknown sheet input preserves original inspection and an independent next draft", prepare: { s in
+                guard let (h, u) = unit(s, "planner") else { return }
+                s.openTerminal(h, u.displayName)
+                guard let target = s.terminal else { return }
+                let scope = u.unit_id.map { h + "|unit:" + $0 } ?? target.id
+                s.chat.inputs = [ConversationInput(text: "Keep this exact message\n  and its spacing.", command: [], operationID: "synthetic-sheet-operation", unitID: u.unit_id, launchID: u.launch_id, conversationRevision: u.conversation_revision, draftKey: scope, restoresDraft: false, phase: .unknown, failure: .local("operation_outcome_unknown", "Message acceptance is unknown", hint: "Inspect the original operation before sending again."))]
+                s.chat.saveMessageDraft("An independently edited next draft.", target: target, unit: u, store: s)
+            }) { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(UnitTextSheet(host: h, unit: u, rename: false).environment(s)) },
             Screen(name: "rename", kind: .sheet(.narrow), note: "Rename a unit") { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(UnitTextSheet(host: h, unit: u, rename: true).environment(s)) },
             Screen(name: "adopt", kind: .sheet(.narrow), note: "Adopt a pane as orchestrator") { s in
                 let h = firstHost(s); let pane = s.frames[h]?.other?.first ?? OtherPane()

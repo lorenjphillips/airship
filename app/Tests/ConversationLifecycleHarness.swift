@@ -536,6 +536,86 @@ import Foundation
             recoveryStore.closeTerminal()
             check(recoveryStore.chat.savedDrafts(store: recoveryStore).contains { $0.draft.text == recoveryText }, "Closing the current conversation leaves its draft accessible without a mounted unit")
             recoveryStore.shutdown()
+            let messageRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            messageRunner.namespace = "message-sheet-"
+            let messageUnit = Unit(name: messageRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: messageRunner.unitID, launch_id: messageRunner.launchID, conversation_revision: 3)
+            let messageTarget = TermTarget(host: "box-a", target: messageUnit.displayName, title: messageUnit.displayName)
+            var messageReplacement = messageUnit
+            messageReplacement.unit_id = "message-replacement-" + runtime; messageReplacement.launch_id = "replacement-launch"
+            let messageDrafts = ConversationDrafts(defaults: prefs); messageDrafts.configure(durable: true)
+            let messageScope = "box-a|unit:" + messageUnit.unit_id!
+            let messageReplacementScope = "box-a|unit:" + messageReplacement.unit_id!
+            messageDrafts.put(.init(text: "Replacement next text", attachments: [nextFile]), key: messageReplacementScope)
+            let messageStore = AirshipStore(env: [:], runner: messageRunner, preferences: prefs)
+            messageStore.chat = ChatSession(draftPreferences: prefs)
+            messageStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [messageUnit])
+            messageStore.openTerminal(messageTarget.host, messageTarget.target)
+            let sheetText = "  Ordinary sheet text\n\tKeep spacing  "
+            messageStore.chat.draft = sheetText
+            let message = UnitMessageDraft(host: messageTarget.host, unit: messageUnit)
+            message.load(store: messageStore); message.text = sheetText
+            let sheetSend = Task { await message.send(store: messageStore) }
+            try await until("Message sheet reaches suspended submission", { messageRunner.pending != nil })
+            let sheetRequest = messageRunner.calls.last!
+            check(sheetRequest[1] == messageUnit.unit_id && sheetRequest.firstIndex(of: "--launch-id").map { sheetRequest[$0 + 1] } == messageUnit.launch_id && sheetRequest.firstIndex(of: "--conversation-revision").map { sheetRequest[$0 + 1] } == "3" && sheetRequest.contains("--queue"), "Message sheet captures immutable unit, launch and revision instead of a reusable display name")
+            check(messageStore.chat.draft == sheetText && messageStore.chat.inputs.last?.phase == .submitting && messageStore.chat.inputs.last?.restoresDraft == false && message.busy && message.receipt?.phase == .submitting, "Message sheet records a local submission without consuming an equal independent composer draft or claiming acceptance")
+            messageDrafts.configure(durable: false); messageDrafts.configure(durable: true)
+            check(message.text.isEmpty && messageDrafts.get(messageScope + "|message").text.isEmpty && messageDrafts.get(messageScope).inputs?.last?.text == sheetText, "Sheet submission atomically consumes its own durable draft and records the original input")
+            messageStore.chat.draft = "Independent composer edit"; messageStore.chat.draftAttachments = [nextFile]
+            message.text = "Next sheet edit\n  "
+            messageStore.apply(.host(id: messageTarget.host, status: HostStatus(id: messageTarget.host, reachable: true, units: [messageReplacement]), ts: nil))
+            messageStore.openTerminal(messageTarget.host, messageTarget.target)
+            var sheetUnknown = Envelope.local("not_submitted", "Native receipt is unknown", hint: "Inspect the original operation")
+            sheetUnknown.error?.details = .object(["operation_id": .string("sheet-operation-" + runtime)])
+            messageRunner.pending?.resume(returning: sheetUnknown); messageRunner.pending = nil
+            await sheetSend.value
+            check(message.receipt?.phase == .unknown && message.receipt?.text == sheetText && message.text == "Next sheet edit\n  " && !message.canSubmit && !message.busy, "Unknown sheet input retains exact text, independent next edits and a replay fence")
+            check(messageStore.chat.draft == "Replacement next text" && messageStore.chat.draftAttachments == [nextFile] && messageStore.chat.inputs.isEmpty, "Late sheet outcome never changes a same-name replacement draft")
+            messageDrafts.configure(durable: false); messageDrafts.configure(durable: true)
+            let originalMessageDraft = messageDrafts.get(messageScope)
+            check(originalMessageDraft.text == "Independent composer edit" && originalMessageDraft.attachments == [nextFile] && originalMessageDraft.inputs?.last?.operationID == "sheet-operation-" + runtime && originalMessageDraft.inputs?.last?.conversationRevision == 3, "Original sheet receipt and separate composer work remain in the original immutable scope")
+            let reopenedMessage = UnitMessageDraft(host: messageTarget.host, unit: messageUnit)
+            reopenedMessage.load(store: messageStore)
+            check(reopenedMessage.text == "Next sheet edit\n  ", "Sheet next draft survives closing and reopening independently of the original submitted text")
+            reopenedMessage.text = "Another edit"
+            check(reopenedMessage.receipt?.id == message.receipt?.id && !reopenedMessage.canSubmit && reopenedMessage.inspectArguments == ["operation", "show", "sheet-operation-" + runtime], "Reopening a message sheet restores original uncertainty and exact inspection ownership")
+            await reopenedMessage.send(store: messageStore)
+            check(messageRunner.calls.filter { $0.first == "send" }.count == 1, "Reopened sheet uncertainty cannot replay input")
+            messageRunner.operation = .object(["id": .string("sheet-operation-" + runtime), "phase": .string("succeeded"), "outcome": .string("confirmed"), "result": .object(["result": .string("sent"), "message_id": .string("sheet-message")])])
+            messageRunner.queue = MessageQueue(revision: 4, messages: [QueuedMessage(id: "sheet-message", text: sheetText, status: "delivered", session_id: "sheet-native", operation: "sheet-operation-" + runtime, conversation_revision: 3)])
+            await reopenedMessage.inspect(store: messageStore)
+            check(reopenedMessage.receipt?.phase == .delivered && reopenedMessage.text == "Another edit" && messageRunner.calls.contains(["queue", "ls", messageUnit.unit_id!]) && messageStore.chat.inputs.isEmpty, "Sheet inspection reconciles the original receipt without binding history or inputs to the replacement")
+            await reopenedMessage.send(store: messageStore)
+            check(messageRunner.calls.filter { $0.first == "send" }.count == 1 && reopenedMessage.failure?.code == "not_ready" && reopenedMessage.text == "Another edit", "An old sheet cannot submit into a known replacement after inspection")
+            let legacyMessageUnit = Unit(name: "legacy-message-" + runtime, role: "orchestrator", runtime: runtime, activity: "idle")
+            messageStore.apply(.host(id: messageTarget.host, status: HostStatus(id: messageTarget.host, reachable: true, units: [messageReplacement, legacyMessageUnit]), ts: nil))
+            let legacyMessage = UnitMessageDraft(host: messageTarget.host, unit: legacyMessageUnit)
+            legacyMessage.load(store: messageStore); legacyMessage.text = "Legacy ordinary text\t  "
+            let legacySend = Task { await legacyMessage.send(store: messageStore) }
+            try await until("Optional-field message sheet reaches submission", { messageRunner.pending != nil })
+            let legacyRequest = messageRunner.calls.last!
+            check(legacyRequest[1] == legacyMessageUnit.displayName && !legacyRequest.contains("--launch-id") && !legacyRequest.contains("--conversation-revision"), "Legacy sheet compatibility never invents optional ownership flags")
+            messageRunner.pending?.resume(returning: .local("not_ready", "Input was not attempted")); messageRunner.pending = nil
+            await legacySend.value
+            let refusedMessageID = legacyMessage.receipt!.id
+            check(legacyMessage.receipt?.phase == .notAttempted && legacyMessage.receipt?.label == "Not sent" && legacyMessage.text == "Legacy ordinary text\t  " && legacyMessage.canSubmit && messageStore.chat.draft == "Replacement next text", "Confirmed sheet refusal preserves editable text without restoring it into an unrelated composer")
+            var lateMessageUnit = legacyMessageUnit; lateMessageUnit.session_id = "late-message-native"
+            messageStore.apply(.host(id: messageTarget.host, status: HostStatus(id: messageTarget.host, reachable: true, units: [messageReplacement, lateMessageUnit]), ts: nil))
+            let retryMessage = Task { await legacyMessage.send(store: messageStore) }
+            try await until("Explicit confirmed-not-attempted sheet retry reaches submission", { messageRunner.pending != nil })
+            messageRunner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("legacy-sheet-message"), "operation_id": .string("legacy-sheet-operation")]))); messageRunner.pending = nil
+            await retryMessage.value
+            check(legacyMessage.receipt?.id == refusedMessageID && legacyMessage.receipt?.phase == .queued && legacyMessage.text.isEmpty && legacyMessage.receipt?.operationID == "legacy-sheet-operation", "Explicit unaccepted sheet retry retains local identity and late native binding while awaiting real delivery")
+            check(messageStore.chat.draft == "Replacement next text" && messageStore.chat.draftAttachments == [nextFile] && messageStore.chat.inputs.isEmpty, "Every sheet outcome preserves the mounted replacement composer and attachments")
+            messageStore.shutdown()
+            let restoredMessageStore = AirshipStore(env: [:], runner: messageRunner, preferences: prefs)
+            restoredMessageStore.chat = ChatSession(draftPreferences: prefs)
+            restoredMessageStore.frames[messageTarget.host] = HostStatus(id: messageTarget.host, reachable: true, units: [messageReplacement])
+            restoredMessageStore.openTerminal(messageTarget.host, messageTarget.target)
+            let restoredMessage = UnitMessageDraft(host: messageTarget.host, unit: messageUnit)
+            restoredMessage.load(store: restoredMessageStore)
+            check(restoredMessage.text == "Another edit" && restoredMessageStore.chat.draft == "Replacement next text" && restoredMessageStore.chat.savedDrafts(store: restoredMessageStore).contains { $0.title == "Message to " + messageUnit.displayName && $0.draft.text == "Another edit" }, "Relaunch preserves the separate message draft and exposes it for explicit recovery without changing the replacement composer")
+            restoredMessageStore.shutdown()
         }
         print("Conversation lifecycle harness: \(checks) checks passed")
     }
