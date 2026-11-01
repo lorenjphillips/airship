@@ -772,11 +772,12 @@ Authenticated source binding and native history remain durable facts: losing an 
 source refuses input, including an admitted first attempt, until that same conversation is readable.
 An in-flight first attempt may retain its admitted unused-launch permission after consuming that
 permission in storage. It cannot replace current source evidence with its admission snapshot:
-new native history or invalid identity stops before Enter; a temporary inspection failure or a present but
-incomplete source waits within the same render deadline. Live-process inspection failures retain the
+new native history or invalid identity stops before Enter. Temporary inspection failure waits within
+the same render deadline; after paste, a present but incomplete source also waits. Live-process inspection failures retain the
 last published projection and reader progress while scheduling another bounded observation. A
 per-launch inspection barrier prevents input from using that retained projection until fresh source
-discovery succeeds. Process loss and contradictory source evidence remain visible failures.
+discovery succeeds. Failed inspections use the ordinary due-observation schedule so a persistent
+failure cannot monopolize discovery continuation. Process loss and contradictory source evidence remain visible failures.
 Inspection unavailability uses `runtime_observation_unavailable` with exit kind `not_ready`, independently of caller authentication.
 Expected hook paths do not prove source
 presence. Current authenticated busy, compaction and dialog evidence remains authoritative.

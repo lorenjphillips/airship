@@ -213,7 +213,7 @@ pub(super) fn run(
             let expected = usize::from(phase != "after" || mode != "sustained");
             let receipts: i64 = db
                 .query_row(
-                    "SELECT count(*) FROM delivery_receipts WHERE unit=?1",
+                    "SELECT count(*) FROM delivery_native_receipts WHERE unit=?1",
                     [unit],
                     |row| row.get(0),
                 )

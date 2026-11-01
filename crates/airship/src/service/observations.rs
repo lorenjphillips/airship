@@ -991,6 +991,13 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .map_err(|_| error("internal", "discovery state unavailable"))?
         .as_ref()
         .map(|pending| pending.launch.clone());
+    let pending = pending.filter(|launch| {
+        context
+            .observers
+            .retrying
+            .lock()
+            .is_ok_and(|retrying| !retrying.contains(launch))
+    });
     let start = context
         .observers
         .next
@@ -1495,7 +1502,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                     .files
                     .lock()
                     .map_err(|_| error("internal", "file watcher state unavailable"))?;
-                files.dirty.insert(unit.launch_id.clone());
+                files
+                    .checked
+                    .insert(unit.launch_id.clone(), tokio::time::Instant::now());
                 files.attention.insert(unit.launch_id.clone());
             }
             fault::sampled(&service.home, &unit.id, &failure)?;
