@@ -220,7 +220,7 @@ fn delegated_reservation_carries_writer_facts_with_offline_controller() -> TestR
         let mut failures = Vec::new();
         for adapter in ["claude", "codex"] {
             let saved = bound_unit(&a, adapter).await?;
-            let id = format!("move-{adapter}");
+            let id = format!("mv-reserve-{adapter}");
             let create = moves::Create {
                 binding:moves::Binding {
                     id:id.clone(),unit:saved.id.clone(),source:a.host.clone(),destination:b.host.clone(),
