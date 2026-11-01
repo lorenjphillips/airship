@@ -644,7 +644,7 @@ pub async fn dispatch(
             {
                 return Err(error(
                     "busy",
-                    "Conversation control requires an authenticated current transcript; send the first message before clearing",
+                    "Clear cannot yet be verified without a native transcript; no control input was accepted",
                 ));
             }
             let paths = strings(invocation, "attach");
