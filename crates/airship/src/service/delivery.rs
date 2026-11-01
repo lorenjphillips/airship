@@ -599,9 +599,8 @@ pub async fn dispatch(
                     && matches!(&decision.input.asker,Asker::Unit{unit:asker} if asker==&unit.id)
             }) || queue(service, &unit.id)
                 .await?
-                .messages
-                .iter()
-                .any(|message| message.status != "delivered");
+                .next_message(unit.conversation_revision)
+                .is_some();
                 if !reason.is_empty() || pending {
                     return Err(error(
                         if pending { "busy" } else { &reason },
@@ -1209,7 +1208,10 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
     }
     let adapter = adapter(service, unit)?;
     for attempt in attempts(service, &unit.id).await? {
-        if attempt.fence.launch != unit.launch_id || attempt.fence.session != unit.session_id {
+        if attempt.fence.launch != unit.launch_id
+            || attempt.fence.session != unit.session_id
+            || !attempt.belongs_to(unit.conversation_revision)
+        {
             continue;
         }
         let Some(source) = attempt.source.clone() else {
@@ -1306,11 +1308,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         attempt
     } else {
         let queue = queue(service, &unit.id).await?;
-        let Some(message) = queue
-            .messages
-            .iter()
-            .find(|message| message.status != "delivered")
-        else {
+        let Some(message) = queue.next_message(unit.conversation_revision) else {
             return Ok(());
         };
         if message.status != "pending" {
@@ -1372,9 +1370,16 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         use airship_engine::host::tmux::Error::GateClosed;
         use airship_engine::observations::{Reply as ObservationReply, Request as ObservationRequest};
         let process = proof.process.managed().map_err(storage_error)?.process;
-        let owned = server.own(&proof.pane, &saved.name, &proof.fence.launch, process)
+        let owned = server.own(&proof.pane, &saved.name, &proof.fence.launch, process.clone())
             .map_err(|_| error("not_running", "input identity changed"))?;
         let check = |pasted: bool| {
+            let storage::DbReply::Delivery(Reply::Attempt(Some(active))) = writer.submit_blocking(
+                storage::DbRequest::Delivery(Request::InputAttempt(proof.id.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
+            if active.pane != proof.pane || active.runtime != proof.runtime
+                || active.socket != proof.socket || active.text != proof.text
+                || active.process.managed().map_err(|_| GateClosed)?.process != process {
+                return Err(GateClosed);
+            }
             if proof.message.is_some() {
                 let storage::DbReply::Delivery(Reply::Decisions(decisions)) = writer.submit_blocking(
                     storage::DbRequest::Delivery(Request::Decisions)).map_err(|_| GateClosed)? else { return Err(GateClosed); };
@@ -1383,10 +1388,16 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             }
             let storage::DbReply::Observations(ObservationReply::Projection(Some(mut latest))) = writer.submit_blocking(
                 storage::DbRequest::Observations(ObservationRequest::Read(proof.fence.unit.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
-            if latest.fence.launch != proof.fence.launch || latest.fence.session != proof.fence.session { return Err(GateClosed); }
-            if proof.source.is_none() && latest.data["complete"] != true && admitted_projection.data["first_input_ready"] == true {
+            if latest.fence.launch != active.fence.launch { return Err(GateClosed); }
+            if active.first_input && admitted_projection.data["first_input_ready"] == true {
                 latest = admitted_projection.clone();
+                latest.fence.session = active.fence.session.clone();
+                latest.data["observation"]["session_id"] = json!(active.fence.session);
+            } else if latest.fence.session != active.fence.session {
+                return Err(GateClosed);
             }
+            let mut current = saved.clone();
+            current.session_id = active.fence.session.clone();
             let mut frame = server.read().capture_screen(&proof.pane, true)?;
             let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone()).map_err(|_| GateClosed)?;
             if pasted {
@@ -1397,7 +1408,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             if pasted {
                 observed.draft.clear();
             }
-            if input_gate(adapter, &saved, &latest, &observed, &frame, true).is_empty() { Ok(()) }
+            if input_gate(adapter, &current, &latest, &observed, &frame, true).is_empty() { Ok(()) }
             else { Err(GateClosed) }
         };
         server.send_literal(&owned, &proof.text, || check(false))

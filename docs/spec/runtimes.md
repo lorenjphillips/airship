@@ -704,7 +704,10 @@ uncertain conversation never silently becomes fresh.
 `send(server, pane, text)` types text into the agent's input box verbatim:
 
 1. The caller passes the ready gate (§7), persists an attempt and rechecks the owned launch,
-   process, pane and conversation immediately before external input.
+   process, pane and conversation immediately before external input. The writer checks the stored
+   attempt and active input token before both paste and Enter. An authentic first binding may
+   update the source and session within the captured conversation revision; replacement revisions,
+   superseded tokens and changed policy or ownership refuse further input.
 2. `tmux load-buffer -b airship-<unit> -` with `text` on stdin, then
    `paste-buffer -p -d -b airship-<unit> -t <pane>`. The `-p` sends a bracketed paste when the app enabled
    it (both CLIs do), so newlines inside the text don't submit early, and the text arrives byte-exact.

@@ -158,6 +158,30 @@ pub struct Queue {
     pub revision: u64,
     pub messages: Vec<Message>,
 }
+impl Queue {
+    pub fn next_message(&self, revision: u64) -> Option<&Message> {
+        self.messages
+            .iter()
+            .find(|message| {
+                (message.status == "delivery_unknown" && message.conversation_revision.is_none())
+                    || (message.status != "delivered"
+                        && message
+                            .conversation_revision
+                            .is_some_and(|owner| owner > revision))
+            })
+            .or_else(|| {
+                self.messages.iter().find(|message| {
+                    message.status != "delivered"
+                        && message.conversation_revision.unwrap_or(0) == revision
+                })
+            })
+            .or_else(|| {
+                self.messages.iter().find(|message| {
+                    message.status != "delivered" && message.conversation_revision.is_none()
+                })
+            })
+    }
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Action {
@@ -249,6 +273,17 @@ pub struct Attempt {
     pub attachments: Vec<attachments::Attachment>,
     pub original: String,
     pub confirmed: bool,
+    #[serde(default)]
+    pub conversation_revision: Option<u64>,
+    #[serde(default)]
+    pub policy_revision: Option<u64>,
+    #[serde(default)]
+    pub first_input: bool,
+}
+impl Attempt {
+    pub fn belongs_to(&self, revision: u64) -> bool {
+        self.conversation_revision.unwrap_or(0) == revision
+    }
 }
 #[derive(Clone, Debug)]
 pub struct Intent {
@@ -296,6 +331,7 @@ pub enum Request {
     Arm(String),
     Job(String),
     Intent(Box<Intent>),
+    InputAttempt(String),
     Confirm(Box<Evidence>),
     Supersede {
         fence: Fence,
@@ -344,6 +380,7 @@ impl Request {
             | Self::Decisions
             | Self::Job(_)
             | Self::Attempts(_)
+            | Self::InputAttempt(_)
             | Self::PendingUnits
             | Self::WorkUnits
             | Self::Receipts { .. } => false,

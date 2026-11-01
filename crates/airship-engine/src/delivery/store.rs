@@ -562,6 +562,7 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         |row| unsigned(row, 0),
     )?;
     let now = now.max(floor);
+    let current_conversation = crate::units::conversation::revision(&tx, &fence.unit)?;
     let selected = pending(&tx, &fence.unit)?;
     let mut queue = queue(&tx, &fence.unit)?;
     let mut message = None;
@@ -570,17 +571,20 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         if !selected.is_empty() {
             return Ok(Reply::Attempt(None));
         }
-        let Some(head) = queue
-            .messages
-            .iter_mut()
-            .find(|message| message.status != "delivered")
+        let Some(head_id) = queue
+            .next_message(current_conversation)
+            .map(|message| message.id.clone())
         else {
             return Ok(Reply::Attempt(None));
         };
+        let head = queue
+            .messages
+            .iter_mut()
+            .find(|message| message.id == head_id)
+            .ok_or(Error::NotFound)?;
         if head.id != *id || head.status != "pending" {
             return Ok(Reply::Attempt(None));
         }
-        let current_conversation = crate::units::conversation::revision(&tx, &fence.unit)?;
         if head.conversation_revision.is_none() && current_conversation > 0 {
             let error = json!({"code":"busy","message":"Legacy input has no verified conversation revision after a native clear; it is preserved without delivery"});
             if head.error.as_ref() != Some(&error) {
@@ -676,6 +680,13 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         attachments: intent.attachments,
         original,
         confirmed: false,
+        conversation_revision: Some(current_conversation),
+        policy_revision: Some(tx.query_row(
+            "SELECT policy_revision FROM meta WHERE singleton=1",
+            [],
+            |row| unsigned(row, 0),
+        )?),
+        first_input,
     };
     crate::units::conversation::record_input(&tx, &attempt.fence.launch)?;
     tx.execute(
@@ -781,11 +792,12 @@ pub(crate) fn bind_first_input(
     drop(statement);
     for payload in attempts {
         let mut attempt: Attempt = serde_json::from_str(&payload)?;
-        if attempt
-            .fence
-            .session
-            .as_deref()
-            .is_some_and(|expected| expected != session)
+        if !attempt.belongs_to(crate::units::conversation::revision(tx, &root.unit_id)?)
+            || attempt
+                .fence
+                .session
+                .as_deref()
+                .is_some_and(|expected| expected != session)
             || attempt.source.is_some()
             || attempt.runtime != runtime
             || attempt.pane != pane
@@ -834,6 +846,10 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
     };
     if attempt.confirmed
         || !current
+        || !attempt.belongs_to(crate::units::conversation::revision(
+            &tx,
+            &attempt.fence.unit,
+        )?)
         || evidence.unit != attempt.fence.unit
         || evidence.launch != attempt.fence.launch
         || Some(&evidence.session) != attempt.fence.session.as_ref()
@@ -902,6 +918,47 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
     Ok(Reply::Updated(true))
 }
 
+fn input_attempt(db: &Connection, id: &str) -> Result<Reply> {
+    let payload: Option<String> = db
+        .query_row(
+            "SELECT payload FROM delivery_attempts WHERE id=?1 AND confirmed=0",
+            [id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(payload) = payload else {
+        return Ok(Reply::Attempt(None));
+    };
+    let attempt: Attempt = serde_json::from_str(&payload)?;
+    let valid: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units u JOIN unit_launches l ON l.id=u.launch_id AND l.root_launch=l.id JOIN delivery_input_tokens t ON t.unit=u.id JOIN meta m ON m.singleton=1 WHERE u.id=?1 AND u.launch_id=?2 AND u.session_id IS ?3 AND u.pane=?4 AND json_extract(u.spec,'$.runtime')=?5 AND coalesce(json_extract(u.spec,'$.socket'),'')=?6 AND u.closed IS NULL AND u.phase='live' AND t.token=?7 AND m.policy_revision=?8)",
+        params![attempt.fence.unit, attempt.fence.launch, attempt.fence.session, attempt.pane, attempt.runtime, attempt.socket, attempt.id, attempt.policy_revision.map(integer).transpose()?],
+        |row| row.get(0),
+    )?;
+    if !valid
+        || !attempt.belongs_to(crate::units::conversation::revision(
+            db,
+            &attempt.fence.unit,
+        )?)
+        || crate::units::move_hooks::lease(db, &attempt.fence.unit)?.is_some()
+    {
+        return Ok(Reply::Attempt(None));
+    }
+    let root = storage::load_launch_roots(db)?
+        .into_iter()
+        .find(|root| root.unit_id == attempt.fence.unit && root.launch_id == attempt.fence.launch);
+    if root
+        .as_ref()
+        .map(|root| root.managed())
+        .transpose()?
+        .map(|root| root.process)
+        != Some(attempt.process.managed()?.process)
+    {
+        return Ok(Reply::Attempt(None));
+    }
+    Ok(Reply::Attempt(Some(Box::new(attempt))))
+}
+
 pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
         Request::Control(request) => super::controls::apply(db, request, now),
@@ -928,6 +985,7 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         }
         Request::Decisions => Ok(Reply::Decisions(decisions(db)?)),
         Request::Intent(intent) => intent_fn(db, *intent, now),
+        Request::InputAttempt(id) => input_attempt(db, &id),
         Request::Confirm(evidence) => confirm(db, *evidence, now),
         Request::Supersede { fence } => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -971,6 +1029,9 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units u JOIN delivery_input_tokens t ON t.unit=u.id WHERE u.id=?1 AND u.launch_id=?2 AND u.session_id IS ?3 AND u.closed IS NULL AND t.token=?4)", params![fence.unit,fence.launch,fence.session,attempt], |row| row.get(0))?;
             if !valid {
+                return Ok(Reply::Updated(false));
+            }
+            if !saved.belongs_to(crate::units::conversation::revision(&tx, &fence.unit)?) {
                 return Ok(Reply::Updated(false));
             }
             let mut queue = queue(&tx, &fence.unit)?;
@@ -1297,6 +1358,188 @@ mod tests {
         assert_eq!(saved.messages[0].id, id);
         assert_eq!(saved.messages[0].status, "pending");
         assert_eq!(saved.messages[0].conversation_revision, Some(0));
+        Ok(())
+    }
+
+    #[test]
+    fn old_unbound_attempt_cannot_acquire_a_new_conversation_source() -> Result<()> {
+        let mut db = database()?;
+        db.execute("INSERT INTO unit_fresh_launches VALUES('launch')", [])?;
+        db.execute("INSERT INTO unit_jobs VALUES('start','unit','start','launch','{\"launch\":{\"mode\":\"tui\"}}','finished')", [])?;
+        db.execute("UPDATE units SET session_id=NULL", [])?;
+        db.execute("UPDATE runtime_observations SET session=NULL,data='{\"first_input_ready\":true,\"complete\":false}'", [])?;
+        let message = enqueue(&mut db, "original unknown input")?;
+        let mut intent = intent_request(Some(message.clone()), "terminal");
+        intent.fence.session = None;
+        intent.source = None;
+        let Reply::Attempt(Some(original)) = super::intent(&mut db, intent, 1000)? else {
+            return Err(Error::NotFound);
+        };
+        db.execute(
+            "INSERT INTO unit_conversation_generations VALUES('unit',1)",
+            [],
+        )?;
+        db.execute("UPDATE units SET session_id='replacement'", [])?;
+        bind_first_input(
+            &db,
+            &original.process,
+            "fixture",
+            "%1",
+            "replacement",
+            &crate::units::SessionEvidence::StartingTranscript {
+                path: "/fixture/replacement".into(),
+                device: 1,
+                inode: 3,
+            },
+        )?;
+        let retained = attempts(&db, "unit")?.remove(0);
+        assert!(retained.fence.session.is_none());
+        assert!(retained.source.is_none());
+        assert_eq!(queue(&db, "unit")?.messages[0].id, message);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        Ok(())
+    }
+
+    #[test]
+    fn current_conversation_input_preserves_and_bypasses_known_older_rows() -> Result<()> {
+        let mut db = database()?;
+        let unknown = enqueue(&mut db, "previous unknown")?;
+        let original = begin(&mut db, Some(unknown.clone()), "terminal")?.ok_or(Error::NotFound)?;
+        let pending = enqueue(&mut db, "previous pending")?;
+        let before = queue(&db, "unit")?;
+        db.execute(
+            "INSERT INTO unit_conversation_generations VALUES('unit',1)",
+            [],
+        )?;
+        let current = enqueue(&mut db, "current input")?;
+        let attempt = begin(&mut db, Some(current.clone()), "terminal")?.ok_or(Error::NotFound)?;
+        assert_eq!(serde_json::to_value(&attempt)?["conversation_revision"], 1);
+        let after = queue(&db, "unit")?;
+        assert_eq!(
+            serde_json::to_value(&before.messages)?,
+            serde_json::to_value(&after.messages[..2])?
+        );
+        assert_eq!(after.messages[0].id, unknown);
+        assert_eq!(after.messages[1].id, pending);
+        assert_eq!(after.messages[2].id, current);
+        assert_eq!(after.messages[2].status, "delivery_unknown");
+        assert!(!confirmed(&mut db, evidence(&original))?);
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        Ok(())
+    }
+
+    #[test]
+    fn future_unknown_ownership_blocks_current_input() -> Result<()> {
+        let mut db = database()?;
+        enqueue(&mut db, "future unknown")?;
+        let mut retained = queue(&db, "unit")?;
+        retained.messages[0].conversation_revision = Some(1);
+        retained.messages[0].status = "delivery_unknown".into();
+        let tx = db.transaction()?;
+        save_queue(&tx, &mut retained, 1000)?;
+        tx.commit()?;
+        let current = enqueue(&mut db, "current input")?;
+        assert!(begin(&mut db, Some(current), "terminal")?.is_none());
+        let saved = queue(&db, "unit")?;
+        assert_eq!(saved.messages[0].conversation_revision, Some(1));
+        assert_eq!(saved.messages[0].status, "delivery_unknown");
+        assert_eq!(saved.messages[1].status, "pending");
+        assert!(attempts(&db, "unit")?.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn input_steps_follow_first_binding_and_refuse_replacement_or_supersession() -> Result<()> {
+        let mut db = database()?;
+        db.execute("INSERT INTO unit_fresh_launches VALUES('launch')", [])?;
+        db.execute("INSERT INTO unit_jobs VALUES('start','unit','start','launch','{\"launch\":{\"mode\":\"tui\"}}','finished')", [])?;
+        db.execute("UPDATE units SET session_id=NULL,spec='{\"runtime\":\"fixture\",\"socket\":\"fixture\"}'", [])?;
+        db.execute("INSERT INTO launch_roots VALUES('launch','unit',42,'ticks:7','fixture',1000,1000,'[null,false,false]',1000)", [])?;
+        db.execute("UPDATE unit_launches SET root_launch='launch'", [])?;
+        db.execute("UPDATE runtime_observations SET session=NULL,data='{\"first_input_ready\":true,\"complete\":false}'", [])?;
+        let message = enqueue(&mut db, "input spanning native first binding")?;
+        let mut intent = intent_request(Some(message.clone()), "terminal");
+        intent.fence.session = None;
+        intent.source = None;
+        let Reply::Attempt(Some(attempt)) = super::intent(&mut db, intent, 1000)? else {
+            return Err(Error::NotFound);
+        };
+        let active = |db: &Connection| -> Result<Option<Attempt>> {
+            match input_attempt(db, &attempt.id)? {
+                Reply::Attempt(attempt) => Ok(attempt.map(|attempt| *attempt)),
+                _ => Err(Error::NotFound),
+            }
+        };
+        assert!(active(&db)?.is_some());
+        bind_first_input(
+            &db,
+            &attempt.process,
+            "fixture",
+            "%1",
+            "session",
+            &crate::units::SessionEvidence::StartingTranscript {
+                path: "/fixture/transcript".into(),
+                device: 1,
+                inode: 2,
+            },
+        )?;
+        db.execute(
+            "UPDATE units SET session_id='session',revision=revision+1",
+            [],
+        )?;
+        let bound = active(&db)?.ok_or(Error::NotFound)?;
+        assert_eq!(bound.conversation_revision, Some(0));
+        assert_eq!(bound.fence.session.as_deref(), Some("session"));
+        assert!(bound.first_input && bound.source.is_some());
+        let observed: Option<String> =
+            db.query_row("SELECT session FROM runtime_observations", [], |row| {
+                row.get(0)
+            })?;
+        assert!(observed.is_none());
+        for (change, restore) in [
+            (
+                "UPDATE launch_roots SET native_start='ticks:8'",
+                "UPDATE launch_roots SET native_start='ticks:7'",
+            ),
+            ("UPDATE units SET pane='%2'", "UPDATE units SET pane='%1'"),
+            (
+                "UPDATE units SET phase='stopped'",
+                "UPDATE units SET phase='live'",
+            ),
+            (
+                "UPDATE meta SET policy_revision=1",
+                "UPDATE meta SET policy_revision=0",
+            ),
+        ] {
+            db.execute(change, [])?;
+            assert!(active(&db)?.is_none(), "{change}");
+            db.execute(restore, [])?;
+            assert!(active(&db)?.is_some());
+        }
+        db.execute("UPDATE delivery_input_tokens SET token='later-input'", [])?;
+        assert!(active(&db)?.is_none());
+        db.execute("UPDATE delivery_input_tokens SET token=?1", [&attempt.id])?;
+        db.execute(
+            "INSERT INTO unit_conversation_generations VALUES('unit',1)",
+            [],
+        )?;
+        assert!(active(&db)?.is_none());
+        assert_eq!(queue(&db, "unit")?.messages[0].id, message);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        Ok(())
+    }
+
+    #[test]
+    fn later_conversation_cannot_confirm_an_old_unsealed_receipt() -> Result<()> {
+        let mut db = database()?;
+        let message = enqueue(&mut db, "same text")?;
+        let attempt = begin(&mut db, Some(message), "terminal")?.ok_or(Error::NotFound)?;
+        db.execute(
+            "INSERT INTO unit_conversation_generations VALUES('unit',2)",
+            [],
+        )?;
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
         Ok(())
     }
 

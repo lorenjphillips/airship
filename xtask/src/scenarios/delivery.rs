@@ -116,6 +116,15 @@ pub fn run_suite() -> io::Result<()> {
         "build delivery fixture binaries before test-delivery",
     )?;
     let baseline = std::env::var_os("AIRSHIP_DELIVERY_BASELINE").map(PathBuf::from);
+    let selection = std::env::var("AIRSHIP_DELIVERY_CASE").ok();
+    require(
+        selection.as_deref().is_none_or(|case| case == "first"),
+        "unsupported delivery case selection",
+    )?;
+    require(
+        selection.is_none() || baseline.is_none(),
+        "selected case cannot include upgrade baseline",
+    )?;
     let mut executables = vec![
         airship.clone(),
         fake.clone(),
@@ -204,6 +213,9 @@ pub fn run_suite() -> io::Result<()> {
         if let Some(baseline) = &baseline {
             command.arg(baseline);
         }
+        if let Some(selection) = &selection {
+            command.env("AIRSHIP_DELIVERY_CASE", selection);
+        }
         let status = OwnedChild::spawn(&mut command)?.wait(Duration::from_secs(900))?;
         require(
             status.success(),
@@ -225,7 +237,8 @@ pub fn run_suite() -> io::Result<()> {
         &[
             "-c".into(),
             format!(
-                "PATH={}/bin:/opt/offline/usr/bin:/usr/bin:/bin exec {} delivery-scenario {} {} {}",
+                "AIRSHIP_DELIVERY_CASE={} PATH={}/bin:/opt/offline/usr/bin:/usr/bin:/bin exec {} delivery-scenario {} {} {}",
+                selection.as_deref().unwrap_or_default(),
                 quote(fixture.root()),
                 quote(&exe),
                 quote(&airship),
@@ -238,6 +251,10 @@ pub fn run_suite() -> io::Result<()> {
         "delivery",
     )?;
     fixture.cleanup()?;
+    if selection.is_some() {
+        println!("contained selected first-message cases passed; full delivery suite not run");
+        return Ok(());
+    }
     println!(
         "contained first-message readiness, stale-launch refusal, one native input/reply and exact persisted session passed; answer Stop relay, non-replay, ready-gated outbox, queue CAS, attachments, forgery and operator resolution passed; 2 startup trust flows, 4 messages, 0 duplicates, 4 startup login/picker screens passed"
     );
@@ -497,6 +514,12 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
     if let Some(baseline) = baseline {
         upgrade_first_message(root, executable, baseline, &mut daemon)?;
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("first") {
+        for (runtime, mode) in [("claude", "enabled"), ("codex", "disabled")] {
+            first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+        }
+        return Ok(());
     }
     for runtime in ["claude", "codex"] {
         unused_restart_scenario(root, executable, runtime, &mut daemon)?;

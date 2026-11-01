@@ -671,7 +671,15 @@ Initial native binding retains conversation revision zero. An authenticated same
 increments the revision atomically with binding. Accepted input retains its original revision;
 old pending and unknown input never transfers to the replacement conversation. Legacy rows with
 no revision remain unassigned after retained clear evidence, with a visible refusal. Native
-attempts keep their original session and source fences. Automatic handoff clear refuses before
+attempts persist their conversation and policy revisions with the original session and source fences.
+Before paste and Enter, the writer reloads the active unconfirmed attempt and validates the input
+token, current conversation revision, policy, process root, launch, pane, socket and move lease.
+Authentic first-source binding may update that attempt within the same conversation revision,
+including between paste and Enter; general unit revision changes do not imply a new conversation.
+Older unbound attempts cannot acquire a replacement source. Confirmation requires the captured
+conversation revision; historical settlement requires separately retained original execution evidence.
+Queue selection bypasses only known older revisions while preserving their rows and operations.
+Current, future and unassigned unknown ownership fences delivery. Automatic handoff clear refuses before
 input effects until it can preserve this boundary across its own control receipt and reinjection;
 existing handoff and queue state remain available. Compact within a conversation is unchanged.
 
