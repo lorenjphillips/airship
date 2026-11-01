@@ -105,6 +105,16 @@ async fn after_idle(
         .map_err(io::Error::other)?
 }
 
+pub async fn receive_waiting(stream: &mut (impl AsyncRead + Unpin)) -> io::Result<Message> {
+    after_idle(
+        stream,
+        Arc::new(Semaphore::new(ipc::MAX_FRAME_LEN)),
+        FRAME_DEADLINE,
+    )
+    .await
+    .map(|(message, _)| message)
+}
+
 pub async fn receive_subscription(
     stream: &mut (impl AsyncRead + Unpin),
     budget: Arc<Semaphore>,

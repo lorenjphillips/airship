@@ -199,6 +199,13 @@ pub enum Evidence {
         source: crate::delivery::Source,
         text: String,
     },
+    Continuation {
+        launch: String,
+        session: String,
+        attempt: Option<String>,
+        receipt: Option<String>,
+        reason: Option<String>,
+    },
     Delivered {
         attempt: String,
         receipt: String,
@@ -444,3 +451,21 @@ impl Request {
 
 #[cfg(test)]
 mod tests;
+
+pub fn response_timeout(
+    command: airship_protocol::CommandId,
+    arguments: &serde_json::Map<String, Value>,
+) -> Result<Option<std::time::Duration>> {
+    use airship_protocol::CommandId;
+    use std::time::Duration;
+    Ok(match command {
+        CommandId::Move | CommandId::MoveResume | CommandId::InternalMoveCommit => {
+            Some(Duration::from_secs(180))
+        }
+        CommandId::MoveWait => Some(
+            crate::delivery::wait_duration(arguments.get("timeout"))?.max(Duration::from_secs(120))
+                + Duration::from_secs(60),
+        ),
+        _ => None,
+    })
+}

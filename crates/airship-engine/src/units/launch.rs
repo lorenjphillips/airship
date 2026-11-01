@@ -556,37 +556,6 @@ impl Launcher {
         file.write_all(format!("{}\n", unit.launch_id).as_bytes())?;
         Ok(())
     }
-    pub fn move_input(&self, unit: &Unit, move_id: &str, text: &str) -> storage::Result<()> {
-        super::move_hooks::input_authorized(&self.writer, &unit.id, &unit.launch_id, move_id)?;
-        let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
-            return Err(storage::Error::Closed);
-        };
-        let root = snapshot
-            .launches
-            .iter()
-            .find(|launch| launch.id == unit.launch_id)
-            .and_then(|launch| launch.root.as_ref())
-            .ok_or(storage::Error::RevisionChanged)?
-            .managed()?;
-        let server = match self.adoption(unit)? {
-            Some(adoption) => self.server.for_adoption(adoption).map_err(failure)?,
-            None => self.server.clone(),
-        };
-        let pane = server
-            .own(
-                unit.pane
-                    .as_deref()
-                    .ok_or(storage::Error::RevisionChanged)?,
-                &unit.name,
-                &unit.launch_id,
-                root.process,
-            )
-            .map_err(failure)?;
-        server
-            .send_literal(&pane, text, || Ok(()))
-            .map_err(failure)?;
-        server.send_key(&pane, "Enter", || Ok(())).map_err(failure)
-    }
     pub fn receipt(&self, unit: &Unit, launch: &Launch, release: bool) -> storage::Result<()> {
         if self
             .server

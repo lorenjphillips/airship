@@ -155,47 +155,6 @@ pub fn reconciliation_held(writer: &crate::storage::Writer, unit: &str) -> Resul
     }))
 }
 
-pub fn input_authorized(
-    writer: &crate::storage::Writer,
-    unit: &str,
-    launch: &str,
-    move_id: &str,
-) -> Result<()> {
-    let crate::storage::DbReply::Moves(crate::moves::Reply::View(view)) = writer.submit_blocking(
-        crate::storage::DbRequest::Moves(crate::moves::Request::Inspect { id: move_id.into() }),
-    )?
-    else {
-        return Err(Error::Closed);
-    };
-    let source = view.source.ok_or(Error::Refused)?;
-    if source.binding.unit == unit
-        && source.binding.source_launch == launch
-        && source.state == crate::moves::State::Leased
-        && source.spec["strategy"] == "handoff"
-        && view.attempts.iter().any(|attempt| {
-            attempt.step.key.role == crate::moves::Role::Source
-                && attempt.step.key.phase == crate::moves::Phase::Quiesce
-                && attempt.outcome == crate::moves::Outcome::Intended
-        })
-    {
-        return Ok(());
-    }
-    let destination = view.destination.ok_or(Error::Refused)?;
-    if source.binding.unit != unit
-        || source.state != crate::moves::State::Committing
-        || destination.state != crate::moves::State::Verified
-        || destination.verified_launch.as_deref() != Some(launch)
-        || !view.attempts.iter().any(|attempt| {
-            attempt.step.key.role == crate::moves::Role::Destination
-                && attempt.step.key.phase == crate::moves::Phase::Go
-                && attempt.outcome == crate::moves::Outcome::Intended
-        })
-    {
-        return Err(Error::Refused);
-    }
-    Ok(())
-}
-
 pub fn require_input_available(connection: &Connection, unit: &str) -> Result<()> {
     if lease(connection, unit)?.is_some() {
         return Err(Error::DeliveryCode("unit_moving"));

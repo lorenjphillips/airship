@@ -405,11 +405,16 @@ async fn request_envelope_key(
             .get("as_")
             .and_then(Value::as_str)
             .is_some_and(|label| !label.is_empty());
+    let move_timeout =
+        airship_engine::moves::response_timeout(invocation.command, &invocation.arguments)
+            .map_err(service::storage_error)?;
     let response_timeout = if waited_decision {
         airship_engine::delivery::wait_duration(invocation.arguments.get("wait"))
             .map_err(service::storage_error)?
             .max(Duration::from_secs(25))
             + Duration::from_secs(5)
+    } else if let Some(timeout) = move_timeout {
+        timeout
     } else if invocation.command == CommandId::HostDeploy {
         Duration::from_secs(900)
     } else {
@@ -474,7 +479,14 @@ async fn request_envelope_key(
     })?;
     let mut accepted = None;
     loop {
-        let message = tokio::time::timeout(response_timeout, wire::receive(&mut stream)).await;
+        let message = tokio::time::timeout(response_timeout, async {
+            if move_timeout.is_some() {
+                wire::receive_waiting(&mut stream).await
+            } else {
+                wire::receive(&mut stream).await
+            }
+        })
+        .await;
         match message {
             Ok(Ok(Message::Accepted {
                 id, operation_id, ..

@@ -827,3 +827,14 @@ per case with no duplicates. The focused `startup-source-disappear` and
 Both runtimes also lose an authenticated source after paste but before Enter. These negative
 cases require one paste, zero Enter effects and receipts, the same native ID and original unknown
 queue/operation through service restart and exact-source restoration, and no automatic replay.
+
+The contained delivery selectors `move-continuation` and `move-continuation-unknown` run both
+native adapters through an actual same-service Move after a delivered first message. Resumed
+synthetic runtimes render delayed collapsed paste and write native wrapped or whitespace-adjusted
+user events for a multiline continuation. Assertions cover the authentic session, one continuation,
+its unique receipt and public reply, terminal source/destination records, two concurrent resumes, service restart, two
+non-replaying terminal resumes and a subsequent queued message at the usable destination. The unknown
+variant writes an unrelated first user event: the Move terminates with a visible continuation
+reason, no invented receipt and no retry. Store regressions cover legacy unknown continuation
+recovery and changed Move authority; transport checks retain ordinary request limits while
+accepting the bounded Move wait.

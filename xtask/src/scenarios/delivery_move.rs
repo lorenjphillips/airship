@@ -1,0 +1,188 @@
+use super::*;
+
+pub(super) fn run(
+    root: &Path,
+    executable: &Path,
+    runtime: &str,
+    name: &str,
+    shim: &Path,
+    unknown: bool,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    let original = fs::read_to_string(shim)?;
+    fs::write(
+        shim,
+        original.replace(
+            "_stub-tui ",
+            &format!(
+                "_stub-tui --collapse-paste --paste-render-delay-ms=1500 {} ",
+                if unknown {
+                    "--receipt-case=mismatch"
+                } else {
+                    ""
+                },
+            ),
+        ),
+    )?;
+    let before = cli(executable, &["show", name])?;
+    let accepted = cli(
+        executable,
+        &[
+            "move",
+            name,
+            "--to",
+            "local",
+            "--detach",
+            "--note",
+            "  continuation spacing  \n\tindented continuation\n@reply moved native reply\n",
+        ],
+    )?;
+    let id = accepted["move_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("move identity missing"))?;
+    let (moved, concurrent) = std::thread::scope(|scope| {
+        let first = scope.spawn(|| cli(executable, &["move", "resume", id]));
+        let second = scope.spawn(|| cli(executable, &["move", "resume", id]));
+        Ok::<_, io::Error>((
+            first
+                .join()
+                .map_err(|_| io::Error::other("Move resume worker failed"))??,
+            second
+                .join()
+                .map_err(|_| io::Error::other("Move resume worker failed"))??,
+        ))
+    })?;
+    require(
+        concurrent["outcome"] == "moved" && concurrent["move_id"] == moved["move_id"],
+        "Concurrent Move resume did not share the terminal result",
+    )?;
+    require(
+        moved["outcome"] == "moved" && moved["session_id"] == before["unit"]["session_id"],
+        format!("Move did not finish on the same conversation: {moved}"),
+    )?;
+    let inspected = cli(executable, &["move", "show", id])?;
+    require(
+        inspected["src_record"]["state"] == "released"
+            && inspected["dst_record"]["state"] == "committed",
+        "Move did not reach terminal records",
+    )?;
+    let continuation = &inspected["dst_record"]["report"]["continuation"];
+    require(
+        continuation["status"] == if unknown { "unknown" } else { "delivered" },
+        format!("Move continuation result missing: {continuation}"),
+    )?;
+    require(
+        if unknown {
+            continuation["reason"].is_string() && continuation["receipt"].is_null()
+        } else {
+            continuation["receipt"].is_string()
+        },
+        "Move invented a continuation receipt",
+    )?;
+    let directory = root.join("first-message");
+    let received = paste_recovery::received(&directory)?;
+    require(
+        received.len() == 2
+            && received[1]["text"].as_str().is_some_and(|text| {
+                text.contains('\n')
+                    && text.contains('\t')
+                    && text.contains("Continue the previous task.")
+            }),
+        "Move continuation input was duplicated or flattened",
+    )?;
+    restart_fixture_service(root, executable, daemon)?;
+    for _ in 0..2 {
+        let resumed = cli(executable, &["move", "resume", id])?;
+        require(
+            resumed["outcome"] == "moved",
+            "completed Move did not remain terminal",
+        )?;
+    }
+    require(
+        paste_recovery::received(&directory)? == received,
+        "Move resume replayed continuation",
+    )?;
+    cli(
+        executable,
+        &["wait", name, "--until", "ready", "--timeout", "10"],
+    )?;
+    let shown = cli(executable, &["show", name])?;
+    require(
+        shown["unit"]["session_id"] == before["unit"]["session_id"]
+            && shown["unit"]["launch_id"] != before["unit"]["launch_id"],
+        "Move did not preserve the native conversation across launches",
+    )?;
+    if unknown {
+        require(
+            shown["unit"]["move_notes"].as_array().is_some_and(|notes| {
+                notes.iter().any(|note| {
+                    note.as_str()
+                        .is_some_and(|note| note.contains("Move continuation"))
+                })
+            }),
+            "Destination unit lost its visible continuation reason",
+        )?;
+    }
+    let session = shown["unit"]["session_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("session missing"))?;
+    let connection = rusqlite::Connection::open_with_flags(
+        root.join("home/.airship/state/control.sqlite3"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .map_err(io::Error::other)?;
+    let receipts: i64 = connection.query_row("SELECT count(*) FROM delivery_receipts WHERE session=?1 AND json_extract(payload,'$.attempt.move_step.key.move_id')=?2", [session, id], |row| row.get(0)).map_err(io::Error::other)?;
+    require(
+        receipts == i64::from(!unknown),
+        "Move receipt count differs from its outcome",
+    )?;
+    let transcript = complete_transcript(executable, name)?;
+    require(
+        transcript["events"].as_array().is_some_and(|events| {
+            events
+                .iter()
+                .any(|event| event["kind"] == "assistant" && event["text"] == "moved native reply")
+        }),
+        "Move reply is absent from public transcript",
+    )?;
+    let sent = cli(
+        executable,
+        &[
+            "send",
+            name,
+            "--text",
+            "@reply usable moved conversation",
+            "--queue",
+        ],
+    )?;
+    wait(|| {
+        let queue = cli(executable, &["queue", "ls", name])?;
+        Ok(queue["messages"]
+            .as_array()
+            .is_some_and(|rows| {
+                rows.iter()
+                    .any(|row| row["id"] == sent["message_id"] && row["status"] == "delivered")
+            })
+            .then_some(()))
+    })?;
+    wait(|| {
+        let transcript = complete_transcript(executable, name)?;
+        Ok(transcript["events"]
+            .as_array()
+            .is_some_and(|events| {
+                events.iter().any(|event| {
+                    event["kind"] == "assistant" && event["text"] == "usable moved conversation"
+                })
+            })
+            .then_some(()))
+    })?;
+    require(
+        paste_recovery::received(&directory)?.len() == 3,
+        "destination input was replayed",
+    )?;
+    println!(
+        "Move continuation {runtime} unknown={unknown}: terminal source/destination, same native ID, 1 continuation, {receipts} continuation receipts, 2 concurrent resumes, service restart and 2 terminal resumes with 0 replay, usable destination and visible replies"
+    );
+    cli(executable, &["close", name])?;
+    Ok(())
+}

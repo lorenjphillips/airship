@@ -694,7 +694,17 @@ async fn effect(
     match step.key.phase {
         Phase::Quiesce if matches!(step.evidence, Evidence::GoPrepared { .. }) => {
             Box::pin(precopy(service, source)).await?;
-            let receipt = deliver(service, source, step, replay).await?;
+            let evidence = deliver(service, source, step, replay).await?;
+            let Evidence::Continuation {
+                receipt: Some(receipt),
+                ..
+            } = evidence
+            else {
+                return Err(error(
+                    "move_frozen",
+                    "handoff input receipt is unknown; input will not be replayed",
+                ));
+            };
             Ok(Evidence::Delivered {
                 attempt: format!("handoff-{id}"),
                 receipt,
@@ -1235,7 +1245,7 @@ async fn effect(
             })
         }
         Phase::Go => {
-            let receipt = deliver(service, source, step, replay).await?;
+            let evidence = deliver(service, source, step, replay).await?;
             moves::request(
                 &service.writer,
                 Request::Decisions {
@@ -1246,10 +1256,7 @@ async fn effect(
             )
             .await
             .map_err(failure)?;
-            Ok(Evidence::Delivered {
-                attempt: format!("go-{id}"),
-                receipt,
-            })
+            Ok(evidence)
         }
         Phase::Release => {
             if !matches!(destination.state, State::Live | State::Committed) {
@@ -1685,7 +1692,7 @@ async fn transition(
     else {
         return Err(error("internal", "move intent reply missing"));
     };
-    resolve_effect(service, *attempt, replay).await
+    Box::pin(resolve_effect(service, *attempt, replay)).await
 }
 
 async fn resolve_effect(
@@ -1693,6 +1700,29 @@ async fn resolve_effect(
     attempt: moves::Attempt,
     replay: bool,
 ) -> Result<(), ErrorRecord> {
+    let _input = if matches!(attempt.step.evidence, moves::Evidence::GoPrepared { .. }) {
+        Some(
+            service
+                .units
+                .as_ref()
+                .ok_or_else(|| error("internal", "unit context unavailable"))?
+                .move_input_gate
+                .lock()
+                .await,
+        )
+    } else {
+        None
+    };
+    let attempt = if _input.is_some() {
+        Box::pin(view(service, &attempt.step.key.move_id))
+            .await?
+            .attempts
+            .into_iter()
+            .find(|current| current.step.key == attempt.step.key)
+            .ok_or_else(|| error("internal", "move input step unavailable"))?
+    } else {
+        attempt
+    };
     if attempt.outcome == moves::Outcome::Completed {
         return Ok(());
     }
@@ -1961,7 +1991,10 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             moves::Outcome::Intended | moves::Outcome::Unknown
         )
     }) {
-        return resolve_effect(service, attempt, true).await;
+        if matches!(attempt.step.evidence, Evidence::GoPrepared { .. }) {
+            drop(_guard);
+        }
+        return Box::pin(resolve_effect(service, attempt, true)).await;
     }
     if destination.binding.destination == service.host
         && SystemClock.now().saturating_sub(source.driver.beat) < 120
@@ -2003,6 +2036,9 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             } else {
                 Evidence::None
             };
+            if matches!(evidence, Evidence::GoPrepared { .. }) {
+                drop(_guard);
+            }
             return transition(
                 service,
                 &source,
@@ -2069,6 +2105,12 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
         State::Cancelled | State::RolledBack => return Ok(()),
         State::RollingBack => return rollback_launch(service, &source).await,
         _ => {}
+    }
+    if destination.state == State::Verified
+        && source.spec["runner"] != true
+        && source.spec["command"] != true
+    {
+        drop(_guard);
     }
     Box::pin(advance_destination(service, id, source, destination)).await
 }
@@ -2422,7 +2464,7 @@ fn outcome(view: &View, detached: bool) -> Result<Value, ErrorRecord> {
         _ => "in_progress",
     };
     Ok(
-        json!({"move_id":source.binding.id,"unit":source.name,"from":source.binding.source,"to":source.binding.destination,"target":target,"outcome":result,"session_id":session,"seconds":source.updated.saturating_sub(source.created),"report":source.report,"notes":["Source workspace retained"],"left_behind":[],"phases":[]}),
+        json!({"move_id":source.binding.id,"unit":source.name,"from":source.binding.source,"to":source.binding.destination,"target":target,"outcome":result,"session_id":session,"seconds":source.updated.saturating_sub(source.created),"report":source.report,"continuation":destination.map(|record| &record.report["continuation"]),"notes":["Source workspace retained"],"left_behind":[],"phases":[]}),
     )
 }
 
@@ -4734,6 +4776,20 @@ pub(super) fn decorate_records(
             value["move_notes"] = json!(["Source workspace retained"]);
         }
     }
+    if let Some(destination) = records
+        .iter()
+        .filter(|record| {
+            record.role == Role::Destination
+                && record.binding.unit == unit.id
+                && record.verified_launch.as_ref() == Some(&unit.launch_id)
+                && record.state == State::Committed
+        })
+        .max_by_key(|record| record.updated)
+        && let Some(reason) = destination.report["continuation"]["reason"].as_str()
+    {
+        value["move_notes"] = json!(["Source workspace retained", reason]);
+        value["move_continuation"] = destination.report["continuation"].clone();
+    }
 }
 
 pub(super) async fn host_operation(
@@ -5026,7 +5082,10 @@ pub(super) async fn host_operation(
         else {
             return Err(error("internal", "move intent missing"));
         };
-        resolve_effect(service, *attempt, replay).await?;
+        if matches!(attempt.step.evidence, moves::Evidence::GoPrepared { .. }) {
+            drop(_guard);
+        }
+        Box::pin(resolve_effect(service, *attempt, replay)).await?;
     } else if invocation.command != CommandId::InternalMoveReserve && body.chunk.is_none() {
         return Err(error(
             "delegation_invalid",
@@ -5714,74 +5773,8 @@ async fn deliver(
     source: &Record,
     step: &moves::Step,
     replay: bool,
-) -> Result<String, ErrorRecord> {
-    let context = service
-        .units
-        .as_ref()
-        .ok_or_else(|| error("internal", "unit context unavailable"))?;
-    let id = &source.binding.id;
-    let moves::Evidence::GoPrepared {
-        launch,
-        session,
-        source: transcript,
-        text,
-    } = &step.evidence
-    else {
-        return Err(error("internal", "go transcript baseline missing"));
-    };
-    let saved = unit(service, &source.binding.unit).await?;
-    if saved.launch_id != *launch || saved.session_id.as_deref() != Some(session) {
-        return Err(error("move_frozen", "go launch identity changed"));
-    }
-    let runtime = context
-        .runtimes
-        .get(
-            source.spec["session_runtime"]
-                .as_str()
-                .unwrap_or(&saved.spec.runtime),
-        )
-        .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
-        .clone();
-    if !replay {
-        native(service, &saved, step.key.role == Role::Destination).await?;
-        let launcher = context.launcher.clone();
-        let id = id.clone();
-        let saved = saved.clone();
-        let text = text.clone();
-        tokio::task::spawn_blocking(move || launcher.move_input(&saved, &id, &text))
-            .await
-            .map_err(|failure| error("internal", failure.to_string()))?
-            .map_err(storage_error)?;
-    }
-    let transcript = transcript.clone();
-    let text = text.clone();
-    let session = session.clone();
-    let receipt = tokio::task::spawn_blocking(move || {
-        let until = std::time::Instant::now() + Duration::from_secs(3);
-        loop {
-            let events = runtime
-                .read_adapter()
-                .receipt_events(&transcript, &session)
-                .map_err(|failure| error("move_frozen", failure.to_string()))?;
-            if let Some(entry) = events
-                .events
-                .into_iter()
-                .find(|entry| entry.event.kind == "user" && entry.event.text == text)
-            {
-                return Ok::<_, ErrorRecord>(entry.event.id);
-            }
-            if std::time::Instant::now() >= until {
-                return Err(error(
-                    "move_frozen",
-                    "move continuation receipt is unknown; input will not be replayed",
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    })
-    .await
-    .map_err(|failure| error("internal", failure.to_string()))??;
-    Ok(receipt)
+) -> Result<moves::Evidence, ErrorRecord> {
+    super::delivery::move_continuation(service, &source.binding.unit, step, replay).await
 }
 
 fn handoff_stamp(path: &Path) -> Value {

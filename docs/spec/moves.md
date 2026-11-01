@@ -1107,8 +1107,9 @@ owned artifact, never broaden cleanup.
 
 Fence/self-heal share source revision CAS; abort/start share destination revision CAS. Source
 committing and destination verified are never reversed because of timeout. Decision parking,
-restoration, runner exec hold and reservation TTL stay as §§12–15 specify. Unknown go stays
-fenced; it is never retyped or used as rollback authority. Test every side-effect/transaction seam,
+restoration, runner exec hold and reservation TTL stay as §§12–15 specify. Unknown continuation input is never retyped or used as rollback authority. Once the destination
+conversation is verified, its separate continuation outcome permits terminal commit with a visible
+reason and a usable destination (§25.1). Test every side-effect/transaction seam,
 not only the final phases. Forced destination-down is the existing explicit operator exception;
 if a live destination later returns, preserve both and file reconciliation with salvage.
 
@@ -1182,9 +1183,25 @@ and reconciliation respect its unit lease. Hooks may record current-launch turn 
 without acquiring move authority. Decision parking and restoration use the same writer.
 
 Before continuation input, the job persists the exact launch, session, transcript device,
-inode, byte offset and text. A matching native user event is the delivery receipt. A recovered
-intended or unknown continuation inspects that receipt and never types again. A successful
-terminal resume retains the same launch and receipt.
+inode, byte offset and text. It reserves a shared delivery attempt tied to that exact Move
+step, driver, record revision and unit lease. Every input check revalidates those fences along
+with the ordinary pane, process, policy, conversation and receipt ownership. Paste and Enter
+use the shared durable effect boundaries, adapter composer extraction and bounded render wait.
+The first eligible native user event is matched by the shared versioned receipt rule, including
+native wrappers and whitespace normalization; display text and idle state are never receipts.
+
+Recovery reads the original attempt and never types continuation input again. A reservation
+interrupted before paste is closed as no effect. A confirmed receipt is retained. Otherwise the
+bounded continuation check records an explicit unknown outcome and diagnostic without inventing
+a receipt. After verifying the same destination launch and authentic conversation, this outcome
+allows source release and destination commit: the continuation is distinct from the relocated
+conversation. The destination lease is released and ordinary input is usable. Move results,
+inspection and unit move notes retain the continuation reason. Legacy unknown continuation
+steps without shared attempts follow this same non-replaying terminal recovery.
+
+Local and forwarded Move and Move resume responses allow 180 seconds, exceeding their
+120-second service wait. Move wait allows its requested duration plus a 60-second margin,
+with the same default service bound. Internal commit forwarding covers the shared input wait.
 
 Delegated move bodies bind the move and unit, source and destination hosts and database
 generations, destination role, driver and phase epochs, and frozen manifest digest. Bounded

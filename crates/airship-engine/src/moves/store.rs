@@ -328,6 +328,57 @@ fn attempt(connection: &Connection, key: &StepKey) -> Result<Option<Attempt>> {
         .transpose()
 }
 
+pub(crate) fn input_authorized(
+    connection: &Connection,
+    step: &Step,
+    fence: &crate::observations::Fence,
+) -> Result<bool> {
+    let Some(saved) = attempt(connection, &step.key)? else {
+        return Ok(false);
+    };
+    let record = read(connection, &step.key.move_id, step.key.role)?;
+    let source = authoritative(connection, &step.key.move_id, Role::Source)?;
+    let Evidence::GoPrepared {
+        launch, session, ..
+    } = &step.evidence
+    else {
+        return Ok(false);
+    };
+    let valid = match step.key.role {
+        Role::Source => {
+            record.state == State::Leased
+                && record.spec["strategy"] == "handoff"
+                && step.key.phase == Phase::Quiesce
+                && launch == &record.binding.source_launch
+                && step.to == State::Quiescing
+        }
+        Role::Destination => {
+            record.state == State::Verified
+                && step.key.phase == Phase::Go
+                && record.verified_launch.as_ref() == Some(launch)
+                && record.session_id.as_ref() == Some(session)
+                && step.to == State::Live
+                && source.state == State::Committing
+                && record.fence.is_some()
+                && record.fence == source.fence
+        }
+    };
+    Ok(valid
+        && saved.step == *step
+        && saved.outcome == Outcome::Intended
+        && record.revision == saved.record.revision
+        && record.binding == source.binding
+        && same_driver(&record.driver, &step.driver)
+        && same_driver(&source.driver, &step.driver)
+        && !super::rollback::quarantined(&record)
+        && !super::rollback::quarantined(&source)
+        && fence.unit == record.binding.unit
+        && &fence.launch == launch
+        && fence.session.as_ref() == Some(session)
+        && crate::units::move_hooks::lease(connection, &fence.unit)?.as_deref()
+            == Some(&step.key.move_id))
+}
+
 fn save_attempt(transaction: &Transaction<'_>, attempt: &Attempt) -> Result<()> {
     let key = &attempt.step.key;
     transaction.execute("INSERT INTO move_steps VALUES(?1,?2,?3,?4,?5,?6) ON CONFLICT(move_id,role,phase,phase_epoch) DO UPDATE SET payload=excluded.payload",
@@ -627,6 +678,61 @@ fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -
             }
             record.verified_launch = Some(launch.clone());
             record.session_id = session_id.clone();
+        }
+        (
+            State::Live,
+            Evidence::Continuation {
+                launch,
+                session,
+                attempt: input_id,
+                receipt,
+                reason,
+            },
+        ) => {
+            let saved = attempt(transaction, &step.key)?.ok_or(Error::Refused)?;
+            let source = authoritative(transaction, &record.binding.id, Role::Source)?;
+            let live = transaction.query_row(
+    "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND phase='live' AND closed IS NULL)",
+    params![record.binding.unit, launch, session], |row| row.get::<_, bool>(0))?;
+            if record.role != Role::Destination
+                || record.state != State::Verified
+                || step.key.phase != Phase::Go
+                || record.verified_launch.as_ref() != Some(launch)
+                || record.session_id.as_ref() != Some(session)
+                || source.state != State::Committing
+                || source.binding != record.binding
+                || source.fence.is_none()
+                || source.fence != record.fence
+                || !matches!(&saved.step.evidence, Evidence::GoPrepared { launch: original, session: id, .. } if original == launch && id == session)
+                || !live
+            {
+                return Err(Error::Refused);
+            }
+            let input = crate::delivery::store::move_attempt(transaction, &step.key)?;
+            if input.as_ref().map(|input| &input.id) != input_id.as_ref() {
+                return Err(Error::Refused);
+            }
+            if let Some(receipt) = receipt {
+                let native = transaction.query_row(
+    "SELECT EXISTS(SELECT 1 FROM delivery_native_receipts WHERE attempt=?1 AND native_id=?2 AND session=?3)",
+    params![input_id, receipt, session], |row| row.get::<_, bool>(0))?;
+                if reason.is_some()
+                    || !token(receipt)
+                    || input.as_ref().is_none_or(|input| !input.confirmed)
+                    || !native
+                {
+                    return Err(Error::Refused);
+                }
+            } else if reason
+                .as_ref()
+                .is_none_or(|reason| reason.is_empty() || reason.len() > 4096)
+                || input
+                    .as_ref()
+                    .is_some_and(|input| input.confirmed || !input.receipt_closed)
+            {
+                return Err(Error::Refused);
+            }
+            record.report["continuation"] = serde_json::json!({"status":if receipt.is_some() {"delivered"} else if input.as_ref().is_some_and(|input| input.input_stage == Some(crate::delivery::InputStage::NotAttempted)) {"not_attempted"} else {"unknown"},"attempt":input_id,"receipt":receipt,"reason":reason});
         }
         (State::Live, Evidence::Delivered { attempt, receipt })
             if token(attempt) && token(receipt) => {}

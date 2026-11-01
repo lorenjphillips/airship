@@ -591,7 +591,9 @@ pub(super) async fn forward_with_context(
                 .1
                 .min(Duration::from_secs(25))
         } else {
-            Duration::from_secs(30)
+            airship_engine::moves::response_timeout(invocation.command, &invocation.arguments)
+                .map_err(crate::service::storage_error)?
+                .unwrap_or(Duration::from_secs(30))
         };
     let operation = Arc::new(tokio::sync::Mutex::new(None));
     let observed = operation.clone();

@@ -405,6 +405,61 @@ fn replay_reorder_binding_generation_scope_and_hash_refused() -> TestResult {
             }
             assert!(destination.authority().revalidate().is_err());
         }
+        for (command, millis, accepted) in [
+            (CommandId::Move, 180000, true),
+            (CommandId::MoveResume, 180001, false),
+            (CommandId::Status, 30001, false),
+        ] {
+            let (origin, mut destination) = homes.pair().await?;
+            let mut request = record(&origin, 1)?;
+            request.invocation.command = command;
+            request.remaining_ms = millis;
+            request.request_hash = request_hash(&request)?;
+            assert_eq!(destination.admit(request).is_ok(), accepted);
+        }
+        let (mut origin, mut destination) = homes.pair().await?;
+        let task = tokio::spawn(async move {
+            let admitted = destination.receive_request().await?;
+            assert!(admitted.request().remaining_ms > 120000);
+            destination
+                .respond(
+                    &admitted,
+                    Message::Reply {
+                        id: admitted.request().request_key.random.clone(),
+                        exit: 0,
+                        envelope: Envelope::success(
+                            "move",
+                            "box-b",
+                            serde_json::json!({"move_id":"fixture-move","outcome":"moved"}),
+                        ),
+                        operation_id: None,
+                    },
+                )
+                .await
+        });
+        origin
+            .forward(
+                ForwardRequest {
+                    invocation: Invocation {
+                        command: CommandId::Move,
+                        ..invocation()
+                    },
+                    body: None,
+                    request_key: RequestKey {
+                        random: "c".repeat(32),
+                        issued_at: 1,
+                    },
+                    scope: TargetScope {
+                        host: "box-b".into(),
+                        unit: None,
+                    },
+                    remaining: Duration::from_secs(180),
+                    policy_revision: 0,
+                },
+                &caller(false)?,
+            )
+            .await?;
+        task.await??;
         Ok(())
     })
 }

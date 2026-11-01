@@ -1,3 +1,6 @@
+#[path = "continuation_tests.rs"]
+mod continuation;
+
 use super::*;
 use crate::moves::recovery::{Action, Peer};
 use rusqlite::{Connection, params};

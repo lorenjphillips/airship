@@ -486,7 +486,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
             return Err(Error::Replay);
         }
         self.sequence = request.sequence;
-        if request.hop_count != 1 || request.remaining_ms == 0 || request.remaining_ms > 30000 {
+        if request.hop_count != 1
+            || request.remaining_ms == 0
+            || Duration::from_millis(request.remaining_ms) > response_limit(&request.invocation)?
+        {
             return Err(Error::Delegation);
         }
         validate_scope(&request)?;
@@ -901,7 +904,7 @@ impl MultiplexedChannel {
             .try_acquire_owned()
             .map_err(|_| Error::Capacity)?;
         let timeout = request.remaining;
-        if timeout.is_zero() || timeout > Duration::from_secs(30) {
+        if timeout.is_zero() || timeout > response_limit(&request.invocation)? {
             return Err(Error::Deadline);
         }
         let expires = Instant::now().checked_add(timeout).ok_or(Error::Deadline)?;
@@ -981,6 +984,12 @@ impl MultiplexedChannel {
     }
 }
 
+fn response_limit(invocation: &ipc::Invocation) -> Result<Duration> {
+    crate::moves::response_timeout(invocation.command, &invocation.arguments)
+        .map(|timeout| timeout.unwrap_or(Duration::from_secs(30)))
+        .map_err(|_| Error::Deadline)
+}
+
 fn prepare_request(
     binding: &ChannelBinding,
     sequence: u64,
@@ -988,7 +997,7 @@ fn prepare_request(
     caller: &VerifiedCaller,
 ) -> Result<DelegatedRequest> {
     let remaining_ms = u64::try_from(request.remaining.as_millis()).map_err(|_| Error::Deadline)?;
-    if remaining_ms == 0 || remaining_ms > 30000 {
+    if remaining_ms == 0 || request.remaining > response_limit(&request.invocation)? {
         return Err(Error::Deadline);
     }
     let caller = if matches!(

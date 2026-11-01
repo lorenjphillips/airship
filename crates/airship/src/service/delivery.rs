@@ -1265,7 +1265,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
     Ok(result)
 }
 
-async fn make_intent(
+async fn prepare_intent(
     service: &Service,
     unit: &Unit,
     projection: &Projection,
@@ -1273,7 +1273,7 @@ async fn make_intent(
     message: Option<String>,
     native_text: Option<String>,
     attachments: Vec<attachments::Attachment>,
-) -> Result<Option<Attempt>, ErrorRecord> {
+) -> Result<Intent, ErrorRecord> {
     let process = units::snapshot(service)
         .await?
         .launches
@@ -1309,11 +1309,37 @@ async fn make_intent(
         native_text,
         attachments,
     };
+    Ok(intent)
+}
+
+async fn make_intent(
+    service: &Service,
+    unit: &Unit,
+    projection: &Projection,
+    channel: &str,
+    message: Option<String>,
+    native_text: Option<String>,
+    attachments: Vec<attachments::Attachment>,
+) -> Result<Option<Attempt>, ErrorRecord> {
+    let intent = prepare_intent(
+        service,
+        unit,
+        projection,
+        channel,
+        message,
+        native_text,
+        attachments,
+    )
+    .await?;
     match request(service, Request::Intent(Box::new(intent))).await? {
         Reply::Attempt(attempt) => Ok(attempt.map(|attempt| *attempt)),
         _ => Err(error("internal", "intent reply")),
     }
 }
+
+#[path = "delivery_move.rs"]
+mod move_input;
+pub(super) use move_input::move_continuation;
 
 pub async fn hook(
     service: &Service,
@@ -1553,8 +1579,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
     if !reason.is_empty() {
         return Ok(());
     }
-    let server = super::session_cmds::server(service, &unit).await?;
-    let read_adapter = adapter(service, &unit)?;
+
     let attempt = if let Some(attempt) =
         make_intent(service, &unit, &projection, channel, None, None, vec![]).await?
     {
@@ -1653,16 +1678,49 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         };
         attempt
     };
+    drop(_guard);
+    input(service, &unit, &projection, &attempt).await
+}
+
+pub(super) async fn input(
+    service: &Service,
+    unit: &Unit,
+    projection: &Projection,
+    attempt: &Attempt,
+) -> Result<(), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let prerequisites = async {
+        Ok::<_, ErrorRecord>((
+            super::session_cmds::server(service, unit).await?,
+            adapter(service, unit)?,
+        ))
+    }
+    .await;
+    let (server, adapter) = match prerequisites {
+        Ok(ready) => ready,
+        Err(failure) => {
+            request(
+                service,
+                Request::NoInputEffect {
+                    attempt: attempt.id.clone(),
+                    reason: failure.message.clone(),
+                },
+            )
+            .await?;
+            return Err(failure);
+        }
+    };
     let saved = unit.clone();
     let proof = attempt.clone();
-    let adapter = read_adapter;
     let draft = attempt.channel == "draft";
     let writer = service.writer.clone();
     let admitted_projection = projection.clone();
     let effect_gate = context.gate.clone();
     let inspection_retry = context.observers.retrying.clone();
     let fault_home = service.home.clone();
-    drop(_guard);
     let result = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
         use airship_engine::host::tmux::Error::GateClosed;
         use airship_engine::observations::{Reply as ObservationReply, Request as ObservationRequest};

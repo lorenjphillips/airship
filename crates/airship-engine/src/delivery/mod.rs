@@ -257,6 +257,8 @@ pub struct Source {
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_step: Option<crate::moves::Step>,
     pub id: String,
     pub fence: Fence,
     pub channel: String,
@@ -405,6 +407,12 @@ pub enum Request {
     Arm(String),
     Job(String),
     Intent(Box<Intent>),
+    MoveIntent {
+        step: Box<crate::moves::Step>,
+        intent: Box<Intent>,
+    },
+    MoveAttempt(crate::moves::StepKey),
+    Receipt(String),
     InputAttempt(String),
     PasteIntent(String),
     NoInputEffect {
@@ -458,6 +466,7 @@ pub enum Reply {
     Attempts(Vec<Attempt>),
     PendingUnits(Vec<String>),
     Receipts(Vec<NativeReceipt>),
+    Receipt(Option<String>),
     Result(Value),
     Updated(bool),
 }
@@ -471,6 +480,8 @@ impl Request {
             | Self::Job(_)
             | Self::Attempts(_)
             | Self::InputAttempt(_)
+            | Self::MoveAttempt(_)
+            | Self::Receipt(_)
             | Self::PendingUnits
             | Self::WorkUnits
             | Self::Receipts { .. } => false,
@@ -484,6 +495,11 @@ impl Request {
             Self::Mutate(mutation) => serde_json::to_vec(&mutation.action)?.len() + 4096,
             Self::Intent(intent) => {
                 serde_json::to_vec(&(&intent.native_text, &intent.attachments))?.len() + 4096
+            }
+            Self::MoveIntent { step, intent } => {
+                serde_json::to_vec(step)?.len()
+                    + intent.native_text.as_ref().map_or(0, String::len)
+                    + 4096
             }
             Self::Confirm(evidence) => {
                 evidence.text.len()

@@ -539,14 +539,37 @@ pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>)
     value
 }
 
-fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
+fn intent_with_move(
+    db: &mut Connection,
+    intent: Intent,
+    now: u64,
+    move_step: Option<crate::moves::Step>,
+) -> Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let fence = &intent.fence;
+    if let Some(step) = &move_step {
+        if let Some(existing) = move_attempt(&tx, &step.key)? {
+            if existing.move_step.as_ref() != Some(step) {
+                return Err(Error::IdempotencyConflict("move_input"));
+            }
+            return Ok(Reply::Attempt(Some(Box::new(existing))));
+        }
+        if !crate::moves::store::input_authorized(&tx, step, fence)?
+            || intent.channel != "terminal"
+            || intent.message.is_some()
+            || intent.control.is_some()
+            || !intent.attachments.is_empty()
+            || !matches!(&step.evidence, crate::moves::Evidence::GoPrepared { text, source, .. }
+            if intent.native_text.as_ref() == Some(text) && intent.source.as_ref() == Some(source))
+        {
+            return Err(Error::Refused);
+        }
+    }
     let reserved = matches!(intent.channel.as_str(), "terminal" | "tick" | "draft");
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' AND json_extract(payload,'$.input_stage')='reserved')", [&fence.unit], |row| row.get::<_,bool>(0))? {
         return Ok(Reply::Attempt(None));
     }
-    if crate::units::move_hooks::lease(&tx, &fence.unit)?.is_some()
+    if (move_step.is_none() && crate::units::move_hooks::lease(&tx, &fence.unit)?.is_some())
         || super::controls::awaiting_startup_trust(&tx, &fence.unit, &fence.launch)?
     {
         return Ok(Reply::Attempt(None));
@@ -587,7 +610,9 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
     let mut queue = queue(&tx, &fence.unit)?;
     let mut message = None;
     let mut original = String::new();
-    let (text, decisions) = if let Some(id) = &intent.message {
+    let (text, decisions) = if move_step.is_some() {
+        (intent.native_text.clone().ok_or(Error::Refused)?, vec![])
+    } else if let Some(id) = &intent.message {
         if !selected.is_empty() {
             return Ok(Reply::Attempt(None));
         }
@@ -690,6 +715,7 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         return Err(Error::StoreBusy);
     }
     let attempt = Attempt {
+        move_step,
         id: format!("a-{}", random_hex(16)?),
         fence: intent.fence,
         channel: intent.channel,
@@ -1150,7 +1176,10 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
             save_queue(&tx, &mut queue, now)?;
         }
     }
-    if !attempt.attachments.is_empty() && source && !evidence.native_id.is_empty() {
+    if (!attempt.attachments.is_empty() || attempt.move_step.is_some())
+        && source
+        && !evidence.native_id.is_empty()
+    {
         tx.execute(
             "INSERT INTO delivery_receipts VALUES(?1,?2,?3,?4,?5)",
             params![
@@ -1179,6 +1208,18 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
     Ok(Reply::Updated(true))
 }
 
+pub(crate) fn move_attempt(
+    db: &Connection,
+    key: &crate::moves::StepKey,
+) -> Result<Option<Attempt>> {
+    let payload: Option<String> = db.query_row(
+        "SELECT payload FROM delivery_attempts WHERE json_extract(payload,'$.move_step.key')=json(?1) LIMIT 1",
+        [serde_json::to_string(key)?], |row| row.get(0)).optional()?;
+    payload
+        .map(|payload| serde_json::from_str(&payload).map_err(Error::from))
+        .transpose()
+}
+
 fn input_attempt(db: &Connection, id: &str) -> Result<Reply> {
     let payload: Option<String> = db
         .query_row(
@@ -1201,7 +1242,10 @@ fn input_attempt(db: &Connection, id: &str) -> Result<Reply> {
             db,
             &attempt.fence.unit,
         )?)
-        || crate::units::move_hooks::lease(db, &attempt.fence.unit)?.is_some()
+        || match &attempt.move_step {
+            Some(step) => !crate::moves::store::input_authorized(db, step, &attempt.fence)?,
+            None => crate::units::move_hooks::lease(db, &attempt.fence.unit)?.is_some(),
+        }
     {
         return Ok(Reply::Attempt(None));
     }
@@ -1246,6 +1290,19 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         }
         Request::Decisions => Ok(Reply::Decisions(decisions(db)?)),
         Request::Intent(intent) => intent_fn(db, *intent, now),
+        Request::MoveIntent {
+            step,
+            intent: value,
+        } => intent_with_move(db, *value, now, Some(*step)),
+        Request::MoveAttempt(key) => Ok(Reply::Attempt(move_attempt(db, &key)?.map(Box::new))),
+        Request::Receipt(id) => Ok(Reply::Receipt(
+            db.query_row(
+                "SELECT native_id FROM delivery_native_receipts WHERE attempt=?1",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?,
+        )),
         Request::InputAttempt(id) => input_attempt(db, &id),
         Request::PasteIntent(id) => reservation::paste(db, &id, now),
         Request::NoInputEffect { attempt, reason } => {
@@ -1494,6 +1551,9 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
 }
 fn mutation_fn(db: &mut Connection, value: Mutation, now: u64) -> Result<Reply> {
     mutation(db, value, now)
+}
+fn intent(db: &mut Connection, value: Intent, now: u64) -> Result<Reply> {
+    intent_with_move(db, value, now, None)
 }
 fn intent_fn(db: &mut Connection, value: Intent, now: u64) -> Result<Reply> {
     intent(db, value, now)
@@ -4160,4 +4220,5 @@ mod tests {
         );
         Ok(())
     }
+    include!("store/move_tests.rs");
 }

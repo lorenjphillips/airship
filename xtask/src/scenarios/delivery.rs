@@ -4,6 +4,8 @@ mod executable_replacement;
 mod idle_trust;
 #[path = "delivery_launch.rs"]
 mod launch_recovery;
+#[path = "delivery_move.rs"]
+mod move_continuation;
 #[path = "delivery_observation.rs"]
 mod observation_failure;
 #[path = "delivery_paste.rs"]
@@ -156,6 +158,8 @@ pub fn run_suite() -> io::Result<()> {
                 case,
                 "first"
                     | "move-ready"
+                    | "move-continuation"
+                    | "move-continuation-unknown"
                     | "upgrade"
                     | "upgrade-reserved"
                     | "upgrade-launch-unknown"
@@ -705,6 +709,14 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("header-paste") {
         for runtime in ["claude", "codex"] {
             first_message_scenario(root, executable, tmux, runtime, "header-paste", &mut daemon)?;
+        }
+        return Ok(());
+    }
+    if let Ok(mode) = std::env::var("AIRSHIP_DELIVERY_CASE")
+        && mode.starts_with("move-continuation")
+    {
+        for runtime in ["claude", "codex"] {
+            first_message_scenario(root, executable, tmux, runtime, &mode, &mut daemon)?;
         }
         return Ok(());
     }
@@ -3075,7 +3087,11 @@ fn first_message_scenario(
     mode: &str,
     daemon: &mut Option<OwnedChild>,
 ) -> io::Result<()> {
-    let name = format!("first-message-{runtime}-{mode}");
+    let name = if mode.starts_with("move-continuation") {
+        format!("move-input-{runtime}-{}", mode.ends_with("unknown"))
+    } else {
+        format!("first-message-{runtime}-{mode}")
+    };
     let fake = executable
         .parent()
         .ok_or_else(|| io::Error::other("binary directory"))?
@@ -4732,6 +4748,20 @@ fn first_message_scenario(
         follower.wait(Duration::from_secs(5))?.success(),
         "first follower did not stop on EOF",
     )?;
+    if mode.starts_with("move-continuation") {
+        move_continuation::run(
+            root,
+            executable,
+            runtime,
+            &name,
+            &shim,
+            mode.ends_with("unknown"),
+            daemon,
+        )?;
+        fs::write(&shim, previous_shim)?;
+        fs::remove_dir_all(&directory)?;
+        return Ok(());
+    }
     restart_fixture_service(root, executable, daemon)?;
     cli(executable, &["restart", &name])?;
     cli(
