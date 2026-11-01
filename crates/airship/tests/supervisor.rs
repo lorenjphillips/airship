@@ -297,15 +297,30 @@ fn supervisor_step_windows(
     );
     assert_eq!(server.read().sessions()?.len(), 1);
     for (owned, pane, window) in children {
-        server.stop(&owned)?;
-        wait(|| {
-            Ok(server
-                .read()
-                .panes()
-                .map_err(io::Error::other)?
-                .iter()
-                .any(|row| row.id == pane && row.dead))
-        })?;
+        let intended = std::cell::Cell::new(0);
+        let result = server.send_literal_attempt(
+            &owned,
+            "uncertain after intent",
+            || Ok(()),
+            || {
+                intended.set(intended.get() + 1);
+                server.stop(&owned)?;
+                wait(|| {
+                    Ok(server
+                        .read()
+                        .panes()
+                        .map_err(io::Error::other)?
+                        .iter()
+                        .any(|row| row.id == pane && row.dead))
+                })
+                .map_err(airship_engine::host::tmux::Error::Io)?;
+                Ok(())
+            },
+        );
+        assert_eq!(intended.get(), 1);
+        assert!(
+            result.is_err_and(|error| error.to_string().contains("supervisor child has exited"))
+        );
         assert!(
             server
                 .close_step_window(&pane, "fixture", &"f".repeat(32), &window)

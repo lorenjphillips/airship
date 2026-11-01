@@ -895,6 +895,11 @@ fn composer(root: PathBuf) -> io::Result<()> {
     require(status.success(), "composer terminal setup failed")?;
     io::stdout().write_all(b"\x1b[?2004h")?;
     io::stdout().flush()?;
+    fs::write(root.join("composer.bin"), b"")?;
+    fs::write(
+        root.join("composer-state"),
+        serde_json::to_vec(&json!({"bytes":0,"submissions":0}))?,
+    )?;
     fs::write(root.join("composer-ready"), b"ready")?;
     let mut input = io::stdin().lock();
     let mut body = Vec::new();
