@@ -87,6 +87,9 @@
         "id": {
           "type": "string"
         },
+        "unit_id": {
+          "type": "string"
+        },
         "unit": {
           "type": "string"
         },

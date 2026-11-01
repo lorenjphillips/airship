@@ -666,6 +666,9 @@ immutable unit IDs prevent name reuse from redirecting acceptance. Delivered row
 verified native user event ID. Prompt hooks never synthesize an attempt proof from matching text.
 Close and source-move lease admission atomically refuse unresolved delivery state; concurrent
 acceptance cannot cross either fence. Stop retains the inspectable queue and unknown attempts.
+Move-list rows retain the original immutable source `unit_id` from the move binding. Historical
+retry targets that identity on the original source host; a reused display name is not ownership proof.
+The same identity remains available as `src_record.binding.unit` in move inspection.
 
 Initial native binding retains conversation revision zero. An authenticated same-launch clear
 increments the revision atomically with binding. Accepted input retains its original revision;

@@ -32,7 +32,7 @@ fn attention(record: &Record) -> &'static str {
 
 fn row(record: &Record) -> Value {
     let state = attention(record);
-    json!({"id":record.binding.id,"unit":record.name,"from":record.binding.source,
+    json!({"id":record.binding.id,"unit":record.name,"unit_id":record.binding.unit,"from":record.binding.source,
         "to":record.binding.destination,"phase":record.phase,"state":state,
         "outcome":match record.state {State::Released | State::Committed => Some("moved"),
             State::RolledBack => Some("rolled_back"),State::Cancelled => Some("cancelled"),_=>None},
@@ -6293,6 +6293,33 @@ mod tests {
         assert!(body.len() > 1024 * 1024);
         assert!(airship_protocol::ipc::bulk::Plan::new(json!({"body":body}))?.is_some());
         Ok(())
+    }
+
+    #[test]
+    fn move_rows_retain_source_identity_across_reused_names() {
+        let mut original = record(State::RolledBack);
+        original.name = "shared-name".into();
+        original.binding.unit = "original-unit".into();
+        let mut replacement = original.clone();
+        replacement.binding.id = "replacement-move".into();
+        replacement.binding.unit = "replacement-unit".into();
+        let original_row = row(&original);
+        let replacement_row = row(&replacement);
+        assert_eq!(original_row["unit"], replacement_row["unit"]);
+        assert_eq!(original_row["unit_id"], "original-unit");
+        assert_eq!(replacement_row["unit_id"], "replacement-unit");
+        assert_eq!(
+            show(
+                &original.binding.id,
+                View {
+                    source: Some(original.clone()),
+                    destination: None,
+                    attempts: vec![],
+                    events: vec![]
+                }
+            )["src_record"]["binding"]["unit"],
+            original_row["unit_id"]
+        );
     }
 
     #[test]

@@ -62,6 +62,9 @@
       "/$defs/unit/properties/queue/properties/messages/items/properties/conversation_revision": {
         "type": "integer",
         "minimum": 0
+      },
+      "/$defs/move_row/properties/unit_id": {
+        "type": "string"
       }
     },
     "unit": {
@@ -184,6 +187,11 @@
       "/$defs/unit/properties/queue/properties/messages/items/properties/conversation_revision": {
         "type": "integer",
         "minimum": 0
+      }
+    },
+    "move-show": {
+      "/$defs/move_row/properties/unit_id": {
+        "type": "string"
       }
     }
   }
