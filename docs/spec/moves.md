@@ -573,6 +573,20 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
 - The check's `command` is `["airship","host","set","box-b","--permissions","unattended","--confirm","unattended box-b"]` with `"operator_only": true`. An agent sees the command but cannot run it.
 - At verify, a `permission` dialog passes with a WARN. A `login` or `trust` dialog fails verify.
 - Claude's folder trust for the D worktree is pre-accepted, because airship created that directory. The entry is recorded in `created[]` (kind `trust`).
+- Trust is inspected during preflight and prepared under the destination reservation before source
+  freeze. Only the exact directory exclusively created by this import qualifies; its device and
+  inode are retained and rechecked. An existing empty folder must already have native trust.
+  Missing explicit landing paths qualify once the import creates them. No parent or home is added.
+- Claude preparation journals the prior flag and publication identity before the atomic config
+  replacement. The destination report and prepare evidence carry `created[]` (kind `trust`) only
+  for additions this import owns. Existing trust is left alone. Abort, rollback and reservation
+  expiry remove only owned additions, preserving concurrent unrelated config edits. A config
+  ownership, write or unresolved publication failure refuses preparation before freeze.
+- Codex uses an exact import-created directory override in the destination launch configuration,
+  with no persistent trust entry. A pre-existing folder receives no Move trust override. An
+  unsupported override requires existing exact native trust or fails preflight. Verify still
+  rejects trust, login and picker dialogs.
+
 
 ### 11.7 Models and context
 
@@ -1261,7 +1275,9 @@ A same-model native context observation overrides roster windows when deriving l
 unobserved carried percentages retain a known token limit or warn that the limit is unresolved.
 Carried Codex rollout metadata stays byte-identical. An exact resumed rollout whose original cwd
 differs is accepted only with a verified owned opener and its current native cwd at the landing
-workspace. A destination trust/login/picker dialog reports its kind and rolls back before commit.
+workspace. Destination folder trust is prepared during reservation before source freeze, under
+§11.6's exact import-created directory rule. A later trust/login/picker dialog still reports its
+kind and rolls back before commit.
 
 ## Work recovery while a source is unavailable
 

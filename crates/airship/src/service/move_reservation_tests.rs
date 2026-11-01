@@ -234,6 +234,15 @@ fn delegated_reservation_carries_writer_facts_with_offline_controller() -> TestR
                 report:json!({"verdict":"ok"}), expected_unit_revision:Some(saved.revision),
                 destination_name:saved.name.clone(), weight:None, slots:4, heavy_slots:4,
             };
+            let workspace = b.home.join("moves").join(&id).join("workspace");
+            fs::create_dir_all(&workspace)?;
+            let runtime_home = PathBuf::from(std::env::var_os("HOME").ok_or("fixture runtime home missing")?);
+            if adapter == "claude" {
+                fs::write(runtime_home.join(".claude.json"), serde_json::to_vec(&json!({"projects":{workspace.to_string_lossy().as_ref():{"hasTrustDialogAccepted":true}}}))?)?;
+            } else {
+                fs::create_dir_all(runtime_home.join(".codex"))?;
+                fs::write(runtime_home.join(".codex/config.toml"), format!("[projects.{}]\ntrust_level = \"trusted\"\n", serde_json::to_string(&workspace.to_string_lossy())?))?;
+            }
             let result = reserve(&a, create.clone()).await;
             let source = record(&a, &id, Role::Source).await.map_err(|failure| failure.message)?;
             let mut proposed = create.clone();

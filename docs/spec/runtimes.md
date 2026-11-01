@@ -294,7 +294,7 @@ exec resume: claude -p --output-format stream-json --verbose --resume <sid> <per
 - `tokens` from `usage`.
 
 **Folder trust.** Before a TUI launch in a directory airship chose (its worktree, `--cwd` given to
-`start`, or a move destination), the adapter sets `projects[<realpath>].hasTrustDialogAccepted = true`
+`start`), the adapter sets `projects[<realpath>].hasTrustDialogAccepted = true`
 in `~/.claude.json` for the real launch directory and, when it differs, for its trust root: the
 repository root for a regular checkout, or the main checkout root (the parent of the shared `.git`
 directory) for a linked git worktree, including when launching from a subdirectory or through a
@@ -303,6 +303,15 @@ recorded and reversed separately. Outside git only the launch directory is trust
 It writes atomically under a lock, only if the flag isn't already set, and records
 the entry (with its previous value) in `$AIRSHIP_HOME/install.json` so that `uninstall` can reverse it
 (`config.md` §8.1). Adopted panes are never pre-trusted.
+Move preparation has a narrower boundary: only the exact directory created by that import is
+eligible, never a parent, main checkout, home or pre-existing folder. The destination reservation
+prepares trust before source freeze and retains the prior flag and publication identity in its
+private journal; `created[]` contains a `trust` entry only for an owned addition. Config writes
+use an owner-checked regular file, private lock, same-directory atomic replacement, directory
+sync and bounded reread/retry when another writer changes the snapshot. Existing fields are
+preserved; config contents are never diagnostics or journal payloads. Abort and rollback restore
+only the owned flag if it is still true. An ambiguous interrupted publication fails closed with
+its journal retained. Explicit runtime config directories use their own `.claude.json`.
 
 **Brief and skills.**
 - The brief goes in through `--append-system-prompt-file`.
@@ -370,6 +379,11 @@ pointer and `commondir` relative to their containing directories and verify the 
 backlink before selecting the main checkout. A broken or unrelated pointer falls back to the
 real launch directory. Non-git directories use that directory too. Resolution stays inside
 `airship/runtimes/`; it does not change the launch cwd or session/transcript paths.
+For Move, the adapter probes the exact folder override through a bounded noninteractive version
+command before reservation can freeze the source. A successful probe authorizes only the exact
+import-created directory in that launch. The reservation records that capability independently
+of ordinary launch defaults. Existing folders receive no Move override and must already have
+exact native trust. A rejected override without existing trust fails preflight.
 
 When `trust_override` isn't supported, Codex's trust prompt surfaces as
 `blocked.kind = "trust"` (§6.3), and the remedy is `codex` run once in that directory. Airship never

@@ -832,6 +832,39 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let now = storage::update_floor(&transaction, wall)?;
     let reply = match request {
+        Request::DestinationTrust {
+            id,
+            driver,
+            revision,
+            created,
+            workspace_created,
+            launch_override,
+        } => {
+            let mut record = read(&transaction, &id, Role::Destination)?;
+            check_owner(&record, &driver)?;
+            check_revision(&record, revision)?;
+            let source = authoritative(&transaction, &id, Role::Source)?;
+            check_owner(&source, &driver)?;
+            if record.state != State::Reserved
+                || !matches!(source.state, State::Leased | State::Quiescing)
+                || source.binding != record.binding
+                || created.len() > 2
+                || (!workspace_created && (!created.is_empty() || launch_override))
+                || created
+                    .iter()
+                    .any(|entry| entry["kind"] != "trust" || !entry["path"].is_string())
+            {
+                return Err(Error::Refused);
+            }
+            record.report["created"] = serde_json::json!(created);
+            record.report["workspace_created"] = serde_json::json!(workspace_created);
+            record.report["trust_prepared"] = serde_json::json!(true);
+            record.report["trust_override"] = serde_json::json!(launch_override);
+            record.revision += 1;
+            record.updated = now;
+            persist(&transaction, &record, Some(Phase::Reserve), now)?;
+            Reply::Record(Box::new(record))
+        }
         Request::TransportFailure {
             id,
             driver,

@@ -320,6 +320,14 @@ pub struct View {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Request {
+    DestinationTrust {
+        id: String,
+        driver: Driver,
+        revision: u64,
+        created: Vec<Value>,
+        workspace_created: bool,
+        launch_override: bool,
+    },
     Active,
     TransportFailure {
         id: String,

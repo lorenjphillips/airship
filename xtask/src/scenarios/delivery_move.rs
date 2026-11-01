@@ -10,6 +10,7 @@ pub(super) fn run(
     daemon: &mut Option<OwnedChild>,
 ) -> io::Result<()> {
     let original = fs::read_to_string(shim)?;
+    let original = original.replacen("AIRSHIP_STUB_UNIT_DIR=", &format!("if [ \"$PWD\" != {} ]; then set -- --workspace-trust \"$@\"; fi\nAIRSHIP_STUB_UNIT_DIR=", quote(&root.join("first-workspace"))), 1);
     fs::write(
         shim,
         original.replace(
@@ -65,6 +66,23 @@ pub(super) fn run(
         inspected["src_record"]["state"] == "released"
             && inspected["dst_record"]["state"] == "committed",
         "Move did not reach terminal records",
+    )?;
+    let destination = &inspected["dst_record"];
+    require(
+        destination["report"]["workspace_created"] == true
+            && destination["report"]["trust_prepared"] == true,
+        "Move did not record import-owned destination trust",
+    )?;
+    let entries = destination["report"]["created"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("Move creation journal missing"))?;
+    require(
+        entries
+            .iter()
+            .filter(|entry| entry["kind"] == "trust")
+            .count()
+            == usize::from(runtime == "claude"),
+        "Move trust creation count differs from adapter semantics",
     )?;
     let continuation = &inspected["dst_record"]["report"]["continuation"];
     require(

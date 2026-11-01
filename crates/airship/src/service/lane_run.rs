@@ -198,6 +198,7 @@ fn resolve_input(
         capabilities: BTreeSet::new(),
         oneshot: true,
         launch: LaunchSpec {
+            move_trust: None,
             unit: name.into(),
             cwd,
             unit_dir: String::new(),

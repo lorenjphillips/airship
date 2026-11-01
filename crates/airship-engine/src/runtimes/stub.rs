@@ -70,6 +70,26 @@ impl Stub {
     }
 }
 impl Runtime for Stub {
+    fn move_trust_probe(
+        &self,
+        _env: &BTreeMap<String, String>,
+        _cwd: &Path,
+        _created: bool,
+        _launch_override: bool,
+    ) -> Result<(), AdapterError> {
+        Ok(())
+    }
+    fn move_trust_prepare(
+        &self,
+        _env: &BTreeMap<String, String>,
+        _cwd: &Path,
+        _created: bool,
+        _launch_override: bool,
+        _journal: &Path,
+    ) -> Result<Vec<serde_json::Value>, AdapterError> {
+        Ok(Vec::new())
+    }
+
     fn probe_argv(&self, kind: &str) -> Vec<String> {
         let mut argv = self.adapter().probe_argv(kind);
         if !argv.is_empty() {

@@ -297,6 +297,7 @@ fn stopped(
         oneshot,
         runner: None,
         launch: LaunchSpec {
+            move_trust: None,
             unit: name.clone(),
             cwd,
             unit_dir: home

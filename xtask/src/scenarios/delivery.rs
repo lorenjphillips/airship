@@ -6,6 +6,8 @@ mod idle_trust;
 mod launch_recovery;
 #[path = "delivery_move.rs"]
 mod move_continuation;
+#[path = "delivery_move_trust.rs"]
+mod move_trust;
 #[path = "delivery_observation.rs"]
 mod observation_failure;
 #[path = "delivery_paste.rs"]
@@ -158,7 +160,10 @@ pub fn run_suite() -> io::Result<()> {
                 case,
                 "first"
                     | "move-ready"
+                    | "move-trust"
                     | "move-continuation"
+                    | "move-continuation-claude"
+                    | "move-continuation-codex"
                     | "move-continuation-unknown"
                     | "upgrade"
                     | "upgrade-reserved"
@@ -713,9 +718,14 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         return Ok(());
     }
     if let Ok(mode) = std::env::var("AIRSHIP_DELIVERY_CASE")
-        && mode.starts_with("move-continuation")
+        && (mode.starts_with("move-continuation") || mode == "move-trust")
     {
         for runtime in ["claude", "codex"] {
+            if mode.ends_with("-claude") && runtime != "claude"
+                || mode.ends_with("-codex") && runtime != "codex"
+            {
+                continue;
+            }
             first_message_scenario(root, executable, tmux, runtime, &mode, &mut daemon)?;
         }
         return Ok(());
@@ -1750,7 +1760,7 @@ fn unsupported_manual_clear_scenario(
     fs::write(
         &shim,
         format!(
-            "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate codex --session-on-input --hooks-disabled --edit-on-paste \"$@\"\n",
+            "#!/bin/sh\nfor argument in \"$@\"; do [ \"$argument\" = --version ] && exit 0; done\ncase \"$1\" in auth|debug|status|models|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate codex --session-on-input --hooks-disabled --edit-on-paste \"$@\"\n",
             quote(&directory),
             quote(&fake)
         ),
@@ -3087,7 +3097,7 @@ fn first_message_scenario(
     mode: &str,
     daemon: &mut Option<OwnedChild>,
 ) -> io::Result<()> {
-    let name = if mode.starts_with("move-continuation") {
+    let name = if mode.starts_with("move-continuation") || mode == "move-trust" {
         format!("move-input-{runtime}-{}", mode.ends_with("unknown"))
     } else {
         format!("first-message-{runtime}-{mode}")
@@ -4748,6 +4758,12 @@ fn first_message_scenario(
         follower.wait(Duration::from_secs(5))?.success(),
         "first follower did not stop on EOF",
     )?;
+    if mode == "move-trust" {
+        move_trust::run(root, executable, runtime, &name, &shim, daemon)?;
+        fs::write(&shim, previous_shim)?;
+        fs::remove_dir_all(&directory)?;
+        return Ok(());
+    }
     if mode.starts_with("move-continuation") {
         move_continuation::run(
             root,

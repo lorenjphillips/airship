@@ -185,6 +185,8 @@ impl Tui {
         let mut last_output = None;
         let mut resume = false;
         let mut startup_trust = false;
+        let mut workspace_trust = false;
+        let mut launch_config = Vec::new();
         let mut header_on_trust = false;
         let mut header_on_navigation = false;
         let mut startup_login = false;
@@ -237,6 +239,8 @@ impl Tui {
                     }
                 }
                 "--startup-trust" => startup_trust = true,
+                "--workspace-trust" => workspace_trust = true,
+                "-c" | "--config" => launch_config.push(value()?.clone()),
                 "--header-on-trust" => header_on_trust = true,
                 "--header-on-navigation" => header_on_navigation = true,
                 "--startup-login" => startup_login = true,
@@ -299,8 +303,6 @@ impl Tui {
                 | "--add-dir"
                 | "--plugin-dir"
                 | "-n"
-                | "-c"
-                | "--config"
                 | "-s"
                 | "--sandbox"
                 | "-a"
@@ -346,6 +348,30 @@ impl Tui {
         let home = PathBuf::from(
             std::env::var_os("HOME").ok_or_else(|| io::Error::other("HOME is required"))?,
         );
+        if workspace_trust {
+            let trusted = match emulation {
+                Emulation::Claude => {
+                    let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+                        .map(|path| PathBuf::from(path).join(".claude.json"))
+                        .unwrap_or_else(|| home.join(".claude.json"));
+                    let value: Value = fs::read(config)
+                        .ok()
+                        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                        .unwrap_or(Value::Null);
+                    value["projects"][cwd.to_string_lossy().as_ref()]["hasTrustDialogAccepted"]
+                        == true
+                }
+                Emulation::Codex => {
+                    let expected = format!(
+                        "projects.{}.trust_level=\"trusted\"",
+                        serde_json::to_string(&cwd.to_string_lossy())?
+                    );
+                    launch_config.iter().any(|value| value == &expected)
+                }
+                Emulation::Stub => true,
+            };
+            startup_trust |= !trusted;
+        }
         let mut record = None;
         let transcript = match emulation {
             Emulation::Stub => directory.join(format!("stub-session-{session}.jsonl")),

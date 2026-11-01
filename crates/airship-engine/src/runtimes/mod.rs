@@ -3,6 +3,7 @@ pub mod claude;
 pub mod codex;
 mod delivery;
 pub use delivery::InputRender;
+pub mod move_trust;
 mod moves;
 mod receipts;
 pub use receipts::{ReceiptEvent, ReceiptIssue, ReceiptRead};
@@ -36,6 +37,8 @@ pub struct LaunchSpec {
     pub skills_dir: Option<String>,
     pub extra_dirs: Vec<String>,
     pub env: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub move_trust: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -110,6 +113,35 @@ pub struct TranscriptEvent {
 }
 
 pub trait Runtime: RuntimeRead {
+    fn move_trust_command(&self, _cwd: &std::path::Path) -> Option<Vec<String>> {
+        None
+    }
+    fn move_trust_probe(
+        &self,
+        env: &BTreeMap<String, String>,
+        cwd: &std::path::Path,
+        created: bool,
+        launch_override: bool,
+    ) -> Result<(), AdapterError> {
+        move_trust::probe(self.read_adapter(), env, cwd, created, launch_override)
+    }
+    fn move_trust_prepare(
+        &self,
+        env: &BTreeMap<String, String>,
+        cwd: &std::path::Path,
+        created: bool,
+        launch_override: bool,
+        journal: &std::path::Path,
+    ) -> Result<Vec<Value>, AdapterError> {
+        move_trust::prepare(
+            self.read_adapter(),
+            env,
+            cwd,
+            created,
+            launch_override,
+            journal,
+        )
+    }
     fn probe_argv(&self, kind: &str) -> Vec<String> {
         roster::native_argv(self.read_adapter(), kind)
     }

@@ -2,6 +2,9 @@ use super::*;
 use airship_engine::moves::{self, Record, Reply, Request, Role, State, View};
 use std::collections::BTreeMap;
 
+#[path = "move_trust.rs"]
+mod trust;
+
 fn failure(failure: storage::Error) -> ErrorRecord {
     if matches!(failure, storage::Error::NotFound) {
         error("move_not_found", "move does not exist on this host")
@@ -982,203 +985,7 @@ async fn effect(
                     .ok_or_else(|| error("preflight_failed", "freeze proof missing"))?,
             })
         }
-        Phase::Prepare => {
-            let bundle = artifact(service, id, "bundle")?;
-            let requested = source.spec["request"]["arguments"]["workspace"]
-                .as_str()
-                .map(str::to_owned);
-            let workspace = destination_workspace(service, id, requested.as_deref())?;
-            let move_dir = move_directory(service, id, "")?;
-            let digest = destination
-                .manifest_sha256
-                .clone()
-                .ok_or_else(|| error("preflight_failed", "manifest missing"))?;
-            let home = service.home.clone();
-            let saved: airship_engine::units::Unit =
-                serde_json::from_value(source.spec["unit"].clone())
-                    .map_err(|failure| error("internal", failure.to_string()))?;
-            let runtime = context
-                .runtimes
-                .get(
-                    source.spec["session_runtime"]
-                        .as_str()
-                        .unwrap_or(&saved.spec.runtime),
-                )
-                .cloned();
-            let config = runtime
-                .as_ref()
-                .map(|runtime| {
-                    let mut environment: BTreeMap<_, _> = std::env::vars().collect();
-                    if source.binding.source == source.binding.destination {
-                        environment.extend(saved.spec.launch.env.clone());
-                    }
-                    runtime.configure_environment(
-                        &service.home.join("units").join(&destination.name),
-                        &mut environment,
-                    );
-                    runtime.read_adapter().config_home(&environment)
-                })
-                .unwrap_or_else(|| service.home.clone());
-            let workspace_copy = workspace.clone();
-            tokio::task::spawn_blocking(move || {
-                if let Some(requested) = requested {
-                    let prepared =
-                        moves::landing::prepare(&home, &destination_home()?, &requested, &move_dir)
-                            .map_err(adapter_error)?;
-                    if prepared != workspace_copy {
-                        return Err(error(
-                            "preflight_failed",
-                            "Destination folder changed during prepare",
-                        ));
-                    }
-                } else {
-                    moves::session::directory(
-                        &home,
-                        workspace_copy
-                            .strip_prefix(&home)
-                            .map_err(|failure| error("internal", failure.to_string()))?,
-                    )
-                    .map_err(adapter_error)?;
-                }
-                if moves::workspace::bundle_digest(&bundle).map_err(adapter_error)? != digest {
-                    return Err(error("preflight_failed", "prepare bundle digest mismatch"));
-                }
-                let manifest = moves::workspace::load(&bundle).map_err(adapter_error)?;
-                if std::fs::read_dir(&workspace_copy)
-                    .map_err(|failure| error("internal", failure.to_string()))?
-                    .next()
-                    .is_none()
-                {
-                    moves::workspace::prepare(
-                        &bundle,
-                        &workspace_copy,
-                        &moves::workspace::digest(&manifest).map_err(adapter_error)?,
-                    )
-                    .map_err(adapter_error)?;
-                } else {
-                    moves::workspace::verify(&workspace_copy, &manifest).map_err(adapter_error)?;
-                }
-                let blob: moves::session::SessionBlob = serde_json::from_slice(
-                    &moves::session::read(&bundle, Path::new("session.json"))
-                        .map_err(adapter_error)?,
-                )
-                .map_err(|failure| error("preflight_failed", failure.to_string()))?;
-                if !blob.files.is_empty() || blob.id.is_some() {
-                    let runtime = runtime.ok_or_else(|| {
-                        error("runtime_not_installed", "session runtime unavailable")
-                    })?;
-                    runtime
-                        .import_session(&blob, &bundle, &config, &workspace_copy)
-                        .map_err(adapter_error)?;
-                    runtime
-                        .verify_session_files(&blob, &config, &workspace_copy)
-                        .map_err(adapter_error)?;
-                }
-                Ok::<_, ErrorRecord>(())
-            })
-            .await
-            .map_err(|failure| error("internal", failure.to_string()))??;
-            let bundle = artifact(service, id, "bundle")?;
-            if bundle.join("carry.json").exists() {
-                let carry: Value = serde_json::from_slice(
-                    &moves::session::read(&bundle, Path::new("carry.json"))
-                        .map_err(adapter_error)?,
-                )
-                .map_err(|e| error("internal", e.to_string()))?;
-                moves::request(
-                    &service.writer,
-                    Request::ImportCarry {
-                        id: id.clone(),
-                        driver: source.driver.clone(),
-                        steps: serde_json::from_value(carry["steps"].clone())
-                            .map_err(|e| error("internal", e.to_string()))?,
-                        decisions: serde_json::from_value(carry["decisions"].clone())
-                            .map_err(|e| error("internal", e.to_string()))?,
-                    },
-                )
-                .await
-                .map_err(failure)?;
-            }
-            let saved: airship_engine::units::Unit =
-                serde_json::from_value(source.spec["unit"].clone())
-                    .map_err(|e| error("internal", e.to_string()))?;
-            if saved.spec.runner.is_some() && source.binding.source != source.binding.destination {
-                airship_engine::units::steps::hold(
-                    &service.writer,
-                    &saved.id,
-                    &saved.launch_id,
-                    id,
-                )
-                .await
-                .map_err(storage_error)?;
-            }
-            if source.binding.source != source.binding.destination
-                || source.name != destination.name
-            {
-                let unit_dir = service.home.join("units").join(&destination.name);
-                moves::session::directory(
-                    &service.home,
-                    unit_dir
-                        .strip_prefix(&service.home)
-                        .map_err(|e| error("internal", e.to_string()))?,
-                )
-                .map_err(adapter_error)?;
-                let workspace_text = workspace.display().to_string();
-                let home_text = service.home.display().to_string();
-                let user_home = std::env::var("HOME").unwrap_or_default();
-                moves::carry::import(
-                    &bundle,
-                    &unit_dir,
-                    &[
-                        (saved.spec.cwd.as_str(), workspace_text.as_str()),
-                        (
-                            source.spec["home"].as_str().unwrap_or_default(),
-                            home_text.as_str(),
-                        ),
-                        (
-                            source.spec["user_home"].as_str().unwrap_or_default(),
-                            user_home.as_str(),
-                        ),
-                    ],
-                )
-                .map_err(adapter_error)?;
-            }
-            if source.spec["strategy"] == "handoff" {
-                let history = service
-                    .home
-                    .join("units")
-                    .join(&destination.name)
-                    .join("moves")
-                    .join(id)
-                    .join("session");
-                moves::session::directory(
-                    &service.home,
-                    history
-                        .strip_prefix(&service.home)
-                        .map_err(|e| error("internal", e.to_string()))?,
-                )
-                .map_err(adapter_error)?;
-                let blob: moves::session::SessionBlob = serde_json::from_slice(
-                    &moves::session::read(&bundle, Path::new("session.json"))
-                        .map_err(adapter_error)?,
-                )
-                .map_err(|e| error("internal", e.to_string()))?;
-                for file in blob.files {
-                    let bytes =
-                        moves::session::read(&bundle, &Path::new("session").join(&file.path))
-                            .map_err(adapter_error)?;
-                    moves::session::put(&history, &file.path, &bytes).map_err(adapter_error)?;
-                }
-            }
-            rehydrate(service, source, &workspace).await?;
-            Ok(Evidence::Prepared {
-                workspace_digest: destination
-                    .manifest_sha256
-                    .clone()
-                    .ok_or_else(|| error("preflight_failed", "manifest missing"))?,
-                created: vec![json!({"kind":"workspace","path":workspace,"source_kept":true})],
-            })
-        }
+        Phase::Prepare => Box::pin(prepare_destination(service, source, destination)).await,
         Phase::Start => {
             launch_unit(
                 service,
@@ -1358,6 +1165,201 @@ fn destination_session(spec: &Value, original: Option<&str>, exact_resume: bool)
     }
 }
 
+async fn prepare_destination(
+    service: &Service,
+    source: &Record,
+    destination: &Record,
+) -> Result<moves::Evidence, ErrorRecord> {
+    use moves::Evidence;
+    let id = &source.binding.id;
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+
+    let bundle = artifact(service, id, "bundle")?;
+    let requested = source.spec["request"]["arguments"]["workspace"]
+        .as_str()
+        .map(str::to_owned);
+    let workspace = destination_workspace(service, id, requested.as_deref())?;
+    let move_dir = move_directory(service, id, "")?;
+    let digest = destination
+        .manifest_sha256
+        .clone()
+        .ok_or_else(|| error("preflight_failed", "manifest missing"))?;
+    let home = service.home.clone();
+    let saved: airship_engine::units::Unit = serde_json::from_value(source.spec["unit"].clone())
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    let runtime = context
+        .runtimes
+        .get(
+            source.spec["session_runtime"]
+                .as_str()
+                .unwrap_or(&saved.spec.runtime),
+        )
+        .cloned();
+    let config = runtime
+        .as_ref()
+        .map(|runtime| {
+            let mut environment: BTreeMap<_, _> = std::env::vars().collect();
+            if source.binding.source == source.binding.destination {
+                environment.extend(saved.spec.launch.env.clone());
+            }
+            runtime.configure_environment(
+                &service.home.join("units").join(&destination.name),
+                &mut environment,
+            );
+            runtime.read_adapter().config_home(&environment)
+        })
+        .unwrap_or_else(|| service.home.clone());
+    let workspace_copy = workspace.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Some(requested) = requested {
+            let prepared =
+                moves::landing::prepare(&home, &destination_home()?, &requested, &move_dir)
+                    .map_err(adapter_error)?;
+            if prepared != workspace_copy {
+                return Err(error(
+                    "preflight_failed",
+                    "Destination folder changed during prepare",
+                ));
+            }
+        } else {
+            moves::landing::created(&workspace_copy, &move_dir).map_err(adapter_error)?;
+        }
+        if moves::workspace::bundle_digest(&bundle).map_err(adapter_error)? != digest {
+            return Err(error("preflight_failed", "prepare bundle digest mismatch"));
+        }
+        let manifest = moves::workspace::load(&bundle).map_err(adapter_error)?;
+        if std::fs::read_dir(&workspace_copy)
+            .map_err(|failure| error("internal", failure.to_string()))?
+            .next()
+            .is_none()
+        {
+            moves::workspace::prepare(
+                &bundle,
+                &workspace_copy,
+                &moves::workspace::digest(&manifest).map_err(adapter_error)?,
+            )
+            .map_err(adapter_error)?;
+        } else {
+            moves::workspace::verify(&workspace_copy, &manifest).map_err(adapter_error)?;
+        }
+        let blob: moves::session::SessionBlob = serde_json::from_slice(
+            &moves::session::read(&bundle, Path::new("session.json")).map_err(adapter_error)?,
+        )
+        .map_err(|failure| error("preflight_failed", failure.to_string()))?;
+        if !blob.files.is_empty() || blob.id.is_some() {
+            let runtime = runtime
+                .ok_or_else(|| error("runtime_not_installed", "session runtime unavailable"))?;
+            runtime
+                .import_session(&blob, &bundle, &config, &workspace_copy)
+                .map_err(adapter_error)?;
+            runtime
+                .verify_session_files(&blob, &config, &workspace_copy)
+                .map_err(adapter_error)?;
+        }
+        Ok::<_, ErrorRecord>(())
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))??;
+    let bundle = artifact(service, id, "bundle")?;
+    if bundle.join("carry.json").exists() {
+        let carry: Value = serde_json::from_slice(
+            &moves::session::read(&bundle, Path::new("carry.json")).map_err(adapter_error)?,
+        )
+        .map_err(|e| error("internal", e.to_string()))?;
+        moves::request(
+            &service.writer,
+            Request::ImportCarry {
+                id: id.clone(),
+                driver: source.driver.clone(),
+                steps: serde_json::from_value(carry["steps"].clone())
+                    .map_err(|e| error("internal", e.to_string()))?,
+                decisions: serde_json::from_value(carry["decisions"].clone())
+                    .map_err(|e| error("internal", e.to_string()))?,
+            },
+        )
+        .await
+        .map_err(failure)?;
+    }
+    let saved: airship_engine::units::Unit = serde_json::from_value(source.spec["unit"].clone())
+        .map_err(|e| error("internal", e.to_string()))?;
+    if saved.spec.runner.is_some() && source.binding.source != source.binding.destination {
+        airship_engine::units::steps::hold(&service.writer, &saved.id, &saved.launch_id, id)
+            .await
+            .map_err(storage_error)?;
+    }
+    if source.binding.source != source.binding.destination || source.name != destination.name {
+        let unit_dir = service.home.join("units").join(&destination.name);
+        moves::session::directory(
+            &service.home,
+            unit_dir
+                .strip_prefix(&service.home)
+                .map_err(|e| error("internal", e.to_string()))?,
+        )
+        .map_err(adapter_error)?;
+        let workspace_text = workspace.display().to_string();
+        let home_text = service.home.display().to_string();
+        let user_home = std::env::var("HOME").unwrap_or_default();
+        moves::carry::import(
+            &bundle,
+            &unit_dir,
+            &[
+                (saved.spec.cwd.as_str(), workspace_text.as_str()),
+                (
+                    source.spec["home"].as_str().unwrap_or_default(),
+                    home_text.as_str(),
+                ),
+                (
+                    source.spec["user_home"].as_str().unwrap_or_default(),
+                    user_home.as_str(),
+                ),
+            ],
+        )
+        .map_err(adapter_error)?;
+    }
+    if source.spec["strategy"] == "handoff" {
+        let history = service
+            .home
+            .join("units")
+            .join(&destination.name)
+            .join("moves")
+            .join(id)
+            .join("session");
+        moves::session::directory(
+            &service.home,
+            history
+                .strip_prefix(&service.home)
+                .map_err(|e| error("internal", e.to_string()))?,
+        )
+        .map_err(adapter_error)?;
+        let blob: moves::session::SessionBlob = serde_json::from_slice(
+            &moves::session::read(&bundle, Path::new("session.json")).map_err(adapter_error)?,
+        )
+        .map_err(|e| error("internal", e.to_string()))?;
+        for file in blob.files {
+            let bytes = moves::session::read(&bundle, &Path::new("session").join(&file.path))
+                .map_err(adapter_error)?;
+            moves::session::put(&history, &file.path, &bytes).map_err(adapter_error)?;
+        }
+    }
+    rehydrate(service, source, &workspace).await?;
+    Ok(Evidence::Prepared {
+        workspace_digest: destination
+            .manifest_sha256
+            .clone()
+            .ok_or_else(|| error("preflight_failed", "manifest missing"))?,
+        created: destination.report["created"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .cloned()
+            .chain([json!({"kind":"workspace","path":workspace,"source_kept":true})])
+            .collect(),
+    })
+}
+
 fn allocate_destination_session(
     saved: &airship_engine::units::Unit,
     strategy: &str,
@@ -1398,6 +1400,19 @@ async fn launch_unit(
             .map_err(adapter_error)?;
         }
         spec.launch.cwd = spec.cwd.clone();
+        spec.launch.move_trust = Some(
+            moves::landing::created(
+                Path::new(&spec.cwd),
+                &artifact(service, &source.binding.id, "")?,
+            )
+            .map_err(adapter_error)?
+                && record(service, &source.binding.id, Role::Destination)
+                    .await?
+                    .report["trust_override"]
+                    == true,
+        );
+    } else {
+        spec.launch.move_trust = None;
     }
     if source.binding.source != source.binding.destination && !rollback {
         let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
@@ -2050,6 +2065,10 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             .await;
         }
         State::Quiescing => {
+            if let Err(problem) = Box::pin(trust::ensure(service, &source, &destination)).await {
+                wait_reason(service, &source, &problem.message).await?;
+                return Err(problem);
+            }
             if source.spec["strategy"] == "handoff" {
                 let path = Path::new(
                     source.spec["handoff_path"]
@@ -2350,7 +2369,7 @@ pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         )
                 }) {
                     let _ = abort_local(service, &record).await;
-                } else {
+                } else if Box::pin(trust::cleanup(service, &record)).await.is_ok() {
                     let _ = pure_transition(
                         service,
                         &record,
@@ -2631,8 +2650,8 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
         Some(path) => moves::landing::inspect(&service.home, &destination_home()?, path)
             .map_err(adapter_error),
         None => artifact(service, id, "workspace").map(|path| moves::landing::Landing {
+            missing: !path.exists(),
             path,
-            missing: true,
         }),
     };
     let landing = workspace
@@ -2667,6 +2686,9 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
         .as_ref()
         .ok_or_else(|| error("internal", "Runtime context unavailable"))?;
     let mut environment: BTreeMap<_, _> = std::env::vars().collect();
+    if saved.host == service.host {
+        environment.extend(saved.spec.launch.env.clone());
+    }
     let config = context
         .runtimes
         .get(&saved.spec.runtime)
@@ -2678,6 +2700,49 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
             runtime.read_adapter().config_home(&environment)
         })
         .unwrap_or_else(|| service.home.clone());
+    let trust_check = match (&workspace, context.runtimes.get(&saved.spec.runtime)) {
+        (Ok(workspace), Some(runtime)) if !airship_engine::units::plain::is_plain(&saved.spec) => {
+            let supported = Box::pin(trust::launch_override(
+                service,
+                runtime.as_ref(),
+                &workspace.path,
+                workspace.missing,
+            ))
+            .await;
+            let inspected = match supported {
+                Ok(supported) => runtime
+                    .move_trust_probe(&environment, &workspace.path, workspace.missing, supported)
+                    .map_err(adapter_error),
+                Err(failure) => Err(failure),
+            };
+            match inspected {
+                Ok(()) => moves::options::check(
+                    "session.trust",
+                    "pass",
+                    "Destination trust can be prepared before freeze",
+                    "",
+                ),
+                Err(failure) => moves::options::check(
+                    "session.trust",
+                    "fail",
+                    failure.message,
+                    "Repair destination runtime trust before moving",
+                ),
+            }
+        }
+        _ if airship_engine::units::plain::is_plain(&saved.spec) => moves::options::check(
+            "session.trust",
+            "pass",
+            "Command launch requires no native folder trust",
+            "",
+        ),
+        _ => moves::options::check(
+            "session.trust",
+            "fail",
+            "Destination runtime trust could not be inspected",
+            "Restore destination runtime and path inspection",
+        ),
+    };
     let mcp_files = context
         .runtimes
         .get(&saved.spec.runtime)
@@ -2690,6 +2755,7 @@ async fn preflight_probe(service: &Service, request: &Value) -> Result<Value, Er
     })
     .await
     .map_err(|failure| error("internal", failure.to_string()))?;
+    facts["trust_check"] = trust_check;
     facts["lands_at"] = json!(landing);
     facts["workspace_missing"] = json!(workspace.as_ref().ok().map(|workspace| workspace.missing));
     facts["workspace_explicit"] = json!(requested.is_some());
@@ -3234,12 +3300,6 @@ async fn preflight_destination(
             "",
         ),
         check(
-            "session.trust",
-            "info",
-            "Destination verifies folder trust before resuming",
-            "",
-        ),
-        check(
             "shared.idle",
             if ready {
                 "pass"
@@ -3653,6 +3713,16 @@ async fn preflight_destination(
         &auxiliary_facts,
         &required,
     ));
+    checks.push(if auxiliary_facts["trust_check"].is_object() {
+        auxiliary_facts["trust_check"].clone()
+    } else {
+        check(
+            "session.trust",
+            "fail",
+            "Destination trust inspection is unavailable",
+            "Restore destination trust inspection before moving",
+        )
+    });
     let landing = auxiliary_facts["lands_at"].clone();
     if auxiliary_facts["workspace_check"].is_object() {
         checks.push(auxiliary_facts["workspace_check"].clone());
@@ -3934,6 +4004,15 @@ async fn reserve(service: &Service, mut create: moves::Create) -> Result<(), Err
         {
             cancel_source(service, &source).await?;
             return Err(failure(failed));
+        }
+        if let Err(problem) = Box::pin(trust::prepare(service, &source)).await {
+            cancel_source(service, &source).await?;
+            abort_local(
+                service,
+                &record(service, &source.binding.id, Role::Destination).await?,
+            )
+            .await?;
+            return Err(problem);
         }
     } else {
         if let Err(problem) = remote(
@@ -4976,6 +5055,16 @@ pub(super) async fn host_operation(
         let destination = record(service, &scope.move_id, Role::Destination).await?;
         return Ok((json!({"record":destination}), None));
     }
+    if invocation.command == CommandId::InternalMoveReserve
+        && (!body.payload["create"].is_null() || body.payload["trust"] == true)
+    {
+        let source = record(service, &scope.move_id, Role::Source).await?;
+        if let Err(problem) = Box::pin(trust::prepare(service, &source)).await {
+            let destination = record(service, &scope.move_id, Role::Destination).await?;
+            abort_local(service, &destination).await?;
+            return Err(problem);
+        }
+    }
     let mut missing = None;
     if invocation.command == CommandId::InternalMoveReserve && body.payload["precopy"] == true {
         let source = record(service, &scope.move_id, Role::Source).await?;
@@ -5746,6 +5835,7 @@ async fn abort_local(service: &Service, destination: &Record) -> Result<(), Erro
         .map_err(failure)?;
     }
     let current = record(service, &destination.binding.id, Role::Destination).await?;
+    Box::pin(trust::cleanup(service, &current)).await?;
     let evidence = if current.state == State::Starting {
         let launch = current
             .destination_launch

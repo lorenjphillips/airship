@@ -3,7 +3,7 @@ use crate::runtimes::AdapterError;
 use serde::{Deserialize, Serialize};
 use std::{
     fs,
-    os::unix::fs::MetadataExt,
+    os::unix::fs::{DirBuilderExt, MetadataExt},
     path::{Component, Path, PathBuf},
 };
 
@@ -22,6 +22,8 @@ struct Ownership {
     path: PathBuf,
     device: u64,
     inode: u64,
+    #[serde(default)]
+    created: bool,
 }
 
 fn error(value: impl std::fmt::Display) -> AdapterError {
@@ -89,10 +91,13 @@ pub fn resolve(home: &Path, user_home: &Path, requested: &str) -> Result<PathBuf
             .parent()
             .ok_or_else(|| error("Destination has no existing ancestor"))?;
     }
-    let path = existing
-        .canonicalize()
-        .map_err(error)?
-        .join(ancestor.strip_prefix(existing).map_err(error)?);
+    let canonical = existing.canonicalize().map_err(error)?;
+    let relative = ancestor.strip_prefix(existing).map_err(error)?;
+    let path = if relative.as_os_str().is_empty() {
+        canonical
+    } else {
+        canonical.join(relative)
+    };
     let roots: Vec<_> = [
         user_home.to_path_buf(),
         std::env::temp_dir(),
@@ -164,17 +169,26 @@ pub fn owned(
     move_directory: &Path,
 ) -> Result<PathBuf> {
     let path = resolve(home, user_home, requested)?;
+    created(&path, move_directory)?;
+    Ok(path)
+}
+
+pub fn created(path: &Path, move_directory: &Path) -> Result<bool> {
     let owned: Ownership = serde_json::from_slice(&session::read(
         move_directory,
         Path::new("workspace-owner.json"),
     )?)
     .map_err(error)?;
-    directory(&path)?;
-    let current = fs::symlink_metadata(&path).map_err(error)?;
-    if owned.path != path || owned.device != current.dev() || owned.inode != current.ino() {
+    directory(path)?;
+    let current = fs::symlink_metadata(path).map_err(error)?;
+    if owned.path != path
+        || owned.device != current.dev()
+        || owned.inode != current.ino()
+        || path.canonicalize().ok().as_deref() != Some(path)
+    {
         return Err(error("Destination folder changed since prepare"));
     }
-    Ok(path)
+    Ok(owned.created)
 }
 
 pub fn prepare(
@@ -184,34 +198,64 @@ pub fn prepare(
     move_directory: &Path,
 ) -> Result<PathBuf> {
     let path = resolve(home, user_home, requested)?;
-    let receipt = Path::new("workspace-owner.json");
-    if move_directory.join(receipt).exists() {
+    if move_directory.join("workspace-owner.json").exists() {
         return owned(home, user_home, requested, move_directory);
     }
     inspect(home, user_home, requested)?;
-    let mut existing = path.as_path();
+    prepare_path(&path, move_directory)
+}
+
+pub fn prepare_path(path: &Path, move_directory: &Path) -> Result<PathBuf> {
+    let receipt = Path::new("workspace-owner.json");
+    if move_directory.join(receipt).exists() {
+        created(path, move_directory)?;
+        return Ok(path.into());
+    }
+    let missing = metadata(path)?.is_none();
+    if !missing {
+        empty(path)?;
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| error("Destination has no parent"))?;
+    let mut existing = parent;
     while metadata(existing)?.is_none() {
         existing = existing
             .parent()
             .ok_or_else(|| error("Destination has no existing ancestor"))?;
     }
-    let relative = path.strip_prefix(existing).map_err(error)?;
+    let relative = parent.strip_prefix(existing).map_err(error)?;
     if !relative.as_os_str().is_empty() {
         session::directory(existing, relative)?;
     }
-    empty(&path)?;
-    let current = fs::symlink_metadata(&path).map_err(error)?;
+    let created = if missing {
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(path)
+            .map_err(|_| error("Destination appeared or could not be created"))?;
+        true
+    } else {
+        false
+    };
+    empty(path)?;
+    let current = fs::symlink_metadata(path).map_err(error)?;
+    if path.canonicalize().ok().as_deref() != Some(path)
+        || current.uid() != nix::unistd::getuid().as_raw()
+    {
+        return Err(error("Destination directory ownership or path is unsafe"));
+    }
     session::put(
         move_directory,
         receipt,
         &serde_json::to_vec(&Ownership {
-            path: path.clone(),
+            path: path.into(),
             device: current.dev(),
             inode: current.ino(),
+            created,
         })
         .map_err(error)?,
     )?;
-    Ok(path)
+    Ok(path.into())
 }
 
 #[cfg(test)]
@@ -268,6 +312,10 @@ mod tests {
         let path = f.prepare("~/projects/new checkout")?;
         fs::write(path.join("carried.txt"), "synthetic work")?;
         assert_eq!(f.prepare("~/projects/new checkout")?, path);
+        assert_eq!(
+            f.prepare("~/projects/new checkout")?.as_os_str(),
+            check.path.as_os_str()
+        );
         assert!(f.inspect("~/projects/new checkout").is_err());
         fs::rename(&path, path.with_extension("original"))?;
         fs::create_dir(&path)?;

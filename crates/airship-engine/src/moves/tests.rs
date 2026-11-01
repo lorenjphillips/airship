@@ -2463,3 +2463,89 @@ fn source_move_preserves_unsettled_queue_before_lease() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn destination_trust_receipt_requires_current_unfrozen_reservation_authority() -> TestResult {
+    let mut connection = database()?;
+    setup(&mut connection)?;
+    let destination = record(&connection, Role::Destination)?;
+    for mismatch in ["driver", "revision", "unowned", "kind"] {
+        let mut driver = destination.driver.clone();
+        let mut revision = destination.revision;
+        let mut created = vec![json!({"kind":"trust","path":"/fixture/destination"})];
+        if mismatch == "driver" {
+            driver.epoch += 1;
+        }
+        if mismatch == "revision" {
+            revision += 1;
+        }
+        if mismatch == "kind" {
+            created[0]["kind"] = json!("other");
+        }
+        assert!(
+            store::apply(
+                &mut connection,
+                Request::DestinationTrust {
+                    id: destination.binding.id.clone(),
+                    driver,
+                    revision,
+                    created,
+                    workspace_created: mismatch != "unowned",
+                    launch_override: false,
+                },
+                1001
+            )
+            .is_err()
+        );
+        assert_eq!(
+            record(&connection, Role::Destination)?.revision,
+            destination.revision
+        );
+    }
+    store::apply(
+        &mut connection,
+        Request::DestinationTrust {
+            id: destination.binding.id.clone(),
+            driver: destination.driver.clone(),
+            revision: destination.revision,
+            created: vec![json!({"kind":"trust","path":"/fixture/destination"})],
+            workspace_created: true,
+            launch_override: false,
+        },
+        1001,
+    )?;
+    let prepared = record(&connection, Role::Destination)?;
+    assert_eq!(prepared.report["trust_prepared"], true);
+    assert_eq!(prepared.report["created"][0]["kind"], "trust");
+    assert!(record(&connection, Role::Source)?.freeze.is_none());
+    advance(
+        &mut connection,
+        Role::Source,
+        Phase::Quiesce,
+        State::Quiescing,
+        Evidence::None,
+    )?;
+    advance(
+        &mut connection,
+        Role::Source,
+        Phase::Freeze,
+        State::Frozen,
+        Evidence::Frozen(freeze()),
+    )?;
+    assert!(
+        store::apply(
+            &mut connection,
+            Request::DestinationTrust {
+                id: prepared.binding.id,
+                driver: prepared.driver,
+                revision: prepared.revision,
+                created: vec![],
+                workspace_created: true,
+                launch_override: true,
+            },
+            1003
+        )
+        .is_err()
+    );
+    Ok(())
+}

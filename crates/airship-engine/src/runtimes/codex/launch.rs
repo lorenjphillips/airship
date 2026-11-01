@@ -192,8 +192,16 @@ impl Codex {
                 plan.notes.push("window_source: assumed".into());
             }
         }
-        if self.capabilities.trust_override {
-            let root = trust_root(Path::new(&spec.cwd));
+        if spec.move_trust == Some(true)
+            || self.capabilities.trust_override && spec.move_trust.is_none()
+        {
+            let root = if spec.move_trust == Some(true) {
+                Path::new(&spec.cwd)
+                    .canonicalize()
+                    .map_err(|_| error("preflight_failed", "Move trust directory is unavailable"))?
+            } else {
+                trust_root(Path::new(&spec.cwd))
+            };
             config(
                 &mut plan.argv,
                 &format!(

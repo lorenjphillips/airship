@@ -916,7 +916,7 @@ pub(super) async fn native_probe(
 ) -> Result<airship_engine::host::probe::Output, ErrorRecord> {
     probe_argv(service, roster::native_argv(adapter, kind), kind, cwd).await
 }
-async fn probe_argv(
+pub(super) async fn probe_argv(
     service: &Service,
     argv: Vec<String>,
     kind: &str,

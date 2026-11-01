@@ -975,6 +975,7 @@ fn resolve(
             capabilities,
             oneshot: kind == "lane",
             launch: LaunchSpec {
+                move_trust: None,
                 unit: String::new(),
                 cwd: cwd.display().to_string(),
                 unit_dir: String::new(),
