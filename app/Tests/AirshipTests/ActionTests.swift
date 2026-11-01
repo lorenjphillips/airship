@@ -28,7 +28,10 @@ final class ActionTests: XCTestCase {
     func testDragPayloadRoundTripAndMalformedPayloads() {
         let source = MoveSource(host: "box-a", name: "default:%2")
         XCTAssertEqual(MoveSource.decode(source.payload), source)
+        let bound = MoveSource(host: "box-a", name: "worker", unitID: "immutable-unit")
+        XCTAssertEqual(MoveSource.decode(bound.payload), bound)
         for bad in ["random", "airship-move\t\tfoo", "airship-move\thost\t", "airship-move\thost\tname\textra"] { XCTAssertNil(MoveSource.decode(bad)) }
+        for bad in ["airship-move-v2\thost\tname", "airship-move-v2\thost\tname\t", "airship-move-v2\thost\tname\tunit\textra"] { XCTAssertNil(MoveSource.decode(bad)) }
     }
     func testPermissionsTypedConfirmationDryRunAndPhrases() {
         XCTAssertEqual(PermissionMode.unattended.label, "Full Access")

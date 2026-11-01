@@ -10,7 +10,9 @@ final class TranscriptTests: XCTestCase {
         let reset = #"{"schema":"airship/v1","event":{"type":"transcript_reset","data":{"session_id":"next"}}}"#
         guard case .reset(let id) = TranscriptParser.parse(Data(reset.utf8)) else { return XCTFail("reset frame") }
         XCTAssertEqual(id?.session_id, "next")
-        XCTAssertNil(TranscriptParser.parse(Data("{not json}".utf8)))
+        guard case .failure(let failure) = TranscriptParser.parse(Data("{not json}".utf8)) else { return XCTFail("Lost records must require resync") }
+        XCTAssertEqual(failure.error?.details?["resync"]?.bool, true)
+        XCTAssertNotNil(failure.error?.hint)
         let history = ChatHistory()
         history.apply([parsed]); let before = history.preparations
         history.apply([parsed]); XCTAssertEqual(history.preparations, before)

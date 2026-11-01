@@ -75,7 +75,7 @@ final class FileDropTests: XCTestCase {
         XCTAssertEqual(s.chat.draftAttachments.map(\.path), [fixture.files[0].path])
         XCTAssertEqual(s.chat.attachmentFailure?.error?.message, "Choose individual files")
         XCTAssertEqual(s.chat.attachmentFailure?.error?.hint, "Folders are never uploaded as chat attachments.")
-        XCTAssertTrue(s.chat.attachmentCommand.contains("--attach"))
+        XCTAssertEqual(s.chat.attachmentCommand, ["help", "send"])
         XCTAssertTrue(runner.calls.isEmpty)
     }
     @MainActor func testChatAttachmentsBelongToOriginalUnitAfterSelectionChange() async throws {
@@ -105,8 +105,8 @@ final class FileDropTests: XCTestCase {
             s.openTerminal("studio", "other"); s.chat.draft = "Other unit"
         }
         s.chat.send(target, store: s)
-        for _ in 0..<1000 where s.chat.sending { await Task.yield() }
-        XCTAssertFalse(s.chat.sending)
+        for _ in 0..<1000 where s.chat.isSending(target) { await Task.yield() }
+        XCTAssertFalse(s.chat.isSending(target))
         let args = ["send", target.target, "--text", "Review"] + fixture.files.flatMap { ["--attach", $0.path] } + ["--queue"]
         XCTAssertEqual(runner.calls, [CLIArgs.full(args, host: target.host)])
         XCTAssertEqual(runner.timeouts, [660])

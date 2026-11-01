@@ -54,11 +54,24 @@ final class StoreTests: XCTestCase {
     }
     @MainActor func testSendNotReadyOffersQueueAction() async {
         let s = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
-        let runner = ScriptCLI([.local("not_ready", "working"), .success()]); s.cli = runner
-        await s.send(host: "box-a", unit: "worker", text: "hello")
+        let runner = ScriptCLI([.local("not_ready", "working"), .success(.object(["result": .string("queued"), "message_id": .string("message")]))]); s.cli = runner
+        s.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "worker", activity: "idle")])
+        s.openTerminal("box-a", "worker")
+        let target = s.terminal!
+        s.chat.draft = "  hello\n"
+        s.chat.send(target, store: s)
+        for _ in 0..<1000 where s.chat.isSending(target) { await Task.yield() }
+        XCTAssertFalse(s.chat.isSending(target))
         XCTAssertEqual(s.toast?.retryLabel, "Send when ready"); XCTAssertNotNil(s.toast?.retry)
-        await s.send(host: "box-a", unit: "worker", text: "hello", queue: true)
+        let inputID = s.chat.inputs.last?.id
+        XCTAssertEqual(s.chat.draft, "  hello\n")
+        s.toast?.retry?()
+        for _ in 0..<1000 where s.chat.isSending(target) { await Task.yield() }
+        XCTAssertEqual(runner.calls.count, 2)
         XCTAssertTrue(runner.calls.last?.contains("--queue") == true)
+        XCTAssertTrue(runner.calls.last?.contains("  hello\n") == true)
+        XCTAssertEqual(s.chat.inputs.last?.id, inputID)
+        XCTAssertEqual(s.chat.inputs.last?.phase, .queued)
         s.shutdown()
     }
     func testEvacuateOfferThresholds() {

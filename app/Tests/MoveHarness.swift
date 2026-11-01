@@ -73,6 +73,7 @@ struct MoveHarness {
         let raw = MoveSource(host: "box-a", name: "%42")
         check(MoveSource.decode(raw.payload) == raw && raw.target == "box-a:%42", "Raw pane payload remains compatible")
         check(MoveSource.decode("airship-move\tbox-a\tworker\t") == nil, "Empty explicit owner is rejected")
+        check(MoveSource.decode("airship-move\thost\tname\textra") == nil, "Legacy payload cannot acquire an unversioned owner")
         var capturedState = MoveSheetState(pending: PendingMove(source: captured, to: "box-b"))
         let capturedRequest = capturedState.request
         let capturedID = capturedState.beginCheck()

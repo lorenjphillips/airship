@@ -9,7 +9,9 @@ final class NativeContractTests: XCTestCase {
         XCTAssertEqual(id, "box-a")
         XCTAssertEqual(error.kind, "refused")
         XCTAssertEqual(error.reachable, true)
-        guard case .reset = TranscriptParser.parse(Data(#"{"schema":"airship/v1","ok":false,"error":{"code":"cursor_expired"}}"#.utf8)) else { return XCTFail("transcript resync") }
+        guard case .failure(let failure) = TranscriptParser.parse(Data(#"{"schema":"airship/v1","ok":false,"error":{"code":"cursor_expired"}}"#.utf8)) else { return XCTFail("transcript resync") }
+        XCTAssertEqual(failure.code, "cursor_expired")
+        XCTAssertEqual(failure.error?.details?["resync"]?.bool, true)
     }
 
     @MainActor func testPartialStatusAndResyncPreserveVisibleRows() {

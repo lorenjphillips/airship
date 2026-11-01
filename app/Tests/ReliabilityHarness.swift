@@ -34,6 +34,7 @@ import Foundation
 
 @main struct ReliabilityHarness {
     @MainActor static func main() async throws {
+        await sendRecovery()
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
         let suite = "reliability-" + UUID().uuidString
@@ -175,5 +176,45 @@ import Foundation
         gated.shutdown()
         check(!gated.canMutate("box-a"), "Shutdown fences further session mutations")
         print("Reliability harness: \(checks) checks passed")
+    }
+    @MainActor static func sendRecovery() async {
+        for runtime in ["claude", "codex"] {
+            let runner = ReliabilityRunner()
+            runner.suspendSend = true
+            let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+            defer { store.shutdown() }
+            store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "worker", runtime: runtime, activity: "idle")])
+            store.openTerminal("box-a", "worker")
+            let target = store.terminal!
+            store.chat.draft = "  Exact ordinary text\n"
+            store.chat.send(target, store: store)
+            for _ in 0..<1000 where runner.suspendedSend == nil { await Task.yield() }
+            precondition(runner.suspendedSend != nil)
+            runner.suspendedSend?.resume(returning: .local("not_ready", "Working")); runner.suspendedSend = nil
+            for _ in 0..<1000 where store.chat.isSending(target) { await Task.yield() }
+            precondition(store.chat.draft == "  Exact ordinary text\n")
+            precondition(store.toast?.retryLabel == "Send when ready" && store.toast?.retry != nil, "Not-ready input must offer explicit queued recovery")
+            let input = store.chat.inputs.last!
+            let retry = store.toast!.retry!
+            store.chat.draft = "Next edit"
+            retry()
+            await Task.yield()
+            precondition(runner.calls.filter { $0.first == "send" }.count == 1 && store.chat.draft == "Next edit")
+            store.chat.draft = input.text
+            retry()
+            for _ in 0..<1000 where runner.suspendedSend == nil { await Task.yield() }
+            precondition(runner.suspendedSend != nil && runner.calls.last?.contains("--queue") == true)
+            precondition(store.chat.inputs.last?.id == input.id)
+            runner.suspendedSend?.resume(returning: .local("operation_outcome_unknown", "Unknown")); runner.suspendedSend = nil
+            for _ in 0..<1000 where store.chat.isSending(target) { await Task.yield() }
+            retry()
+            await Task.yield()
+            precondition(runner.calls.filter { $0.first == "send" }.count == 2 && store.chat.inputs.last?.phase == .unknown)
+            store.closeTerminal()
+            store.openTerminal("box-b", "missing")
+            await UnitActions.run("box-b", Unit(name: "missing"), store, closing: true)
+            precondition(store.terminal == nil, "Close must close the unchanged selected legacy detail even without a feed row")
+        }
+        print("Send recovery: 18 exact-input, explicit retry, changed-draft, unknown-outcome and missing-row close checks passed")
     }
 }

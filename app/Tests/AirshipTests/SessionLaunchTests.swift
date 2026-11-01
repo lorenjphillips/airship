@@ -94,8 +94,14 @@ private final class SessionRunner: CLIRunner, @unchecked Sendable {
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         lock.withLock {
             calls.append(CLIArgs.full(args, host: host))
-            if args.prefix(2) == ["models", "defaults"], let index = replies.firstIndex(where: { $0.data?["role_runtimes"] != nil }) { return replies.remove(at: index) }
-            if args.prefix(2) == ["models", "ls"], let index = replies.firstIndex(where: { $0.data?["hosts"] != nil }) { return replies.remove(at: index) }
+            let key: String?
+            switch args.prefix(2).joined(separator: " ") {
+            case "config get": key = "config"
+            case "models defaults": key = "role_runtimes"
+            case "models ls": key = "hosts"
+            default: key = args.first == "start" ? "unit" : nil
+            }
+            if let key { return replies.firstIndex(where: { $0.data?[key] != nil }).map { replies.remove(at: $0) } ?? .local("unexpected_call", "No scripted result") }
             return replies.isEmpty ? .local("unexpected_call", "No scripted result") : replies.removeFirst()
         }
     }
@@ -113,7 +119,7 @@ private final class SessionRunner: CLIRunner, @unchecked Sendable {
         .success(.object(["unit": .object(["host": .string("box-a"), "name": .string(name), "runtime": .string(runtime), "dir": .string("/project"), "activity": .string("idle")])]))
     }
 
-    func testNewUsesAvailableRuntimeAndHostProjectWithoutPersistingAnImplicitOverride() async throws {
+    func testNewUsesServiceRuntimeAndHostProjectWithoutPersistingAnImplicitOverride() async throws {
         let runner = SessionRunner([
             .success(.object(["config": .object(["hosts": .object(["box-a": .object(["repos": .object(["project": .string("/project")])])])])])),
             .success(.object(["hosts": .array([.object(["id": .string("box-a"), "runtimes": .object(["codex": .object(["installed": .bool(true), "logged_in": .bool(true)])])])])])),
@@ -127,16 +133,21 @@ private final class SessionRunner: CLIRunner, @unchecked Sendable {
         XCTAssertFalse(runner.calls.contains { $0.first == "start" })
         XCTAssertTrue(session.editable)
         await store.startSession(session)
-        XCTAssertEqual(session.state.runtime, "codex")
+        XCTAssertEqual(session.state.runtime, "")
+        XCTAssertEqual(session.launchedUnit?.runtime, "codex")
         XCTAssertEqual(session.state.cwd, "/project")
         XCTAssertEqual(store.terminal?.target, "fresh")
         XCTAssertNil(store.pendingSession)
-        XCTAssertTrue(runner.calls.last?.contains("--idle") == true)
+        let start = try XCTUnwrap(runner.calls.first { $0.first == "start" })
+        XCTAssertTrue(start.contains("--idle"))
+        XCTAssertFalse(start.contains("--runtime"))
         XCTAssertNil(preferences.string(forKey: "newRuntime.box-a"), "An implicit default must not shadow future settings changes")
         XCTAssertEqual(RecentFolders.list(host: "box-a", defaults: preferences), ["/project"])
+        await session.metadata?.value
+        store.shutdown()
     }
 
-    func testStopFailureNeverStartsReplacementAndRetainsOriginalAddress() async throws {
+    func testReplacementNeverAttemptsStopAndRetainsOriginalAddress() async throws {
         let runner = SessionRunner([created(), created(), .local("unreachable", "Host unavailable", hint: "Retry when reachable")])
         let (store, _) = try fixtureStore(runner)
         let session = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: "claude"))
@@ -144,14 +155,16 @@ private final class SessionRunner: CLIRunner, @unchecked Sendable {
         await store.startSession(session)
         var changed = session.state; changed.runtime = "codex"
         await store.replaceSession(session, with: changed)
-        XCTAssertEqual(runner.calls.map { $0.first! }, ["start", "show", "stop"])
+        XCTAssertEqual(runner.calls.map { $0.first! }, ["start"])
         XCTAssertEqual(session.target?.target, "fresh")
-        XCTAssertNotNil(session.failure)
-        XCTAssertTrue(store.pendingSession === session)
-        XCTAssertNil(store.terminal)
+        XCTAssertEqual(session.failure?.code, "session_configuration_locked")
+        XCTAssertEqual(session.retryState?.runtime, "codex")
+        XCTAssertNil(store.pendingSession)
+        XCTAssertEqual(store.terminal?.target, "fresh")
+        store.shutdown()
     }
 
-    func testLiveObservationPreventsStopEvenBeforeFeedCatchesUp() async throws {
+    func testReplacementNeverUsesAnObservationToAuthorizeStop() async throws {
         let runner = SessionRunner([created(), .success(.object(["unit": .object(["activity": .string("working")])]))])
         let (store, _) = try fixtureStore(runner)
         let session = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: "claude"))
@@ -159,24 +172,39 @@ private final class SessionRunner: CLIRunner, @unchecked Sendable {
         await store.startSession(session)
         var changed = session.state; changed.runtime = "codex"
         await store.replaceSession(session, with: changed)
-        XCTAssertEqual(runner.calls.map { $0.first! }, ["start", "show"])
-        XCTAssertTrue(session.submitted)
+        XCTAssertEqual(runner.calls.map { $0.first! }, ["start"])
+        XCTAssertFalse(session.submitted)
+        XCTAssertEqual(session.failure?.code, "session_configuration_locked")
         XCTAssertEqual(store.terminal?.target, "fresh")
         XCTAssertEqual(session.state.runtime, "claude")
+        store.shutdown()
     }
 
-    func testReplacementIsStopThenStartAndReturnsFocusToReturnedAddress() async throws {
+    func testReplacementOffersLocalNewDraftAndPreservesOriginalWork() async throws {
         let runner = SessionRunner([created(), created(), .success(), created("codex", name: "replacement")])
         let (store, _) = try fixtureStore(runner)
         let session = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: "claude"))
         store.pendingSession = session
         await store.startSession(session)
+        store.chat.draft = "Original unsent work"
         var changed = session.state; changed.runtime = "codex"
         await store.replaceSession(session, with: changed)
-        XCTAssertEqual(runner.calls.map { $0.first! }, ["start", "show", "stop", "start"])
-        XCTAssertEqual(store.terminal?.target, "replacement")
-        XCTAssertEqual(session.state.runtime, "codex")
+        XCTAssertEqual(runner.calls.map { $0.first! }, ["start"])
+        XCTAssertEqual(store.terminal?.target, "fresh")
+        XCTAssertEqual(session.state.runtime, "claude")
+        XCTAssertEqual(store.chat.draft, "Original unsent work")
+        XCTAssertEqual(session.failure?.code, "session_configuration_locked")
         XCTAssertFalse(session.submitted)
         XCTAssertTrue(ShellState.shared.terminalAutofocus)
+        store.newConfigurationDraft(session)
+        let draft = try XCTUnwrap(store.pendingSession)
+        XCTAssertFalse(draft === session)
+        XCTAssertEqual(draft.state.runtime, "codex")
+        XCTAssertNil(draft.target)
+        XCTAssertFalse(runner.calls.contains { ["stop", "show", "send"].contains($0.first ?? "") })
+        XCTAssertEqual(runner.calls.filter { $0.first == "start" }.count, 1)
+        store.openTerminal("box-a", "fresh")
+        XCTAssertEqual(store.chat.draft, "Original unsent work")
+        store.shutdown()
     }
 }

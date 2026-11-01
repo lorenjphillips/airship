@@ -53,8 +53,10 @@ import XCTest
         store.openTerminal("studio", "worker")
         let target = store.terminal!
         await store.chat.open(target, store: store)
-        let snapshot = MessageQueue(revision: 2, messages: [QueuedMessage(id: "queued", text: "Exact message", status: "delivered", created: 1, delivered_at: 3)])
+        let snapshot = MessageQueue(revision: 2, messages: [QueuedMessage(id: "queued", text: "Exact message", status: "delivered", created: 1, delivered_at: 3, session_id: "session", native_event_id: "native")])
         store.chat.history.apply([TranscriptEvent(id: "native", ts: 2, kind: "user", text: "Exact message")])
+        store.chat.observeQueue(MessageQueue(revision: 1, messages: [QueuedMessage(id: "unproven", text: "Exact message", status: "delivered", created: 1, delivered_at: 3)]), target: target)
+        XCTAssertFalse(store.chat.deliveredQueueIDs.contains("unproven"))
         store.chat.observeQueue(snapshot, target: target)
         XCTAssertTrue(store.chat.deliveredQueueIDs.contains("queued"))
         store.chat.history.reset(); store.chat.observeQueue(snapshot, target: target)
