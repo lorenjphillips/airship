@@ -642,7 +642,29 @@ Dry-run validates policy, values, local attachment inputs and readiness without 
 
 Before external input: service obtains per-unit claim tied to unit revision, launch/session identity, move epoch and operation; rechecks ready gate/dialog fingerprint/current process identity; validates attachments into private snapshots; commits attempt intent including exact text identity and receipt baseline. Then it performs one native send/submit. A crash after intent but before observed receipt is conservatively `DeliveryUnknown`, even if it may have happened before the syscall. Only adapter proof of NotAttempted permits returning to pending. Cancel/client EOF/deadline/service restart are not NotAttempted proof.
 
-Receipt is exact native user event or supported adapter submit evidence bound to saved attempt, original launch/session, transcript file identity/offset and native timestamp rules. A substring, assistant message, newer launch, arbitrary prompt hook or identical older message is not confirmation. Preserve current ten-second answer observation grace and late reconciliation; no repeated keys/input to seek confirmation. Hook-returned answer context is also an external effect. Commit an attempt intent before native stdout. CLI death, partial write or disconnect after intent leaves DeliveryUnknown; it cannot be delivered again by a hook or terminal automatically. A completed stdout write alone is not proof of native receipt. This intentionally tightens the legacy at-most-once loss window. `decisions resolve --operator` closes uncertainty without sending and never claims delivery. Queue unknown rows stay fenced; answers have priority, then FIFO outbox; preserve current 20-row outbox and 200 attachment receipt bounds. Draft paste, dialog keys and interrupt get their own attempt proof; repeat RPC acceptance is not repeat terminal input.
+Receipt is a complete native user input or supported adapter submit evidence bound to the saved attempt, original unit/launch/conversation revision/session, transcript file identity/offset and native timestamp rules. Native attempts persist their comparison rule; legacy and hook-context attempts remain exact. New `native_whitespace_v1` attempts compare the adapter's whole-message body after removing Unicode whitespace, with every other character exact. Only the versioned native wrapper grammar can alter that body. Raw evidence and original queue/paste bytes remain unchanged. Whitespace-only semantic changes are an accepted residual, including code indentation and word spacing. A substring, assistant message, newer launch, arbitrary prompt hook or identical older message is not confirmation. Preserve current ten-second answer observation grace and late reconciliation; no repeated keys/input to seek confirmation. Hook-returned answer context is also an external effect. Commit an attempt intent before native stdout. CLI death, partial write or disconnect after intent leaves DeliveryUnknown; it cannot be delivered again by a hook or terminal automatically. A completed stdout write alone is not proof of native receipt. This intentionally tightens the legacy at-most-once loss window. `decisions resolve --operator` closes uncertainty without sending and never claims delivery. Queue unknown rows stay fenced; answers have priority, then FIFO outbox; preserve current 20-row outbox and 200 attachment receipt bounds. Draft paste, dialog keys and interrupt get their own attempt proof; repeat RPC acceptance is not repeat terminal input.
+
+A separate durable receipt owner fences broader native comparison independently of the input-effect
+token. A distinct durable submit intent is fenced once after the final render/process checks and
+immediately before the Enter effect. Paste intent alone cannot confirm a native input. A known
+failure before this boundary closes attribution; a crash before it leaves an unsubmitted attempt
+that cannot claim later manual input. A crash or syscall failure after submit intent remains
+uncertain and may be reconciled from authentic native evidence, without another Enter. The original
+native submit callback marks that owner once only after submit intent; an earlier callback closes
+it without restoring the input-effect token. A later callback, input intent
+(including exact hook context or draft placement) or control intent closes it. The first eligible
+complete native input either confirms or closes the window; a later matching input cannot replace
+an earlier mismatch. One native event can settle only one attempt. Existing confirmed queue and
+attachment receipts backfill event consumption without changing legacy text rules. Same-generation
+first binding extends only its saved attempt, and restart retains the owner and closed diagnostics.
+
+Receipt readers expose incomplete, invalid, unsupported, oversized, exhausted and unavailable
+sources explicitly under the runtime bounds. An authenticated unrepresentable input is a barrier,
+including multi-block users; it is never equivalent to absence. Partial trailing records and IO
+unavailability can recover through another read. Other barriers close attribution. Queue errors
+retain `not_submitted` with the specific reason and closed-window detail; decision delivery hints
+expose the same reason. Unchanged diagnostics emit no event. A later valid receipt clears a
+transient diagnostic and settles the original operation without another terminal effect.
 
 Startup trust key receipts can fence an absent session; the indexed session uses an empty
 sentinel while the receipt retains null. A verified trust screen without a transcript marks the
@@ -720,8 +742,9 @@ The display check removes Unicode whitespace from both sides while preserving ev
 character. Submitted bytes remain unchanged, including tabs, NBSP and multiline text. An empty
 composer or exact expected-text prefix may wait within the bounded render deadline. Other visible
 changes, ownership/read failures and timeout retain uncertainty without Enter or replay. A
-whitespace-only concurrent edit is an accepted display limitation; exact native receipt mismatch
-remains unknown even if Enter occurred. Screen evidence never confirms native delivery.
+whitespace-only concurrent edit is an accepted display limitation and the versioned native receipt
+rule also accepts whitespace-only differences. Non-whitespace mismatch remains unknown even if
+Enter occurred. Screen evidence never confirms native delivery.
 Transcripts remain an output/read model.
 Draft-only input uses the same bounded placement check and ownership fences without Enter.
 Verified placement atomically settles its attempt and draft operation; it has no native user

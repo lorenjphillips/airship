@@ -15,9 +15,14 @@ CREATE TABLE IF NOT EXISTS delivery_input_tokens(unit TEXT PRIMARY KEY REFERENCE
 CREATE TABLE IF NOT EXISTS delivery_queues(unit TEXT PRIMARY KEY REFERENCES units(id),revision INTEGER NOT NULL,payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_jobs(operation TEXT PRIMARY KEY REFERENCES operations(id),action TEXT NOT NULL,armed INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS delivery_attempts(id TEXT PRIMARY KEY,unit TEXT NOT NULL REFERENCES units(id),launch TEXT NOT NULL REFERENCES unit_launches(id),payload TEXT NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS delivery_receipt_owners(unit TEXT PRIMARY KEY REFERENCES units(id),attempt TEXT NOT NULL REFERENCES delivery_attempts(id),submit_seen INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS delivery_native_receipts(unit TEXT NOT NULL,session TEXT NOT NULL,native_id TEXT NOT NULL,attempt TEXT NOT NULL REFERENCES delivery_attempts(id),PRIMARY KEY(unit,session,native_id));
 CREATE INDEX IF NOT EXISTS delivery_attempt_unit ON delivery_attempts(unit,created_at,id);
 CREATE TABLE IF NOT EXISTS delivery_links(decision TEXT PRIMARY KEY REFERENCES decisions(id),attempt TEXT NOT NULL REFERENCES delivery_attempts(id));
 CREATE TABLE IF NOT EXISTS delivery_receipts(attempt TEXT PRIMARY KEY REFERENCES delivery_attempts(id),unit TEXT NOT NULL,session TEXT NOT NULL,payload TEXT NOT NULL,created_at INTEGER NOT NULL);
+INSERT OR IGNORE INTO delivery_native_receipts SELECT a.unit,json_extract(m.value,'$.session_id'),json_extract(m.value,'$.native_event_id'),a.id FROM delivery_attempts a JOIN delivery_queues q ON q.unit=a.unit JOIN json_each(q.payload,'$.messages') m ON json_extract(m.value,'$.id')=json_extract(a.payload,'$.message') WHERE a.confirmed=1 AND json_extract(m.value,'$.status')='delivered' AND json_extract(m.value,'$.session_id') IS NOT NULL AND json_extract(m.value,'$.native_event_id') IS NOT NULL;
+INSERT OR IGNORE INTO delivery_native_receipts SELECT unit,session,json_extract(payload,'$.native_id'),attempt FROM delivery_receipts WHERE json_extract(payload,'$.native_id') IS NOT NULL;
+
 ";
 
 fn code(code: &'static str) -> Error {
@@ -519,7 +524,9 @@ pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>)
         "delivery":decision.delivery,"delivered":decision.delivered,"delivered_at":decision.delivered_at,"delivered_via":via,
         "asker_live":null,"age_s":now.saturating_sub(decision.created_at),"delivery_pending":pending
     });
-    if decision.status == "delivery_unknown" && !pending {
+    if let Some(reason) = attempt.and_then(|attempt| attempt.receipt_diagnostic.as_deref()) {
+        value["delivery_hint"] = json!(reason);
+    } else if decision.status == "delivery_unknown" && !pending {
         value["delivery_hint"] =
             json!("Check Terminal, then airship decisions resolve with --operator");
     }
@@ -693,6 +700,10 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
             |row| unsigned(row, 0),
         )?),
         first_input,
+        receipt_rule: intent.receipt_rule,
+        receipt_closed: false,
+        submit_intended: false,
+        receipt_diagnostic: None,
     };
     if attempt.channel != "draft" {
         crate::units::conversation::record_input(&tx, &attempt.fence.launch)?;
@@ -708,6 +719,18 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         ],
     )?;
     tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![attempt.fence.unit,attempt.id])?;
+    close_receipt_owner(
+        &tx,
+        &attempt.fence.unit,
+        "A newer input attempt closed native receipt attribution",
+        now,
+    )?;
+    if attempt.receipt_rule == ReceiptRule::NativeWhitespaceV1 {
+        tx.execute(
+            "INSERT INTO delivery_receipt_owners VALUES(?1,?2,0)",
+            params![attempt.fence.unit, attempt.id],
+        )?;
+    }
     if attempt.channel != "draft" {
         tx.execute("INSERT INTO delivery_turn_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token", params![attempt.fence.unit,attempt.id])?;
     }
@@ -829,6 +852,60 @@ pub(crate) fn bind_first_input(
     Ok(())
 }
 
+fn receipt_diagnostic(
+    tx: &Transaction<'_>,
+    attempt: &mut Attempt,
+    reason: &str,
+    terminal: bool,
+    now: u64,
+) -> Result<bool> {
+    if attempt.confirmed
+        || attempt.receipt_closed
+        || attempt.receipt_diagnostic.as_deref() == Some(reason) && !terminal
+    {
+        return Ok(false);
+    }
+    attempt.receipt_diagnostic = Some(reason.into());
+    attempt.receipt_closed = terminal;
+    if terminal {
+        tx.execute(
+            "DELETE FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2",
+            params![attempt.fence.unit, attempt.id],
+        )?;
+    }
+    tx.execute(
+        "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+        params![serde_json::to_string(attempt)?, attempt.id],
+    )?;
+    if let Some(id) = &attempt.message {
+        let mut queue = queue(tx, &attempt.fence.unit)?;
+        if let Some(message) = queue
+            .messages
+            .iter_mut()
+            .find(|message| &message.id == id && message.status == "delivery_unknown")
+        {
+            message.error = Some(
+                json!({"kind":"not_ready","code":"not_submitted","message":reason,"hint":"Input will not be replayed. Inspect the native conversation before taking further action.","details":{"attempt_id":attempt.id,"receipt_closed":terminal}}),
+            );
+            save_queue(tx, &mut queue, now)?;
+        }
+    }
+    event(tx, "delivery.receipt_diagnostic", &attempt.id, 1, now)?;
+    Ok(true)
+}
+pub(super) fn close_receipt_owner(
+    tx: &Transaction<'_>,
+    unit: &str,
+    reason: &str,
+    now: u64,
+) -> Result<()> {
+    let payload: Option<String> = tx.query_row("SELECT a.payload FROM delivery_receipt_owners o JOIN delivery_attempts a ON a.id=o.attempt WHERE o.unit=?1", [unit], |row| row.get(0)).optional()?;
+    if let Some(payload) = payload {
+        receipt_diagnostic(tx, &mut serde_json::from_str(&payload)?, reason, true, now)?;
+    }
+    Ok(())
+}
+
 fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let payload: Option<String> = tx
@@ -843,6 +920,12 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
     };
     let mut attempt: Attempt = serde_json::from_str(&payload)?;
     let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![attempt.fence.unit,attempt.fence.launch,attempt.fence.session],|row|row.get(0))?;
+    let owner = attempt.receipt_rule == ReceiptRule::Exact
+        || tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2)",
+            params![attempt.fence.unit, attempt.id],
+            |row| row.get::<_, bool>(0),
+        )?;
     let source = match (&attempt.source, &evidence.source) {
         (Some(saved), Some(observed)) => {
             saved.path == observed.path
@@ -853,8 +936,10 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
         _ => false,
     };
     if attempt.confirmed
+        || attempt.receipt_closed
         || attempt.channel == "draft"
         || !current
+        || !owner
         || !attempt.belongs_to(crate::units::conversation::revision(
             &tx,
             &attempt.fence.unit,
@@ -863,16 +948,60 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
         || evidence.launch != attempt.fence.launch
         || Some(&evidence.session) != attempt.fence.session.as_ref()
         || !evidence.user
-        || evidence.text != attempt.text
-        || !evidence.ts.is_finite()
-        || evidence.ts + 1.0 < (attempt.created_at as f64)
         || !source
         || evidence.native_id.is_empty()
-        || attempt.baseline.contains(&evidence.native_id)
     {
         return Ok(Reply::Updated(false));
     }
+    let consumed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_native_receipts WHERE unit=?1 AND session=?2 AND native_id=?3)", params![attempt.fence.unit,evidence.session,evidence.native_id], |row| row.get(0))?;
+    if attempt.receipt_rule == ReceiptRule::NativeWhitespaceV1 && !attempt.submit_intended {
+        receipt_diagnostic(
+            &tx,
+            &mut attempt,
+            "Native input preceded the attempt's submit boundary",
+            true,
+            now,
+        )?;
+        tx.commit()?;
+        return Ok(Reply::Updated(false));
+    }
+    if consumed
+        || !attempt.receipt_matches(&evidence.text, evidence.native_body.as_deref())
+        || !evidence.ts.is_finite()
+        || evidence.ts + 1.0 < attempt.created_at as f64
+        || attempt.baseline.contains(&evidence.native_id)
+    {
+        if attempt.receipt_rule == ReceiptRule::NativeWhitespaceV1 {
+            let reason = if consumed {
+                "Native user event already belongs to another input attempt"
+            } else if attempt.baseline.contains(&evidence.native_id)
+                || !evidence.ts.is_finite()
+                || evidence.ts + 1.0 < attempt.created_at as f64
+            {
+                "First native user event does not follow the input attempt"
+            } else {
+                "First native user event differs from the attempted input"
+            };
+            receipt_diagnostic(&tx, &mut attempt, reason, true, now)?;
+            tx.commit()?;
+        }
+        return Ok(Reply::Updated(false));
+    }
+    tx.execute(
+        "INSERT INTO delivery_native_receipts VALUES(?1,?2,?3,?4)",
+        params![
+            attempt.fence.unit,
+            evidence.session,
+            evidence.native_id,
+            attempt.id
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2",
+        params![attempt.fence.unit, attempt.id],
+    )?;
     attempt.confirmed = true;
+    attempt.receipt_diagnostic = None;
     tx.execute(
         "UPDATE delivery_attempts SET payload=?1,confirmed=1 WHERE id=?2",
         params![serde_json::to_string(&attempt)?, attempt.id],
@@ -897,6 +1026,7 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
             .find(|message| message.id == *id && message.status == "delivery_unknown")
         {
             message.status = "delivered".into();
+            message.error = None;
             message.delivered_at = Some(now);
             message.session_id = attempt.fence.session.clone();
             message.native_event_id = Some(evidence.native_id.clone());
@@ -916,6 +1046,12 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
                     native_id: evidence.native_id,
                     ts: evidence.ts,
                     source: evidence.source,
+                    display_text: Some(
+                        evidence
+                            .native_body
+                            .unwrap_or_else(|| evidence.text.clone())
+                    ),
+                    native_text: Some(evidence.text),
                 })?,
                 integer(now)?
             ],
@@ -995,12 +1131,72 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         Request::Decisions => Ok(Reply::Decisions(decisions(db)?)),
         Request::Intent(intent) => intent_fn(db, *intent, now),
         Request::InputAttempt(id) => input_attempt(db, &id),
+        Request::SubmitIntent(id) => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Reply::Attempt(Some(mut attempt)) = input_attempt(&tx, &id)? else {
+                return Ok(Reply::Updated(false));
+            };
+            if attempt.submit_intended || attempt.receipt_closed || attempt.channel == "draft" {
+                return Ok(Reply::Updated(false));
+            }
+            attempt.submit_intended = true;
+            tx.execute(
+                "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+                params![serde_json::to_string(&attempt)?, id],
+            )?;
+            event(&tx, "delivery.submit_intended", &id, 1, now)?;
+            tx.commit()?;
+            Ok(Reply::Updated(true))
+        }
         Request::Confirm(evidence) => confirm(db, *evidence, now),
+        Request::ReceiptIssue {
+            attempt: id,
+            reason,
+            terminal,
+        } => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let payload: Option<String> = tx
+                .query_row(
+                    "SELECT payload FROM delivery_attempts WHERE id=?1 AND confirmed=0",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(payload) = payload else {
+                return Ok(Reply::Updated(false));
+            };
+            let mut attempt: Attempt = serde_json::from_str(&payload)?;
+            let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND closed IS NULL)", params![attempt.fence.unit,attempt.fence.launch,attempt.fence.session], |row| row.get(0))?;
+            if !current
+                || attempt.receipt_closed
+                || !attempt.belongs_to(crate::units::conversation::revision(
+                    &tx,
+                    &attempt.fence.unit,
+                )?)
+            {
+                return Ok(Reply::Updated(false));
+            }
+            let changed = receipt_diagnostic(&tx, &mut attempt, &reason, terminal, now)?;
+            tx.commit()?;
+            Ok(Reply::Updated(changed))
+        }
         Request::Supersede { fence } => {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![fence.unit,fence.launch,fence.session],|row|row.get(0))?;
             if !valid {
                 return Err(Error::RevisionChanged);
+            }
+            if tx.execute(
+                "UPDATE delivery_receipt_owners SET submit_seen=1 WHERE unit=?1 AND submit_seen=0 AND attempt IN (SELECT id FROM delivery_attempts WHERE json_extract(payload,'$.submit_intended')=1)",
+                [&fence.unit],
+            )? == 0
+            {
+                close_receipt_owner(
+                    &tx,
+                    &fence.unit,
+                    "A later native input closed receipt attribution",
+                    now,
+                )?;
             }
             let token = format!("native-{}", random_hex(16)?);
             if !super::controls::awaiting_startup_trust(&tx, &fence.unit, &fence.launch)? {
@@ -1226,6 +1422,7 @@ mod tests {
     }
     fn intent_request(message: Option<String>, channel: &str) -> Intent {
         Intent {
+            receipt_rule: ReceiptRule::Exact,
             fence: crate::observations::Fence {
                 unit: "unit".into(),
                 launch: "launch".into(),
@@ -1287,9 +1484,10 @@ mod tests {
                 inode: 2,
                 offset: 100,
             }),
-            native_id: "native-new".into(),
+            native_id: format!("native-{}", attempt.id),
             ts: 1000.0,
             text: attempt.text.clone(),
+            native_body: None,
             user: true,
             token: None,
         }
@@ -1773,6 +1971,331 @@ mod tests {
         assert!(!confirmed(&mut db, evidence(&attempt))?);
         Ok(())
     }
+    fn unsubmitted_native_attempt(db: &mut Connection, text: &str) -> Result<Attempt> {
+        let message = enqueue(db, text)?;
+        let mut intent = intent_request(Some(message), "terminal");
+        intent.receipt_rule = ReceiptRule::NativeWhitespaceV1;
+        match apply(db, Request::Intent(Box::new(intent)), 1000)? {
+            Reply::Attempt(Some(attempt)) => Ok(*attempt),
+            _ => Err(Error::NotFound),
+        }
+    }
+    fn native_attempt(db: &mut Connection, text: &str) -> Result<Attempt> {
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM launch_roots)", [], |row| {
+            row.get::<_, bool>(0)
+        })? {
+            own_input(db)?;
+        }
+        let attempt = unsubmitted_native_attempt(db, text)?;
+        assert!(matches!(
+            apply(db, Request::SubmitIntent(attempt.id.clone()), 1000)?,
+            Reply::Updated(true)
+        ));
+        Ok(attempt)
+    }
+    #[test]
+    fn native_receipt_first_mismatch_closes_the_persisted_window() -> Result<()> {
+        let mut db = database()?;
+        let attempt = native_attempt(&mut db, "intended text")?;
+        let mut first = evidence(&attempt);
+        first.text = "different complete native input ".repeat(2048);
+        first.native_id = "native-first".into();
+        assert!(!confirmed(&mut db, first)?);
+        db.execute_batch(SCHEMA)?;
+        let mut later = evidence(&attempt);
+        later.native_id = "native-later".into();
+        later.source.as_mut().ok_or(Error::NotFound)?.offset = 200;
+        assert!(!confirmed(&mut db, later)?);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        Ok(())
+    }
+    #[test]
+    fn native_receipt_before_submit_cannot_confirm_manual_input() -> Result<()> {
+        for text in ["intended text", "intendedtext"] {
+            let mut db = database()?;
+            let attempt = unsubmitted_native_attempt(&mut db, "intended text")?;
+            let mut native = evidence(&attempt);
+            native.text = text.into();
+            assert!(!confirmed(&mut db, native)?);
+            apply(
+                &mut db,
+                Request::Supersede {
+                    fence: attempt.fence.clone(),
+                },
+                1001,
+            )?;
+            db.execute_batch(SCHEMA)?;
+            assert!(!confirmed(&mut db, evidence(&attempt))?);
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        }
+        Ok(())
+    }
+    #[test]
+    fn native_submit_intent_is_fenced_once_and_survives_reopen() -> Result<()> {
+        for invalidation in [
+            "none",
+            "token",
+            "policy",
+            "generation",
+            "root",
+            "diagnostic",
+        ] {
+            let mut db = database()?;
+            own_input(&db)?;
+            let attempt = unsubmitted_native_attempt(&mut db, "owned native input")?;
+            match invalidation {
+                "token" => {
+                    db.execute("UPDATE delivery_input_tokens SET token='newer-input'", [])?;
+                }
+                "policy" => {
+                    db.execute("UPDATE meta SET policy_revision=1", [])?;
+                }
+                "generation" => {
+                    db.execute(
+                        "INSERT INTO unit_conversation_generations VALUES('unit',1)",
+                        [],
+                    )?;
+                }
+                "root" => {
+                    db.execute("UPDATE launch_roots SET native_start='ticks:8'", [])?;
+                }
+                "diagnostic" => {
+                    db.execute("UPDATE units SET diagnostic='unavailable proof'", [])?;
+                }
+                _ => {}
+            }
+            assert!(
+                matches!(apply(&mut db, Request::SubmitIntent(attempt.id.clone()), 1000)?, Reply::Updated(changed) if changed == (invalidation == "none"))
+            );
+            assert!(matches!(
+                apply(&mut db, Request::SubmitIntent(attempt.id.clone()), 1000)?,
+                Reply::Updated(false)
+            ));
+            db.execute_batch(SCHEMA)?;
+            assert_eq!(
+                confirmed(&mut db, evidence(&attempt))?,
+                invalidation == "none"
+            );
+        }
+        Ok(())
+    }
+    #[test]
+    fn native_hook_before_submit_closes_owner_without_restoring_effect_token() -> Result<()> {
+        let mut db = database()?;
+        own_input(&db)?;
+        let attempt = unsubmitted_native_attempt(&mut db, "owned native input")?;
+        apply(
+            &mut db,
+            Request::Supersede {
+                fence: attempt.fence.clone(),
+            },
+            1000,
+        )?;
+        assert!(matches!(
+            apply(&mut db, Request::SubmitIntent(attempt.id.clone()), 1000)?,
+            Reply::Updated(false)
+        ));
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        db.execute_batch(SCHEMA)?;
+        assert!(attempts(&db, "unit")?[0].receipt_closed);
+        assert!(!attempts(&db, "unit")?[0].submit_intended);
+        Ok(())
+    }
+    #[test]
+    fn receipt_diagnostics_are_visible_idempotent_and_do_not_replay() -> Result<()> {
+        let mut db = database()?;
+        let attempt = native_attempt(&mut db, "original input")?;
+        for index in 0..3 {
+            let reply = apply(
+                &mut db,
+                Request::ReceiptIssue {
+                    attempt: attempt.id.clone(),
+                    reason: "Native receipt source is unavailable (PermissionDenied)".into(),
+                    terminal: false,
+                },
+                1001,
+            )?;
+            assert!(matches!(reply, Reply::Updated(changed) if changed == (index == 0)));
+        }
+        let saved = queue(&db, "unit")?;
+        assert_eq!(saved.messages[0].status, "delivery_unknown");
+        assert_eq!(saved.messages[0].text, "original input");
+        assert_eq!(
+            saved.messages[0].error.as_ref().ok_or(Error::NotFound)?["message"],
+            "Native receipt source is unavailable (PermissionDenied)"
+        );
+        assert!(begin(&mut db, attempt.message.clone(), "terminal")?.is_none());
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert!(queue(&db, "unit")?.messages[0].error.is_none());
+        Ok(())
+    }
+    #[test]
+    fn terminal_receipt_limit_stays_closed_across_schema_reopen() -> Result<()> {
+        let mut db = database()?;
+        let attempt = native_attempt(&mut db, "original input")?;
+        apply(
+            &mut db,
+            Request::ReceiptIssue {
+                attempt: attempt.id.clone(),
+                reason: "Native receipt exceeds the 1024-record inspection limit".into(),
+                terminal: true,
+            },
+            1001,
+        )?;
+        db.execute_batch(SCHEMA)?;
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        assert!(matches!(
+            apply(
+                &mut db,
+                Request::ReceiptIssue {
+                    attempt: attempt.id.clone(),
+                    reason: "later temporary error".into(),
+                    terminal: false
+                },
+                1002
+            )?,
+            Reply::Updated(false)
+        ));
+        let saved = queue(&db, "unit")?;
+        assert_eq!(saved.messages[0].status, "delivery_unknown");
+        assert_eq!(
+            saved.messages[0].error.as_ref().ok_or(Error::NotFound)?["details"]["receipt_closed"],
+            true
+        );
+        Ok(())
+    }
+    #[test]
+    fn existing_confirmed_queue_backfills_native_event_consumption() -> Result<()> {
+        let mut db = database()?;
+        let first = native_attempt(&mut db, "first input")?;
+        let native = evidence(&first);
+        let native_id = native.native_id.clone();
+        assert!(confirmed(&mut db, native)?);
+        db.execute("DELETE FROM delivery_native_receipts", [])?;
+        db.execute_batch(SCHEMA)?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM delivery_native_receipts", [], |row| {
+                row.get::<_, i64>(0)
+            })?,
+            1
+        );
+        let second = native_attempt(&mut db, "firstinput")?;
+        let mut reused = evidence(&second);
+        reused.native_id = native_id;
+        assert!(!confirmed(&mut db, reused)?);
+        Ok(())
+    }
+    #[test]
+    fn native_receipt_event_cannot_settle_two_equivalent_attempts() -> Result<()> {
+        let mut db = database()?;
+        let first = native_attempt(&mut db, "a b")?;
+        let mut original = evidence(&first);
+        original.native_id = "one-native-event".into();
+        assert!(confirmed(&mut db, original)?);
+        let second = native_attempt(&mut db, "ab")?;
+        let mut duplicate = evidence(&second);
+        duplicate.native_id = "one-native-event".into();
+        duplicate.text = "a b".into();
+        assert!(!confirmed(&mut db, duplicate)?);
+        assert_eq!(queue(&db, "unit")?.messages[1].status, "delivery_unknown");
+        Ok(())
+    }
+    #[test]
+    fn native_receipt_own_submit_keeps_window_and_later_submit_closes_it() -> Result<()> {
+        for submits in [1, 2] {
+            let mut db = database()?;
+            let attempt = native_attempt(&mut db, "owned input")?;
+            for _ in 0..submits {
+                apply(
+                    &mut db,
+                    Request::Supersede {
+                        fence: attempt.fence.clone(),
+                    },
+                    1000,
+                )?;
+            }
+            assert_eq!(confirmed(&mut db, evidence(&attempt))?, submits == 1);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn newer_hook_context_closes_a_native_receipt_window() -> Result<()> {
+        let mut db = database()?;
+        let first = native_attempt(&mut db, "prior native input")?;
+        insert_decision(&db, "d-new-context")?;
+        answer(&mut db, "d-new-context")?;
+        let second = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
+        assert_eq!(second.receipt_rule, ReceiptRule::Exact);
+        assert!(!confirmed(&mut db, evidence(&first))?);
+        assert!(confirmed(&mut db, evidence(&second))?);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        Ok(())
+    }
+    #[test]
+    fn legacy_receipt_without_rule_stays_exact_after_schema_reopen() -> Result<()> {
+        let mut db = database()?;
+        let id = enqueue(&mut db, "  exact\tinput  ")?;
+        let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        let mut stored = serde_json::to_value(&attempt)?;
+        stored
+            .as_object_mut()
+            .ok_or(Error::NotFound)?
+            .remove("receipt_rule");
+        db.execute(
+            "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+            params![stored.to_string(), attempt.id],
+        )?;
+        db.execute_batch(SCHEMA)?;
+        let mut changed = evidence(&attempt);
+        changed.text = "exact input".into();
+        assert!(!confirmed(&mut db, changed)?);
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        Ok(())
+    }
+    #[test]
+    fn native_receipt_keeps_every_non_whitespace_character() -> Result<()> {
+        for text in [
+            "alphaBeta",
+            "alpha beta!",
+            "alphabetaX",
+            "alphabeta\u{200b}",
+        ] {
+            let mut db = database()?;
+            let attempt = native_attempt(&mut db, "alpha beta")?;
+            let mut changed = evidence(&attempt);
+            changed.text = text.into();
+            assert!(!confirmed(&mut db, changed)?, "{text}");
+        }
+        let mut db = database()?;
+        let attempt = native_attempt(&mut db, "alpha beta")?;
+        let mut spacing = evidence(&attempt);
+        spacing.text = "\u{a0}alpha\u{2003}beta\t\n".into();
+        assert!(confirmed(&mut db, spacing)?);
+        Ok(())
+    }
+
+    #[test]
+    fn versioned_native_receipt_allows_whitespace_without_changing_payload() -> Result<()> {
+        let mut db = database()?;
+        let original = "  first\tsecond\r\nλ  ";
+        let attempt = native_attempt(&mut db, original)?;
+        assert_eq!(attempt.receipt_rule, ReceiptRule::NativeWhitespaceV1);
+        let mut observed = evidence(&attempt);
+        observed.text = "first    second\nλ".into();
+        assert!(confirmed(&mut db, observed)?);
+        assert_eq!(queue(&db, "unit")?.messages[0].text, original);
+        let saved: String = db.query_row(
+            "SELECT payload FROM delivery_attempts WHERE id=?1",
+            [&attempt.id],
+            |row| row.get(0),
+        )?;
+        let saved: Attempt = serde_json::from_str(&saved)?;
+        assert_eq!(saved.text, original);
+        assert!(saved.confirmed);
+        Ok(())
+    }
+
     #[test]
     fn old_baseline_and_superseded_generic_tokens_cannot_confirm() -> Result<()> {
         let mut db = database()?;

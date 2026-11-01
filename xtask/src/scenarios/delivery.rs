@@ -76,6 +76,27 @@ fn cli(executable: &Path, args: &[&str]) -> io::Result<Value> {
     require(value["ok"] == true, format!("delivery CLI failed: {value}"))?;
     Ok(value["data"].clone())
 }
+fn complete_transcript(executable: &Path, unit: &str) -> io::Result<Value> {
+    let mut page = cli(executable, &["transcript", unit])?;
+    if let Some(events) = page["events"].as_array_mut() {
+        for event in events
+            .iter_mut()
+            .filter(|event| event["kind"] == "user" && event["truncated"] == true)
+        {
+            let id = event["id"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("truncated event identity"))?;
+            let full = cli(executable, &["transcript", unit, "--full", id])?;
+            require(
+                full["events"][0]["id"] == id && full["events"][0]["truncated"] == false,
+                "full native user record unavailable",
+            )?;
+            *event = full["events"][0].clone();
+        }
+    }
+    Ok(page)
+}
+
 fn timestamp(seconds: u64) -> String {
     let days = (seconds / 86400) as i64;
     let z = days + 719468;
@@ -136,6 +157,10 @@ pub fn run_suite() -> io::Result<()> {
                     | "header-claude"
                     | "header-codex"
                     | "collapsed"
+                    | "receipts"
+                    | "receipt-recovery"
+                    | "receipt-unbound"
+                    | "receipt-presubmit"
                     | "launch-recovery"
             )
         }),
@@ -552,6 +577,44 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         }
         return Ok(());
     }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("receipt-unbound") {
+        for runtime in ["claude", "codex"] {
+            for mode in ["receipt-late-limit", "receipt-unbound"] {
+                first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+            }
+        }
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("receipt-presubmit") {
+        for runtime in ["claude", "codex"] {
+            for mode in ["presubmit-exact", "presubmit-space", "presubmit-refused"] {
+                first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+            }
+        }
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("receipt-recovery") {
+        for runtime in ["claude", "codex"] {
+            for mode in ["receipt-partial", "receipt-unavailable", "receipt-large"] {
+                first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+            }
+        }
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("receipts") {
+        for runtime in ["claude", "codex"] {
+            for mode in [
+                "collapsed",
+                "receipt-mismatch",
+                "receipt-multiblock",
+                "receipt-limit",
+                "receipt-oversize",
+            ] {
+                first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+            }
+        }
+        return Ok(());
+    }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("collapsed") {
         for runtime in ["claude", "codex"] {
             first_message_scenario(root, executable, tmux, runtime, "collapsed", &mut daemon)?;
@@ -638,6 +701,30 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         ("codex", "edit"),
         ("claude", "collapsed"),
         ("codex", "collapsed"),
+        ("claude", "receipt-mismatch"),
+        ("codex", "receipt-mismatch"),
+        ("claude", "receipt-multiblock"),
+        ("codex", "receipt-multiblock"),
+        ("claude", "receipt-limit"),
+        ("codex", "receipt-limit"),
+        ("claude", "receipt-oversize"),
+        ("codex", "receipt-oversize"),
+        ("claude", "receipt-partial"),
+        ("codex", "receipt-partial"),
+        ("claude", "receipt-unavailable"),
+        ("codex", "receipt-unavailable"),
+        ("claude", "receipt-large"),
+        ("codex", "receipt-large"),
+        ("claude", "receipt-late-limit"),
+        ("codex", "receipt-late-limit"),
+        ("claude", "presubmit-exact"),
+        ("codex", "presubmit-exact"),
+        ("claude", "presubmit-space"),
+        ("codex", "presubmit-space"),
+        ("claude", "presubmit-refused"),
+        ("codex", "presubmit-refused"),
+        ("claude", "receipt-unbound"),
+        ("codex", "receipt-unbound"),
         ("claude", "held"),
         ("codex", "held"),
         ("claude", "render"),
@@ -1910,7 +1997,17 @@ fn first_message_scenario(
     fs::create_dir_all(&workspace)?;
     let shim = root.join(format!("bin/{runtime}"));
     let previous_shim = fs::read(&shim)?;
-    let header = mode == "header";
+    let header = matches!(
+        mode,
+        "header"
+            | "receipt-partial"
+            | "receipt-unavailable"
+            | "receipt-limit"
+            | "receipt-oversize"
+            | "presubmit-exact"
+            | "presubmit-space"
+            | "presubmit-refused"
+    );
     let session_option = if header { "" } else { "--session-on-input" };
     let options = match mode {
         "render" | "draft" | "draft-cleared" => "--hooks-disabled --paste-render-delay-ms=3000",
@@ -1929,6 +2026,17 @@ fn first_message_scenario(
         "recovery-unknown" => "--edit-on-paste --hooks-disabled --paste-render-delay-ms=3000",
         "recovery-pending" => "--hooks-disabled",
         "collapsed" => "--collapse-paste --paste-render-delay-ms=3000",
+        "receipt-mismatch" => "--hooks-disabled --receipt-case=mismatch",
+        "receipt-multiblock" => "--hooks-disabled --receipt-case=multiblock",
+        "receipt-limit" | "receipt-late-limit" => "--hooks-disabled --receipt-case=limit",
+        "receipt-unbound" => "--hooks-disabled --hold-receipt --receipt-case=unbound",
+        "receipt-oversize" => "--hooks-disabled --receipt-case=oversize",
+        "receipt-partial" => "--hooks-disabled --receipt-case=partial",
+        "receipt-unavailable" => "--hooks-disabled --hold-receipt",
+        "receipt-large" => "--hooks-disabled --collapse-paste",
+        "presubmit-exact" | "presubmit-space" | "presubmit-refused" => {
+            "--paste-render-delay-ms=3000 --never-render-paste"
+        }
         "held" => "--hold-receipt --hooks-disabled",
         _ => "",
     };
@@ -2157,11 +2265,27 @@ fn first_message_scenario(
         )?;
     }
     let first_text = "  leading and trailing  \n\tfn code() {\n\t  value\n}\n@reply first native reply\n@tokens 7\nUnicode input: λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café\n> quoted input  \nalpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n";
+    let large_text = if mode == "receipt-large" {
+        "large complete native input ".repeat(1024)
+    } else {
+        String::new()
+    };
     let payload = format!(
-        "{first_text}\u{a0}Payload spacing\u{a0}\n/fixture/workspace/{}\n",
+        "{large_text}{first_text}\u{a0}Payload spacing\u{a0}\n/fixture/workspace/{}\n",
         "long-unbroken-segment".repeat(10)
     );
     let text = payload.as_str();
+    let native_text = if matches!(mode, "collapsed" | "receipt-large") {
+        let native = text.replace('\t', "    ");
+        if runtime == "codex" {
+            native.trim().to_owned()
+        } else {
+            native
+        }
+    } else {
+        text.to_owned()
+    };
+    let displayed = native_text.as_str();
     let conversation_revision = shown["unit"]["conversation_revision"]
         .as_u64()
         .ok_or_else(|| io::Error::other("conversation revision missing"))?
@@ -2169,6 +2293,16 @@ fn first_message_scenario(
     if mode == "recovery-pending" {
         stamp("held-launch")?;
     }
+    let receipt_source = if matches!(mode, "receipt-partial" | "receipt-unavailable") {
+        let ready = cli(executable, &["show", immutable])?;
+        Some(PathBuf::from(
+            ready["unit"]["transcript"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("ready bound receipt source"))?,
+        ))
+    } else {
+        None
+    };
     let acceptance_started = Instant::now();
     let draft = mode.starts_with("draft");
     let sent = envelope(
@@ -2223,6 +2357,158 @@ fn first_message_scenario(
         message.is_string(),
         "acceptance omitted its message identity",
     )?;
+    if mode == "receipt-unbound" {
+        wait(|| {
+            let bytes = match fs::read(directory.join("stub-state.json")) {
+                Ok(bytes) => bytes,
+                Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(failure) => return Err(failure),
+            };
+            let state: Value = serde_json::from_slice(&bytes)?;
+            Ok((state["received"] == 1 && state["status"] == "busy").then_some(()))
+        })?;
+        drop(follow_input);
+        require(
+            follower.wait(Duration::from_secs(5))?.success(),
+            "unbound follower did not stop before service restart",
+        )?;
+        drop(daemon.take());
+        fs::write(directory.join("release-receipt"), [])?;
+        wait(|| {
+            let state: Value =
+                serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+            Ok((state["last_message"] == "first native reply").then_some(()))
+        })?;
+        restart_fixture_service(root, executable, daemon)?;
+        let (input, resumed_input) = std::io::pipe()?;
+        follow_input = resumed_input;
+        let mut resumed_follow = Command::new(executable);
+        resumed_follow
+            .args(["transcript", &name, "--follow", "--json"])
+            .stdin(Stdio::from(input))
+            .stdout(fs::File::create(&follow_output)?)
+            .stderr(fs::File::create(root.join("first-follow.stderr"))?);
+        follower = OwnedChild::spawn(&mut resumed_follow)?;
+    }
+    if mode.starts_with("presubmit-") {
+        wait(|| {
+            let bytes = match fs::read(directory.join("stub-state.json")) {
+                Ok(bytes) => bytes,
+                Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(failure) => return Err(failure),
+            };
+            let state: Value = serde_json::from_slice(&bytes)?;
+            Ok((state["render_pending"] == true && state["paste_count"] == 1).then_some(()))
+        })?;
+        if mode == "presubmit-refused" {
+            thread::sleep(Duration::from_secs(8));
+            require(
+                !directory.join("stub-received.jsonl").exists(),
+                "refused attempt reached Enter",
+            )?;
+        }
+        let manual = if mode == "presubmit-space" {
+            format!("{text} ")
+        } else {
+            text.to_owned()
+        };
+        let key = |args: &[&str]| -> io::Result<()> {
+            let mut command = Command::new(tmux);
+            command
+                .arg("-S")
+                .arg(root.join("run/tmux.sock"))
+                .args(["send-keys", "-t", pane])
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            require(
+                OwnedChild::spawn(&mut command)?
+                    .wait(Duration::from_secs(5))?
+                    .success(),
+                "manual receipt input failed",
+            )
+        };
+        if mode == "presubmit-space" {
+            key(&["-l", " "])?;
+        }
+        key(&["Enter"])?;
+        let transcript = wait(|| {
+            let page = cli(executable, &["transcript", immutable])?;
+            Ok(page["events"]
+                .as_array()
+                .is_some_and(|events| {
+                    events.iter().any(|event| {
+                        event["kind"] == "assistant" && event["text"] == "first native reply"
+                    })
+                })
+                .then_some(page))
+        })?;
+        let native = cli(executable, &["show", immutable])?["unit"]["session_id"].clone();
+        require(
+            native.is_string(),
+            "manual input has no authentic native identity",
+        )?;
+        require(
+            transcript["events"].as_array().is_some_and(|events| {
+                events
+                    .iter()
+                    .filter(|event| event["kind"] == "user" && event["text"] == manual)
+                    .count()
+                    == 1
+            }),
+            "manual public input missing or duplicated",
+        )?;
+        let before = wait(|| {
+            let queue = cli(executable, &["queue", "ls", immutable])?;
+            Ok((queue["messages"][0]["status"] == "delivered"
+                || queue["messages"][0]["error"]["details"]["receipt_closed"] == true)
+                .then_some(queue))
+        })?;
+        fs::write(
+            root.join("receipt-presubmit-queue.json"),
+            serde_json::to_vec(&before)?,
+        )?;
+        require(
+            before["messages"][0]["status"] == "delivery_unknown"
+                && before["messages"][0]["error"]["details"]["receipt_closed"] == true,
+            "manual input confirmed an attempt that never reached Enter",
+        )?;
+        drop(follow_input);
+        require(
+            follower.wait(Duration::from_secs(5))?.success(),
+            "manual receipt follower did not stop on EOF",
+        )?;
+        restart_fixture_service(root, executable, daemon)?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        let after = cli(executable, &["queue", "ls", immutable])?;
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        let received: Vec<Value> = fs::read_to_string(directory.join("stub-received.jsonl"))?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        require(
+            after["messages"][0] == before["messages"][0]
+                && after["messages"][0]["id"] == message
+                && after["messages"][0]["text"] == text
+                && state["paste_count"] == 1
+                && state["received"] == 1
+                && state["enter_count"] == 1
+                && received.len() == 1
+                && received[0]["text"] == manual
+                && cli(executable, &["show", immutable])?["unit"]["session_id"] == native,
+            "manual receipt boundary changed original input or replayed after restart",
+        )?;
+        cli(executable, &["stop", immutable])?;
+        fs::write(&shim, previous_shim)?;
+        fs::remove_dir_all(&directory)?;
+        println!(
+            "first message {runtime} {mode}: 1 paste, 1 raw Enter from manual input, 0 additional Enter, 1 native input, 1 public reply, 0 attempt receipts/replays across service restart"
+        );
+        return Ok(());
+    }
     if mode.starts_with("recovery-") {
         let status = if mode == "recovery-pending" {
             "pending"
@@ -2285,6 +2571,72 @@ fn first_message_scenario(
             "withheld receipt lost original armed acceptance",
         )?;
         fs::write(directory.join("release-receipt"), [])?;
+    }
+    if matches!(mode, "receipt-partial" | "receipt-unavailable") {
+        wait(|| Ok(directory.join("stub-received.jsonl").exists().then_some(())))?;
+        let source = receipt_source
+            .clone()
+            .ok_or_else(|| io::Error::other("captured receipt source"))?;
+        require(
+            source.starts_with(root),
+            "receipt fixture source escaped containment",
+        )?;
+        let moved = source.with_extension("withheld");
+        if mode == "receipt-unavailable" {
+            fs::rename(&source, &moved)?;
+        }
+        let expected = if mode == "receipt-partial" {
+            "complete record"
+        } else {
+            "unavailable (NotFound)"
+        };
+        let unknown = wait(|| {
+            let queue = cli(executable, &["queue", "ls", immutable])?;
+            Ok(queue["messages"][0]["error"]["message"]
+                .as_str()
+                .is_some_and(|reason| reason.contains(expected))
+                .then_some(queue))
+        })?;
+        require(
+            unknown["messages"][0]["status"] == "delivery_unknown"
+                && unknown["messages"][0]["error"]["details"]["receipt_closed"] == false,
+            "temporary receipt condition became terminal or confirmed",
+        )?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        require(
+            cli(executable, &["queue", "ls", immutable])? == unknown,
+            "repeated receipt diagnostic changed queue revision",
+        )?;
+        drop(follow_input);
+        require(
+            follower.wait(Duration::from_secs(5))?.success(),
+            "receipt recovery follower did not stop before service restart",
+        )?;
+        restart_fixture_service(root, executable, daemon)?;
+        let (input, resumed_input) = std::io::pipe()?;
+        follow_input = resumed_input;
+        let mut resumed_follow = Command::new(executable);
+        resumed_follow
+            .args(["transcript", &name, "--follow", "--json"])
+            .stdin(Stdio::from(input))
+            .stdout(fs::File::create(&follow_output)?)
+            .stderr(fs::File::create(root.join("first-follow.stderr"))?);
+        follower = OwnedChild::spawn(&mut resumed_follow)?;
+        require(
+            cli(executable, &["queue", "ls", immutable])? == unknown,
+            "temporary receipt diagnostic was lost across restart",
+        )?;
+        if mode == "receipt-unavailable" {
+            fs::rename(&moved, &source)?;
+            fs::write(directory.join("release-receipt"), [])?;
+        } else {
+            fs::write(directory.join("release-partial"), [])?;
+        }
+        println!(
+            "receipt recovery {runtime} {mode}: 1 visible transient diagnostic, 3 stable probes, service restart, original input retained"
+        );
     }
     if mode == "render-stale" {
         wait(|| {
@@ -2500,18 +2852,26 @@ fn first_message_scenario(
                     })
                     .then_some(value))
             })?;
+            let bootstrap = airship_engine::operations::hash(
+                format!(
+                    "{}\0fixture-bootstrap",
+                    transcript["session_id"]
+                        .as_str()
+                        .ok_or_else(|| io::Error::other("bootstrap session"))?
+                )
+                .as_bytes(),
+            );
+            let bootstrap = &bootstrap[..32];
             require(
                 transcript["events"].as_array().is_some_and(|events| {
-                    events
-                        .iter()
-                        .filter(|event| event["kind"] == "user")
-                        .count()
-                        == 1
-                        && events
-                            .iter()
-                            .any(|event| event["kind"] == "user" && event["text"] == replacement)
+                    let users: Vec<_> = events.iter().filter(|event| event["kind"] == "user").collect();
+                    let context = usize::from(runtime == "codex");
+                    users.len() == 1 + context
+                        && users.iter().filter(|event| event["text"] == replacement).count() == 1
+                        && users.iter().all(|event| event["text"] != text)
+                        && users.iter().filter(|event| event["id"] == bootstrap && event["text"] == "synthetic project instructions\nsynthetic environment context").count() == context
                 }),
-                "discarded draft appeared as native user input",
+                "discarded draft appeared as native user input or bootstrap identity changed",
             )?;
             let native_event = transcript["events"]
                 .as_array()
@@ -2645,6 +3005,126 @@ fn first_message_scenario(
         );
         return Ok(());
     }
+    if matches!(
+        mode,
+        "receipt-mismatch"
+            | "receipt-multiblock"
+            | "receipt-limit"
+            | "receipt-oversize"
+            | "receipt-unbound"
+            | "receipt-late-limit"
+    ) {
+        let unbound =
+            mode == "receipt-unbound" || mode == "receipt-late-limit" && runtime == "claude";
+        let expected = if unbound {
+            "Native receipt source is not authenticated:"
+        } else {
+            match mode {
+                "receipt-mismatch" => "differs from the attempted input",
+                "receipt-multiblock" => "unsupported whole-message",
+                "receipt-limit" | "receipt-late-limit" => "1024-record inspection limit",
+                "receipt-oversize" => "512 KiB inspection limit",
+                "receipt-unbound" => "Native receipt source is not authenticated:",
+                _ => return Err(io::Error::other("receipt case")),
+            }
+        };
+        let saved = wait(|| {
+            let queue = cli(executable, &["queue", "ls", immutable])?;
+            let row = &queue["messages"][0];
+            Ok((row["status"] == "delivery_unknown"
+                && row["error"]["details"]["receipt_closed"] == !unbound)
+                .then_some(queue))
+        })?;
+        require(
+            saved["messages"][0]["error"]["message"]
+                .as_str()
+                .is_some_and(|reason| reason.contains(expected)),
+            format!("wrong native receipt barrier: {saved}"),
+        )?;
+        if unbound {
+            wait(|| {
+                let native: Value =
+                    serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+                Ok((native["last_message"] == "first native reply").then_some(()))
+            })?;
+        } else {
+            wait(|| {
+                let transcript = cli(executable, &["transcript", immutable])?;
+                Ok(transcript["events"]
+                    .as_array()
+                    .is_some_and(|events| {
+                        events.iter().any(|event| {
+                            event["kind"] == "assistant" && event["text"] == "first native reply"
+                        })
+                    })
+                    .then_some(()))
+            })?;
+        }
+        let shown = cli(executable, &["show", immutable])?;
+        let native: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        if unbound {
+            require(
+                shown["unit"]["session_id"] == started["unit"]["session_id"]
+                    && shown["unit"]["observation_complete"] == false,
+                "bounded source fabricated binding or completeness",
+            )?;
+        } else {
+            require(
+                shown["unit"]["session_id"] == native["session_id"]
+                    && shown["spec"]["session_id"] == native["session_id"],
+                "receipt barrier changed authentic identity",
+            )?;
+        }
+
+        drop(follow_input);
+        require(
+            follower.wait(Duration::from_secs(5))?.success(),
+            "receipt follower did not stop",
+        )?;
+        restart_fixture_service(root, executable, daemon)?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        let after = cli(executable, &["queue", "ls", immutable])?;
+        require(
+            saved == after,
+            "closed receipt changed across service restart",
+        )?;
+        require(
+            after["messages"][0]["text"] == text
+                && after["messages"][0]["id"] == message
+                && after["messages"][0]["operation"] == sent["data"]["operation_id"]
+                && after["messages"][0]["native_event_id"].is_null(),
+            "receipt refusal changed accepted payload or claimed native receipt",
+        )?;
+        let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
+        let rows: Vec<Value> = received
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        require(
+            rows.len() == 1 && rows[0]["text"] == text,
+            "receipt barrier replayed or altered input",
+        )?;
+        require(
+            envelope(executable, &["close", immutable])?["ok"] == false,
+            "close hid receipt uncertainty",
+        )?;
+        cli(executable, &["stop", immutable])?;
+        fs::write(&shim, previous_shim)?;
+        fs::remove_dir_all(&directory)?;
+        if unbound {
+            println!(
+                "first message {runtime} {mode}: 1 exact native input, 1 retained native reply, public projection unavailable, 0 receipts, incomplete source binding explicitly diagnosed, 0 replays across service restart"
+            );
+        } else {
+            println!(
+                "first message {runtime} {mode}: 1 exact native input, 1 public reply, 0 receipts, 1 persisted specific refusal, 0 replays across service restart"
+            );
+        }
+
+        return Ok(());
+    }
     let shown = wait(|| {
         let shown = cli(executable, &["show", &name])?;
         Ok((shown["unit"]["session_id"].is_string()
@@ -2670,21 +3150,21 @@ fn first_message_scenario(
         "native session binding was not persisted exactly",
     )?;
     wait(|| {
-        let transcript = cli(executable, &["transcript", &name])?;
+        let transcript = complete_transcript(executable, &name)?;
         let events = transcript["events"]
             .as_array()
             .ok_or_else(|| io::Error::other("transcript events"))?;
         require(
             events
                 .iter()
-                .filter(|event| event["kind"] == "user" && event["text"] == text)
+                .filter(|event| event["kind"] == "user" && event["text"] == displayed)
                 .count()
                 <= 1,
             "duplicate native first message",
         )?;
         Ok((events
             .iter()
-            .any(|event| event["kind"] == "user" && event["text"] == text)
+            .any(|event| event["kind"] == "user" && event["text"] == displayed)
             && events.iter().any(|event| {
                 event["kind"] == "assistant" && event["text"] == "first native reply"
             }))
@@ -2709,7 +3189,7 @@ fn first_message_scenario(
         }),
         format!("first delivery not confirmed: {queue}"),
     )?;
-    let transcript = cli(executable, &["transcript", immutable])?;
+    let transcript = complete_transcript(executable, immutable)?;
     let receipt = &queue["messages"][0]["native_event_id"];
     require(
         if draft {
@@ -2718,7 +3198,9 @@ fn first_message_scenario(
             receipt.is_string()
                 && transcript["events"].as_array().is_some_and(|events| {
                     events.iter().any(|event| {
-                        event["id"] == *receipt && event["kind"] == "user" && event["text"] == text
+                        event["id"] == *receipt
+                            && event["kind"] == "user"
+                            && event["text"] == displayed
                     })
                 })
         },
@@ -2744,9 +3226,15 @@ fn first_message_scenario(
         Ok((events
             .iter()
             .any(|event| event["event"]["data"]["text"] == "first native reply")
-            && events
-                .iter()
-                .any(|event| event["event"]["data"]["text"] == text))
+            && events.iter().any(|event| {
+                event["event"]["data"]["text"] == displayed
+                    || (mode == "receipt-large"
+                        && event["event"]["data"]["id"] == *receipt
+                        && event["event"]["data"]["truncated"] == true
+                        && event["event"]["data"]["text"]
+                            .as_str()
+                            .is_some_and(|text| displayed.starts_with(text)))
+            }))
         .then_some(()))
     })?;
     drop(follow_input);
@@ -2780,16 +3268,23 @@ fn first_message_scenario(
     )?;
     wait(|| {
         let queue = cli(executable, &["queue", "ls", &name])?;
-        let transcript = cli(executable, &["transcript", &name])?;
+        let transcript = complete_transcript(executable, &name)?;
         Ok((queue["messages"].as_array().is_some_and(|rows| {
             rows.iter().any(|row| {
                 row["id"] == continued["message_id"]
                     && row["status"] == "delivered"
                     && row["session_id"] == state["session_id"]
+                    && transcript["events"].as_array().is_some_and(|events| {
+                        events.iter().any(|event| {
+                            event["id"] == row["native_event_id"]
+                                && event["kind"] == "user"
+                                && event["text"] == continued_text
+                        })
+                    })
             })
         }) && transcript["events"].as_array().is_some_and(|rows| {
             [
-                ("user", text),
+                ("user", displayed),
                 ("assistant", "first native reply"),
                 ("user", continued_text),
                 ("assistant", "continued native reply"),

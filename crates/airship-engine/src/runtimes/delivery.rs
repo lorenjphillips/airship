@@ -1,10 +1,8 @@
-use super::{Observation, ReadAdapter, TranscriptEvent, claude, codex};
-use crate::delivery::Source;
+use super::{Observation, ReadAdapter, claude, codex};
 use serde_json::Value;
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
-    os::unix::fs::MetadataExt,
+    io::{Read, Seek, SeekFrom},
     path::Path,
     time::Duration,
 };
@@ -56,6 +54,9 @@ fn display_characters(text: &str) -> String {
 }
 
 impl ReadAdapter {
+    pub fn receipt_rule(self) -> crate::delivery::ReceiptRule {
+        crate::delivery::ReceiptRule::NativeWhitespaceV1
+    }
     pub fn session_uncreated(
         self,
         config: &Path,
@@ -443,87 +444,14 @@ impl ReadAdapter {
             Self::Codex => codex::screen::dialog_key(frame, choice),
         }
     }
-    pub fn receipt_events(
-        self,
-        source: &Source,
-        session: &str,
-    ) -> std::io::Result<Vec<(Source, TranscriptEvent)>> {
-        let mut file = File::open(Path::new(&source.path))?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file()
-            || metadata.dev() != source.device
-            || metadata.ino() != source.inode
-            || metadata.len() < source.offset
-        {
-            return Ok(vec![]);
-        }
-        let session_header = if matches!(self, Self::Codex) {
-            let mut header = Vec::new();
-            (&mut BufReader::new(&file))
-                .take(512 * 1024 + 1)
-                .read_until(b'\n', &mut header)?;
-            let record = serde_json::from_slice::<Value>(&header).ok();
-            if record.as_ref().is_none_or(|record| {
-                record["type"] != "session_meta"
-                    || record["payload"]["id"].as_str() != Some(session)
-            }) {
-                return Ok(vec![]);
-            }
-            record
-        } else {
-            None
-        };
-        file.seek(SeekFrom::Start(source.offset))?;
-        let mut reader = BufReader::new(file.take(4 * 1024 * 1024));
-        let mut line = Vec::new();
-        let mut offset = source.offset;
-        let mut events = Vec::new();
-        let mut claude = claude::transcript::Parser::for_receipts(session);
-        let mut codex = codex::transcript::Parser::new(session);
-        if let Some(header) = session_header {
-            let _ = codex.feed(&header, 0);
-        }
-        for _ in 0..1024 {
-            line.clear();
-            let count = (&mut reader)
-                .take(512 * 1024 + 1)
-                .read_until(b'\n', &mut line)?;
-            if count == 0 {
-                break;
-            }
-            if count > 512 * 1024 || line.last() != Some(&b'\n') {
-                break;
-            }
-            let start = offset;
-            offset += count as u64;
-            let Ok(record) = serde_json::from_slice::<Value>(&line) else {
-                continue;
-            };
-            if matches!(self, Self::Claude) && record["sessionId"].as_str() != Some(session) {
-                continue;
-            }
-            let native = match self {
-                Self::Claude => claude.feed(&record, start),
-                Self::Codex => codex.feed(&record, start),
-            };
-            for event in native {
-                let mut observed = source.clone();
-                observed.offset = start;
-                events.push((observed, event));
-            }
-        }
-        let after = reader.get_ref().get_ref().metadata()?;
-        if after.dev() != source.device || after.ino() != source.inode || after.len() < offset {
-            return Ok(vec![]);
-        }
-        Ok(events)
-    }
 }
 
 #[cfg(test)]
 mod receipt_tests {
     use super::*;
+    use crate::delivery::Source;
     use std::io::Write;
+    use std::os::unix::fs::MetadataExt;
 
     #[test]
     fn unused_session_requires_absence_across_native_storage()
@@ -785,6 +713,61 @@ mod receipt_tests {
         }
     }
     #[test]
+    fn receipt_reader_preserves_complete_large_user() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(crate::operations::random_hex(12)?);
+        std::fs::create_dir(&root)?;
+        let path = root.join("native.jsonl");
+        let text = "long native input ".repeat(2048);
+        let session = "87654321-4321-4321-8321-123456789abc";
+        let header = serde_json::json!({"type":"session_meta","payload":{"id":session}});
+        let user = serde_json::json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}});
+        std::fs::write(&path, format!("{header}\n{user}\n"))?;
+        let metadata = std::fs::metadata(&path)?;
+        let source = Source {
+            path: path.display().to_string(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            offset: 0,
+        };
+        let events = ReadAdapter::Codex.receipt_events(&source, session)?;
+        let user = events
+            .events
+            .iter()
+            .find(|entry| entry.event.kind == "user")
+            .ok_or("missing user")?;
+        assert!(
+            !user.event.truncated,
+            "receipt evidence inherited display truncation"
+        );
+        assert_eq!(user.event.text, text);
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_reader_refuses_partial_multiblock_input() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(crate::operations::random_hex(12)?);
+        std::fs::create_dir(&root)?;
+        let path = root.join("native.jsonl");
+        let user = serde_json::json!({"type":"user","uuid":"input","sessionId":"session","message":{"content":[{"type":"text","text":"matched first block"},{"type":"text","text":"different remainder"}]}});
+        std::fs::write(&path, format!("{user}\n"))?;
+        let metadata = std::fs::metadata(&path)?;
+        let source = Source {
+            path: path.display().to_string(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            offset: 0,
+        };
+        let events = ReadAdapter::Claude.receipt_events(&source, "session")?;
+        assert!(
+            events.events.iter().all(|entry| entry.event.kind != "user"),
+            "one block of a larger input was eligible for confirmation"
+        );
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn codex_tail_receipts_bind_the_validated_header_and_exclude_prior_input()
     -> Result<(), Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!(
@@ -808,21 +791,32 @@ mod receipt_tests {
         assert!(
             ReadAdapter::Codex
                 .receipt_events(&source, session)?
+                .events
                 .is_empty()
         );
         let mut file = std::fs::OpenOptions::new().append(true).open(&path)?;
         writeln!(file, "{input}")?;
         drop(file);
         let events = ReadAdapter::Codex.receipt_events(&source, session)?;
-        assert_eq!(events.iter().filter(|(_,event)|event.kind=="user" && event.text=="exact move continuation").count(), 1);
+        assert_eq!(
+            events
+                .events
+                .iter()
+                .filter(|entry| entry.event.kind == "user"
+                    && entry.event.text == "exact move continuation")
+                .count(),
+            1
+        );
         assert!(
             events
+                .events
                 .iter()
-                .all(|(receipt, _)| receipt.offset >= source.offset)
+                .all(|entry| entry.source.offset >= source.offset)
         );
         assert!(
             ReadAdapter::Codex
                 .receipt_events(&source, "87654321-4321-4321-8321-000000000000")?
+                .events
                 .is_empty()
         );
         std::fs::remove_dir_all(root)?;

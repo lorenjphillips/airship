@@ -121,6 +121,12 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
                     serde_json::to_string(&step)?
                 ],
             )?;
+            super::store::close_receipt_owner(
+                &tx,
+                &fence.unit,
+                "A native control attempt closed receipt attribution",
+                now,
+            )?;
             tx.execute("INSERT INTO delivery_input_tokens VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET token=excluded.token",params![fence.unit,step.id])?;
             tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,step.operation])?;
             super::store::event(&tx, "delivery.key_intent", &step.id, 1, now)?;

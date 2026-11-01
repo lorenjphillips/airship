@@ -5739,11 +5739,12 @@ async fn deliver(
                 .read_adapter()
                 .receipt_events(&transcript, &session)
                 .map_err(|failure| error("move_frozen", failure.to_string()))?;
-            if let Some((_, event)) = events
+            if let Some(entry) = events
+                .events
                 .into_iter()
-                .find(|(_, event)| event.kind == "user" && event.text == text)
+                .find(|entry| entry.event.kind == "user" && entry.event.text == text)
             {
-                return Ok::<_, ErrorRecord>(event.id);
+                return Ok::<_, ErrorRecord>(entry.event.id);
             }
             if std::time::Instant::now() >= until {
                 return Err(error(

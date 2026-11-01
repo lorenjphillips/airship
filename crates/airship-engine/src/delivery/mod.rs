@@ -277,8 +277,40 @@ pub struct Attempt {
     pub policy_revision: Option<u64>,
     #[serde(default)]
     pub first_input: bool,
+    #[serde(default)]
+    pub receipt_rule: ReceiptRule,
+    #[serde(default)]
+    pub receipt_closed: bool,
+    #[serde(default)]
+    pub submit_intended: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub receipt_diagnostic: Option<String>,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReceiptRule {
+    #[default]
+    Exact,
+    NativeWhitespaceV1,
 }
 impl Attempt {
+    pub fn receipt_matches(&self, native: &str, body: Option<&str>) -> bool {
+        match self.receipt_rule {
+            ReceiptRule::Exact => self.text == native,
+            ReceiptRule::NativeWhitespaceV1 => {
+                let mut expected = self
+                    .text
+                    .chars()
+                    .filter(|character| !character.is_whitespace())
+                    .peekable();
+                expected.peek().is_some()
+                    && expected.eq(body
+                        .unwrap_or(native)
+                        .chars()
+                        .filter(|character| !character.is_whitespace()))
+            }
+        }
+    }
     pub fn belongs_to(&self, revision: u64) -> bool {
         self.conversation_revision.unwrap_or(0) == revision
     }
@@ -295,6 +327,7 @@ pub struct Intent {
     pub message: Option<String>,
     pub native_text: Option<String>,
     pub attachments: Vec<attachments::Attachment>,
+    pub receipt_rule: ReceiptRule,
 }
 #[derive(Clone, Debug)]
 pub struct Evidence {
@@ -306,6 +339,7 @@ pub struct Evidence {
     pub native_id: String,
     pub ts: f64,
     pub text: String,
+    pub native_body: Option<String>,
     pub user: bool,
     pub token: Option<String>,
 }
@@ -317,6 +351,10 @@ pub struct NativeReceipt {
     pub ts: f64,
     #[serde(default)]
     pub source: Option<Source>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_text: Option<String>,
 }
 
 pub enum Request {
@@ -330,7 +368,13 @@ pub enum Request {
     Job(String),
     Intent(Box<Intent>),
     InputAttempt(String),
+    SubmitIntent(String),
     Confirm(Box<Evidence>),
+    ReceiptIssue {
+        attempt: String,
+        reason: String,
+        terminal: bool,
+    },
     Supersede {
         fence: Fence,
     },
@@ -393,7 +437,12 @@ impl Request {
             Self::Intent(intent) => {
                 serde_json::to_vec(&(&intent.native_text, &intent.attachments))?.len() + 4096
             }
-            Self::Confirm(evidence) => evidence.text.len() + evidence.native_id.len() + 4096,
+            Self::Confirm(evidence) => {
+                evidence.text.len()
+                    + evidence.native_body.as_ref().map_or(0, String::len)
+                    + evidence.native_id.len()
+                    + 4096
+            }
             _ => 4096,
         };
         if bytes > 4 * 1024 * 1024 {

@@ -464,7 +464,13 @@ pub async fn dispatch(
                         && source.inode == snapshot.source.inode
                         && snapshot.offsets.get(&receipt.native_id) == Some(&source.offset)
                 }) && event["id"] == receipt.native_id
-                    && event["text"] == receipt.attempt.text
+                    && event["text"].as_str()
+                        == Some(
+                            receipt
+                                .display_text
+                                .as_deref()
+                                .unwrap_or(&receipt.attempt.text),
+                        )
                     && event["ts"].as_f64() == Some(receipt.ts)
             }) {
                 event["text"] = json!(receipt.attempt.original);
@@ -1174,6 +1180,11 @@ async fn make_intent(
         .and_then(|launch| launch.root)
         .ok_or_else(|| error("not_running", "launch root unavailable"))?;
     let intent = Intent {
+        receipt_rule: if matches!(channel, "terminal" | "tick") {
+            adapter(service, unit)?.receipt_rule()
+        } else {
+            delivery::ReceiptRule::Exact
+        },
         fence: projection.fence.clone(),
         channel: channel.into(),
         source: source(projection),
@@ -1228,47 +1239,94 @@ pub async fn hook(
 
 pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
     let projection = observations::projection(service, unit).await?;
-    if projection.data["complete"] != true
-        || projection.data["continuation"] == true
-        || projection.data["reconciliation"] == true
-        || projection.fence.session.is_none()
-    {
-        return Ok(());
-    }
     let adapter = adapter(service, unit)?;
     for attempt in attempts(service, &unit.id).await? {
-        if attempt.fence.launch != unit.launch_id
+        if attempt.receipt_closed
+            || attempt.fence.launch != unit.launch_id
             || attempt.fence.session != unit.session_id
             || !attempt.belongs_to(unit.conversation_revision)
         {
             continue;
         }
         let Some(source) = attempt.source.clone() else {
+            if let Some(diagnostic) = projection.data["degraded"]
+                .as_str()
+                .or_else(|| projection.data["diagnostic"].as_str())
+            {
+                request(
+                    service,
+                    Request::ReceiptIssue {
+                        attempt: attempt.id.clone(),
+                        reason: format!("Native receipt source is not authenticated: {diagnostic}"),
+                        terminal: false,
+                    },
+                )
+                .await?;
+            }
             continue;
         };
         let session = unit.session_id.clone().unwrap_or_default();
-        let events = tokio::task::spawn_blocking(move || adapter.receipt_events(&source, &session))
+        let read = tokio::task::spawn_blocking(move || adapter.receipt_events(&source, &session))
             .await
-            .map_err(|_| error("internal", "receipt reader failed"))?
-            .unwrap_or_default();
-        for (source, event) in events {
-            if event.kind != "user" || event.truncated || event.text != attempt.text {
+            .map_err(|_| error("internal", "receipt reader failed"))?;
+        let read = match read {
+            Ok(read) => read,
+            Err(failure) => {
+                request(
+                    service,
+                    Request::ReceiptIssue {
+                        attempt: attempt.id.clone(),
+                        reason: format!(
+                            "Native receipt source is unavailable ({:?})",
+                            failure.kind()
+                        ),
+                        terminal: false,
+                    },
+                )
+                .await?;
                 continue;
             }
-            request(
+        };
+        let mut handled = false;
+        for entry in read.events {
+            let event = entry.event;
+            if attempt.receipt_rule == delivery::ReceiptRule::Exact
+                && !attempt.receipt_matches(&event.text, entry.body_v1.as_deref())
+            {
+                continue;
+            }
+            let result = request(
                 service,
                 Request::Confirm(Box::new(Evidence {
                     attempt: attempt.id.clone(),
                     unit: unit.id.clone(),
                     launch: unit.launch_id.clone(),
                     session: unit.session_id.clone().unwrap_or_default(),
-                    source: Some(source),
+                    source: Some(entry.source),
                     native_id: event.id,
                     ts: event.ts,
                     text: event.text,
+                    native_body: entry.body_v1,
                     user: true,
                     token: None,
                 })),
+            )
+            .await?;
+            if matches!(result, Reply::Updated(true))
+                || attempt.receipt_rule == delivery::ReceiptRule::NativeWhitespaceV1
+            {
+                handled = true;
+                break;
+            }
+        }
+        if !handled && let Some(issue) = read.issue {
+            request(
+                service,
+                Request::ReceiptIssue {
+                    attempt: attempt.id,
+                    reason: issue.reason().into(),
+                    terminal: issue.terminal(),
+                },
             )
             .await?;
         }
@@ -1456,11 +1514,36 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             wait_for_paste_render(std::time::Duration::from_secs(6), || check(true))
                 .map_err(|_| error("not_submitted", "placement outcome unknown"))?;
         } else {
-            server.send_key(&owned, "Enter", || wait_for_paste_render(std::time::Duration::from_secs(6), || check(true)))
+            server.send_key_attempt(&owned, "Enter", || wait_for_paste_render(std::time::Duration::from_secs(6), || check(true)), || {
+                match writer.submit_blocking(storage::DbRequest::Delivery(Request::SubmitIntent(proof.id.clone()))) {
+                    Ok(storage::DbReply::Delivery(Reply::Updated(true))) => Ok(()),
+                    _ => Err(GateClosed),
+                }
+            })
                 .map_err(|_| error("not_submitted", "submit outcome unknown"))?;
         }
         Ok(())
     }).await;
+    if !draft
+        && !matches!(result, Ok(Ok(())))
+        && let Some(active) = attempts(service, &unit.id)
+            .await?
+            .into_iter()
+            .find(|active| active.id == attempt.id)
+        && !active.submit_intended
+    {
+        request(
+            service,
+            Request::ReceiptIssue {
+                attempt: attempt.id.clone(),
+                reason:
+                    "Input stopped before the submit boundary; native receipt attribution is closed"
+                        .into(),
+                terminal: true,
+            },
+        )
+        .await?;
+    }
     if draft
         && matches!(result, Ok(Ok(())))
         && let Reply::Attempt(Some(active)) =
@@ -2018,11 +2101,11 @@ async fn new_interrupt_turn(
         .await
         .map_err(|_| error("internal", "interrupt turn evidence reader failed"))?
         .map_err(|_| error("not_running", "interrupt turn source unavailable"))?;
-    Ok(events.iter().any(|(source, event)| {
-        event.kind == "user"
-            && !event.truncated
-            && source.offset >= saved.offset
-            && event.ts > prior.created_at as f64
+    Ok(events.events.iter().any(|entry| {
+        entry.event.kind == "user"
+            && !entry.event.truncated
+            && entry.source.offset >= saved.offset
+            && entry.event.ts > prior.created_at as f64
     }))
 }
 

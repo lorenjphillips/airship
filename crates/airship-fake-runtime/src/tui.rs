@@ -49,6 +49,7 @@ pub struct Tui {
     never_render_paste: bool,
     placeholder_version: u8,
     hold_receipt: bool,
+    receipt_case: Option<String>,
 }
 
 fn composer_rows(text: &str, columns: usize) -> Vec<String> {
@@ -182,6 +183,7 @@ impl Tui {
         let mut never_render_paste = false;
         let mut crash_before_input = false;
         let mut hold_receipt = false;
+        let mut receipt_case = None;
         let expanded: Vec<String> = args
             .iter()
             .flat_map(|arg| {
@@ -232,6 +234,7 @@ impl Tui {
                 }
                 "--crash-before-input" => crash_before_input = true,
                 "--hold-receipt" => hold_receipt = true,
+                "--receipt-case" => receipt_case = Some(value()?.clone()),
                 "--session-id" => session = Some(value()?.clone()),
                 "--resume" | "resume" => {
                     session = Some(value()?.clone());
@@ -380,6 +383,7 @@ impl Tui {
             never_render_paste,
             placeholder_version: 0,
             hold_receipt,
+            receipt_case,
             record,
             resume,
         };
@@ -438,7 +442,22 @@ impl Tui {
 
     fn message(&mut self, role: &str, text: &str) -> io::Result<()> {
         if self.emulation == Emulation::Codex {
-            self.event("response_item", json!({"type":"message","role":role,"content":[{"type":if role=="user" {"input_text"}else{"output_text"},"text":text}]}))
+            if role != "user" {
+                return self.event("response_item", json!({"type":"message","role":role,"content":[{"type":"output_text","text":text}]}));
+            }
+            let id = format!(
+                "fixture-message-{}",
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            );
+            let turn = format!("fixture-turn-{}", self.state["received"]);
+            append(
+                &self.transcript,
+                &json!({"type":"response_item","timestamp":timestamp(),"payload":{"type":"message","id":id,"role":"user","content":[{"type":"input_text","text":text}],"internal_chat_message_metadata_passthrough":{"turn_id":turn,"content_item_kinds":["user.text"]}},"metadata":{"user_input_order":self.state["received"],"retained_source":{"complete":true,"id":{"message_id":id,"turn_id":turn,"role":"user"}}}}),
+            )?;
+            self.event("event_msg", json!({"type":"item_completed","turn_id":turn,"item":{"type":"UserMessage","content":[{"type":"text","text":text}]}}))
         } else {
             append(
                 &self.transcript,
@@ -722,7 +741,91 @@ impl Tui {
         }
         self.state["status"] = json!("busy");
         self.state["draft"] = json!("");
-        self.message("user", prompt)?;
+        if self.emulation == Emulation::Codex {
+            let turn = format!("fixture-turn-{}", self.state["received"]);
+            self.event("event_msg", json!({"type":"task_started","turn_id":turn}))?;
+            if self.state["bootstrap_written"] != true {
+                self.event("response_item", json!({"type":"message","id":"fixture-bootstrap","role":"user","content":[{"type":"input_text","text":"synthetic project instructions"},{"type":"input_text","text":"synthetic environment context"}],"internal_chat_message_metadata_passthrough":{"turn_id":turn,"content_item_kinds":["agents_md.instructions","environments.environment_context"]}}))?;
+                self.state["bootstrap_written"] = json!(true);
+            }
+            self.event("world_state", json!({"full":true,"state":{}}))?;
+            self.event("turn_context", json!({"turn_id":turn,"cwd":self.cwd}))?;
+        }
+        let mut recorded = false;
+        if let Some(case) = self.receipt_case.take() {
+            match case.as_str() {
+                "mismatch" => {
+                    self.message("user", &"different complete native input ".repeat(2048))?
+                }
+                "multiblock" => {
+                    if self.emulation == Emulation::Claude {
+                        append(
+                            &self.transcript,
+                            &json!({"type":"user","sessionId":self.session,"timestamp":timestamp(),"uuid":"unrepresentable-input","message":{"content":[{"type":"text","text":prompt},{"type":"text","text":"different remaining input"}]}}),
+                        )?;
+                    } else {
+                        self.event("response_item", json!({"type":"message","role":"user","content":[{"type":"input_text","text":prompt},{"type":"input_text","text":"different remaining input"}]}))?;
+                    }
+                }
+                "limit" => {
+                    for _ in 0..1025 {
+                        if self.emulation == Emulation::Claude {
+                            append(
+                                &self.transcript,
+                                &json!({"type":"system","subtype":"session_start","sessionId":self.session,"timestamp":timestamp()}),
+                            )?;
+                        } else {
+                            self.event("event_msg", json!({"type":"task_started"}))?;
+                        }
+                    }
+                }
+                "oversize" => self.message("user", &"x".repeat(524_288))?,
+                "unbound" => self.message("assistant", &"x".repeat(1_048_577))?,
+                "partial" => {
+                    let record = if self.emulation == Emulation::Claude {
+                        json!({"type":"user","sessionId":self.session,"timestamp":timestamp(),"uuid":format!("partial-{}", self.state["received"]),"message":{"content":[{"type":"text","text":prompt}]}})
+                    } else {
+                        json!({"type":"response_item","timestamp":timestamp(),"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":prompt}]}})
+                    };
+                    let mut file = OpenOptions::new().append(true).open(&self.transcript)?;
+                    serde_json::to_writer(&mut file, &record)?;
+                    file.flush()?;
+                    self.state["receipt_partial"] = json!(true);
+                    self.save()?;
+                    let deadline = Instant::now() + Duration::from_secs(60);
+                    while !self.directory.join("release-partial").is_file() {
+                        if Instant::now() >= deadline {
+                            return Err(io::Error::other("partial receipt release deadline"));
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    file.write_all(b"\n")?;
+                    recorded = true;
+                }
+                _ => return Err(io::Error::other("unknown native receipt fixture")),
+            }
+        }
+        let native = if self.collapse_paste {
+            if self.emulation == Emulation::Claude {
+                format!(
+                    "\n\n<pasted_content id=\"{}\">\n{}\n</pasted_content id=\"{}\">\n",
+                    self.state["received"],
+                    prompt.replace('\t', "    "),
+                    self.state["received"]
+                )
+            } else {
+                prompt
+                    .replace("\r\n", "\n")
+                    .replace('\t', "    ")
+                    .trim()
+                    .to_owned()
+            }
+        } else {
+            prompt.to_owned()
+        };
+        if !recorded {
+            self.message("user", &native)?;
+        }
         self.save()?;
         if self.delayed_start {
             self.delayed_start = false;
@@ -891,6 +994,7 @@ impl Tui {
         let last = self.state["last_message"].as_str().unwrap_or("").to_owned();
         self.message("assistant", &last)?;
         if self.emulation == Emulation::Codex {
+            self.event("token_usage_record", json!({"session_id":self.session,"turn_id":format!("fixture-turn-{}", self.state["received"]),"usage":{}}))?;
             self.event("event_msg",json!({"type":"token_count","info":{"last_token_usage":{"input_tokens":self.state["tokens"]},"total_token_usage":{"input_tokens":self.state["tokens"]}}}))?;
             self.event(
                 "event_msg",
@@ -1044,6 +1148,8 @@ impl Tui {
                     }
                     b"\x1b[201~" => {
                         pasted = false;
+                        self.state["draft"] = json!(String::from_utf8_lossy(&pending));
+                        self.save()?;
                         if !self.paste_render_delay.is_zero() || self.never_render_paste {
                             let started = Instant::now();
                             self.render_pending = true;
@@ -1094,6 +1200,11 @@ impl Tui {
                 }
                 continue;
             }
+            if !pasted && matches!(byte, b'\r' | b'\n') {
+                self.state["enter_count"] =
+                    json!(self.state["enter_count"].as_u64().unwrap_or(0) + 1);
+                self.save()?;
+            }
             if self.dialog.is_some()
                 && (matches!(byte, b'\n' | b'\r')
                     || self.emulation != Emulation::Codex && matches!(byte, b'1' | b'2'))
@@ -1141,8 +1252,10 @@ impl Tui {
                 }
                 pending.push(byte);
             }
-            self.state["draft"] = json!(String::from_utf8_lossy(&pending));
-            self.save()?;
+            if !pasted {
+                self.state["draft"] = json!(String::from_utf8_lossy(&pending));
+                self.save()?;
+            }
         }
         self.hook("SessionEnd", json!({"reason":"exit"}))?;
         write!(output, "\x1b[?2004l")?;

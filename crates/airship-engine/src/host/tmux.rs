@@ -1361,6 +1361,15 @@ impl ManagedServer {
         key: &str,
         ready: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        self.send_key_attempt(owned, key, ready, || Ok(()))
+    }
+    pub fn send_key_attempt(
+        &self,
+        owned: &OwnedPane,
+        key: &str,
+        ready: impl FnOnce() -> Result<()>,
+        intended: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         if !matches!(
             key,
             "Enter" | "Escape" | "C-c" | "Tab" | "Up" | "Down" | "Left" | "Right" | "BSpace"
@@ -1383,6 +1392,7 @@ impl ManagedServer {
                 "BSpace" => b"\x7f",
                 _ => return Err(Error::Invalid("unsupported named key")),
             };
+            intended()?;
             registry.request(
                 &launch,
                 super::supervisor::Request::Input {
@@ -1392,6 +1402,7 @@ impl ManagedServer {
             )?;
             return Ok(());
         }
+        intended()?;
         self.0
             .invoke(vec![
                 "send-keys".into(),

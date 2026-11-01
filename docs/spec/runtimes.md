@@ -734,17 +734,52 @@ uncertain conversation never silently becomes fresh.
    bound, checked every 100 ms after an initial 50 ms delay. Every poll revalidates the writer-owned
    attempt and exact native pane/process; send-key repeats ownership validation. Other visible
    changes, read failure, ownership change or timeout stop without Enter and retain uncertainty.
-   Polling never repeats paste. Whitespace-only concurrent edits are an accepted display limitation:
-   exact native receipt mismatch remains unknown and never replays, even if Enter already occurred.
-4. Confirm only an exact native user event under the attempt's authentic session, source and
-   launch fences. Hook text, idle state, a vanished draft and process liveness are insufficient.
+   Polling never repeats paste. Whitespace-only concurrent edits are an accepted display limitation.
+4. After the final render and native identity checks, the service atomically admits one submit intent
+   immediately before Enter. This records admission, not key delivery. Known earlier failure closes
+   receipt attribution; uncertainty after submit intent may reconcile without another Enter.
+   New native terminal attempts persist `native_whitespace_v1`. Their first eligible complete native
+   user input must belong to the active receipt window under the attempt's unit, launch, conversation
+   revision, authentic session, source identity, source position and timestamp fences. Each adapter
+   supplies whole-message evidence separately from display truncation. The versioned rule removes
+   only its known complete native paste wrapper, then compares with all Unicode whitespace removed;
+   every other character must match. Queue/paste bytes and raw native evidence remain unchanged.
+   This accepts undetected whitespace-only differences, including semantically different code
+   indentation or word spacing. It does not establish causality beyond these recorded fences.
+   An unrelated first input closes the window even if a later input matches. Native event consumption
+   is unique across attempts. Hook text, idle state, a vanished draft and process liveness are
+   insufficient. Existing attempts without a rule and hook-context attempts retain exact native-byte
+   matching. Wrapper grammar changes require a new receipt rule version.
 5. Without a receipt retain delivery uncertainty; synchronous input returns `not_submitted`.
    Never retry Enter: the first submission may already have opened a dialog or a new composer.
    Leave any remaining text in the box; the caller must inspect the uncertain submission.
 
 Explicit `send --queue` replies after durable queue acceptance and job arming. Delivery continues
 asynchronously under the same gates; later native receipt or uncertainty belongs to that original
-message and operation. A late exact receipt may settle uncertainty without sending input again.
+message and operation. A late receipt may settle uncertainty under its persisted rule and window
+without sending input again. After submit intent, the original submission hook may mark its receipt window once;
+a later native submission, input intent or control intent closes that window. First session binding
+can extend only the original same-generation attempt. Service restart preserves the window.
+
+Native bootstrap context is distinct from submitted user input. The rollout adapter recognizes
+only complete input-text blocks whose structured content-item kinds are all
+`agents_md.instructions` or `environments.environment_context`, with matching block count and
+nonempty turn identity, and no submission metadata. It does not classify message text. Tagged
+submitted text requires one `user.text` block, numeric input order and complete retained-source
+proof whose message ID, turn ID and user role match the record. Partial, mixed or contradictory
+metadata is a barrier. Fully untagged single-block records retain compatibility. A native
+submission mirror requires an earlier whole user record with identical native text and matching
+known turn identity; an orphan mirror cannot hide an intervening input. Supported world-state,
+turn and token-usage records are non-input evidence.
+
+Receipt inspection is bounded to 1024 records, 4 MiB and 512 KiB per complete record from the
+saved baseline. Complete user text is independent of the display's text cap. Multi-block or
+unsupported whole inputs, invalid records, source/session contradictions and exhausted budgets
+close attribution with a specific visible uncertainty reason. They cannot be skipped to match a
+later input. A partial final record or unavailable source remains explicitly unknown and may be
+read again without input. A complete eligible user before a later read barrier can still settle.
+The reader verifies the opened file and current path identity after reading and carries the whole
+record end separately from the public event's start offset.
 
 - `interrupt()` sends `Escape`, waits 4 s, and confirms `busy` has cleared. It is used by `move --when now`
   and `--apply now`.

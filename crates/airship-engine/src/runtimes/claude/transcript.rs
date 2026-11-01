@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use super::super::TranscriptEvent;
 use super::{session, string, text, usage};
 
-pub(crate) fn native_body(text: &str) -> &str {
+pub(crate) fn native_body_v1(text: &str) -> &str {
     let Some(rest) = text.strip_prefix("\n\n<pasted_content id=\"") else {
         return text;
     };
@@ -72,6 +72,7 @@ impl Parser {
     pub(crate) fn for_receipts(session_id: &str) -> Self {
         Self {
             raw_user_text: true,
+            full: true,
             ..Self::new(session_id)
         }
     }
@@ -247,7 +248,7 @@ impl Parser {
                             && typ == "text"
                             && content.len() == 1
                         {
-                            native_body(&value).to_owned()
+                            native_body_v1(&value).to_owned()
                         } else {
                             value
                         };

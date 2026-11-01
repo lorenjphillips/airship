@@ -770,11 +770,11 @@ fn native_paste_wrapper_keeps_raw_receipt_bytes_and_event_identity() -> Result {
     let receipts = runtimes::ReadAdapter::Claude.receipt_events(&source, "session")?;
     let mut parser = transcript::Parser::new("session");
     let public = parser.feed(&record, 0);
-    assert_eq!(receipts.len(), 1);
-    assert_eq!(receipts[0].1.text, native);
+    assert_eq!(receipts.events.len(), 1);
+    assert_eq!(receipts.events[0].event.text, native);
     assert_eq!(public[0].text, "fixture body  ");
-    assert_eq!(public[0].id, receipts[0].1.id);
-    assert_eq!(receipts[0].0.offset, 0);
+    assert_eq!(public[0].id, receipts.events[0].event.id);
+    assert_eq!(receipts.events[0].source.offset, 0);
     fs::remove_dir_all(root)?;
     Ok(())
 }
