@@ -17,7 +17,7 @@ import Observation
     var awaitingFirstTranscript: Bool {
         ["session_unknown", "transcript_missing"].contains(unavailableReason ?? "") && boundSession == nil
             && history.items.isEmpty && !inputs.contains { $0.phase == .delivered && !$0.placesDraft && $0.binding.sameConversation(as: draftBinding) }
-            && !(queue(nil).messages ?? []).contains { $0.status == "delivered" && !isDraftPlacement($0) && isCurrentConversation($0) }
+            && !(queue(nil).messages ?? []).contains { $0.status == "delivered" && $0.control_receipt == nil && !isDraftPlacement($0) && isCurrentConversation($0) }
     }
     var ended = false
     var draft = "" { didSet { if !restoringDraft { composerCommands.selected = 0; composerCommands.dismissed = nil }; persistDraft() } }
@@ -620,7 +620,7 @@ import Observation
         let result = await read(args, host: target.host, store: store)
         guard store.active, reading == token, !Task.isCancelled else { return }
         if result.succeeded, let queue = result.data(as: MessageQueue.self) {
-            if let latest = drafts.get(scope).inputs?.first(where: { $0.id == input.id }), latest.phase == .delivered || latest.phase == .cancelled || (latest.queueRevision ?? 0) > (updated.queueRevision ?? 0) { updated = latest }
+            if let latest = drafts.get(scope).inputs?.first(where: { $0.id == input.id }), latest.phase == .delivered || latest.settled || (latest.queueRevision ?? 0) > (updated.queueRevision ?? 0) { updated = latest }
             if let message = queue.messages?.first(where: { updated.matches($0) }) { updated.observe(message, revision: queue.revision, authoritative: true) }
             retainQueue(queue, target: target, scope: scope)
         } else if draftTarget == target.id, draftKey == scope { queueFailure = result; queueCommand = args }
@@ -660,12 +660,13 @@ import Observation
         for index in (saved.inputs ?? []).indices {
             if let message = snapshot.messages?.first(where: { saved.inputs?[index].matches($0) == true }) { saved.inputs?[index].observe(message, revision: snapshot.revision) }
         }
+        saved.deliveredIDs = Array(snapshot.acknowledgedIDs(known: Set(saved.deliveredIDs ?? []), nativeEventIDs: [], session: saved.session, conversationRevision: saved.binding?.revision))
         if saved.inputs?.last?.failure == nil && !(saved.inputs ?? []).contains(where: \.fenced) { saved.failure = nil }
         drafts.put(saved, key: scope)
         guard contextSession == nil, draftTarget == target.id, draftKey == scope else { return }
         inputs = saved.inputs ?? []
         let users = Set(history.items.filter { $0.event.kind == "user" }.map(\.id))
-        let acknowledged = snapshot.acknowledgedIDs(known: deliveredQueueIDs, nativeEventIDs: users, session: transcriptSession)
+        let acknowledged = snapshot.acknowledgedIDs(known: deliveredQueueIDs, nativeEventIDs: users, session: transcriptSession ?? draftSession, conversationRevision: draftBinding.revision)
         if acknowledged != deliveredQueueIDs { deliveredQueueIDs = acknowledged; persistDraft() }
         if inputs.last?.failure == nil && !inputs.contains(where: \.fenced) { sendFailure = nil }
         observeInputs(target: target)
@@ -673,7 +674,7 @@ import Observation
     private func observeInputs(target: TermTarget) {
         guard currentTarget == target.id, draftTarget == target.id, contextSession == nil else { return }
         let users = Set(history.items.filter { $0.event.kind == "user" }.map(\.id))
-        let acknowledged = queue(nil).acknowledgedIDs(known: deliveredQueueIDs, nativeEventIDs: users, session: transcriptSession)
+        let acknowledged = queue(nil).acknowledgedIDs(known: deliveredQueueIDs, nativeEventIDs: users, session: transcriptSession ?? draftSession, conversationRevision: draftBinding.revision)
         if acknowledged != deliveredQueueIDs { deliveredQueueIDs = acknowledged; persistDraft() }
         for index in inputs.indices where inputs[index].phase == .delivered && !inputs[index].placesDraft && inputs[index].transcriptEvent == nil {
             guard inputs[index].binding.sameConversation(as: draftBinding) else { continue }
@@ -685,7 +686,7 @@ import Observation
         if inputs.count > 100 { inputs = ConversationInput.retained(inputs) }
     }
     func visibleInputs(_ unit: Unit?) -> [ConversationInput] {
-        inputs.filter { input in input.transcriptEvent == nil && input.phase != .cancelled && !(queue(unit).messages ?? []).contains(where: { input.matches($0) }) }
+        inputs.filter { input in !input.settled && !(queue(unit).messages ?? []).contains(where: { input.matches($0) }) }
     }
     func inputLabel(_ input: ConversationInput) -> String {
         input.binding.sameConversation(as: draftBinding) ? input.label : input.label + " · Previous conversation"

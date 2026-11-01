@@ -2,6 +2,41 @@ import XCTest
 @testable import Airship
 
 @MainActor final class ConversationStateTests: XCTestCase {
+    func testControlReceiptSettlesWithoutUserHistoryOrNextDraftConsumption() async throws {
+        for runtime in ["claude", "codex"] {
+            let cli = MockCLI(fixtures: nil)
+            cli.useChatResponse("send", .success(.object(["result": .string("queued"), "message_id": .string("control"), "operation_id": .string("operation")])))
+            cli.useChatResponse("transcript", .success(.object(["events": .array([]), "reason": .string("transcript_missing")])))
+            let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
+            defer { store.shutdown() }
+            var unit = Unit(name: "worker", runtime: runtime, activity: "idle", session_id: "original")
+            unit.unit_id = "unit"; unit.launch_id = "launch"; unit.conversation_revision = 0
+            store.frames["studio"] = HostStatus(id: "studio", units: [unit])
+            store.openTerminal("studio", "worker")
+            let target = store.terminal!
+            await store.chat.open(target, store: store)
+            await store.chat.composerCommands.load(target, identity: ComposerCommands.identity(target, store: store), store: store)
+            store.chat.draft = "/clear"
+            XCTAssertTrue(store.chat.canSubmit(target, store: store))
+            store.chat.send(target, store: store)
+            for _ in 0..<1000 where store.chat.isSending(target) { await Task.yield() }
+            XCTAssertEqual(store.chat.inputs.first?.phase, .queued)
+            store.chat.draft = "Next exact input\n"
+            let row = try JSONDecoder().decode(QueuedMessage.self, from: Data(#"{"id":"control","text":"/clear","status":"delivered","operation":"operation","session_id":"original","conversation_revision":0,"control_receipt":{"kind":"clear","session_id":"next","conversation_revision":1}}"#.utf8))
+            store.chat.observeQueue(MessageQueue(revision: 1, messages: [row]), target: target)
+            XCTAssertEqual(store.chat.inputs.first?.phase.rawValue, "controlled")
+            XCTAssertNil(store.chat.inputs.first?.transcriptEvent)
+            XCTAssertEqual(store.chat.inputs.first?.session, "original")
+            XCTAssertEqual(store.chat.inputs.first?.conversationRevision, 0)
+            XCTAssertTrue(store.chat.history.items.isEmpty)
+            XCTAssertTrue(store.chat.visibleQueueMessages(unit).isEmpty)
+            XCTAssertTrue(store.chat.visibleInputs(unit).isEmpty)
+            XCTAssertTrue(store.chat.awaitingFirstTranscript)
+            XCTAssertTrue(store.chat.canSubmit(target, store: store))
+            XCTAssertEqual(store.chat.draft, "Next exact input\n")
+            XCTAssertEqual(cli.calls.filter { $0.first == "send" }.count, 1)
+        }
+    }
     func testReservationReleaseKeepsAcceptedIdentityAndNextDraft() async {
         for runtime in ["claude", "codex"] {
             let cli = MockCLI(fixtures: nil)

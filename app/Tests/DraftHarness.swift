@@ -5,6 +5,7 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
 @main struct DraftHarness {
     @MainActor static func main() throws {
         try reservations()
+        try controlReceipts()
         let name = "airship-draft-tests-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
@@ -113,6 +114,68 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         precondition(generationStore.get("box-a|unit:current").text == "Newer saved text" && generationStore.get("box-a|unit:current").attachments == [file], "Same-host recovery preserves the exact draft")
         precondition(generationStore.get("box-a|unit:current").attachmentFailure == nil && generationStore.get("box-a|unit:current").attachmentCommand == [], "Recovery never transfers a source-targeted failure command")
         print("Draft, attachment, delivery acknowledgement, paging and tolerance checks passed")
+    }
+    static func controlReceipts() throws {
+        var checks = 0
+        func check(_ value: Bool) { precondition(value, "Control receipt ownership"); checks += 1 }
+        let raw = #"{"id":"control","text":"/clear","status":"delivered","operation":"operation","session_id":"original","conversation_revision":0,"control_receipt":{"kind":"clear","session_id":"next","conversation_revision":1,"future":true}}"#
+        let row = try JSONDecoder().decode(QueuedMessage.self, from: Data(raw.utf8))
+        let original = ConversationInput(text: "/clear", command: ["send", "unit", "--queue"], session: "original", messageID: "control", operationID: "operation", unitID: "unit", launchID: "launch", conversationRevision: 0, phase: .unknown)
+        var input = original
+        input.observe(row, revision: 1)
+        check(!input.fenced && input.phase.rawValue == "controlled" && input.transcriptEvent == nil && input.nativeEventID == nil)
+        check(input.session == "original" && input.conversationRevision == 0 && input.text == original.text && input.id == original.id)
+        let queue = MessageQueue(revision: 1, messages: [row])
+        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "original", conversationRevision: 0) == ["control"])
+        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "next", conversationRevision: 1) == ["control"])
+        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "unrelated", conversationRevision: 1).isEmpty)
+        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "original", conversationRevision: 1).isEmpty)
+        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "next", conversationRevision: 0).isEmpty)
+        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "original").isEmpty)
+        input = try JSONDecoder().decode(ConversationInput.self, from: JSONEncoder().encode(input))
+        check(input.phase.rawValue == "controlled" && input.transcriptEvent == nil)
+        for field in ["message", "operation", "revision"] {
+            var legacy = original
+            switch field {
+            case "message": legacy.messageID = nil
+            case "operation": legacy.operationID = nil
+            default: legacy.conversationRevision = nil
+            }
+            legacy.observe(row, revision: 2)
+            check(legacy.phase == .controlled && legacy.messageID == "control" && legacy.operationID == "operation" && legacy.conversationRevision == 0)
+        }
+        var unowned = original; unowned.unitID = nil; unowned.conversationRevision = nil
+        unowned.observe(row, revision: 2)
+        check(unowned.phase == .unknown && unowned.conversationRevision == nil)
+        var overflow = row; overflow.conversation_revision = UInt64.max
+        check(overflow.controlReceipt == nil)
+        for (before, after) in [(#""kind":"clear""#, #""kind":"unknown""#), (#""session_id":"next""#, #""session_id":"original""#), (#""conversation_revision":1"#, #""conversation_revision":0"#), (#""conversation_revision":1"#, #""conversation_revision":"1""#), (#""operation":"operation""#, #""operation":"""#), (#""status":"delivered""#, #""status":"delivered","draft":true"#), (#""status":"delivered""#, #""status":"delivered","native_event_id":"user""#)] {
+            let malformed = try JSONDecoder().decode(QueuedMessage.self, from: Data(raw.replacingOccurrences(of: before, with: after).utf8))
+            check(MessageQueue(messages: [malformed]).acknowledgedIDs(known: [], nativeEventIDs: [], session: "original", conversationRevision: 0).isEmpty)
+            var unknown = original; unknown.observe(malformed, revision: 2)
+            check(unknown.fenced && unknown.transcriptEvent == nil)
+        }
+        for field in ["message", "operation", "conversation", "session"] {
+            var wrong = row
+            switch field {
+            case "message": wrong.id = "other"
+            case "operation": wrong.operation = "other"
+            case "conversation": wrong.conversation_revision = 4
+            default: wrong.session_id = "unrelated"
+            }
+            var unknown = original; unknown.observe(wrong, revision: 2)
+            check(unknown.fenced && unknown.session == "original")
+        }
+        var operation = original
+        operation.complete(.success(.object(["result": .string("sent"), "control_receipt": .object(["kind": .string("clear"), "session_id": .string("next"), "conversation_revision": .number(1)])])))
+        check(operation.phase.rawValue == "controlled" && operation.transcriptEvent == nil && operation.session == "original")
+        var wrongOperation = original
+        wrongOperation.complete(.success(.object(["result": .string("sent"), "operation_id": .string("other"), "control_receipt": .object(["kind": .string("clear"), "session_id": .string("next"), "conversation_revision": .number(1)])])))
+        check(wrongOperation.phase == .unknown && wrongOperation.operationID == "operation")
+        var invalidOperation = original
+        invalidOperation.complete(.success(.object(["result": .string("sent"), "control_receipt": .object(["kind": .string("clear"), "session_id": .string("original"), "conversation_revision": .number(1)])])))
+        check(invalidOperation.phase == .unknown && invalidOperation.transcriptEvent == nil)
+        print("Control receipt model: \(checks) checks passed")
     }
     static func reservations() throws {
         var checks = 0

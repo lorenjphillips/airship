@@ -1068,6 +1068,14 @@ ID returns the exact accepted message and operation to queued. Message, operatio
 ownership must match; stale snapshots or reused release receipts cannot clear the fence. Actual
 unknown effects remain inspectable and fenced. Reservation recovery never sends, duplicates or
 restores accepted input into the next draft.
+Delivered control rows carry an authenticated `control_receipt`, distinct from native user-event
+receipts. A clear receipt must name a different nonempty session and the exact successor revision
+of its original queue row. Settlement preserves the original message, operation, session and revision;
+it creates no transcript event and does not count as ordinary first input. Queue acknowledgment
+requires the selected original or next session/revision pair, and persists in the original unit scope
+even while another conversation is selected or its transcript is absent. Malformed or contradictory
+control evidence cannot settle an uncertain input. Confirmed controls join the bounded settled-input
+retention set. Receipt processing never changes the selected native binding or sends another message.
 
 Native Chat sends ordinary text through `send --queue`. The shared status feed’s `unit.queue`
 drives `ChatQueue.swift`: 28 pt single-line rows above the composer, at most four visible before

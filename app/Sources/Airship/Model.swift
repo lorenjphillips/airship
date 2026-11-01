@@ -853,6 +853,18 @@ struct ProviderRecord: Codable, Identifiable {
 struct ProvidersList: Codable { var providers: [ProviderRecord]? }
 struct ProviderModels: Codable { var models: [ModelEntry]? }
 
+struct ConversationControlReceipt: Codable, Equatable {
+    var kind: String
+    var session_id: String
+    var conversation_revision: UInt64
+
+    func follows(session: String?, revision: UInt64?) -> Bool {
+        guard kind == "clear", !session_id.isEmpty, let session, !session.isEmpty, session != session_id,
+              let revision, revision < UInt64.max else { return false }
+        return conversation_revision == revision + 1
+    }
+}
+
 struct QueuedMessage: Codable, Equatable, Identifiable {
     var error: CLIError?
     var attachments: [ChatAttachment]?
@@ -866,6 +878,7 @@ struct QueuedMessage: Codable, Equatable, Identifiable {
     var native_event_id: String?
     var conversation_revision: UInt64?
     var draft: Bool?
+    var control_receipt: JSONValue?
 }
 struct MessageQueue: Codable, Equatable {
     var revision: Int? = 0
@@ -873,13 +886,21 @@ struct MessageQueue: Codable, Equatable {
 }
 
 extension QueuedMessage {
+    var controlReceipt: ConversationControlReceipt? {
+        guard status == "delivered", draft != true, native_event_id == nil, !id.isEmpty,
+              let operation, !operation.isEmpty,
+              let receipt = control_receipt?.decode(ConversationControlReceipt.self),
+              receipt.follows(session: session_id, revision: conversation_revision) else { return nil }
+        return receipt
+    }
     var notAttemptedID: String? {
         guard error?.kind == "not_ready", error?.code == "busy", error?.details?["input_outcome"]?.string == "not_attempted",
               let attempt = error?.details?["attempt_id"]?.string, !attempt.isEmpty else { return nil }
         return attempt
     }
     var deliveryLabel: String {
-        switch status {
+        if control_receipt != nil { return controlReceipt == nil ? "Check delivery" : "Conversation cleared" }
+        return switch status {
         case "delivered": draft == true ? "Placed in Terminal · press Return there" : "Delivered"
         case "delivering": "Sending…"
         case "delivery_unknown": "Check Terminal"
@@ -899,16 +920,22 @@ extension QueuedMessage {
         native_event_id = try? c.decodeIfPresent(String.self, forKey: .native_event_id)
         conversation_revision = try? c.decodeIfPresent(UInt64.self, forKey: .conversation_revision)
         draft = try? c.decodeIfPresent(Bool.self, forKey: .draft)
+        control_receipt = try c.decodeIfPresent(JSONValue.self, forKey: .control_receipt)
         attachments = try? c.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
         error = try? c.decodeIfPresent(CLIError.self, forKey: .error)
     }
 }
 
 extension MessageQueue {
-    func acknowledgedIDs(known: Set<String>, nativeEventIDs: Set<String>, session: String?) -> Set<String> {
+    func acknowledgedIDs(known: Set<String>, nativeEventIDs: Set<String>, session: String?, conversationRevision: UInt64? = nil) -> Set<String> {
         let records = messages ?? []
         guard !records.isEmpty else { return known }
         let matched = records.filter { message in
+            if message.control_receipt != nil {
+                guard let receipt = message.controlReceipt, let conversationRevision else { return false }
+                return (session == message.session_id && conversationRevision == message.conversation_revision)
+                    || (session == receipt.session_id && conversationRevision == receipt.conversation_revision)
+            }
             guard message.status == "delivered", message.draft != true, let event = message.native_event_id, message.session_id == session, session != nil else { return false }
             return nativeEventIDs.contains(event)
         }.map(\.id)

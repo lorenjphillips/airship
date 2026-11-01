@@ -2,7 +2,7 @@ import Foundation
 
 struct ConversationInput: Codable, Identifiable {
     enum Phase: String, Codable {
-        case submitting, accepted, queued, attempted, delivered, unknown, notAttempted, drafted, cancelled
+        case submitting, accepted, queued, attempted, delivered, unknown, notAttempted, drafted, cancelled, controlled
     }
     var id = UUID().uuidString
     var text: String
@@ -20,6 +20,7 @@ struct ConversationInput: Codable, Identifiable {
     var releasedAttemptID: String?
     var draftPlacement: Bool?
     var nativeEventID: String?
+    var controlReceipt: ConversationControlReceipt?
     var unitID: String?
     var launchID: String?
     var conversationRevision: UInt64?
@@ -40,6 +41,7 @@ struct ConversationInput: Codable, Identifiable {
         case .notAttempted: restoresDraft == false ? "Not sent" : "Not sent · draft preserved"
         case .drafted: "Placed in Terminal · press Return there"
         case .cancelled: "Cancelled before input"
+        case .controlled: "Conversation cleared"
         }
     }
     var placesDraft: Bool { (draftPlacement ?? Self.capturedDraftMode(command)) || phase == .drafted }
@@ -57,16 +59,27 @@ struct ConversationInput: Codable, Identifiable {
         return false
     }
     var fenced: Bool { [.submitting, .accepted, .attempted, .unknown].contains(phase) }
+    var settled: Bool { transcriptEvent != nil || phase == .cancelled || phase == .controlled }
     func blocksInput(to current: ConversationBinding) -> Bool { fenced && !binding.isEarlierConversation(than: current) }
     var inputMayHaveBeenAttempted: Bool { attemptObserved == true || phase == .attempted || ["terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(failure?.code ?? "") }
     mutating func complete(_ result: Envelope) {
+        guard ![.delivered, .drafted, .cancelled, .controlled].contains(phase) else { return }
+        if result.data?["control_receipt"] != nil {
+            if let operationID, let received = result.data?["operation_id"]?.string, operationID != received { return }
+            if let messageID, let received = result.data?["message_id"]?.string, messageID != received { return }
+        }
         operationID = result.data?["operation_id"]?.string ?? result.error?.details?["operation_id"]?.string ?? operationID
         messageID = result.data?["message_id"]?.string ?? result.error?.details?["message_id"]?.string ?? messageID
-        guard ![.delivered, .drafted, .cancelled].contains(phase) else { return }
         if result.succeeded {
             switch result.data?["result"]?.string {
             case "queued": if ![.attempted, .unknown].contains(phase) { phase = .queued }
-            case "sent": phase = placesDraft ? .drafted : .delivered; attemptObserved = true
+            case "sent":
+                if let raw = result.data?["control_receipt"] {
+                    if !placesDraft, let receipt = raw.decode(ConversationControlReceipt.self), receipt.follows(session: session, revision: conversationRevision) {
+                        controlReceipt = receipt; phase = .controlled; nativeEventID = nil; transcriptEvent = nil
+                    } else { phase = .unknown }
+                } else { phase = placesDraft ? .drafted : .delivered }
+                attemptObserved = true
             case "drafted": draftPlacement = true; phase = .drafted; attemptObserved = true; nativeEventID = nil; transcriptEvent = nil
             case "cancelled": if !inputMayHaveBeenAttempted { phase = .cancelled }
             default: phase = .unknown
@@ -81,6 +94,14 @@ struct ConversationInput: Codable, Identifiable {
     mutating func observe(_ message: QueuedMessage, revision: Int? = nil, authoritative: Bool = false) {
         guard matches(message) else { return }
         if let previous = queueRevision, let revision, revision < previous { return }
+        if phase == .controlled { return }
+        if message.status == "delivered", message.control_receipt != nil {
+            guard !placesDraft, let receipt = message.controlReceipt,
+                  messageID == message.id || operationID != nil && operationID == message.operation,
+                  conversationRevision == message.conversation_revision || conversationRevision == nil && unitID != nil,
+                  session == nil || session == message.session_id else { return }
+            controlReceipt = receipt; phase = .controlled; failure = nil; nativeEventID = nil; transcriptEvent = nil
+        }
         let release = message.notAttemptedID
         let releasesReservation = release != nil && release != releasedAttemptID
             && revision.map { $0 > (queueRevision ?? $0) } == true
@@ -100,7 +121,7 @@ struct ConversationInput: Codable, Identifiable {
             transcriptEvent = nil
             if phase == .delivered { phase = .drafted; failure = nil }
         }
-        guard ![.delivered, .drafted, .cancelled].contains(phase) else { return }
+        guard ![.delivered, .drafted, .cancelled, .controlled].contains(phase) else { return }
         switch message.status {
         case "pending":
             if releasesReservation { phase = .queued; attemptObserved = false }
@@ -122,8 +143,8 @@ struct ConversationInput: Codable, Identifiable {
         return message.id == messageID || operationID != nil && message.operation == operationID
     }
     static func retained(_ inputs: [Self]) -> [Self] {
-        let settled = Set(inputs.filter { $0.transcriptEvent != nil || $0.phase == .cancelled }.suffix(100).map(\.id))
-        return inputs.filter { $0.transcriptEvent == nil && $0.phase != .cancelled || settled.contains($0.id) }
+        let settled = Set(inputs.filter(\.settled).suffix(100).map(\.id))
+        return inputs.filter { !$0.settled || settled.contains($0.id) }
     }
 }
 

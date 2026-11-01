@@ -8,6 +8,7 @@ import Foundation
     var suspendedSend: CheckedContinuation<Envelope, Never>?
     var suspendSend = false
     var sendReply: Envelope?
+    var transcriptReply: Envelope?
     var failModels = false
     var suspendInventory = false
     var inventoryReads: [CheckedContinuation<Envelope, Never>] = []
@@ -23,6 +24,7 @@ import Foundation
             if suspendInventory { return await withCheckedContinuation { inventoryReads.append($0) } }
             return .success(.object(["hosts": .array([.object(["id": .string("box-a"), "local": .bool(true)])])]))
         default:
+            if args.first == "transcript", let transcriptReply { return transcriptReply }
             if args.first == "models", failModels { return .local("unreachable", "Models unavailable") }
             if args.first == "send", suspendSend {
                 return await withCheckedContinuation { suspendedSend = $0 }
@@ -37,6 +39,7 @@ import Foundation
 @main struct ReliabilityHarness {
     @MainActor static func main() async throws {
         await reservations()
+        try await controlReceipts()
         await sheetRecovery()
         await sendRecovery()
         var checks = 0
@@ -180,6 +183,57 @@ import Foundation
         gated.shutdown()
         check(!gated.canMutate("box-a"), "Shutdown fences further session mutations")
         print("Reliability harness: \(checks) checks passed")
+    }
+    @MainActor static func controlReceipts() async throws {
+        var checks = 0
+        func check(_ value: Bool, _ label: String) { precondition(value, label); checks += 1 }
+        let raw = #"{"id":"control","text":"/clear","status":"delivered","operation":"clear-operation","session_id":"original","conversation_revision":0,"control_receipt":{"kind":"clear","session_id":"next","conversation_revision":1,"future":true}}"#
+        let delivered = try JSONDecoder().decode(QueuedMessage.self, from: Data(raw.utf8))
+        for runtime in ["claude", "codex"] {
+            for switched in [false, true] {
+                let runner = ReliabilityRunner()
+                runner.sendReply = .success(.object(["result": .string("queued"), "message_id": .string("control"), "operation_id": .string("clear-operation")]))
+                runner.transcriptReply = .success(.object(["events": .array([]), "unavailable": .bool(true), "reason": .string("transcript_missing")]))
+                let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+                defer { store.shutdown() }
+                var unit = Unit(name: "worker", runtime: runtime, activity: "idle", session_id: "original")
+                unit.unit_id = "unit"; unit.launch_id = "launch"; unit.conversation_revision = 0
+                store.frames["box-a"] = HostStatus(id: "box-a", units: [unit])
+                store.openTerminal("box-a", "worker")
+                let target = store.terminal!
+                await store.chat.open(target, store: store)
+                await store.chat.composerCommands.load(target, identity: ComposerCommands.identity(target, store: store), store: store)
+                store.chat.draft = "/clear"
+                check(store.chat.canSubmit(target, store: store), "Clear reaches ordinary composer admission")
+                store.chat.send(target, store: store)
+                for _ in 0..<1000 where store.chat.isSending(target) { await Task.yield() }
+                check(store.chat.inputs.first?.phase == .queued, "Clear has durable queue acceptance")
+                let original = store.chat.inputs[0]
+                store.chat.draft = "First ordinary input\n"
+                let file = DraftAttachment(path: "/example/next.txt", name: "next.txt", size: 1, kind: "file")
+                store.chat.draftAttachments = [file]
+                var attempted = delivered; attempted.status = "delivery_unknown"
+                store.chat.observeQueue(MessageQueue(revision: 1, messages: [attempted]), target: target)
+                if switched { store.openTerminal("box-b", "other"); store.chat.draft = "Independent draft" }
+                store.chat.observeQueue(MessageQueue(revision: 2, messages: [delivered]), target: target)
+                if switched {
+                    check(store.chat.inputs.isEmpty && store.chat.deliveredQueueIDs.isEmpty && store.chat.draft == "Independent draft", "Control receipt stays with original selection")
+                    store.openTerminal(target.host, target.target)
+                    await store.chat.open(target, store: store)
+                }
+                check(store.chat.visibleQueueMessages(unit).isEmpty && store.chat.visibleInputs(unit).isEmpty, "Control receipt settles without a native user event")
+                check(store.chat.inputs[0].id == original.id && store.chat.inputs[0].session == "original" && store.chat.inputs[0].conversationRevision == 0, "Control preserves original accepted ownership")
+                check(store.chat.inputs[0].transcriptEvent == nil && store.chat.history.items.isEmpty, "Control never fabricates user history")
+                check(store.chat.awaitingFirstTranscript && store.chat.canSubmit(target, store: store), "Control does not consume ordinary first-input eligibility")
+                check(store.chat.draft == "First ordinary input\n" && store.chat.draftAttachments == [file], "Control preserves next bytes and attachments")
+                unit.session_id = "next"; unit.conversation_revision = 1; unit.queue = MessageQueue(revision: 2, messages: [delivered])
+                store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
+                await store.chat.open(target, store: store)
+                check(store.chat.awaitingFirstTranscript && store.chat.canSubmit(target, store: store) && store.chat.history.items.isEmpty, "Authenticated clear generation remains ready for first ordinary input")
+                check(store.chat.visibleQueueMessages(unit).isEmpty && runner.calls.filter { $0.first == "send" }.count == 1, "Clear receipt converges without replay")
+            }
+        }
+        print("Control receipt compose: \(checks) checks passed")
     }
     @MainActor static func reservations() async {
         var checks = 0
