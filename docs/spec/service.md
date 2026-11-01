@@ -706,6 +706,11 @@ changes, ownership/read failures and timeout retain uncertainty without Enter or
 whitespace-only concurrent edit is an accepted display limitation; exact native receipt mismatch
 remains unknown even if Enter occurred. Screen evidence never confirms native delivery.
 Transcripts remain an output/read model.
+Draft-only input uses the same bounded placement check and ownership fences without Enter.
+Verified placement atomically settles its attempt and draft operation; it has no native user
+receipt and cannot later be relabeled as a submitted send. Same-conversation native source
+binding may update a pending placement fence; changed conversation, token, policy or process
+prevents confirmation. Failed or uncertain placement preserves the original draft and never replays.
 Late startup hooks preserve already-verified fresh native composer observations without copying
 an expected file path into an authentic transcript field. The current screen and durable unused
 boundary are rechecked; consumed input clears fresh readiness in the writer transaction. A hook

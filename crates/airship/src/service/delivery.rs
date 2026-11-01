@@ -1384,7 +1384,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         .any(|message| Some(&message.id) == attempt.message.as_ref() && message.draft);
     let writer = service.writer.clone();
     let admitted_projection = projection.clone();
-    let _result = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
+    let result = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
         use airship_engine::host::tmux::Error::GateClosed;
         use airship_engine::observations::{Reply as ObservationReply, Request as ObservationRequest};
         let process = proof.process.managed().map_err(storage_error)?.process;
@@ -1436,28 +1436,30 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         };
         server.send_literal(&owned, &proof.text, || check(false).map(|_| ()))
             .map_err(|_| error("not_submitted", "input outcome unknown"))?;
+        std::thread::sleep(std::time::Duration::from_millis(50));
         if draft {
-            std::thread::sleep(adapter.delivery_delay());
+            wait_for_paste_render(std::time::Duration::from_secs(6), || check(true))
+                .map_err(|_| error("not_submitted", "placement outcome unknown"))?;
         } else {
-            std::thread::sleep(std::time::Duration::from_millis(50));
             server.send_key(&owned, "Enter", || wait_for_paste_render(std::time::Duration::from_secs(6), || check(true)))
                 .map_err(|_| error("not_submitted", "submit outcome unknown"))?;
         }
         Ok(())
     }).await;
-    if draft {
-        let (_, _, observed) = control_frame(service, &unit).await?;
-        if observed.draft == attempt.text {
-            request(
-                service,
-                Request::ConfirmDraft {
-                    attempt: attempt.id.clone(),
-                    fence: attempt.fence.clone(),
-                    text: observed.draft,
-                },
-            )
-            .await?;
-        }
+    if draft
+        && matches!(result, Ok(Ok(())))
+        && let Reply::Attempt(Some(active)) =
+            request(service, Request::InputAttempt(attempt.id.clone())).await?
+    {
+        request(
+            service,
+            Request::ConfirmDraft {
+                attempt: attempt.id.clone(),
+                fence: active.fence,
+                text: active.text,
+            },
+        )
+        .await?;
     }
     Ok(())
 }

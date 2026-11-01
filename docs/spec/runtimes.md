@@ -1088,6 +1088,9 @@ cache in the service SQLite runtime-command cache, with explicit refresh and sep
 `send --draft` keeps the claim and ready gate, then types a bracketed paste with `enter=False`.
 It never calls runtime submission confirmation or retries Return. This is the client route for local
 TUI commands whose results and pickers live in Terminal. Normal send behavior is unchanged.
+Placement waits for the same bounded adapter composer extraction as ordinary input. Its durable
+confirmation records placement only, retains exact payload bytes and never acquires a native user
+event ID, including if an operator later submits that draft. Unknown placement does not replay.
 
 ### Safe dialog navigation
 

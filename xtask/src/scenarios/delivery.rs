@@ -121,7 +121,14 @@ pub fn run_suite() -> io::Result<()> {
         selection.as_deref().is_none_or(|case| {
             matches!(
                 case,
-                "first" | "render" | "render-claude" | "render-codex" | "render-remaining"
+                "first"
+                    | "render"
+                    | "render-claude"
+                    | "render-codex"
+                    | "render-remaining"
+                    | "draft"
+                    | "draft-claude"
+                    | "draft-codex"
             )
         }),
         "unsupported delivery case selection",
@@ -530,6 +537,19 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         return Ok(());
     }
     if let Ok(selection) = std::env::var("AIRSHIP_DELIVERY_CASE")
+        && selection.starts_with("draft")
+    {
+        for runtime in ["claude", "codex"] {
+            if selection != "draft" && selection != format!("draft-{runtime}") {
+                continue;
+            }
+            for mode in ["draft", "draft-edit", "draft-timeout"] {
+                first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+            }
+        }
+        return Ok(());
+    }
+    if let Ok(selection) = std::env::var("AIRSHIP_DELIVERY_CASE")
         && selection.starts_with("render")
     {
         for runtime in ["claude", "codex"] {
@@ -585,6 +605,12 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         ("codex", "render-stale"),
         ("claude", "render-narrow"),
         ("codex", "render-narrow"),
+        ("claude", "draft"),
+        ("codex", "draft"),
+        ("claude", "draft-edit"),
+        ("codex", "draft-edit"),
+        ("claude", "draft-timeout"),
+        ("codex", "draft-timeout"),
     ] {
         first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
     }
@@ -1832,10 +1858,14 @@ fn first_message_scenario(
     let shim = root.join(format!("bin/{runtime}"));
     let previous_shim = fs::read(&shim)?;
     let options = match mode {
-        "render" => "--hooks-disabled --paste-render-delay-ms=3000",
+        "render" | "draft" => "--hooks-disabled --paste-render-delay-ms=3000",
         "render-narrow" => "--hooks-disabled --paste-render-delay-ms=3000 --columns=32",
-        "render-edit" => "--hooks-disabled --paste-render-delay-ms=3000 --edit-on-paste",
-        "render-timeout" => "--hooks-disabled --paste-render-delay-ms=3000 --never-render-paste",
+        "render-edit" | "draft-edit" => {
+            "--hooks-disabled --paste-render-delay-ms=3000 --edit-on-paste"
+        }
+        "render-timeout" | "draft-timeout" => {
+            "--hooks-disabled --paste-render-delay-ms=3000 --never-render-paste"
+        }
         "render-stale" => "--hooks-disabled --paste-render-delay-ms=3000",
         "disabled" => "--hooks-disabled",
         "delayed" => "--startup-hook-delayed",
@@ -1979,7 +2009,7 @@ fn first_message_scenario(
         executable,
         &["wait", &name, "--until", "ready", "--timeout", "5"],
     )?;
-    let (input, follow_input) = std::io::pipe()?;
+    let (input, mut follow_input) = std::io::pipe()?;
     let follow_output = root.join("first-follow.jsonl");
     let mut command = Command::new(executable);
     command
@@ -2043,6 +2073,12 @@ fn first_message_scenario(
             .is_some_and(Vec::is_empty),
         "stale launch changed the queue",
     )?;
+    if mode.starts_with("draft") {
+        cli(
+            executable,
+            &["wait", &name, "--until", "ready", "--timeout", "5"],
+        )?;
+    }
     let first_text = "  leading and trailing  \n\tfn code() {\n\t  value\n}\n@reply first native reply\n@tokens 7\nUnicode input: λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café\n> quoted input  \nalpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n";
     let payload = format!(
         "{first_text}\u{a0}Payload spacing\u{a0}\n/fixture/workspace/{}\n",
@@ -2054,6 +2090,7 @@ fn first_message_scenario(
         .ok_or_else(|| io::Error::other("conversation revision missing"))?
         .to_string();
     let acceptance_started = Instant::now();
+    let draft = mode.starts_with("draft");
     let sent = envelope(
         executable,
         &[
@@ -2065,28 +2102,43 @@ fn first_message_scenario(
             &conversation_revision,
             "--text",
             text,
-            "--queue",
+            if draft { "--draft" } else { "--queue" },
         ],
     )?;
     let acceptance_ms = acceptance_started.elapsed().as_millis();
-    if sent["ok"] != true {
+    if sent["ok"] != true && !matches!(mode, "draft-edit" | "draft-timeout") {
         fs::write(
             root.join("first-paste-screen.json"),
             serde_json::to_vec(&envelope(executable, &["peek", &name])?)?,
         )?;
         return Err(io::Error::other(format!("first send failed: {sent}")));
     }
-    require(
-        sent["data"]["result"] == "queued"
-            && sent["data"]["status"] == "pending"
-            && sent["data"]["operation_id"].is_string()
-            && sent["data"]["revision"].is_u64(),
-        "queued send did not acknowledge durable acceptance independently of native delivery",
-    )?;
-    println!(
-        "first acceptance {runtime} {mode}: {acceptance_ms} ms, queued pending with operation identity"
-    );
-    let message = sent["data"]["message_id"].clone();
+    if !draft {
+        require(
+            sent["data"]["result"] == "queued"
+                && sent["data"]["status"] == "pending"
+                && sent["data"]["operation_id"].is_string()
+                && sent["data"]["revision"].is_u64(),
+            "queued send did not acknowledge durable acceptance independently of native delivery",
+        )?;
+    } else if mode == "draft" {
+        require(
+            sent["data"]["result"] == "drafted",
+            "delayed draft placement was not confirmed",
+        )?;
+    }
+    if !draft {
+        println!(
+            "first acceptance {runtime} {mode}: {acceptance_ms} ms, queued pending with operation identity"
+        );
+    } else {
+        println!("draft placement {runtime} {mode}: {acceptance_ms} ms");
+    }
+    let message = if draft {
+        cli(executable, &["queue", "ls", immutable])?["messages"][0]["id"].clone()
+    } else {
+        sent["data"]["message_id"].clone()
+    };
     require(
         message.is_string(),
         "acceptance omitted its message identity",
@@ -2124,9 +2176,10 @@ fn first_message_scenario(
     }
     if matches!(
         mode,
-        "edit" | "render-edit" | "render-timeout" | "render-stale"
+        "edit" | "render-edit" | "render-timeout" | "render-stale" | "draft-edit" | "draft-timeout"
     ) {
-        let expected_draft = if matches!(mode, "render-timeout" | "render-stale") {
+        let expected_draft = if matches!(mode, "render-timeout" | "render-stale" | "draft-timeout")
+        {
             text
         } else {
             "user edited draft"
@@ -2140,11 +2193,13 @@ fn first_message_scenario(
             let state: Value = serde_json::from_slice(&bytes)?;
             Ok((state["draft"] == expected_draft).then_some(()))
         })?;
-        thread::sleep(Duration::from_secs(if mode == "render-timeout" {
-            10
-        } else {
-            1
-        }));
+        thread::sleep(Duration::from_secs(
+            if matches!(mode, "render-timeout" | "draft-timeout") {
+                10
+            } else {
+                1
+            },
+        ));
         require(
             !directory.join("stub-received.jsonl").exists(),
             "unverified draft was submitted",
@@ -2157,7 +2212,7 @@ fn first_message_scenario(
         }
         let queue = cli(executable, &["queue", "ls", &name])?;
         let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
-        if mode.starts_with("render") {
+        if mode.starts_with("render") || draft {
             require(
                 state["paste_count"] == 1,
                 "unverified input pasted more than once",
@@ -2182,6 +2237,87 @@ fn first_message_scenario(
             "first message {runtime} {mode}: 0 native inputs, 1 preserved draft, 1 unknown attempt, 0 Enter/replays across service restart"
         );
         return Ok(());
+    }
+    if draft {
+        absent_before_input()?;
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        require(
+            state["draft"] == text
+                && state["received"] == 0
+                && state["paste_count"] == 1
+                && state["prefix_drawn"] == true,
+            "draft placement changed bytes or submitted input",
+        )?;
+        require(
+            acceptance_ms >= 3000 && !directory.join("stub-received.jsonl").exists(),
+            "draft placement ignored delayed render or submitted input",
+        )?;
+        drop(follow_input);
+        require(
+            follower.wait(Duration::from_secs(5))?.success(),
+            "draft follower did not stop on EOF",
+        )?;
+        restart_fixture_service(root, executable, daemon)?;
+        let (input, resumed_input) = std::io::pipe()?;
+        follow_input = resumed_input;
+        let mut resumed_follow = Command::new(executable);
+        resumed_follow
+            .args(["transcript", &name, "--follow", "--json"])
+            .stdin(Stdio::from(input))
+            .stdout(fs::File::create(&follow_output)?)
+            .stderr(fs::File::create(root.join("first-follow.stderr"))?);
+        follower = OwnedChild::spawn(&mut resumed_follow)?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        let retained = cli(executable, &["queue", "ls", immutable])?;
+        let row = &retained["messages"][0];
+        require(
+            row["id"] == message
+                && row["status"] == "delivered"
+                && row["native_event_id"].is_null()
+                && row["text"] == text,
+            "draft receipt was lost or invented native input",
+        )?;
+        let operation = cli(
+            executable,
+            &[
+                "operation",
+                "show",
+                row["operation"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("draft operation"))?,
+            ],
+        )?;
+        require(
+            operation.to_string().contains("drafted"),
+            "draft operation result changed across service restart",
+        )?;
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        require(
+            state["paste_count"] == 1 && state["draft"] == text && state["received"] == 0,
+            "draft was replayed across service restart",
+        )?;
+        require(
+            cli(executable, &["transcript", immutable])?["events"]
+                .as_array()
+                .is_some_and(Vec::is_empty),
+            "draft invented transcript content",
+        )?;
+        let mut command = Command::new(tmux);
+        command
+            .arg("-S")
+            .arg(root.join("run/tmux.sock"))
+            .args(["send-keys", "-t", pane, "Enter"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        require(
+            OwnedChild::spawn(&mut command)?
+                .wait(Duration::from_secs(5))?
+                .success(),
+            "synthetic operator submit failed",
+        )?;
     }
     if mode == "crash" {
         wait(|| Ok(directory.join("stub-received.jsonl").exists().then_some(())))?;
@@ -2237,7 +2373,7 @@ fn first_message_scenario(
             .then_some(shown))
     })?;
     let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
-    if matches!(mode, "render" | "render-narrow") {
+    if matches!(mode, "render" | "render-narrow" | "draft") {
         require(
             state["prefix_drawn"] == true,
             "fixture did not render a partial expected prefix",
@@ -2284,7 +2420,12 @@ fn first_message_scenario(
             rows.iter().any(|row| {
                 row["id"] == message
                     && row["status"] == "delivered"
-                    && row["session_id"] == state["session_id"]
+                    && row["session_id"]
+                        == if draft {
+                            started["unit"]["session_id"].clone()
+                        } else {
+                            state["session_id"].clone()
+                        }
             })
         }),
         format!("first delivery not confirmed: {queue}"),
@@ -2292,12 +2433,16 @@ fn first_message_scenario(
     let transcript = cli(executable, &["transcript", immutable])?;
     let receipt = &queue["messages"][0]["native_event_id"];
     require(
-        receipt.is_string()
-            && transcript["events"].as_array().is_some_and(|events| {
-                events.iter().any(|event| {
-                    event["id"] == *receipt && event["kind"] == "user" && event["text"] == text
+        if draft {
+            receipt.is_null()
+        } else {
+            receipt.is_string()
+                && transcript["events"].as_array().is_some_and(|events| {
+                    events.iter().any(|event| {
+                        event["id"] == *receipt && event["kind"] == "user" && event["text"] == text
+                    })
                 })
-            }),
+        },
         "queue receipt did not name the exact native user event",
     )?;
     let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
@@ -2398,9 +2543,15 @@ fn first_message_scenario(
     cli(executable, &["close", &name])?;
     fs::write(&shim, previous_shim)?;
     fs::remove_dir_all(&directory)?;
-    println!(
-        "first message {runtime} {mode}: 2 native inputs, 2 receipts, 2 replies, 0 duplicates, exact resume, service restart, continuous first follower"
-    );
+    if draft {
+        println!(
+            "first message {runtime} {mode}: 1 verified placement with 0 automatic Enter, 1 explicit operator submit, 1 continued native send, 2 native inputs/replies, 0 duplicates, exact resume, service restart"
+        );
+    } else {
+        println!(
+            "first message {runtime} {mode}: 2 native inputs, 2 receipts, 2 replies, 0 duplicates, exact resume, service restart, continuous first follower"
+        );
+    }
     Ok(())
 }
 

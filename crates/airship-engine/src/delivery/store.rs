@@ -802,7 +802,7 @@ pub(crate) fn bind_first_input(
             || attempt.runtime != runtime
             || attempt.pane != pane
             || attempt.process.managed()?.process != root.managed()?.process
-            || !matches!(attempt.channel.as_str(), "terminal" | "tick")
+            || !matches!(attempt.channel.as_str(), "terminal" | "tick" | "draft")
         {
             continue;
         }
@@ -845,6 +845,7 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
         _ => false,
     };
     if attempt.confirmed
+        || attempt.channel == "draft"
         || !current
         || !attempt.belongs_to(crate::units::conversation::revision(
             &tx,
@@ -1007,31 +1008,16 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             fence,
             text,
         } => {
-            let saved: Option<String> = db
-                .query_row(
-                    "SELECT payload FROM delivery_attempts WHERE id=?1 AND confirmed=0",
-                    [&attempt],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(saved) = saved else {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let Reply::Attempt(Some(mut saved)) = input_attempt(&tx, &attempt)? else {
                 return Ok(Reply::Updated(false));
             };
-            let saved: Attempt = serde_json::from_str(&saved)?;
             if saved.channel != "draft"
                 || saved.fence.unit != fence.unit
                 || saved.fence.launch != fence.launch
                 || saved.fence.session != fence.session
                 || saved.text != text
             {
-                return Ok(Reply::Updated(false));
-            }
-            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            let valid: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units u JOIN delivery_input_tokens t ON t.unit=u.id WHERE u.id=?1 AND u.launch_id=?2 AND u.session_id IS ?3 AND u.closed IS NULL AND t.token=?4)", params![fence.unit,fence.launch,fence.session,attempt], |row| row.get(0))?;
-            if !valid {
-                return Ok(Reply::Updated(false));
-            }
-            if !saved.belongs_to(crate::units::conversation::revision(&tx, &fence.unit)?) {
                 return Ok(Reply::Updated(false));
             }
             let mut queue = queue(&tx, &fence.unit)?;
@@ -1044,6 +1030,11 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             message.delivered_at = Some(now);
             message.session_id = fence.session.clone();
             let result = json!({"unit":fence.unit,"result":"drafted","operation_id":message.operation,"message_id":message.id,"status":"delivered"});
+            saved.confirmed = true;
+            tx.execute(
+                "UPDATE delivery_attempts SET payload=?1,confirmed=1 WHERE id=?2",
+                params![serde_json::to_string(&saved)?, attempt],
+            )?;
             tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',result=?1,revision=revision+1,updated_at=?2 WHERE id=?3", params![result.to_string(),integer(now)?,message.operation])?;
             save_queue(&tx, &mut queue, now)?;
             event(&tx, "delivery.drafted", &attempt, 2, now)?;
@@ -2285,6 +2276,7 @@ mod tests {
     #[test]
     fn draft_paste_is_confirmed_without_inventing_a_native_user_receipt() -> Result<()> {
         let mut db = database()?;
+        own_input(&db)?;
         let Reply::Accepted {
             operation, result, ..
         } = mutate(
@@ -2322,13 +2314,98 @@ mod tests {
             Reply::Updated(true)
         ));
         assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
-        assert_eq!(attempts(&db, "unit")?.len(), 1);
+        assert!(attempts(&db, "unit")?.is_empty());
         let receipts: u64 = db.query_row("SELECT count(*) FROM delivery_receipts", [], |row| {
             unsigned(row, 0)
         })?;
         assert_eq!(receipts, 0);
-        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
         assert!(attempts(&db, "unit")?.is_empty());
+        assert!(queue(&db, "unit")?.messages[0].native_event_id.is_none());
+        Ok(())
+    }
+
+    fn own_input(db: &Connection) -> Result<()> {
+        db.execute(
+            "UPDATE units SET spec='{\"runtime\":\"fixture\",\"socket\":\"fixture\"}'",
+            [],
+        )?;
+        db.execute("INSERT INTO launch_roots VALUES('launch','unit',42,'ticks:7','fixture',1000,1000,'[null,false,false]',1000)", [])?;
+        db.execute("UPDATE unit_launches SET root_launch='launch'", [])?;
+        Ok(())
+    }
+
+    #[test]
+    fn draft_placement_follows_only_the_same_conversation_binding() -> Result<()> {
+        for invalidation in ["none", "generation", "token", "policy", "root"] {
+            let mut db = database()?;
+            own_input(&db)?;
+            db.execute("INSERT INTO unit_fresh_launches VALUES('launch')", [])?;
+            db.execute("INSERT INTO unit_jobs VALUES('start','unit','start','launch','{\"launch\":{\"mode\":\"tui\"}}','finished')", [])?;
+            db.execute("UPDATE units SET session_id=NULL", [])?;
+            db.execute("UPDATE runtime_observations SET session=NULL,data='{\"first_input_ready\":true,\"complete\":false}'", [])?;
+            let id = enqueue(&mut db, "draft spanning native binding")?;
+            let mut intent = intent_request(Some(id), "draft");
+            intent.fence.session = None;
+            intent.source = None;
+            let Reply::Attempt(Some(attempt)) = super::intent(&mut db, intent, 1000)? else {
+                return Err(Error::NotFound);
+            };
+            bind_first_input(
+                &db,
+                &attempt.process,
+                "fixture",
+                "%1",
+                "session",
+                &crate::units::SessionEvidence::StartingTranscript {
+                    path: "/fixture/transcript".into(),
+                    device: 1,
+                    inode: 2,
+                },
+            )?;
+            db.execute(
+                "UPDATE units SET session_id='session',revision=revision+1",
+                [],
+            )?;
+            let bound = attempts(&db, "unit")?.remove(0);
+            assert_eq!(bound.fence.session.as_deref(), Some("session"));
+            assert!(bound.source.is_some());
+            match invalidation {
+                "generation" => {
+                    db.execute(
+                        "INSERT INTO unit_conversation_generations VALUES('unit',1)",
+                        [],
+                    )?;
+                }
+                "token" => {
+                    db.execute("UPDATE delivery_input_tokens SET token='replacement'", [])?;
+                }
+                "policy" => {
+                    db.execute("UPDATE meta SET policy_revision=1", [])?;
+                }
+                "root" => {
+                    db.execute("UPDATE launch_roots SET pid=43", [])?;
+                }
+                _ => {}
+            }
+            let confirmed = apply(
+                &mut db,
+                Request::ConfirmDraft {
+                    attempt: bound.id,
+                    fence: bound.fence,
+                    text: bound.text,
+                },
+                1001,
+            )?;
+            assert!(
+                matches!(confirmed, Reply::Updated(value) if value == (invalidation == "none"))
+            );
+            assert_eq!(
+                attempts(&db, "unit")?.len(),
+                usize::from(invalidation != "none")
+            );
+            assert!(queue(&db, "unit")?.messages[0].native_event_id.is_none());
+        }
         Ok(())
     }
 
