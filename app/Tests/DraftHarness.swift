@@ -127,6 +127,12 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
             var released = row
             released.status = "pending"
             released.error = CLIError(kind: "not_ready", code: "busy", message: "Waiting before input", details: .object(["attempt_id": .string("attempt-\(cycle)"), "input_outcome": .string("not_attempted")]))
+            if cycle == 0 {
+                var legacy = input; legacy.attemptObserved = true
+                legacy = try JSONDecoder().decode(ConversationInput.self, from: JSONEncoder().encode(legacy))
+                legacy.observe(released, revision: revision + 1)
+                check(legacy.phase == .queued && !legacy.fenced)
+            }
             for stale in [revision - 1, revision] {
                 var copy = input; copy.observe(released, revision: stale, authoritative: true)
                 check(copy.fenced)
