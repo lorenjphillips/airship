@@ -10,6 +10,69 @@ pub use launch::{Capabilities, Claude, EffortSource};
 
 use serde_json::Value;
 
+pub(crate) fn observer_metadata(record: &Value) -> bool {
+    let kind = record["type"].as_str().unwrap_or_default();
+    [
+        "file-history-snapshot",
+        "pr-link",
+        "custom-title",
+        "agent-name",
+        "agent-color",
+        "attachment",
+        "api-request-shape",
+        "api-request-blob",
+        "api-request",
+        "cost-state",
+    ]
+    .contains(&kind)
+        || ![
+            "user",
+            "assistant",
+            "system",
+            "summary",
+            "error",
+            "progress",
+            "queue-operation",
+            "last-prompt",
+        ]
+        .contains(&kind)
+            && scalar_metadata(record, kind)
+}
+
+fn scalar_metadata(record: &Value, kind: &str) -> bool {
+    !kind.is_empty()
+        && !kind
+            .to_ascii_lowercase()
+            .split(|character: char| !character.is_ascii_alphanumeric())
+            .any(|part| matches!(part, "user" | "input" | "message" | "prompt" | "submit"))
+        && record.as_object().is_some_and(|fields| {
+            fields.iter().all(|(key, value)| {
+                !value.is_object()
+                    && !value.is_array()
+                    && !matches!(
+                        key.as_str(),
+                        "message"
+                            | "messages"
+                            | "content"
+                            | "text"
+                            | "prompt"
+                            | "body"
+                            | "input"
+                            | "payload"
+                            | "role"
+                            | "uuid"
+                            | "parentUuid"
+                            | "promptId"
+                            | "turnOrigin"
+                            | "turnPosition"
+                            | "turn_id"
+                            | "input_id"
+                            | "event_id"
+                    )
+            })
+        })
+}
+
 fn string(value: &Value) -> &str {
     value.as_str().unwrap_or_default()
 }

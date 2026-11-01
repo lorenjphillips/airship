@@ -38,6 +38,7 @@ pub struct Tui {
     startup_trust: bool,
     session_on_input: bool,
     delayed_start: bool,
+    missing_start: bool,
     crash_on_input: bool,
     crash_before_input: bool,
     edit_on_paste: bool,
@@ -48,6 +49,7 @@ pub struct Tui {
     render_pending: bool,
     paste_busy: Duration,
     paste_busy_hook: bool,
+    source_conflict_on_paste: bool,
     paste_torn: Duration,
     render_busy: bool,
     render_torn: bool,
@@ -180,12 +182,15 @@ impl Tui {
         let mut session_on_input = false;
         let mut hooks_disabled = false;
         let mut delayed_start = false;
+        let mut missing_start = false;
+        let mut session_record_disabled = false;
         let mut crash_on_input = false;
         let mut edit_on_paste = false;
         let mut collapse_paste = false;
         let mut paste_render_delay = Duration::ZERO;
         let mut paste_busy = Duration::ZERO;
         let mut paste_busy_hook = false;
+        let mut source_conflict_on_paste = false;
         let mut paste_torn = Duration::ZERO;
         let mut columns = 80;
         let mut never_render_paste = false;
@@ -223,6 +228,8 @@ impl Tui {
                 "--session-on-input" => session_on_input = true,
                 "--hooks-disabled" => hooks_disabled = true,
                 "--startup-hook-delayed" => delayed_start = true,
+                "--startup-hook-missing" => missing_start = true,
+                "--session-record-disabled" => session_record_disabled = true,
                 "--crash-on-input" => crash_on_input = true,
                 "--edit-on-paste" => edit_on_paste = true,
                 "--collapse-paste" => collapse_paste = true,
@@ -234,6 +241,7 @@ impl Tui {
                     }
                 }
                 "--paste-busy-hook" => paste_busy_hook = true,
+                "--source-conflict-on-paste" => source_conflict_on_paste = true,
                 "--paste-busy-ms" | "--paste-torn-ms" => {
                     let millis = value()?.parse::<u64>().map_err(io::Error::other)?;
                     if millis > 15_000 {
@@ -329,7 +337,9 @@ impl Tui {
                     .unwrap_or_else(|| home.join(".claude"));
                 let sessions = root.join("sessions");
                 fs::create_dir_all(&sessions)?;
-                record = Some(sessions.join(format!("{}.json", std::process::id())));
+                if !session_record_disabled {
+                    record = Some(sessions.join(format!("{}.json", std::process::id())));
+                }
                 let key: String = cwd
                     .to_string_lossy()
                     .chars()
@@ -392,6 +402,7 @@ impl Tui {
             startup_trust,
             session_on_input,
             delayed_start,
+            missing_start,
             crash_on_input,
             crash_before_input,
             edit_on_paste,
@@ -402,6 +413,7 @@ impl Tui {
             render_pending: false,
             paste_busy,
             paste_busy_hook,
+            source_conflict_on_paste,
             paste_torn,
             render_busy: false,
             render_torn: false,
@@ -1150,7 +1162,7 @@ impl Tui {
                 }
             }
         }
-        let start = if self.session.is_empty() || self.delayed_start {
+        let start = if self.session.is_empty() || self.delayed_start || self.missing_start {
             None
         } else {
             self.hook(
@@ -1226,6 +1238,22 @@ impl Tui {
                         self.state["paste_count"] =
                             json!(self.state["paste_count"].as_u64().unwrap_or(0) + 1);
                         self.save()?;
+                        if self.source_conflict_on_paste {
+                            self.source_conflict_on_paste = false;
+                            self.activate()?;
+                            let other = new_session();
+                            let record = match self.emulation {
+                                Emulation::Claude | Emulation::Stub => {
+                                    json!({"type":"mode","sessionId":other,"mode":"synthetic"})
+                                }
+                                Emulation::Codex => {
+                                    json!({"type":"session_meta","payload":{"id":other,"cwd":self.cwd}})
+                                }
+                            };
+                            append(&self.transcript, &record)?;
+                            self.state["source_conflict"] = json!(true);
+                            self.save()?;
+                        }
                         for (duration, busy) in [(self.paste_busy, true), (self.paste_torn, false)]
                         {
                             if duration.is_zero() {

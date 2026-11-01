@@ -1555,6 +1555,19 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 };
             if latest.fence.launch != active.fence.launch { return Err(refused("Input observation launch changed")); }
             if active.first_input && admitted_projection.data["first_input_ready"] == true {
+                if latest.data["input_unavailable"] == true {
+                    return Err(refused("Native input source observation is unavailable"));
+                }
+                if let Some(reason) = latest.data["input_error"].as_str() {
+                    return Err(refused(&format!("Native input source refused: {reason}")));
+                }
+                if latest.data["history_seen"] == true {
+                    return Err(refused("Native input source acquired history before submit"));
+                }
+                if latest.data["continuation"] == true
+                    || latest.data["source_present"] == true && (latest.data["complete"] != true || latest.data["reconciliation"] == true) {
+                    return Ok(RenderProbe::Pending("waiting for current native source observation".into()));
+                }
                 let native_state = latest.data["state"].as_str().unwrap_or_default().to_owned();
                 let live_observation = latest.data["observation"].clone();
                 latest = admitted_projection.clone();

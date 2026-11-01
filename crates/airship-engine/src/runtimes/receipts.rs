@@ -66,40 +66,6 @@ fn same_source(metadata: &Metadata, source: &Source, minimum: u64) -> bool {
         && metadata.len() >= minimum
 }
 
-fn scalar_metadata(record: &Value, kind: &str) -> bool {
-    !kind.is_empty()
-        && !kind
-            .to_ascii_lowercase()
-            .split(|character: char| !character.is_ascii_alphanumeric())
-            .any(|part| matches!(part, "user" | "input" | "message" | "prompt" | "submit"))
-        && record.as_object().is_some_and(|fields| {
-            fields.iter().all(|(key, value)| {
-                !value.is_object()
-                    && !value.is_array()
-                    && !matches!(
-                        key.as_str(),
-                        "message"
-                            | "messages"
-                            | "content"
-                            | "text"
-                            | "prompt"
-                            | "body"
-                            | "input"
-                            | "payload"
-                            | "role"
-                            | "uuid"
-                            | "parentUuid"
-                            | "promptId"
-                            | "turnOrigin"
-                            | "turnPosition"
-                            | "turn_id"
-                            | "input_id"
-                            | "event_id"
-                    )
-            })
-        })
-}
-
 fn submitted_user(record: &Value) -> Result<bool, ReceiptIssue> {
     let payload = &record["payload"];
     let blocks = payload["content"]
@@ -211,20 +177,10 @@ impl ReadAdapter {
                         "error",
                         "progress",
                         "queue-operation",
-                        "file-history-snapshot",
                         "last-prompt",
-                        "pr-link",
-                        "custom-title",
-                        "agent-name",
-                        "agent-color",
-                        "attachment",
-                        "api-request-shape",
-                        "api-request-blob",
-                        "api-request",
-                        "cost-state",
                     ]
                     .contains(&kind)
-                        || scalar_metadata(record, kind)
+                        || claude::observer_metadata(record)
                     {
                         Ok(false)
                     } else {

@@ -575,6 +575,8 @@ fn deferred(
     }
     airship_engine::runtimes::ReadTurn {
         first_input_ready: false,
+        source_present: state["source_present"] == true,
+        input_error: state["input_error"].as_str().map(str::to_owned),
         history_seen: state["history_seen"] == true,
         observation,
         events: vec![],
@@ -1411,6 +1413,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             projection.data["first_input_ready"] = json!(false);
             projection.data["complete"] = json!(false);
             projection.data["diagnostic"] = json!("runtime observation unavailable");
+            projection.data["input_unavailable"] = json!(true);
             if projection.data["observation"].is_object() {
                 projection.data["observation"]["activity"] = json!("unknown");
                 projection.data["observation"]["reason"] = json!("runtime observation unavailable");
@@ -1527,6 +1530,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         turn.observation.activity = "stopped".into();
         turn.observation.turn_active = Some(false);
     }
+    turn.source_present |= projection.data["source_present"] == true && !turn.reset;
+    if turn.input_error.is_none() && turn.source_present && !turn.complete && !turn.reset {
+        turn.input_error = projection.data["input_error"].as_str().map(str::to_owned);
+    }
     let first_input_ready = turn.first_input_ready
         && !dead
         && conversation.first_input()
@@ -1535,6 +1542,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         && unit.spec.runner.is_none()
         && projection.data["degraded"].is_null()
         && !turn.continuation
+        && turn.input_error.is_none()
         && (conversation.transcript_bound
             || super::session_cmds::state(service, &unit.id)
                 .await?
@@ -1558,6 +1566,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     projection.data["observation"] = observation;
     projection.data["complete"] = json!(turn.complete);
     projection.data["first_input_ready"] = json!(first_input_ready);
+    projection.data["source_present"] = json!(turn.source_present);
+    projection.data["input_error"] = json!(turn.input_error);
+    projection.data["input_unavailable"] = json!(false);
     projection.data["history_seen"] = json!(turn.history_seen);
     projection.data["continuation"] = json!(turn.continuation);
     projection.data["reconciliation"] = json!(turn.reconciliation);
@@ -1594,6 +1605,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         projection.data["complete"] = json!(false);
         projection.data["reconciliation"] = json!(true);
         projection.data["diagnostic"] = json!("runtime observation commit unavailable");
+        projection.data["input_unavailable"] = json!(true);
         observations::request(
             &service.writer,
             Request::Commit {

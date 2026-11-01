@@ -158,6 +158,10 @@ pub fn run_suite() -> io::Result<()> {
                     | "draft-claude"
                     | "draft-codex"
                     | "draft-cleared"
+                    | "metadata"
+                    | "source-conflict"
+                    | "source-conflict-claude"
+                    | "source-conflict-codex"
                     | "header"
                     | "header-claude"
                     | "header-codex"
@@ -623,6 +627,31 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("collapsed") {
         for runtime in ["claude", "codex"] {
             first_message_scenario(root, executable, tmux, runtime, "collapsed", &mut daemon)?;
+        }
+        return Ok(());
+    }
+    if let Ok(selection) = std::env::var("AIRSHIP_DELIVERY_CASE")
+        && selection.starts_with("source-conflict")
+    {
+        for runtime in ["claude", "codex"] {
+            if selection == "source-conflict" || selection == format!("source-conflict-{runtime}") {
+                first_message_scenario(
+                    root,
+                    executable,
+                    tmux,
+                    runtime,
+                    "render-conflict",
+                    &mut daemon,
+                )?;
+            }
+        }
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("metadata") {
+        for runtime in ["claude", "codex"] {
+            for mode in ["header-missing", "header-delayed"] {
+                first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+            }
         }
         return Ok(());
     }
@@ -2104,6 +2133,8 @@ fn first_message_scenario(
     let header = matches!(
         mode,
         "header"
+            | "header-missing"
+            | "header-delayed"
             | "receipt-partial"
             | "receipt-unavailable"
             | "receipt-limit"
@@ -2122,11 +2153,16 @@ fn first_message_scenario(
         "render-timeout" | "draft-timeout" => {
             "--hooks-disabled --paste-render-delay-ms=3000 --never-render-paste"
         }
+        "render-conflict" => {
+            "--hooks-disabled --paste-render-delay-ms=3000 --source-conflict-on-paste"
+        }
         "render-stale" => "--hooks-disabled --paste-render-delay-ms=3000",
         "render-busy" => "--hooks-disabled --paste-busy-ms=8000",
         "render-hook" => "--paste-busy-ms=8000 --paste-busy-hook",
         "render-torn" => "--hooks-disabled --paste-torn-ms=150",
         "disabled" | "header" => "--hooks-disabled",
+        "header-missing" => "--session-record-disabled --startup-hook-missing",
+        "header-delayed" => "--session-record-disabled --startup-hook-delayed",
         "delayed" => "--startup-hook-delayed",
         "crash" => "--crash-on-input",
         "edit" => "--edit-on-paste",
@@ -2819,12 +2855,15 @@ fn first_message_scenario(
             | "render-edit"
             | "render-timeout"
             | "render-stale"
+            | "render-conflict"
             | "draft-edit"
             | "draft-timeout"
             | "recovery-unknown"
     ) {
-        let expected_draft = if matches!(mode, "render-timeout" | "render-stale" | "draft-timeout")
-        {
+        let expected_draft = if matches!(
+            mode,
+            "render-timeout" | "render-stale" | "draft-timeout" | "render-conflict"
+        ) {
             text
         } else {
             "user edited draft"
@@ -2838,6 +2877,20 @@ fn first_message_scenario(
             let state: Value = serde_json::from_slice(&bytes)?;
             Ok((state["draft"] == expected_draft).then_some(()))
         })?;
+        if mode == "render-conflict" {
+            wait(|| {
+                let state: Value =
+                    serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+                require(
+                    state["received"] == 0 && state["enter_count"].as_u64().unwrap_or(0) == 0,
+                    "contradictory native source reached Enter",
+                )?;
+                let row = cli(executable, &["queue", "ls", &name])?["messages"][0].clone();
+                Ok((row["error"]["details"]["receipt_closed"] == true
+                    && row.to_string().contains("source"))
+                .then_some(()))
+            })?;
+        }
         if matches!(mode, "render-timeout" | "draft-timeout") {
             let until = Instant::now() + Duration::from_secs(35);
             loop {

@@ -747,6 +747,11 @@ composer, no busy/startup discovery state or dialog, and no contradictory native
 open rollout. The service binds that evidence to the current owned launch, process and pane.
 Transcript absence does not prevent first input. Trust, login, pickers, drafts, stale roots and
 incomplete discovery close the gate. Both paste and submit revalidate the current viewport.
+An in-flight first attempt may retain its admitted unused-launch permission after consuming that
+permission in storage. It cannot replace current source evidence with its admission snapshot:
+new native history, invalid identity or an observation failure stops before Enter; a present but
+incomplete source waits within the same render deadline. Expected hook paths do not prove source
+presence. Current authenticated busy, compaction and dialog evidence remains authoritative.
 Each adapter extracts the entire current composer using its native marker and complete footer
 boundary; footer-shaped input and embedded prompt markers cannot discard edits or select history.
 The display check removes Unicode whitespace from both sides while preserving every other

@@ -44,6 +44,7 @@ pub struct Parser {
     index: BTreeMap<String, usize>,
     retained_bytes: usize,
     pub reconciliation_required: bool,
+    session_mismatch: bool,
     pub usage: usage::TokenUsage,
     pub history_seen: bool,
 }
@@ -59,6 +60,7 @@ impl Parser {
             index: BTreeMap::new(),
             retained_bytes: 0,
             reconciliation_required: false,
+            session_mismatch: false,
             usage: usage::TokenUsage::default(),
             history_seen: false,
         }
@@ -152,6 +154,14 @@ impl Parser {
         if self.reconciliation_required {
             return Vec::new();
         }
+        if record
+            .get("sessionId")
+            .is_some_and(|value| value.as_str() != Some(self.session_id.as_str()))
+        {
+            self.reconciliation_required = true;
+            self.session_mismatch = true;
+            return Vec::new();
+        }
         let bytes = record.to_string().len();
         let content = record["message"]["content"].as_array();
         let blocks = if ["summary", "system", "error"].contains(&string(&record["type"])) {
@@ -184,7 +194,8 @@ impl Parser {
             return Vec::new();
         }
         let kind = string(&record["type"]);
-        self.history_seen |= kind != "system" || record["subtype"] != "session_start";
+        self.history_seen |= !(kind == "system" && record["subtype"] == "session_start"
+            || super::observer_metadata(record));
         let key = record["uuid"]
             .as_str()
             .map(String::from)
@@ -611,8 +622,8 @@ impl Reader {
         if self.skipping {
             reason = Some("oversized transcript record".into());
         }
-        if self.parser.reconciliation_required {
-            reason = Some("transcript state bound reached; reconciliation required".into());
+        if let Some(failure) = self.input_error() {
+            reason = Some(failure.into());
         }
         if let Some(loss) = self.loss {
             reason = Some(loss.into());
@@ -627,6 +638,17 @@ impl Reader {
                 || self.parser.reconciliation_required
                 || self.loss.is_some(),
         })
+    }
+    pub(crate) fn input_error(&self) -> Option<&'static str> {
+        if self.parser.session_mismatch {
+            Some("transcript session evidence does not match")
+        } else if let Some(loss) = self.loss {
+            Some(loss)
+        } else if self.parser.reconciliation_required {
+            Some("transcript state bound reached; reconciliation required")
+        } else {
+            None
+        }
     }
     pub fn context_tokens(&self, path: &Path) -> Option<u64> {
         session::ctx_tokens(&session::tail_records(path))

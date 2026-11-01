@@ -538,6 +538,14 @@ pub struct PaneEvidence<'a> {
 }
 
 pub fn observe(pane: &PaneEvidence<'_>, state: &Value) -> Observation {
+    observe_with_source(pane, state, false)
+}
+
+pub(crate) fn observe_with_source(
+    pane: &PaneEvidence<'_>,
+    state: &Value,
+    source_complete: bool,
+) -> Observation {
     let record = pane.record.unwrap_or(&Value::Null);
     let frame = pane.frame;
     let hook = if state["hooks_disabled"] == true {
@@ -594,7 +602,7 @@ pub fn observe(pane: &PaneEvidence<'_>, state: &Value) -> Observation {
     let (activity, reason, active) = if let Some(block) = &block {
         ("needs_you", block.text.clone(), Some(false))
     } else if busy(frame)
-        || hook == "working"
+        || matches!(hook, "working" | "compacting" | "ended")
         || (!["idle", "waiting"].contains(&hook) && native == "busy")
         || (native.is_empty()
             && !["idle", "waiting"].contains(&hook)
@@ -602,6 +610,7 @@ pub fn observe(pane: &PaneEvidence<'_>, state: &Value) -> Observation {
     {
         ("working", String::new(), Some(true))
     } else if record.is_null()
+        && !(source_complete && pane.running && composer(&lines(frame)))
         && state["hooks_disabled"] != true
         && !["idle", "waiting"].contains(&hook)
         && state["started"].as_i64().is_some_and(|t| pane.now - t < 60)
@@ -730,6 +739,51 @@ fn sha1(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verified_source_replaces_startup_hook_without_opening_busy_input() {
+        let mut pane = PaneEvidence {
+            frame: "❯ ",
+            running: true,
+            record: None,
+            records: &[],
+            recent: false,
+            now: 100,
+        };
+        let startup = serde_json::json!({"started":99,"session_id":"fixture-session"});
+        assert_eq!(
+            observe_with_source(&pane, &startup, false).activity,
+            "starting"
+        );
+        let ready = observe_with_source(&pane, &startup, true);
+        assert_eq!(ready_reason(&ready, true), "");
+        assert_eq!(ready.turn_active, Some(false));
+        pane.recent = true;
+        assert_eq!(
+            ready_reason(&observe_with_source(&pane, &startup, true), true),
+            "busy"
+        );
+        pane.recent = false;
+        for hook in ["working", "compacting", "ended"] {
+            let state = serde_json::json!({"started":99,"state":hook});
+            assert_eq!(
+                ready_reason(&observe_with_source(&pane, &state, true), true),
+                "busy"
+            );
+        }
+        let busy = serde_json::json!({"status":"busy"});
+        pane.record = Some(&busy);
+        assert_eq!(
+            ready_reason(&observe_with_source(&pane, &startup, true), true),
+            "busy"
+        );
+        pane.record = None;
+        pane.frame = "Starting tools";
+        assert_ne!(
+            ready_reason(&observe_with_source(&pane, &startup, true), true),
+            ""
+        );
+    }
 
     #[test]
     fn blocking_screens_override_working_evidence() -> Result<(), Box<dyn std::error::Error>> {

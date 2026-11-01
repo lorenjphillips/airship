@@ -1169,6 +1169,15 @@ Contradictory PID/session records, native busy state, startup tool discovery and
 prevent that evidence. Codex accepts its empty initial composer after open-file discovery finds
 no rollout or earlier native output, or after a complete read of the authentic rollout finds only
 session metadata. Claude likewise accepts a completely read empty or metadata-only source.
+Observer settings, title, attachment/context snapshots and known metadata do not establish prior
+input; actual conversation nodes and unknown input-shaped records remain history. Native session
+identity is checked on every record, including observer metadata. Adapters report actual source
+presence and invalid source evidence separately from a missing expected file; partial reads remain
+pending and conflicting identity or lost history prevents submission.
+For an established exact source, a complete read plus the current owned composer can replace a
+missing startup hook after the ordinary recency gate. Active native records, authenticated working,
+compaction or ended hooks and dialogs still block. A partial or contradictory source cannot replace
+the hook.
 The service separately verifies the unused fresh boundary or the complete authentic source;
 these screen rules cannot replace the exact conversation on resume. The
 20-second recency fence remains for later turns and ambiguous output; active turns and busy

@@ -253,6 +253,8 @@ pub struct ReadTurn {
     pub continuation: bool,
     pub complete: bool,
     pub first_input_ready: bool,
+    pub source_present: bool,
+    pub input_error: Option<String>,
     pub history_seen: bool,
     pub reconciliation: bool,
     pub reset: bool,
@@ -589,6 +591,8 @@ impl Reader {
                     && input.expected_session.is_some()
                     && (ids.is_empty()
                         || ids.as_slice() == [input.expected_session.unwrap_or_default()]);
+                let identity_error = (!ids.is_empty() && !exact && budget.available())
+                    .then(|| "native session evidence does not match".to_owned());
                 let records: Vec<_> = records
                     .into_iter()
                     .filter(|row| {
@@ -647,7 +651,7 @@ impl Reader {
                     *context = None;
                 }
                 *source = complete.then_some(after.clone()).flatten();
-                let mut observation = claude::screen::observe(
+                let mut observation = claude::screen::observe_with_source(
                     &claude::screen::PaneEvidence {
                         frame: input.frame,
                         running: input.running,
@@ -657,6 +661,7 @@ impl Reader {
                         now: input.now,
                     },
                     input.state,
+                    exact && complete,
                 );
                 if selected.is_none()
                     && observation.activity == "idle"
@@ -687,9 +692,7 @@ impl Reader {
                 if first_input_ready {
                     observation.activity = "idle".into();
                     observation.reason = "Ready for first message".into();
-                    if selected.is_none() {
-                        observation.turn_active = Some(false);
-                    }
+                    observation.turn_active = Some(false);
                     observation.last_message.clear();
                 }
                 observation.ctx_tokens = complete.then_some(*context).flatten();
@@ -735,6 +738,8 @@ impl Reader {
                     ));
                 ReadTurn {
                     first_input_ready,
+                    source_present: before.is_some() || after.is_some(),
+                    input_error: identity_error.or_else(|| reader.input_error().map(str::to_owned)),
                     history_seen: reader.parser.history_seen,
                     observation,
                     events: if complete {
@@ -761,6 +766,7 @@ impl Reader {
                 }
             }
             Self::Codex { reader, path } => {
+                let mut identity_error = None;
                 let selected = match codex::session::select_for_pane(input, budget) {
                     codex::session::Discovery::Selected(selection)
                         if input
@@ -769,8 +775,17 @@ impl Reader {
                     {
                         Some(selection)
                     }
-                    _ => None,
+                    codex::session::Discovery::Selected(_) => {
+                        identity_error = Some("native session evidence does not match".to_owned());
+                        None
+                    }
+                    codex::session::Discovery::Unknown(_) => None,
                 };
+                let source_present = selected.is_some()
+                    || input
+                        .opened
+                        .iter()
+                        .any(|file| file.path.starts_with(input.config.join("sessions")));
                 let selected_path = selected.as_ref().map(|selection| selection.path.clone());
                 if selected_path.as_ref() != path.as_ref() {
                     **reader = codex::transcript::Reader::new(
@@ -868,6 +883,14 @@ impl Reader {
                 };
                 ReadTurn {
                     first_input_ready,
+                    source_present,
+                    input_error: identity_error.or_else(|| {
+                        (reader.parser.reconcile || reader.parser.usage.reconcile).then(|| {
+                            diagnostic.clone().unwrap_or_else(|| {
+                                "native rollout evidence requires reconciliation".into()
+                            })
+                        })
+                    }),
                     history_seen: reader.parser.history_seen,
                     observation,
                     events: if complete {
@@ -1096,6 +1119,159 @@ mod budget_tests {
         result
     }
 
+    fn claude_prefix_observation(
+        records: &[Value],
+        ready: bool,
+        complete: bool,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::MetadataExt;
+        let root = std::env::temp_dir().join(format!(
+            "airship-metadata-read-{}",
+            crate::operations::random_hex(8)?
+        ));
+        fs::create_dir(&root)?;
+        let root = root.canonicalize()?;
+        let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+            let session = "12345678-1234-4234-8234-123456789abc";
+            fs::create_dir(root.join("sessions"))?;
+            let path = root.join("sessions").join(format!("{session}.jsonl"));
+            let mut body = format!(
+                "{}\n",
+                json!({"type":"system","subtype":"session_start","uuid":"header","sessionId":session})
+            );
+            for record in records {
+                let mut record = record.clone();
+                if record["sessionId"].is_null() {
+                    record["sessionId"] = json!(session);
+                }
+                body.push_str(&format!("{record}\n"));
+            }
+            fs::write(&path, body)?;
+            let process = crate::host::process::ProcessIdentity {
+                pid: 900001,
+                uid: 501,
+                boot_id: "fixture".into(),
+                start: crate::host::process::NativeStartIdentity::LinuxTicks(42),
+            };
+            let processes = [process.clone()];
+            let metadata = fs::metadata(&path)?;
+            let opened = [OpenFile {
+                process,
+                path: path.clone(),
+                device: metadata.dev(),
+                inode: metadata.ino(),
+            }];
+            let state = json!({"transcript":path,"session_id":session,"started":999});
+            for recent in [false, true] {
+                let input = ReadInput {
+                    config: &root,
+                    cwd: &root,
+                    launch: "fixture",
+                    pane: "%1",
+                    pane_pid: 900001,
+                    processes: &processes,
+                    opened: &opened,
+                    expected_session: Some(session),
+                    frame: "❯ \u{1b}[2mType a message\u{1b}[0m\n",
+                    running: true,
+                    recent,
+                    now: 1000,
+                    state: &state,
+                };
+                let mut reader = ReadAdapter::Claude.reader(Some(session));
+                for _ in 0..3 {
+                    let turn = reader.poll(&input);
+                    assert_eq!(turn.complete, complete, "{:?}", turn.diagnostic);
+                    assert!(turn.source_present);
+                    assert_eq!(turn.input_error.is_some(), !complete);
+                    assert_eq!(
+                        turn.first_input_ready, ready,
+                        "{} {}",
+                        turn.observation.activity, turn.observation.reason
+                    );
+                    if ready {
+                        assert!(!turn.history_seen);
+                        assert_eq!(turn.observation.activity, "idle");
+                        assert!(
+                            ReadAdapter::Claude.first_input_ready(input.frame, &turn.observation)
+                        );
+                        assert!(turn.events.iter().all(|event| event.kind == "notice"));
+                    }
+                    if complete && !recent && !ready {
+                        assert!(
+                            ReadAdapter::Claude.ready(&turn.observation, &state),
+                            "{} {}",
+                            turn.observation.activity,
+                            turn.observation.reason
+                        );
+                    }
+                    if !complete {
+                        assert_eq!(
+                            turn.diagnostic.as_deref(),
+                            Some("transcript session evidence does not match")
+                        );
+                    }
+                }
+            }
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
+
+    #[test]
+    fn observer_metadata_without_startup_hook_preserves_first_input_readiness()
+    -> Result<(), Box<dyn std::error::Error>> {
+        claude_prefix_observation(&[], true, true)?;
+        claude_prefix_observation(
+            &[
+                json!({"type":"custom-title","customTitle":"synthetic title"}),
+                json!({"type":"agent-name","agentName":"synthetic agent"}),
+                json!({"type":"mode","mode":"synthetic"}),
+                json!({"type":"permission-mode","permissionMode":"synthetic"}),
+                json!({"type":"atis-latch","atis":"synthetic-latch"}),
+                json!({"type":"bridge-session","bridgeSessionId":"synthetic-bridge","lastSequenceNum":0,"ownerAccountUuid":"synthetic-account","ownerOrganizationUuid":"synthetic-organization"}),
+                json!({"type":"file-history-snapshot","messageId":"snapshot","snapshot":{},"isSnapshotUpdate":false}),
+                json!({"type":"api-request-blob","hash":"synthetic-hash","message":{"role":"user","content":"synthetic context snapshot"}}),
+                json!({"type":"future-setting","enabled":true}),
+            ],
+            true,
+            true,
+        )
+    }
+
+    #[test]
+    fn observer_metadata_cannot_hide_conflicting_native_session()
+    -> Result<(), Box<dyn std::error::Error>> {
+        claude_prefix_observation(
+            &[
+                json!({"type":"custom-title","customTitle":"synthetic title"}),
+                json!({"type":"mode","mode":"synthetic","sessionId":"87654321-1234-4234-8234-123456789abc"}),
+            ],
+            false,
+            false,
+        )
+    }
+
+    #[test]
+    fn conversation_nodes_remain_history_without_a_startup_hook()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for record in [
+            json!({"type":"user","uuid":"input","message":{"content":"prior input"}}),
+            json!({"type":"assistant","uuid":"reply","message":{"content":"prior reply"}}),
+            json!({"type":"system","subtype":"compact_boundary"}),
+            json!({"type":"summary","summary":"prior conversation"}),
+            json!({"type":"progress","status":"working"}),
+            json!({"type":"queue-operation","operation":"enqueue"}),
+            json!({"type":"last-prompt","lastPrompt":"prior input"}),
+            json!({"type":"future-user-submit","setting":true}),
+            json!({"type":"future-event","payload":{"content":"prior input"}}),
+        ] {
+            claude_prefix_observation(&[record], false, true)?;
+        }
+        Ok(())
+    }
+
     #[test]
     fn bound_headers_require_complete_history_before_first_input()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1166,6 +1342,8 @@ mod budget_tests {
                 let mut budget = ReadBudget::new(8192 + header.len() + 2, Duration::from_secs(1));
                 let partial = reader.poll_with_budget(&input, &mut budget);
                 assert!(!partial.complete);
+                assert!(partial.source_present);
+                assert!(partial.input_error.is_none());
                 assert!(!partial.first_input_ready);
                 assert_eq!(partial.offset, header.len() as u64);
                 assert!(!partial.history_seen);
@@ -1181,6 +1359,21 @@ mod budget_tests {
                 assert!(empty.first_input_ready);
                 assert_eq!(empty.observation.session_id.as_deref(), Some(session));
                 assert_eq!(empty.observation.transcript.as_deref(), path.to_str());
+                let conflict = match adapter {
+                    ReadAdapter::Claude => {
+                        json!({"type":"mode","sessionId":"87654321-1234-4234-8234-123456789abc","mode":"synthetic"})
+                    }
+                    ReadAdapter::Codex => {
+                        json!({"type":"session_meta","payload":{"id":"87654321-1234-4234-8234-123456789abc","cwd":root}})
+                    }
+                };
+                fs::write(&path, format!("{header}{conflict}\n"))?;
+                for _ in 0..3 {
+                    let invalid = reader.poll(&input);
+                    assert!(invalid.source_present);
+                    assert!(!invalid.complete && !invalid.first_input_ready);
+                    assert!(invalid.input_error.is_some());
+                }
                 fs::remove_file(path)?;
             }
             Ok(())
