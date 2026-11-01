@@ -664,9 +664,7 @@ async fn native(
         let ready = if unit.spec.runner.is_some() {
             false
         } else {
-            adapter
-                .move_ready(&input)
-                .map_err(|failure| error("not_ready", failure.message))?
+            adapter.move_ready(&input).map_err(adapter_error)?
         };
         let identity = format!(
             "{}-{}-{}",
@@ -2039,7 +2037,7 @@ async fn advance(service: &Service, id: &str) -> Result<(), ErrorRecord> {
             };
             let (_, _, ready) = match readiness {
                 Ok(ready) => ready,
-                Err(failure) if failure.code == "not_ready" => {
+                Err(failure) if failure.kind == airship_protocol::errors::ExitKind::NotReady => {
                     return wait_reason(service, &source, &failure.message).await;
                 }
                 Err(failure) => return Err(failure),
@@ -2380,7 +2378,7 @@ pub(super) async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             }
         }
         if let Err(failure) = Box::pin(advance(service, &id)).await
-            && failure.code == "not_ready"
+            && failure.kind == airship_protocol::errors::ExitKind::NotReady
         {
             let source = record(service, &id, Role::Source).await?;
             if source.binding.source == service.host
@@ -3233,7 +3231,7 @@ async fn preflight_destination(
         ),
     ];
     if let Some(failure) = &native_failure {
-        let waiting = failure.code == "not_ready";
+        let waiting = failure.kind == airship_protocol::errors::ExitKind::NotReady;
         for check in checks.iter_mut().filter(|check| {
             matches!(
                 check["id"].as_str(),

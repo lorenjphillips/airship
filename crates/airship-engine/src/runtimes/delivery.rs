@@ -153,11 +153,8 @@ impl ReadAdapter {
 
     pub fn input_render_key(self, frame: &str) -> String {
         use sha2::Digest;
-        let composer = match self {
-            Self::Claude => claude::screen::composer_input(frame),
-            Self::Codex => codex::screen::composer_input(frame),
-        };
-        let text = composer
+        let text = self
+            .composer_input(frame)
             .map(|composer| display_characters(&composer.text))
             .unwrap_or_else(|| frame.to_owned());
         sha2::Sha256::digest(text.as_bytes())
@@ -167,11 +164,7 @@ impl ReadAdapter {
     }
 
     pub fn input_render(self, frame: &str, text: &str) -> InputRender {
-        let composer = match self {
-            Self::Claude => claude::screen::composer_input(frame),
-            Self::Codex => codex::screen::composer_input(frame),
-        };
-        let Some(composer) = composer else {
+        let Some(composer) = self.composer_input(frame) else {
             return InputRender::Mismatch;
         };
         let expected = display_characters(text);
@@ -189,6 +182,13 @@ impl ReadAdapter {
             InputRender::Pending(composer.cleared)
         } else {
             InputRender::Mismatch
+        }
+    }
+
+    pub(crate) fn composer_input(self, frame: &str) -> Option<Composer> {
+        match self {
+            Self::Claude => claude::screen::composer_input(frame),
+            Self::Codex => codex::screen::composer_input(frame),
         }
     }
 
@@ -687,6 +687,35 @@ mod receipt_tests {
             "exact input",
             80
         ));
+    }
+
+    #[test]
+    fn status_and_shortcut_footer_preserves_placeholder_and_input_boundaries() {
+        let adapter = ReadAdapter::Codex;
+        let frame = "› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  fixture-model xhigh · /fixture/workspace\n  ? for shortcuts\n";
+        assert!(matches!(
+            adapter.input_render(frame, "payload"),
+            InputRender::Pending(_)
+        ));
+        let pasted = frame.replace("\x1b[2mAsk Codex to do anything\x1b[0m", "payload");
+        assert!(adapter.pasted_input_matches(&pasted, "payload", 80));
+        for edited in [
+            pasted.replace("payload", "changed payload"),
+            pasted.replace(
+                "\n\n  fixture-model",
+                "\n  unsent continuation\n\n  fixture-model",
+            ),
+            pasted.replace("? for shortcuts", "unrecognized input"),
+            format!("{pasted}  unsent continuation\n"),
+            pasted.replace("\n\n  fixture-model", "\n  fixture-model"),
+            pasted.replace("/fixture/workspace", "unrecognized location"),
+        ] {
+            assert_eq!(
+                adapter.input_render(&edited, "payload"),
+                InputRender::Mismatch,
+                "{edited}"
+            );
+        }
     }
 
     #[test]

@@ -12,20 +12,19 @@ impl ReadAdapter {
             Self::Codex => super::codex::screen::detect(input.frame, input.now),
         };
         if blocked.is_some() {
-            return Err(error("move waits for the runtime dialog to close"));
+            return Err(AdapterError {
+                code: "dialog_open".into(),
+                message: "move waits for the runtime dialog to close".into(),
+            });
         }
-        let (draft, composer) = match self {
-            Self::Claude => (
-                super::claude::screen::input_draft(input.frame),
-                super::claude::screen::composer_input(input.frame),
-            ),
-            Self::Codex => (
-                super::codex::screen::input_draft(input.frame),
-                super::codex::screen::composer_input(input.frame),
-            ),
-        };
-        if !draft.is_empty() || composer.is_some_and(|composer| !composer.text.trim().is_empty()) {
-            return Err(error("move waits for unsent text in the runtime input box"));
+        if self
+            .composer_input(input.frame)
+            .is_some_and(|composer| !composer.text.trim().is_empty())
+        {
+            return Err(AdapterError {
+                code: "draft_in_input".into(),
+                message: "move waits for unsent text in the runtime input box".into(),
+            });
         }
         if let Some(active) = self.recorded_turn_active(input)? {
             return Ok(!active);

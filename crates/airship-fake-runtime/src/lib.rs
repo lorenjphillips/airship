@@ -634,8 +634,8 @@ fn read_input_observed(
 pub fn render(screen: &Screen, runtime: Runtime) -> String {
     let body = match screen {
         Screen::Ready => match runtime {
-            Runtime::Claude => "Claude synthetic session\n❯ \n".into(),
-            Runtime::Codex => "Codex synthetic session\n› \n".into(),
+            Runtime::Claude => "Claude synthetic session\n❯ \x1b[2mTry a synthetic prompt\x1b[0m\n────────────\n? for shortcuts\n".into(),
+            Runtime::Codex => "Codex synthetic session\n› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  fixture-model xhigh · /fixture/workspace\n  ? for shortcuts\n".into(),
         },
         Screen::Busy => "• Working (esc to interrupt)\n".into(),
         Screen::LoginRequired => match runtime {

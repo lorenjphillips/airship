@@ -754,6 +754,7 @@ impl Tui {
                 let placeholder = match self.placeholder_version {
                     1 => "Try a suggested task",
                     2 => "Ask about this workspace",
+                    _ if self.emulation == Emulation::Codex => "Ask Codex to do anything",
                     _ => "Try a synthetic prompt",
                 };
                 write!(
@@ -776,7 +777,10 @@ impl Tui {
                         "\r\n  fixture-model high · /fixture/workspace\r\n  tab to queue message\r\n"
                     )?;
                 } else if draft.is_empty() {
-                    write!(output, "\r\n  ? for shortcuts\r\n")?;
+                    write!(
+                        output,
+                        "\r\n  fixture-model xhigh · /fixture/workspace\r\n  ? for shortcuts\r\n"
+                    )?;
                 } else {
                     let status = if self.columns < 60 {
                         "fixture · /work"

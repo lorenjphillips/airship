@@ -553,10 +553,9 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
     let mut remaining = lines[index + 1..]
         .iter()
         .filter(|line| !line.trim().is_empty());
-    remaining
-        .next()
-        .is_none_or(|line| warning_footer(line) || line.trim() == "tab to queue message")
-        && remaining.next().is_none()
+    remaining.next().is_none_or(|line| {
+        warning_footer(line) || matches!(line.trim(), "tab to queue message" | "? for shortcuts")
+    }) && remaining.next().is_none()
 }
 
 pub(crate) fn empty_composer(frame: &str) -> bool {

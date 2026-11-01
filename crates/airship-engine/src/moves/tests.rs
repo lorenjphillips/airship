@@ -68,10 +68,18 @@ fn move_readiness_preserves_draft_after_authenticated_rollout_turn_end() -> Test
         ReadAdapter::Codex.session_ref(&input)?.id.as_deref(),
         Some(session)
     );
-    assert!(ReadAdapter::Codex.move_ready(&input)?);
+    for frame in [
+        input.frame,
+        "› \x1b[2mAsk Codex to do anything\x1b[0m\n\n  fixture-model xhigh · /fixture/workspace\n  ? for shortcuts",
+        "› \x1b[2mTry a synthetic prompt\n› continued placeholder\x1b[0m\n\n  ? for shortcuts",
+    ] {
+        assert!(ReadAdapter::Codex.move_ready(&ReadInput { frame, ..input })?);
+    }
     for frame in [
         "› unsent draft",
         "› \n  unsent continuation\n? for shortcuts",
+        "› Ask Codex to do anything\n\n  fixture-model xhigh · /fixture/workspace\n  ? for shortcuts",
+        "› \x1b[2mAsk Codex to do anything\x1b[0m\n  unsent continuation\n\n  fixture-model xhigh · /fixture/workspace\n  ? for shortcuts",
     ] {
         let failure = ReadAdapter::Codex
             .move_ready(&ReadInput { frame, ..input })
@@ -81,6 +89,7 @@ fn move_readiness_preserves_draft_after_authenticated_rollout_turn_end() -> Test
             failure.message,
             "move waits for unsent text in the runtime input box"
         );
+        assert_eq!(failure.code, "draft_in_input");
     }
     std::fs::remove_dir_all(root)?;
     Ok(())
@@ -173,10 +182,18 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
     };
     let reference = ReadAdapter::Claude.session_ref(&input)?;
     assert_eq!(reference.id.as_deref(), Some(session));
-    assert!(ReadAdapter::Claude.move_ready(&input)?);
+    for frame in [
+        input.frame,
+        "❯ \x1b[2mTry a synthetic prompt\x1b[0m\n────────────\n? for shortcuts",
+        "❯ \x1b[2mTry a synthetic prompt\n❯ continued placeholder\x1b[0m\n────────────\n? for shortcuts",
+    ] {
+        assert!(ReadAdapter::Claude.move_ready(&ReadInput { frame, ..input })?);
+    }
     for frame in [
         "❯ unsent draft",
         "❯ \n  unsent continuation\n? for shortcuts",
+        "❯ Try a synthetic prompt\n────────────\n? for shortcuts",
+        "❯ \x1b[2mTry a synthetic prompt\x1b[0m\n  unsent continuation\n────────────\n? for shortcuts",
     ] {
         let failure = ReadAdapter::Claude
             .move_ready(&ReadInput { frame, ..input })
@@ -186,6 +203,7 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
             failure.message,
             "move waits for unsent text in the runtime input box"
         );
+        assert_eq!(failure.code, "draft_in_input");
     }
     std::fs::write(
         &transcript,

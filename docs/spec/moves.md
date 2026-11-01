@@ -621,6 +621,10 @@ The **irreversible-command regex** (`freeze.IRREVERSIBLE`, replaceable) matches:
 
 Current unsent composer text is a hard wait, including multiline text below an empty first line.
 It retains the source and reports that Move is waiting for unsent text in the runtime input box.
+Move uses delivery's adapter composer extraction over the complete styled frame: dim placeholders
+and recognized native status and shortcut footers are empty; undimmed input remains a draft even
+when it matches the placeholder. Drafts return `draft_in_input` with exit 5 and preflight WAIT;
+detected screen dialogs return `dialog_open` with the same wait classification.
 Authenticated turn-end evidence and `--when now` do not override this draft check.
 
 1. Fast re-check of D: reachable, capacity including its own reservation, disk, runtime login. If this fails the move is cancelled with exit 3, 6 or 7, and nothing has been touched.

@@ -155,6 +155,7 @@ pub fn run_suite() -> io::Result<()> {
             matches!(
                 case,
                 "first"
+                    | "move-ready"
                     | "upgrade"
                     | "upgrade-reserved"
                     | "upgrade-launch-unknown"
@@ -704,6 +705,12 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("header-paste") {
         for runtime in ["claude", "codex"] {
             first_message_scenario(root, executable, tmux, runtime, "header-paste", &mut daemon)?;
+        }
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("move-ready") {
+        for runtime in ["codex", "claude"] {
+            first_message_scenario(root, executable, tmux, runtime, "move-ready", &mut daemon)?;
         }
         return Ok(());
     }
@@ -3110,6 +3117,7 @@ fn first_message_scenario(
         "render-busy" => "--hooks-disabled --paste-busy-ms=8000",
         "render-hook" => "--paste-busy-ms=8000 --paste-busy-hook",
         "render-torn" => "--hooks-disabled --paste-torn-ms=150",
+        "move-ready" if runtime == "codex" => "--hooks-disabled",
         "disabled" | "header" => "--hooks-disabled",
         "header-paste" => "--hooks-disabled --header-on-paste",
         "header-missing" => "--session-record-disabled --startup-hook-missing",
@@ -4598,6 +4606,98 @@ fn first_message_scenario(
     )?;
     let received = fs::read_to_string(directory.join("stub-received.jsonl"))?;
     require(received.lines().count() == 1, "first message replayed")?;
+    if mode == "move-ready" {
+        let ready = cli(executable, &["move", "check", &name, "--to", "local"])?;
+        require(
+            ready["checks"].as_array().is_some_and(|checks| {
+                [
+                    "shared.idle",
+                    "session.id",
+                    "session.exclusive",
+                    "unit.adopted",
+                ]
+                .iter()
+                .all(|id| {
+                    checks
+                        .iter()
+                        .any(|row| row["id"] == *id && row["level"] == "pass")
+                })
+            }),
+            format!("empty native composer blocked Move: {ready}"),
+        )?;
+        let draft = if runtime == "codex" {
+            "Ask Codex to do anything"
+        } else {
+            "Try a synthetic prompt"
+        };
+        let keys = |arguments: &[&str]| -> io::Result<()> {
+            let mut command = Command::new(tmux);
+            command
+                .arg("-S")
+                .arg(root.join("run/tmux.sock"))
+                .args(["send-keys", "-t", pane])
+                .args(arguments)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            require(
+                OwnedChild::spawn(&mut command)?
+                    .wait(Duration::from_secs(5))?
+                    .success(),
+                "fixture draft input failed",
+            )
+        };
+        keys(&["-l", &format!("{draft}x")])?;
+        keys(&["BSpace"])?;
+        wait(|| {
+            let checked = cli(executable, &["move", "check", &name, "--to", "local"])?;
+            Ok(checked["checks"]
+                .as_array()
+                .is_some_and(|checks| {
+                    checks.iter().any(|row| {
+                        row["id"] == "session.id"
+                            && row["level"] == "wait"
+                            && row["title"] == "move waits for unsent text in the runtime input box"
+                    })
+                })
+                .then_some(()))
+        })?;
+        let refused = envelope(
+            executable,
+            &["move", &name, "--to", "local", "--when", "now"],
+        )?;
+        require(
+            refused["ok"] == false
+                && refused["error"]["code"] == "draft_in_input"
+                && refused["error"]["kind"] == "not_ready",
+            format!("draft Move did not return its wait code: {refused}"),
+        )?;
+        let preserved = cli(executable, &["show", &name])?;
+        let runtime_state: Value =
+            serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        require(
+            runtime_state["draft"] == draft
+                && runtime_state["received"] == 1
+                && runtime_state["enter_count"] == 1,
+            "draft Move changed unsent text or submitted input",
+        )?;
+        require(
+            preserved["unit"]["session_id"] == shown["unit"]["session_id"]
+                && preserved["unit"]["launch_id"] == shown["unit"]["launch_id"]
+                && preserved["unit"]["pane"] == shown["unit"]["pane"]
+                && fs::read_to_string(directory.join("stub-received.jsonl"))? == received
+                && cli(executable, &["queue", "ls", &name])? == queue,
+            "draft Move changed source ownership or accepted input",
+        )?;
+        keys(&vec!["BSpace"; draft.chars().count()])?;
+        cli(
+            executable,
+            &["wait", &name, "--until", "ready", "--timeout", "5"],
+        )?;
+        println!(
+            "Move composer {runtime}: dim placeholder ready, literal placeholder draft waits with draft_in_input, 0 Move effects"
+        );
+    }
     wait(|| {
         let lines = fs::read_to_string(&follow_output)?;
         let events: Vec<Value> = lines
