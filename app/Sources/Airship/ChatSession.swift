@@ -564,7 +564,8 @@ import Observation
                       draftKey == failed.draftKey, draftBinding == failed.binding,
                       draft == failed.text, draftAttachments == failed.attachments, canSubmit(target, store: store) else { return }
                 store.toast = nil
-                send(target, store: store)
+                let retry = beginInput(target, text: failed.text, attachments: failed.attachments, command: failed.command, store: store)
+                Task { await submit(retry, target: target, store: store) }
             }, retryLabel: "Send when ready"))
         }
         if session?.pendingText == input.text { session?.pendingText = "" }

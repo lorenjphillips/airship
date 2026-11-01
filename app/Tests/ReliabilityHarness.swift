@@ -204,16 +204,19 @@ import Foundation
         print("Message sheet recovery: 10 independent composer ownership checks passed")
     }
     @MainActor static func sendRecovery() async {
-        for runtime in ["claude", "codex"] {
+        for (runtime, first) in [("claude", false), ("codex", false), ("claude", true), ("codex", true)] {
             let runner = ReliabilityRunner()
             runner.suspendSend = true
-            let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+            let store = AirshipStore(env: [:], runner: runner)
             defer { store.shutdown() }
-            store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "worker", runtime: runtime, activity: "idle")])
+            var unit = Unit(name: "worker", runtime: runtime, activity: "idle")
+            unit.unit_id = "original-unit"; unit.launch_id = "original-launch"; unit.conversation_revision = 2
+            store.frames["box-a"] = HostStatus(id: "box-a", units: [unit])
             store.openTerminal("box-a", "worker")
             let target = store.terminal!
             store.chat.draft = "  Exact ordinary text\n"
-            store.chat.send(target, store: store)
+            if first { Task { await store.chat.sendFirst(target, text: "  Exact ordinary text\n", store: store, unit: unit) } }
+            else { store.chat.send(target, store: store) }
             for _ in 0..<1000 where runner.suspendedSend == nil { await Task.yield() }
             precondition(runner.suspendedSend != nil)
             runner.suspendedSend?.resume(returning: .local("not_ready", "Working")); runner.suspendedSend = nil
@@ -230,7 +233,7 @@ import Foundation
             retry()
             for _ in 0..<1000 where runner.suspendedSend == nil { await Task.yield() }
             precondition(runner.suspendedSend != nil && runner.calls.last?.contains("--queue") == true)
-            precondition(store.chat.inputs.last?.id == input.id)
+            precondition(store.chat.inputs.last?.id == input.id && runner.calls.last == input.command, "Retry must preserve captured command and local input identity")
             runner.suspendedSend?.resume(returning: .local("operation_outcome_unknown", "Unknown")); runner.suspendedSend = nil
             for _ in 0..<1000 where store.chat.isSending(target) { await Task.yield() }
             retry()
@@ -241,6 +244,6 @@ import Foundation
             await UnitActions.run("box-b", Unit(name: "missing"), store, closing: true)
             precondition(store.terminal == nil, "Close must close the unchanged selected legacy detail even without a feed row")
         }
-        print("Send recovery: 16 exact-input, explicit retry, changed-draft, unknown-outcome and missing-row close checks passed")
+        print("Send recovery: 32 first/current exact-input, explicit retry, changed-draft, unknown-outcome and missing-row close checks passed")
     }
 }
