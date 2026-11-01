@@ -162,8 +162,27 @@ fn inspect_boundary_native(pid: u32) -> io::Result<BoundaryProcess> {
             ));
         }
     }
-    let executable =
-        PathBuf::from(libproc::proc_pid::pidpath(pid as i32).map_err(io::Error::other)?);
+    let executable = match libproc::proc_pid::pidpath(pid as i32) {
+        Ok(path) => PathBuf::from(path),
+        Err(failure) => {
+            let info = readable.as_ref().ok_or_else(|| io::Error::other(failure))?;
+            let snapshot = inspect_native(pid)?;
+            if snapshot.identity.uid != uid
+                || snapshot.parent_pid != parent_pid
+                || snapshot.gid != info.pbi_gid
+                || snapshot.identity.start
+                    != (NativeStartIdentity::MacOs {
+                        seconds: info.pbi_start_tvsec,
+                        microseconds: info.pbi_start_tvusec,
+                    })
+            {
+                return Err(io::Error::other(
+                    "process boundary changed during executable inspection",
+                ));
+            }
+            snapshot.executable
+        }
+    };
     if !executable.is_absolute() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -273,15 +292,49 @@ fn inspect_metadata_native(pid: u32) -> io::Result<ProcessMetadata> {
 #[cfg(target_os = "macos")]
 fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
     let metadata = inspect_metadata_native(pid)?;
+    let executable = libproc::proc_pid::pidpath(pid as i32)
+        .map(PathBuf::from)
+        .or_else(|failure| {
+            macos_recorded_executable(pid).map_err(|fallback| {
+                io::Error::other(format!(
+                    "read process executable path: {failure}; kernel exec path: {fallback}"
+                ))
+            })
+        })?;
+    verified_snapshot(metadata, inspect_metadata_native(pid)?, executable)
+}
+
+#[cfg(target_os = "macos")]
+fn macos_recorded_executable(pid: u32) -> io::Result<PathBuf> {
+    use sysinfo::{Pid, ProcessRefreshKind, System, UpdateKind};
+    let mut system = System::new();
+    let pid = Pid::from_u32(pid);
+    system.refresh_process_specifics(pid, ProcessRefreshKind::new().with_exe(UpdateKind::Always));
+    system
+        .process(pid)
+        .and_then(|process| process.exe())
+        .filter(|path| path.is_absolute())
+        .map(PathBuf::from)
+        .ok_or_else(|| io::Error::other("kernel executable path unavailable"))
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn verified_snapshot(
+    metadata: ProcessMetadata,
+    current: ProcessMetadata,
+    executable: PathBuf,
+) -> io::Result<ProcessSnapshot> {
+    if metadata != current || !executable.is_absolute() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "process identity or executable evidence changed",
+        ));
+    }
     Ok(ProcessSnapshot {
         identity: metadata.identity,
         parent_pid: metadata.parent_pid,
         gid: metadata.gid,
-        executable: PathBuf::from(
-            libproc::libproc::proc_pid::pidpath(pid as i32).map_err(|error| {
-                io::Error::other(format!("read process executable path: {error}"))
-            })?,
-        ),
+        executable,
     })
 }
 
@@ -329,13 +382,9 @@ fn inspect_metadata_native(pid: u32) -> io::Result<ProcessMetadata> {
 
 #[cfg(target_os = "linux")]
 fn inspect_native(pid: u32) -> io::Result<ProcessSnapshot> {
-    let metadata = linux_metadata(pid)?;
-    Ok(ProcessSnapshot {
-        identity: metadata.identity,
-        parent_pid: metadata.parent_pid,
-        gid: metadata.gid,
-        executable: std::fs::read_link(format!("/proc/{pid}/exe"))?,
-    })
+    let metadata = inspect_metadata_native(pid)?;
+    let executable = std::fs::read_link(format!("/proc/{pid}/exe"))?;
+    verified_snapshot(metadata, inspect_metadata_native(pid)?, executable)
 }
 
 #[cfg(target_os = "linux")]
@@ -431,6 +480,43 @@ fn inspect_boundary_native(_pid: u32) -> io::Result<BoundaryProcess> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn executable_resolution_requires_unchanged_native_identity_and_metadata() -> io::Result<()> {
+        let before = ProcessMetadata {
+            identity: ProcessIdentity {
+                boot_id: "fixture-boot".into(),
+                pid: 42,
+                start: NativeStartIdentity::LinuxTicks(10),
+                uid: 501,
+            },
+            parent_pid: 20,
+            gid: 20,
+        };
+        for path in ["/fixture/runtime", "/fixture/runtime (deleted)"] {
+            assert_eq!(
+                verified_snapshot(before.clone(), before.clone(), path.into())?.identity,
+                before.identity
+            );
+        }
+        for field in ["pid", "start", "uid", "boot", "parent", "gid"] {
+            let mut changed = before.clone();
+            match field {
+                "pid" => changed.identity.pid += 1,
+                "start" => changed.identity.start = NativeStartIdentity::LinuxTicks(11),
+                "uid" => changed.identity.uid += 1,
+                "boot" => changed.identity.boot_id = "next-boot".into(),
+                "parent" => changed.parent_pid += 1,
+                "gid" => changed.gid += 1,
+                _ => unreachable!(),
+            }
+            assert!(verified_snapshot(before.clone(), changed, "/fixture/runtime".into()).is_err());
+        }
+        for path in ["", "runtime", "runtime (deleted)"] {
+            assert!(verified_snapshot(before.clone(), before.clone(), path.into()).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn linux_stat_command_delimiters_and_precision() -> io::Result<()> {

@@ -424,6 +424,13 @@ Audit and fallback identity checks read fresh boot/PID/start/UID and parent/grou
 without fetching executable paths that those checks do not consume. Caller and boundary
 inspection retains full executable-path resolution. Both paths share the same native liveness
 and start-identity validation.
+If macOS vnode path lookup fails for a live process, full inspection may recover the kernel-recorded
+exec path, never argv text, through the native process binding. Exact boot/PID/start/UID, parent
+and group metadata must agree before and after path inspection. Boundary fallback also requires
+the original native start identity. Unavailable or nonabsolute executable evidence keeps ancestry
+incomplete and cannot bypass system SSH refusal. Linux retains the kernel's deleted-executable
+suffix and the same identity checks; system SSH matching recognizes that suffix. Recorded launch
+ownership compares process identity, not the current filesystem entry or executable path string.
 On macOS, runtime file discovery reads bounded native vnode descriptors through the safe process
 inspection binding. Both descriptor reads and path metadata must agree on device and inode;
 process start identity remains verified before and after discovery. No polling helper is spawned.

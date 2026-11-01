@@ -440,6 +440,8 @@ fn system_ssh_daemon_and_helpers_refuse_privileged_and_unit_identity()
         "/usr/libexec/openssh/sshd-auth",
         "/usr/lib/ssh/sshd-auth",
         "/usr/sbin/sshd (deleted)",
+        "/usr/libexec/sshd-session (deleted)",
+        "/usr/libexec/openssh/sshd-auth (deleted)",
     ] {
         let mut inspector = FakeInspector::normal();
         let mut ancestor = snapshot(10, 1);
@@ -485,21 +487,20 @@ fn non_system_ssh_names_do_not_match() -> Result<(), CallerUnverified> {
 
 #[test]
 fn unreadable_ancestor_executable_is_incomplete() -> Result<(), CallerUnverified> {
-    let mut inspector = FakeInspector::normal();
-    inspector.denied = Some(10);
-    let caller = verify_local(peer(), &inspector, &managed(&[]))?;
-    assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
-    assert!(!caller.verified());
-    let mut inspector = FakeInspector::normal();
-    let mut ancestor = snapshot(10, 1);
-    ancestor.executable.clear();
-    inspector.processes.insert(10, ancestor);
-    assert_eq!(
-        verify_local(peer(), &inspector, &managed(&[]))?
-            .evidence()?
-            .coverage,
-        Coverage::Incomplete
-    );
+    for roots in [vec![], vec![root(20, "unit-a")]] {
+        let mut inspector = FakeInspector::normal();
+        inspector.denied = Some(10);
+        let caller = verify_local(peer(), &inspector, &managed(&roots))?;
+        assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
+        assert!(!caller.verified());
+        let mut inspector = FakeInspector::normal();
+        let mut ancestor = snapshot(10, 1);
+        ancestor.executable.clear();
+        inspector.processes.insert(10, ancestor);
+        let caller = verify_local(peer(), &inspector, &managed(&roots))?;
+        assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
+        assert!(!caller.verified());
+    }
     Ok(())
 }
 

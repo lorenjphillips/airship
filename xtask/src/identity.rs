@@ -10,6 +10,9 @@ use crate::safety::{Fixture, OwnedChild};
 use airship_engine::host::process;
 use process::{NativeProcessInspector, NativeStartIdentity, ProcessInspector, ProcessSnapshot};
 
+#[path = "identity_replaced.rs"]
+mod replaced;
+
 fn require(condition: bool, message: &str) -> io::Result<()> {
     if condition {
         Ok(())
@@ -45,6 +48,10 @@ fn guarded() -> io::Result<()> {
 
 pub fn run_suite() -> io::Result<()> {
     guarded()?;
+    replaced::run()?;
+    if std::env::var("AIRSHIP_IDENTITY_CASE").as_deref() == Ok("replaced") {
+        return Ok(());
+    }
     let executable = std::env::current_exe()?.canonicalize()?;
     let fixture = Fixture::new(&[])?;
     let receipt = fixture.root().join("home/.airship/identity.receipt");
@@ -135,6 +142,12 @@ pub fn parent(receipt: &str) -> io::Result<()> {
 
 pub fn probe(args: &[String]) -> io::Result<()> {
     guarded()?;
+    if args.first().is_some_and(|arg| arg == "--replaced") {
+        return replaced::probe(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "--replaced-child") {
+        return replaced::child(&args[1..]);
+    }
     require(args.len() == 5, "invalid identity probe arguments")?;
     let expected_parent: u32 = args[1].parse().map_err(io::Error::other)?;
     let inspector = NativeProcessInspector;

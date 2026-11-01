@@ -1,3 +1,5 @@
+#[path = "delivery_executable.rs"]
+mod executable_replacement;
 #[path = "delivery_trust.rs"]
 mod idle_trust;
 #[path = "delivery_launch.rs"]
@@ -156,6 +158,9 @@ pub fn run_suite() -> io::Result<()> {
                     | "upgrade"
                     | "upgrade-reserved"
                     | "upgrade-launch-unknown"
+                    | "executable-replaced"
+                    | "executable-replaced-claude"
+                    | "executable-replaced-codex"
                     | "load"
                     | "load-busy"
                     | "load-torn"
@@ -250,6 +255,17 @@ pub fn run_suite() -> io::Result<()> {
         ])
         .collect::<Vec<_>>();
     let mut fixture = Fixture::new(&executables)?;
+    if selection
+        .as_deref()
+        .is_some_and(|case| case.starts_with("executable-replaced"))
+    {
+        for runtime in ["claude", "codex"] {
+            let copied = fixture.root().join(format!("bin/runtime-{runtime}"));
+            fs::copy(&fake, &copied)?;
+            fs::set_permissions(&copied, fs::Permissions::from_mode(0o700))?;
+            fixture.allow_fixture_executable(&copied)?;
+        }
+    }
     let shim = fixture.root().join("bin/codex");
     fs::write(&shim, "#!/bin/sh\nexit 1\n")?;
     fs::set_permissions(&shim, fs::Permissions::from_mode(0o700))?;
@@ -629,6 +645,12 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("upgrade")) {
             return Ok(());
         }
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE")
+        .is_ok_and(|case| case.starts_with("executable-replaced"))
+    {
+        executable_replacement::run(root, executable, &mut daemon)?;
+        return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("observer-failure"))
     {
