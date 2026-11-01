@@ -607,6 +607,16 @@ import Foundation
             await retryMessage.value
             check(legacyMessage.receipt?.id == refusedMessageID && legacyMessage.receipt?.phase == .queued && legacyMessage.text.isEmpty && legacyMessage.receipt?.operationID == "legacy-sheet-operation", "Explicit unaccepted sheet retry retains local identity and late native binding while awaiting real delivery")
             check(messageStore.chat.draft == "Replacement next text" && messageStore.chat.draftAttachments == [nextFile] && messageStore.chat.inputs.isEmpty, "Every sheet outcome preserves the mounted replacement composer and attachments")
+            let oldSheet = UnitMessageDraft(host: messageTarget.host, unit: legacyMessageUnit)
+            oldSheet.load(store: messageStore); oldSheet.text = "Original pending sheet action"
+            let newSheet = UnitMessageDraft(host: messageTarget.host, unit: legacyMessageUnit)
+            newSheet.load(store: messageStore); newSheet.text = "Newly reopened sheet edit\t  "
+            let oldSheetSend = Task { await oldSheet.send(store: messageStore) }
+            try await until("Previously dispatched sheet action reaches admission after reopening", { messageRunner.pending != nil })
+            check(messageStore.chat.messageDraft(oldSheet.target, unit: legacyMessageUnit, store: messageStore) == "Newly reopened sheet edit\t  ", "Older sheet admission cannot consume or overwrite a newer sheet draft")
+            messageRunner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("old-sheet-message"), "operation_id": .string("old-sheet-operation")]))); messageRunner.pending = nil
+            await oldSheetSend.value
+            check(newSheet.text == "Newly reopened sheet edit\t  " && messageStore.chat.messageDraft(newSheet.target, unit: legacyMessageUnit, store: messageStore) == newSheet.text, "Older sheet completion preserves newer persisted edits")
             messageStore.shutdown()
             let restoredMessageStore = AirshipStore(env: [:], runner: messageRunner, preferences: prefs)
             restoredMessageStore.chat = ChatSession(draftPreferences: prefs)
@@ -616,6 +626,22 @@ import Foundation
             restoredMessage.load(store: restoredMessageStore)
             check(restoredMessage.text == "Another edit" && restoredMessageStore.chat.draft == "Replacement next text" && restoredMessageStore.chat.savedDrafts(store: restoredMessageStore).contains { $0.title == "Message to " + messageUnit.displayName && $0.draft.text == "Another edit" }, "Relaunch preserves the separate message draft and exposes it for explicit recovery without changing the replacement composer")
             restoredMessageStore.shutdown()
+            let staleStore = AirshipStore(env: [:], runner: messageRunner, preferences: prefs, feedsEnabled: true)
+            staleStore.chat = ChatSession(draftPreferences: prefs)
+            staleStore.frames[messageTarget.host] = HostStatus(id: messageTarget.host, reachable: true, units: [messageReplacement])
+            staleStore.connection = .connected; staleStore.feedUp = true
+            staleStore.lastSeen[messageTarget.host] = Date()
+            let offlineMessage = UnitMessageDraft(host: messageTarget.host, unit: messageReplacement)
+            offlineMessage.load(store: staleStore); offlineMessage.text = "Preserve offline sheet text\t  "
+            let beforeOffline = messageRunner.calls.count
+            for unreachable in [true, false] {
+                staleStore.frames[messageTarget.host]?.reachable = !unreachable
+                staleStore.lastSeen[messageTarget.host] = unreachable ? Date() : .distantPast
+                check(!staleStore.canMutate(messageTarget.host) && staleStore.chat.beginMessage(messageTarget, text: offlineMessage.text, unit: messageReplacement, store: staleStore) == nil, "Unreachable or stale host cannot admit a message-sheet write")
+                await offlineMessage.send(store: staleStore)
+                check(messageRunner.calls.count == beforeOffline && offlineMessage.text == "Preserve offline sheet text\t  " && offlineMessage.receipt == nil && staleStore.chat.messageDraft(messageTarget, unit: messageReplacement, store: staleStore) == offlineMessage.text, "Host refusal preserves exact separate sheet draft and issues zero CLI calls")
+            }
+            staleStore.shutdown()
         }
         print("Conversation lifecycle harness: \(checks) checks passed")
     }

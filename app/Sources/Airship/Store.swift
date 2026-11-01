@@ -170,9 +170,9 @@ enum ConnectionPhase: String {
     private var frameworkIdentity: [String: String] = [:]
     private var toastGeneration = 0
 
-    init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard) {
+    init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard, feedsEnabled: Bool? = nil) {
         sessionPreferences = preferences
-        feedsEnabled = runner == nil
+        self.feedsEnabled = feedsEnabled ?? (runner == nil)
         chat = ChatSession(draftPreferences: preferences, durableDrafts: runner == nil)
         mock = env["AIRSHIP_MOCK"] == "1"
         explorerOpen = env["AIRSHIP_EXPLORER"] == "1" || (!mock && UserDefaults.standard.bool(forKey: "explorerOpen"))

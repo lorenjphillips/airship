@@ -4,8 +4,8 @@ import Observation
 @MainActor @Observable final class UnitMessageDraft {
     let host: String
     let unit: Unit
-    var text = "" { didSet { persist?(text) } }
-    private var persist: ((String) -> Void)?
+    var text = "" { didSet { persist?(oldValue, text) } }
+    private var persist: ((String, String) -> Void)?
     private(set) var busy = false
     private(set) var sendingText: String?
     private(set) var receipt: ConversationInput?
@@ -24,9 +24,9 @@ import Observation
     func load(store: AirshipStore) {
         guard persist == nil else { return }
         text = store.chat.messageDraft(target, unit: unit, store: store)
-        persist = { [weak store, target, unit] text in
+        persist = { [weak store, target, unit] previous, text in
             guard let store else { return }
-            store.chat.saveMessageDraft(text, target: target, unit: unit, store: store)
+            store.chat.saveMessageDraft(text, target: target, unit: unit, store: store, replacing: previous)
         }
         receipt = store.chat.unresolvedMessage(target, unit: unit, store: store)
         failure = receipt?.failure
@@ -35,6 +35,10 @@ import Observation
         guard canSubmit else { return }
         let submitted = text
         failure = nil
+        guard store.canMutate(host) else {
+            failure = .local("unreachable", "Host is not ready for messages", hint: "Reconnect the host and inspect its current state before sending. Your draft is preserved.")
+            return
+        }
         guard let input = store.chat.beginMessage(target, text: submitted, unit: unit, store: store) else {
             failure = .local("not_ready", "Message was not sent", hint: "The conversation changed or another message needs inspection. Reopen this conversation before sending.")
             return

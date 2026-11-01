@@ -410,7 +410,7 @@ import Observation
         persistDraft()
         let scope = unit.unit_id.map { target.host + "|unit:" + $0 } ?? target.id
         let latest = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
-        guard store.active, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+        guard store.canMutate(target.host), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               latest == nil || latest?.conversationBinding == unit.conversationBinding,
               !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: \.fenced),
               !(latest?.queue?.messages ?? unit.queue?.messages ?? []).contains(where: { $0.status == "delivery_unknown" }),
@@ -432,9 +432,10 @@ import Observation
         return drafts.get(messageDraftScope(target, unit: unit)).text
     }
 
-    func saveMessageDraft(_ text: String, target: TermTarget, unit: Unit, store: AirshipStore) {
+    func saveMessageDraft(_ text: String, target: TermTarget, unit: Unit, store: AirshipStore, replacing previous: String? = nil) {
         drafts.configure(durable: !store.mock && durableDrafts)
         let scope = messageDraftScope(target, unit: unit)
+        if let previous, drafts.get(scope).text != previous { return }
         drafts.put(.init(text: text, binding: unit.conversationBinding, title: "Message to " + target.title), key: scope)
     }
 
