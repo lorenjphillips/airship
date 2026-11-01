@@ -841,7 +841,11 @@ impl Reader {
                     && observation.blocked.is_none()
                 {
                     observation.activity = "unknown".into();
-                    observation.reason = "waiting for exact rollout".into();
+                    observation.reason = if identity_error.is_some() {
+                        "Native conversation changed; the known session is retained. Restart returns to it; Close preserves queued work"
+                    } else {
+                        "Native conversation source unavailable; the runtime may have changed conversations. Restart resumes the known session; Close preserves queued work"
+                    }.into();
                 }
                 let complete = bound.is_some()
                     && batch

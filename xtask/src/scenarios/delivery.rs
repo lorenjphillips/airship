@@ -162,6 +162,7 @@ pub fn run_suite() -> io::Result<()> {
                     | "hook-context"
                     | "clear-command"
                     | "clear-order"
+                    | "clear-recovery"
                     | "clear-manual"
                     | "clear-refused"
                     | "legacy"
@@ -594,6 +595,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-order") {
         submitted_clear_scenario(root, executable, &mut daemon, true)?;
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-recovery") {
+        unsupported_manual_clear_scenario(root, executable, tmux, &mut daemon)?;
         return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("first") {
@@ -1595,6 +1600,340 @@ fn restart_fixture_service(
         .stderr(fs::File::create(root.join("service-restarted.stderr"))?);
     *daemon = Some(OwnedChild::spawn(&mut command)?);
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))
+}
+
+fn unsupported_manual_clear_scenario(
+    root: &Path,
+    executable: &Path,
+    tmux: &Path,
+    daemon: &mut Option<OwnedChild>,
+) -> io::Result<()> {
+    let name = "manual-clear-recovery";
+    let directory = root.join(name);
+    let workspace = root.join("manual-clear-recovery-workspace");
+    fs::create_dir_all(&workspace)?;
+    let fake = executable
+        .parent()
+        .ok_or_else(|| io::Error::other("binary directory"))?
+        .join("airship-fake-runtime");
+    let shim = root.join("bin/codex");
+    let saved = fs::read(&shim)?;
+    fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\ncase \"$1\" in auth|debug|status|models|--version|--help) exit 0;; login) [ \"$2\" = status ] && exit 0;; esac\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate codex --session-on-input --hooks-disabled --edit-on-paste \"$@\"\n",
+            quote(&directory),
+            quote(&fake)
+        ),
+    )?;
+    cli(
+        executable,
+        &[
+            "start",
+            name,
+            "--runtime",
+            "codex",
+            "--idle",
+            "--cwd",
+            workspace.to_str().ok_or_else(|| io::Error::other("cwd"))?,
+        ],
+    )?;
+    cli(
+        executable,
+        &["wait", name, "--until", "ready", "--timeout", "5"],
+    )?;
+    let started = cli(executable, &["show", name])?;
+    let immutable = started["unit"]["unit_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("unit"))?;
+    let pane = started["unit"]["pane"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("pane"))?;
+    let key = |args: &[&str]| -> io::Result<()> {
+        let mut command = Command::new(tmux);
+        command
+            .arg("-S")
+            .arg(root.join("run/tmux.sock"))
+            .args(["send-keys", "-t", pane])
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        require(
+            OwnedChild::spawn(&mut command)?
+                .wait(Duration::from_secs(5))?
+                .success(),
+            "contained manual input failed",
+        )
+    };
+    key(&["-l", "@reply original recovery reply"])?;
+    key(&["Enter"])?;
+    wait(|| {
+        let transcript = complete_transcript(executable, immutable)?;
+        Ok(transcript["events"]
+            .as_array()
+            .is_some_and(|events| {
+                events
+                    .iter()
+                    .filter(|event| {
+                        event["kind"] == "assistant" && event["text"] == "original recovery reply"
+                    })
+                    .count()
+                    == 1
+            })
+            .then_some(()))
+    })?;
+    cli(
+        executable,
+        &["wait", name, "--until", "ready", "--timeout", "5"],
+    )?;
+    let known = cli(executable, &["show", immutable])?;
+    let session = known["unit"]["session_id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("known native session"))?;
+    let unknown = cli(
+        executable,
+        &[
+            "send",
+            immutable,
+            "--text",
+            "preserve uncertain original input",
+            "--queue",
+        ],
+    )?;
+    wait(|| {
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        let queue = cli(executable, &["queue", "ls", immutable])?;
+        Ok((state["draft"] == "user edited draft"
+            && queue["messages"][0]["status"] == "delivery_unknown")
+            .then_some(()))
+    })?;
+    let pending = cli(
+        executable,
+        &[
+            "send",
+            immutable,
+            "--text",
+            "preserve pending original input",
+            "--queue",
+        ],
+    )?;
+    key(&vec!["BSpace"; "user edited draft".len()])?;
+    key(&["-l", "/clear"])?;
+    key(&["Enter"])?;
+    wait(|| {
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        Ok((state["clear_count"] == 1 && state["session_id"] != session).then_some(()))
+    })?;
+    let unavailable = wait(|| {
+        let shown = cli(executable, &["show", immutable])?;
+        Ok(shown["unit"]["reason"]
+            .as_str()
+            .is_some_and(|reason| {
+                reason.contains("source")
+                    && reason.contains("unavailable")
+                    && reason.contains("known")
+            })
+            .then_some(shown))
+    })?;
+    require(
+        unavailable["unit"]["session_id"] == session
+            && unavailable["unit"]["conversation_revision"] == 0,
+        "missing replacement source rebound the conversation",
+    )?;
+    key(&["-l", "@reply untracked native reply"])?;
+    key(&["Enter"])?;
+    let changed = wait(|| {
+        let shown = cli(executable, &["show", immutable])?;
+        Ok(shown["unit"]["reason"]
+            .as_str()
+            .is_some_and(|reason| {
+                reason.contains("conversation changed") && reason.contains("known")
+            })
+            .then_some(shown))
+    })?;
+    require(
+        changed["unit"]["session_id"] == session
+            && changed["unit"]["conversation_revision"] == 0
+            && changed["unit"]["launch_id"] == known["unit"]["launch_id"],
+        "unsupported native change was silently bound",
+    )?;
+    let mut original_operations = Vec::new();
+    for (accepted, unknown_outcome) in [(&unknown, true), (&pending, false)] {
+        let operation = cli(
+            executable,
+            &[
+                "operation",
+                "show",
+                accepted["operation_id"]
+                    .as_str()
+                    .ok_or_else(|| io::Error::other("operation"))?,
+            ],
+        )?;
+        require(
+            operation["operation"]["id"] == accepted["operation_id"]
+                && operation["operation"]["phase"]
+                    == if unknown_outcome {
+                        "delivery_unknown"
+                    } else {
+                        "succeeded"
+                    }
+                && operation["operation"]["outcome"]
+                    == if unknown_outcome {
+                        "unknown"
+                    } else {
+                        "confirmed"
+                    }
+                && operation["operation"]["result"]["message_id"] == accepted["message_id"]
+                && operation["operation"]["result"]["result"] == "queued",
+            "original delivery operation outcome changed",
+        )?;
+        original_operations.push(operation);
+    }
+    let preserved = |queue: &Value| -> bool {
+        queue["messages"].as_array().is_some_and(|rows| {
+            rows.len() == 2
+                && rows[0]["id"] == unknown["message_id"]
+                && rows[0]["operation"] == unknown["operation_id"]
+                && rows[0]["status"] == "delivery_unknown"
+                && rows[1]["id"] == pending["message_id"]
+                && rows[1]["operation"] == pending["operation_id"]
+                && rows[1]["status"] == "pending"
+                && rows[0]["text"] == "preserve uncertain original input"
+                && rows[1]["text"] == "preserve pending original input"
+                && rows
+                    .iter()
+                    .all(|row| row["attachments"].as_array().is_some_and(Vec::is_empty))
+                && rows.iter().all(|row| {
+                    row["conversation_revision"] == 0
+                        && row["native_event_id"].is_null()
+                        && row["control_receipt"].is_null()
+                })
+        })
+    };
+    require(
+        preserved(&cli(executable, &["queue", "ls", immutable])?),
+        "native clear changed original queue ownership",
+    )?;
+    cli(executable, &["stop", immutable])?;
+    restart_fixture_service(root, executable, daemon)?;
+    fs::write(
+        &shim,
+        fs::read_to_string(&shim)?.replace("--edit-on-paste ", ""),
+    )?;
+    cli(executable, &["restart", immutable])?;
+    cli(
+        executable,
+        &["wait", immutable, "--until", "ready", "--timeout", "25"],
+    )?;
+    let resumed = cli(executable, &["show", immutable])?;
+    let argv: Vec<String> = serde_json::from_slice(&fs::read(directory.join("stub-argv.json"))?)?;
+    require(
+        resumed["unit"]["session_id"] == session
+            && argv
+                .windows(2)
+                .any(|args| args[0] == "resume" && args[1] == session),
+        "restart did not resume the exact known native conversation",
+    )?;
+    for _ in 0..3 {
+        cli(executable, &["tick", "--fast"])?;
+    }
+    require(
+        preserved(&cli(executable, &["queue", "ls", immutable])?),
+        "restart retargeted original uncertain work",
+    )?;
+    let closed = cli(executable, &["close", immutable])?;
+    require(
+        closed["history"]["unit_id"] == immutable
+            && closed["history"]["session_id"] == session
+            && closed["history"]["delivery_unsettled"] == true,
+        format!("close hid preserved delivery: {closed}"),
+    )?;
+    require(
+        preserved(&cli(executable, &["queue", "ls", immutable])?),
+        "closed queue unavailable or altered",
+    )?;
+    for original in &original_operations {
+        require(
+            cli(
+                executable,
+                &[
+                    "operation",
+                    "show",
+                    original["operation"]["id"]
+                        .as_str()
+                        .ok_or_else(|| io::Error::other("operation"))?,
+                ],
+            )? == *original,
+            "close changed original operation identity or outcome",
+        )?;
+    }
+    let history = closed["history"]["id"]
+        .as_str()
+        .ok_or_else(|| io::Error::other("history"))?;
+    require(
+        envelope(executable, &["resume", history])?["error"]["code"] == "busy",
+        "history detached uncertain input into another unit",
+    )?;
+    restart_fixture_service(root, executable, daemon)?;
+    require(
+        preserved(&cli(executable, &["queue", "ls", immutable])?),
+        "archived work changed across service restart",
+    )?;
+    for original in &original_operations {
+        require(
+            cli(
+                executable,
+                &[
+                    "operation",
+                    "show",
+                    original["operation"]["id"]
+                        .as_str()
+                        .ok_or_else(|| io::Error::other("operation"))?,
+                ],
+            )? == *original,
+            "restart changed archived operation identity or outcome",
+        )?;
+    }
+    require(
+        fs::read_to_string(directory.join("stub-enter.jsonl"))?
+            .lines()
+            .count()
+            == 3
+            && fs::read_to_string(directory.join("stub-paste.jsonl"))?
+                .lines()
+                .count()
+                == 1,
+        "lifecycle recovery added an Enter or replayed a paste",
+    )?;
+    let transcript = complete_transcript(executable, immutable)?;
+    require(
+        transcript["events"].as_array().is_some_and(|events| {
+            events
+                .iter()
+                .filter(|event| {
+                    event["kind"] == "assistant" && event["text"] == "original recovery reply"
+                })
+                .count()
+                == 1
+        }),
+        "archived original transcript unavailable",
+    )?;
+    let rows: Vec<Value> = fs::read_to_string(directory.join("stub-received.jsonl"))?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()?;
+    require(
+        rows.len() == 2
+            && rows[0]["text"] == "@reply original recovery reply"
+            && rows[1]["text"] == "@reply untracked native reply",
+        "recovery replayed preserved input",
+    )?;
+    fs::write(shim, saved)?;
+    println!(
+        "unsupported manual clear: 2manual native inputs, 1native boundary, 0service Enter/receipts/replays, original queue/operations retained, visible unavailable then changed-source diagnosis, Stop/exact Restart/Close and archived public queue/transcript access across service restart"
+    );
+    Ok(())
 }
 
 fn unsupported_clear_scenario(
@@ -4001,11 +4340,13 @@ fn first_message_scenario(
             rows.len() == 1 && rows[0]["text"] == text,
             "receipt barrier replayed or altered input",
         )?;
+        let closed = cli(executable, &["close", immutable])?;
         require(
-            envelope(executable, &["close", immutable])?["ok"] == false,
-            "close hid receipt uncertainty",
+            closed["history"]["unit_id"] == immutable
+                && closed["history"]["delivery_unsettled"] == true
+                && cli(executable, &["queue", "ls", immutable])? == after,
+            "close hid or changed receipt uncertainty",
         )?;
-        cli(executable, &["stop", immutable])?;
         fs::write(&shim, previous_shim)?;
         fs::remove_dir_all(&directory)?;
         if unbound {

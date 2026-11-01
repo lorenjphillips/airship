@@ -727,3 +727,5 @@ hook_interpreter_missing and follows each caller's framework isolation policy; i
 unconditional exit-6 refusal of the outer command.
 
 Queue messages may include `control_receipt` with `kind="clear"`, authenticated next `session_id` and next `conversation_revision`. Such a delivered row acknowledges its original accepted conversation-control operation while retaining its original `session_id` and `conversation_revision`; it has no `native_event_id`. Clients acknowledge that local control input without creating a transcript user event or applying it to another conversation's draft. Ordinary message receipts continue to identify native user events.
+
+History rows may expose `delivery_unsettled` for their retained immutable `unit_id`. Clients offer queue/operation inspection for that unit and preserve the original delivery states. The flag is not permission to resume, edit, cancel or replay closed work; history resume reports `busy` while delivery remains unsettled.

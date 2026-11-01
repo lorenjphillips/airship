@@ -361,6 +361,9 @@
         },
         "resumable": {
           "type": "boolean"
+        },
+        "delivery_unsettled": {
+          "type": "boolean"
         }
       },
       "required": [

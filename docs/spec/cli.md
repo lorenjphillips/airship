@@ -939,7 +939,10 @@ Ordinary non-draft delivered queue rows include `native_event_id` identifying th
 in `session_id`; older retained rows and draft-paste receipts may omit it. An authenticated clear control instead carries
 `control_receipt:{kind:"clear",session_id,conversation_revision}` naming the next native conversation, while retaining
 its original queue ownership and omitting `native_event_id`. Text and client time are not receipt identity.
-Close refuses with `busy` while pending or uncertain input would become inaccessible through history.
+Close archives pending and uncertain input without changing its text, attachments, IDs, ownership or delivery status.
+History exposes `delivery_unsettled` and immutable `unit_id` for explicit queue and operation inspection.
+This flag does not enable history resume, editing or cancellation of closed work; resume still refuses with `busy`
+while retained delivery is unsettled. Close never confirms, cancels or replays that input.
 Stop preserves the unit and its inspectable queue. An unused launch restarts without native resume
 only with durable unused-launch proof and bounded adapter verification that its assigned native
 session does not exist. It preserves the assigned ID, if any, and returns `resumed:false`.

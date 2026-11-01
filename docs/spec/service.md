@@ -1274,3 +1274,5 @@ Retiring a closed terminal also clears its saved pane reference through the writ
 native session and history. Absent-terminal recovery finishes that same fenced, repeatable update
 before a fresh launch; future returning moves then create a new terminal instead of reusing a
 retired pane identifier.
+
+Explicit Close preserves all original pending/unknown queue rows, attempts and delivery operations while archiving the owned unit. History exposes `delivery_unsettled` for the retained unit and its immutable `unit_id`; `queue ls` and operation inspection remain available after closure and service restart. History resume still refuses unsettled work with the specific archived-input reason. Inspection does not itself authorize editing, cancellation, replay or retargeting. Stop and Restart retain the exact known native identity when an unsupported terminal conversation change is observed. A positively contradictory owned source reports changed conversation evidence; source absence alone reports unavailability without inventing a new identity.

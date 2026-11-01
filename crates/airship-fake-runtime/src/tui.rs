@@ -1262,6 +1262,7 @@ impl Tui {
                         self.save()?;
                         self.state["paste_count"] =
                             json!(self.state["paste_count"].as_u64().unwrap_or(0) + 1);
+                        append(&self.directory.join("stub-paste.jsonl"), &json!({}))?;
                         self.save()?;
                         if self.source_conflict_on_paste {
                             self.source_conflict_on_paste = false;
@@ -1415,6 +1416,7 @@ impl Tui {
             if !pasted && matches!(byte, b'\r' | b'\n') {
                 self.state["enter_count"] =
                     json!(self.state["enter_count"].as_u64().unwrap_or(0) + 1);
+                append(&self.directory.join("stub-enter.jsonl"), &json!({}))?;
                 self.save()?;
             }
             if self.dialog.is_some()

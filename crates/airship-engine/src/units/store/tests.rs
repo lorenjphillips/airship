@@ -1130,6 +1130,7 @@ fn stopped_import_preserves_history_session_and_has_no_jobs() -> Result<()> {
     );
     history["unit_id"] = "imported".into();
     history["launch_id"] = launch_id.into();
+    history["delivery_unsettled"] = false.into();
     assert_eq!(saved.history[0].record, history);
     assert!(saved.launches[0].root.is_none());
     assert!(saved.launches[0].client.is_none());
@@ -1866,7 +1867,7 @@ fn old_launch_proof_and_observed_history_fail_closed_when_absent() -> Result<()>
 }
 
 #[test]
-fn close_preserves_pending_and_unknown_input_before_lifecycle_intent() -> Result<()> {
+fn close_preserves_pending_and_unknown_input_during_lifecycle_intent() -> Result<()> {
     for status in ["pending", "delivery_unknown"] {
         let mut connection = database()?;
         let unit = live(&mut connection, "preserved")?;
@@ -1879,15 +1880,61 @@ fn close_preserves_pending_and_unknown_input_before_lifecycle_intent() -> Result
         close.command = "close".into();
         close.spec = None;
         assert!(matches!(
-            apply(&mut connection, Request::Begin(Box::new(close)), 1002),
-            Err(Error::InvalidRequest("delivery_unsettled"))
+            apply(&mut connection, Request::Begin(Box::new(close)), 1002)?,
+            Reply::Accepted { .. }
         ));
         let after = snapshot(&connection)?;
-        assert_eq!(after.units[0].revision, unit.revision);
-        assert_eq!(after.units[0].phase, "live");
+        assert_eq!(after.units[0].revision, unit.revision + 1);
+        assert_eq!(after.units[0].phase, "stop_intent");
         let saved: String =
             connection.query_row("SELECT payload FROM delivery_queues", [], |row| row.get(0))?;
         assert_eq!(saved, payload);
+    }
+    Ok(())
+}
+
+#[test]
+fn close_archives_unsettled_queue_without_retargeting_or_confirming_it() -> Result<()> {
+    for status in ["pending", "delivery_unknown"] {
+        let mut connection = database()?;
+        let unit = live(&mut connection, "archived-input")?;
+        let payload = serde_json::json!({"unit":unit.id,"revision":1,"messages":[{"id":"message","text":"retained work","attachments":[],"status":status,"created":1000,"operation":unit.operation_id,"draft":false,"conversation_revision":0}]}).to_string();
+        connection.execute(
+            "INSERT INTO delivery_queues VALUES(?1,1,?2)",
+            params![unit.id, payload],
+        )?;
+        let mut close = begin_request("archived-input")?;
+        close.command = "close".into();
+        close.spec = None;
+        let Reply::Accepted { unit: closing, .. } =
+            apply(&mut connection, Request::Begin(Box::new(close)), 1002)?
+        else {
+            return Err(Error::NotFound);
+        };
+        apply(
+            &mut connection,
+            Request::Transition {
+                unit: closing.id.clone(),
+                operation: closing.operation_id.clone(),
+                phase: "closed".into(),
+                diagnostic: None,
+            },
+            1003,
+        )?;
+        let snapshot = snapshot(&connection)?;
+        assert_eq!(snapshot.units[0].id, unit.id);
+        assert_eq!(snapshot.units[0].session_id, unit.session_id);
+        assert_eq!(snapshot.units[0].launch_id, unit.launch_id);
+        assert_eq!(snapshot.units[0].phase, "closed");
+        assert_eq!(snapshot.history[0].record["unit_id"], unit.id);
+        assert_eq!(snapshot.history[0].record["delivery_unsettled"], true);
+        let saved: String =
+            connection.query_row("SELECT payload FROM delivery_queues", [], |row| row.get(0))?;
+        assert_eq!(saved, payload);
+        assert_eq!(
+            crate::delivery::store::queue(&connection, &unit.id)?.messages[0].status,
+            status
+        );
     }
     Ok(())
 }

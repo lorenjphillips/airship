@@ -195,6 +195,7 @@ pub(super) fn history(connection: &Connection, limit: u32) -> Result<Vec<History
     let mut statement = connection.prepare("SELECT id,host,name,role,runtime,cwd,session_id,started,closed,model,tags,unit_id,launch_id FROM unit_history ORDER BY closed DESC,id DESC LIMIT ?1")?;
     let mut history = Vec::new();
     let mut history_bytes = 0;
+    let mut delivery_states = std::collections::BTreeMap::new();
     for row in statement.query_map([limit], |row| Ok(History {unit_id:row.get(11)?,launch_id:row.get(12)?,record:serde_json::json!({"id":row.get::<_,String>(0)?,"host":row.get::<_,String>(1)?,"name":row.get::<_,String>(2)?,"role":row.get::<_,String>(3)?,"runtime":row.get::<_,String>(4)?,"cwd":row.get::<_,String>(5)?,"session_id":row.get::<_,Option<String>>(6)?,"started":unsigned(row,7)?,"closed":unsigned(row,8)?,"model":row.get::<_,Option<String>>(9)?,"tags":serde_json::from_str::<Value>(&row.get::<_,String>(10)?).map_err(|error| rusqlite::Error::FromSqlConversionFailure(10,rusqlite::types::Type::Text,Box::new(error)))?,"exit":null,"last_line":"","origin":"launched","moved_to":null,"move_id":null,"adopted_as":null,"resumable":true})}))? { let mut row=row?;
         let spec: Option<String> = connection.query_row("SELECT spec FROM unit_launch_specs WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
         if let Some(spec) = spec {
@@ -211,6 +212,12 @@ pub(super) fn history(connection: &Connection, limit: u32) -> Result<Vec<History
         if let Some(imported) = imported { row.record = serde_json::from_str(&imported)?; }
         row.record["unit_id"] = serde_json::json!(row.unit_id);
         row.record["launch_id"] = serde_json::json!(row.launch_id);
+        let unsettled = if let Some(value) = delivery_states.get(&row.unit_id) { *value } else {
+            let value = super::move_hooks::unsettled_delivery(connection, &row.unit_id)?;
+            delivery_states.insert(row.unit_id.clone(), value);
+            value
+        };
+        row.record["delivery_unsettled"] = serde_json::json!(unsettled);
         history_bytes+=serde_json::to_vec(&row)?.len();if history_bytes>8*1024*1024 {return Err(Error::StoreBusy);} history.push(row); }
     if serde_json::to_vec(&history)?.len() > 8 * 1024 * 1024 {
         return Err(Error::StoreBusy);
@@ -460,11 +467,6 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             if unit.phase != "launch_unknown" || (request.command == "restart" && !rooted) {
                 return Err(Error::RevisionChanged);
             }
-        }
-        if request.command == "close"
-            && super::move_hooks::unsettled_delivery(&transaction, &unit.id)?
-        {
-            return Err(Error::InvalidRequest("delivery_unsettled"));
         }
         if request.command == "restart"
             && unit.spec.runner.is_none()

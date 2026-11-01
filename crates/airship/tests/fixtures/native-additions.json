@@ -87,6 +87,9 @@
             "minimum": 1
           }
         }
+      },
+      "/$defs/history/properties/delivery_unsettled": {
+        "type": "boolean"
       }
     },
     "unit": {
@@ -140,6 +143,9 @@
             "minimum": 1
           }
         }
+      },
+      "/$defs/history/properties/delivery_unsettled": {
+        "type": "boolean"
       }
     },
     "move-report": {
@@ -173,6 +179,9 @@
       },
       "/$defs/history/properties/launch_id": {
         "type": "string"
+      },
+      "/$defs/history/properties/delivery_unsettled": {
+        "type": "boolean"
       }
     },
     "queue": {

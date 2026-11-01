@@ -106,6 +106,9 @@
         "resumable": {
           "type": "boolean"
         },
+        "delivery_unsettled": {
+          "type": "boolean"
+        },
         "provider": {
           "type": [
             "string",

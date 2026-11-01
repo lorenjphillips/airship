@@ -44,10 +44,6 @@ fn unit_error(failure: storage::Error) -> ErrorRecord {
             "busy",
             "the assigned conversation has no verified native transcript to resume; the current launch and queued input are preserved",
         ),
-        storage::Error::InvalidRequest("delivery_unsettled") => error(
-            "busy",
-            "pending or uncertain input prevents close; inspect the queue and operation, or stop the unit to retain its delivery state",
-        ),
         storage::Error::NotFound => error("unit_not_found", "unit was not found"),
         storage::Error::Io(error) if error.kind() == io::ErrorKind::TimedOut => super::error(
             "busy",
