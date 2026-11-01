@@ -410,8 +410,7 @@ enum RecentFolders {
             saveNewDraft(draft); return
         }
         acceptStart(.success(data), draft: draft, plainSession: !draft.frameworkDispatch)
-        if let target = draft.target {
-            chat.keepFirstDraft(draft.text, target: target, store: self)
+        if draft.target != nil {
             draft.text = ""; draft.pendingText = ""
         }
     }

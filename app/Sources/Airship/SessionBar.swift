@@ -215,7 +215,7 @@ struct SessionBar: View {
             await store.replaceSession(session, with: next)
             if let target = session.target, session.failure == nil, !store.mock {
                 store.sessionPreferences.removeObject(forKey: "newDraft.v1")
-                store.chat.keepFirstDraft(session.text, target: target, store: store)
+                store.chat.keepFirstDraft(session.text, target: target, store: store, unit: session.launchedUnit)
                 session.text = ""
             }
         }
@@ -237,9 +237,10 @@ struct SessionBar: View {
         chooser = nil
         if !session.submitted { change { $0.model = model }; return }
         guard let target = session.target else { return }
-        let previous = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1
-        let original = ModelSelection(model: previous?.model ?? "", effort: previous?.effort ?? "", context: previous?.ctx_limit.map(String.init) ?? "", provider: previous?.provider ?? "")
-        let args = model.unitArgv(target.target, apply: apply, previous: original)
+        guard let owner = session.launchedUnit else { return }
+        let previous = store.units.first { $0.0 == target.host && $0.1.conversationBinding == owner.conversationBinding && (owner.unit_id != nil || $0.1.displayName == target.target) }?.1 ?? owner
+        let original = ModelSelection(model: previous.model ?? "", effort: previous.effort ?? "", context: previous.ctx_limit.map(String.init) ?? "", provider: previous.provider ?? "")
+        let args = model.unitArgv(owner.commandTarget, apply: apply, previous: original)
         guard !model.changedFlags(from: original).isEmpty else { refocus(); return }
         Task {
             session.busy = true

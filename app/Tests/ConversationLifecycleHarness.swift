@@ -13,6 +13,8 @@ import Foundation
     var attachCancelled = 0
     var startPending: CheckedContinuation<Envelope, Never>?
     var holdStart = false
+    var operationPending: CheckedContinuation<Envelope, Never>?
+    var holdOperation = false
     var movePending: CheckedContinuation<Envelope, Never>?
     var cancelledMoves = 0
     var holdActions = false
@@ -62,7 +64,9 @@ import Foundation
                 queue.revision = (queue.revision ?? 0) + 1
             }
             return .success(try! JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(queue)))
-        case "operation": return .success(.object(["operation": operation]))
+        case "operation":
+            if holdOperation { return await withCheckedContinuation { operationPending = $0 } }
+            return .success(.object(["operation": operation]))
         default: return .success()
         }
     }
@@ -729,6 +733,44 @@ import Foundation
             await revisionSheetSend.value
             check(revisionMessageStore.chat.inputs.first?.phase == .unknown && revisionMessageStore.chat.inputs.first?.operationID == "old-sheet-operation" && newRevisionMessage.receipt?.conversationRevision == 1 && newRevisionMessage.receipt?.phase == .queued && newRevisionMessage.text == "Next sheet edit remains independent", "New-revision sheet acceptance never settles replays or restores original uncertainty")
             revisionMessageStore.shutdown()
+
+            for (index, replacementFiles) in [[], [nextFile]].enumerated() {
+                let recoveredRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+                recoveredRunner.namespace = "recovered-start-\(index)-"; recoveredRunner.holdStart = true; recoveredRunner.holdOperation = true
+                let recoveredStore = AirshipStore(env: [:], runner: recoveredRunner, preferences: prefs)
+                recoveredStore.chat = ChatSession(draftPreferences: prefs)
+                recoveredStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [])
+                recoveredStore.beginNew(host: "box-a", folder: "/workspace/project")
+                let recoveredLaunch = recoveredStore.pendingSession!
+                let recoveredText = "  Recover original start\nwithout sending it.  "
+                recoveredLaunch.text = recoveredText
+                await recoveredLaunch.resolution?.value
+                let lostStart = Task { await recoveredStore.launchDraft(recoveredLaunch) }
+                try await until("Original start response can be lost before recovery", { recoveredRunner.startPending != nil })
+                var startUnknown = Envelope.local("operation_outcome_unknown", "Inspect the original start")
+                startUnknown.error?.details = .object(["operation_id": .string("recovered-start-operation")])
+                recoveredRunner.startPending?.resume(returning: startUnknown); recoveredRunner.startPending = nil
+                await lostStart.value
+                check(recoveredLaunch.startUncertain && recoveredRunner.calls.filter { $0.first == "send" }.isEmpty, "Lost start has an inspectable original operation and no first Send")
+                let recoveredReplacement = Unit(name: recoveredRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: "recovered-replacement-\(index)-" + runtime, launch_id: "replacement-launch", conversation_revision: 0)
+                recoveredStore.frames["box-a"]?.units = [recoveredReplacement]
+                recoveredStore.openTerminal("box-a", recoveredReplacement.displayName)
+                let recoveredTarget = recoveredStore.terminal!
+                let replacementInput = ConversationInput(text: "Replacement uncertainty", command: ["send", recoveredReplacement.unit_id!], operationID: "replacement-operation", unitID: recoveredReplacement.unit_id, launchID: recoveredReplacement.launch_id, conversationRevision: 0, phase: .unknown)
+                recoveredStore.chat.draft = ""; recoveredStore.chat.draftAttachments = replacementFiles; recoveredStore.chat.inputs = [replacementInput]
+                let inspectingStart = Task { await recoveredStore.inspectStart(recoveredLaunch) }
+                try await until("Original operation inspection is suspended after replacement selection", { recoveredRunner.operationPending != nil })
+                let recoveredOriginal = Unit(name: recoveredRunner.name, host: "box-a", role: "orchestrator", runtime: runtime, activity: "idle", unit_id: recoveredRunner.unitID, launch_id: recoveredRunner.launchID, conversation_revision: 0)
+                let recoveredData = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(recoveredOriginal))
+                recoveredRunner.operationPending?.resume(returning: .success(.object(["operation": .object(["id": .string("recovered-start-operation"), "command": .string("start"), "phase": .string("succeeded"), "result": .object(["unit": recoveredData])])]))); recoveredRunner.operationPending = nil
+                await inspectingStart.value
+                check(recoveredStore.chat.draft.isEmpty && recoveredStore.chat.draftAttachments == replacementFiles && recoveredStore.chat.inputs.first?.id == replacementInput.id && recoveredStore.unitForDisplay(recoveredTarget)?.unit_id == recoveredReplacement.unit_id, "Recovered Start cannot seed its original text into an empty same-name replacement composer")
+                let recoveredDrafts = ConversationDrafts(defaults: prefs); recoveredDrafts.configure(durable: true)
+                check(recoveredDrafts.get("box-a|unit:" + recoveredRunner.unitID).text == recoveredText && recoveredLaunch.launchedUnit?.unit_id == recoveredRunner.unitID && recoveredRunner.calls.filter { $0.first == "send" }.isEmpty, "Recovered start retains original draft and metadata without automatic input")
+                recoveredStore.openTerminal("box-a", recoveredOriginal.displayName, unit: recoveredOriginal)
+                check(recoveredStore.chat.draft == recoveredText && recoveredStore.sessions[recoveredTarget.id] === recoveredLaunch, "Explicit original reopen recovers inspected start text in its own session")
+                recoveredStore.shutdown()
+            }
 
             let lateStartRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             lateStartRunner.namespace = "late-start-"; lateStartRunner.holdStart = true

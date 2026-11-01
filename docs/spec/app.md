@@ -998,6 +998,9 @@ metadata. Chat and Terminal metadata share the displayed owner; optional roster 
 ownership synchronously on replacement. Original first-input receipts and completion belong to
 that retained launch, independently of a reused display name. Late draft seeding preserves edits
 already present in the original composer.
+Recovering a lost Start response through its original operation uses that same captured unit
+binding and performs no automatic Send. It seeds only the original saved draft, even when a
+same-name replacement has an empty composer, attachments or pending receipts.
 
 Pending creation/failure has a finite viewport and vertically scrolling SessionBar; long commands
 must not enlarge the split view or hide the sidebar. New closes the old follower before awaiting
