@@ -59,12 +59,14 @@ pub(crate) fn capacity(connection: &Connection, now: u64) -> Result<(u64, u64)> 
 
 pub(crate) fn move_launch(
     transaction: &rusqlite::Transaction<'_>,
-    binding: &crate::moves::Binding,
+    source: &crate::moves::Record,
     name: &str,
     launch: &str,
     spec: &crate::units::Spec,
+    rollback: bool,
     now: u64,
 ) -> Result<(super::Unit, super::Launch)> {
+    let binding = &source.binding;
     if launch.len() != 32
         || !launch.bytes().all(|byte| byte.is_ascii_hexdigit())
         || !super::valid_name(name)
@@ -102,6 +104,7 @@ pub(crate) fn move_launch(
         "INSERT INTO unit_launch_specs VALUES(?1,?2)",
         params![launch, payload],
     )?;
+    super::move_conversation::launch(transaction, source, launch, spec, rollback)?;
     transaction.execute("UPDATE units SET name=?1,spec=?2,launch_id=?3,session_id=?5,phase='launch_intent',diagnostic=NULL,revision=revision+1 WHERE id=?4",params![name,payload,launch,saved.id,spec.launch.session_id])?;
     transaction.execute(
         "INSERT OR IGNORE INTO unit_reservations VALUES(?1,?2,?3)",
@@ -285,6 +288,7 @@ pub(crate) fn import_move(
         "INSERT INTO move_unit_leases VALUES(?1,?2,?3,'destination',1)",
         params![unit.id, source.binding.id, unit.launch_id],
     )?;
+    super::move_conversation::import(transaction, source, &unit)?;
     Ok(())
 }
 

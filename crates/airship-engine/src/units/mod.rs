@@ -2,6 +2,7 @@ pub(crate) mod audit;
 pub mod brief;
 pub mod conversation;
 mod launch;
+pub(crate) mod move_conversation;
 pub mod move_hooks;
 pub mod plain;
 pub mod session_ops;

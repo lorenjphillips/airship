@@ -1,5 +1,6 @@
 use super::*;
 use crate::operations::InspectionScope;
+mod moving;
 mod trust;
 fn database() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;

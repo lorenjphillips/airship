@@ -77,6 +77,18 @@ Source lease admission refuses pending or uncertain delivery state atomically wi
 Queue and attempt transfer is not part of the move carry contract; the source remains available
 for inspection. A native session without an authentic conversation ID cannot move until its first input completes on the current launch. Unknown input cannot become a fresh destination conversation.
 
+The source writer captures the current conversation revision, native ID, input consumption,
+history and authenticated-source facts in the move record. Caller-supplied copies cannot replace
+those facts. Freeze, snapshot and commit refresh monotone facts from the original source launch;
+a changed session or conversation revision refuses cutover. Destination import retains revision
+and consumption while its new launch must authenticate its own native source. It refuses an older
+incoming revision when that host retains a higher revision for the same immutable unit.
+Exact resume and authorized rollback retain the original conversation facts. Explicit fresh or
+handoff creates the next revision with distinct unused facts and the adapter's optional expected
+ID; replaying the same destination launch never advances revision again. Original facts remain
+inspectable. Legacy records can acquire this snapshot only from the still-matching source unit,
+launch and session at a source transition; a destination cannot infer missing facts as fresh.
+
 ## 3. CLI
 
 ```

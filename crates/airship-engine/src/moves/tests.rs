@@ -61,7 +61,7 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
         "❯ earlier input\n• Working (esc to interrupt)\n❯ \x1b[2mTry a synthetic prompt\x1b[0m";
     assert!(!ready(frame)?);
     std::fs::write(&path, serde_json::to_vec(&record)?)?;
-    assert!(ready(frame)?);
+    assert!(!ready(frame)?);
     let project = root
         .join("projects")
         .join(crate::runtimes::claude::session::project_key(&root).ok_or("fixture project")?);
@@ -122,6 +122,7 @@ fn database() -> Result<Connection> {
     connection.execute_batch(crate::notifications::SCHEMA)?;
     connection.execute_batch(crate::units::store::SCHEMA)?;
     connection.execute_batch(crate::delivery::store::SCHEMA)?;
+    connection.execute_batch(crate::observations::store::SCHEMA)?;
     connection.execute_batch(store::SCHEMA)?;
     connection.execute(
         "INSERT INTO meta VALUES(1,2,'host-test','generation-test',0,0,1,0,0)",
@@ -1855,6 +1856,12 @@ fn separate_host_databases_recover_every_phase_with_authenticated_peer_receipts(
 
 fn rollback_hosts(through: usize) -> Result<(Connection, Connection)> {
     let mut source = database()?;
+    source.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES('generation-test','op-sample','sample',1,'external:fixture','hash','start','succeeded','confirmed',1,'{}',1,1,1)",[])?;
+    source.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch-source','op-sample','u-sample','released',1)",[])?;
+    source.execute(
+        "INSERT INTO unit_conversation_facts VALUES('launch-source',0,0,1,1,1)",
+        [],
+    )?;
     let mut destination = database()?;
     destination.execute(
         "UPDATE meta SET host_identity='host-peer',generation='generation-peer'",
@@ -2131,8 +2138,6 @@ fn destination_down_rollback_restores_source_launch_without_abort_receipt() -> T
         "UPDATE units SET phase='stopped',spec=?1",
         [serde_json::to_string(&spec)?],
     )?;
-    source.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES('generation-test','op-sample','sample',1,'external:fixture','hash','start','succeeded','confirmed',1,'{}',1,1,1)",[])?;
-    source.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch-source','op-sample','u-sample','released',1)",[])?;
     source.execute("DELETE FROM move_steps WHERE phase='peer'", [])?;
     let Reply::Launch { unit, launch } = store::apply(
         &mut source,

@@ -272,7 +272,7 @@ fn create(transaction: &Transaction<'_>, request: Create, now: u64) -> Result<Re
     } else {
         request.destination_name.clone()
     };
-    let record = Record {
+    let mut record = Record {
         binding: request.binding.clone(),
         role: request.role,
         state: if request.role == Role::Source {
@@ -300,6 +300,9 @@ fn create(transaction: &Transaction<'_>, request: Create, now: u64) -> Result<Re
         error: None,
         hint: None,
     };
+    if record.role == Role::Source {
+        crate::units::move_conversation::capture(transaction, &mut record, false)?;
+    }
     persist(transaction, &record, Some(Phase::Reserve), now)?;
     transaction.execute(
         "INSERT INTO move_steps VALUES(?1,?2,'create',0,?3,?4)",
@@ -534,6 +537,12 @@ fn destination_proof(
 fn transition(transaction: &Transaction<'_>, record: &mut Record, step: &Step) -> Result<()> {
     if !record.state.permits(step.to) || step.to.role() != record.role {
         return Err(Error::InvalidRequest("move_transition"));
+    }
+    if matches!(
+        step.to,
+        State::Frozen | State::Snapshotted | State::Committing
+    ) {
+        crate::units::move_conversation::capture(transaction, record, true)?;
     }
     match (step.to, &step.evidence) {
         (State::Frozen, Evidence::Frozen(proof)) if frozen(proof, &record.binding) => {
@@ -902,10 +911,11 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, wall: u64) ->
             }
             let (unit, launch) = crate::units::move_hooks::move_launch(
                 &transaction,
-                &source.binding,
+                &source,
                 name,
                 &launch,
                 &spec,
+                rollback,
                 now,
             )?;
             event(

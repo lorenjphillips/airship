@@ -1,0 +1,428 @@
+use super::*;
+use crate::{
+    moves,
+    units::{conversation, move_hooks},
+};
+use serde_json::json;
+
+fn established() -> Result<(Connection, Unit)> {
+    bound(true)
+}
+
+fn bound(history: bool) -> Result<(Connection, Unit)> {
+    let mut db = database()?;
+    db.execute_batch(moves::store::SCHEMA)?;
+    let mut unit = live(&mut db, "moving-conversation")?;
+    let root = snapshot(&db)?
+        .launches
+        .remove(0)
+        .root
+        .ok_or(Error::NotFound)?;
+    for evidence in [
+        SessionEvidence::ClearingHook,
+        SessionEvidence::StartingTranscript {
+            path: "/fixture/current.jsonl".into(),
+            device: 1,
+            inode: 2,
+        },
+    ] {
+        apply(
+            &mut db,
+            Request::BindSession {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                revision: unit.revision,
+                expected: unit.session_id.clone(),
+                session: "current-session".into(),
+                runtime: unit.spec.runtime.clone(),
+                pane: "%1".into(),
+                root: root.clone(),
+                evidence,
+            },
+            1002,
+        )?;
+        unit = snapshot(&db)?.units.remove(0);
+    }
+    if history {
+        conversation::record_input(&db, &unit.launch_id)?;
+        conversation::record_history(&db, &unit.launch_id)?;
+    }
+    assert_eq!(unit.conversation_revision, 1);
+    Ok((db, unit))
+}
+
+fn create_source(db: &mut Connection, unit: &Unit) -> Result<moves::Record> {
+    let request = moves::Request::Create(Box::new(moves::Create {
+        binding: moves::Binding {
+            id: "move-fixture".into(),
+            unit: unit.id.clone(),
+            source: "local".into(),
+            destination: "remote".into(),
+            source_generation: "generation".into(),
+            destination_generation: "remote-generation".into(),
+            source_launch: unit.launch_id.clone(),
+        },
+        role: moves::Role::Source,
+        driver: moves::Driver {
+            host: "local".into(),
+            operation: "op-move".into(),
+            service_generation: "service".into(),
+            epoch: 1,
+            beat: 0,
+        },
+        spec: json!({"unit":unit,"session_id":unit.session_id,"destination_session_id":unit.session_id,"strategy":"resume","conversation":{"revision":0,"session_id":null,"input_seen":false,"history_seen":false,"transcript_bound":false}}),
+        report: json!({"verdict":"ok"}),
+        expected_unit_revision: Some(unit.revision),
+        destination_name: "moved-conversation".into(),
+        weight: None,
+        slots: 10,
+        heavy_slots: 2,
+    }));
+    let moves::Reply::Record(record) = moves::store::apply(db, request.clone(), 1003)? else {
+        return Err(Error::NotFound);
+    };
+    let moves::Reply::Record(replayed) = moves::store::apply(db, request, 1004)? else {
+        return Err(Error::NotFound);
+    };
+    assert_eq!(record.spec, replayed.spec);
+    Ok(*record)
+}
+
+#[test]
+fn move_captures_writer_owned_conversation_facts() -> Result<()> {
+    let (mut db, unit) = established()?;
+    let record = create_source(&mut db, &unit)?;
+    assert_eq!(
+        record.spec["conversation"],
+        json!({"revision":1,"session_id":"current-session","input_seen":true,"history_seen":true,"transcript_bound":true})
+    );
+    Ok(())
+}
+
+#[test]
+fn move_import_preserves_revision_and_consumption_without_local_binding() -> Result<()> {
+    let (mut source_db, unit) = established()?;
+    let mut source = create_source(&mut source_db, &unit)?;
+    source.spec["conversation"] = json!({"revision":1,"session_id":"current-session","input_seen":true,"history_seen":true,"transcript_bound":true});
+    let mut destination = source.clone();
+    destination.role = moves::Role::Destination;
+    destination.state = moves::State::Prepared;
+    destination.name = "moved-conversation".into();
+    let mut db = database()?;
+    let tx = db.transaction()?;
+    move_hooks::import_move(&tx, &source, &destination, 1005)?;
+    tx.commit()?;
+    let imported = snapshot(&db)?.units.remove(0);
+    assert_eq!(imported.conversation_revision, 1);
+    let state = conversation::read(&db, &imported.id, &imported.launch_id)?;
+    assert!(state.input_seen && state.history_seen);
+    assert!(!state.transcript_bound && !state.first_input());
+    Ok(())
+}
+
+#[test]
+fn exact_move_launch_preserves_conversation_facts() -> Result<()> {
+    let (mut db, unit) = established()?;
+    let record = create_source(&mut db, &unit)?;
+    db.execute("UPDATE units SET phase='stopped' WHERE id=?1", [&unit.id])?;
+    let mut spec = unit.spec.clone();
+    spec.launch.session_id = unit.session_id.clone();
+    spec.launch.resume_id = unit.session_id.clone();
+    let launch = crate::units::new_launch_id()?;
+    let tx = db.transaction()?;
+    let (moved, _) = move_hooks::move_launch(
+        &tx,
+        &record,
+        "moved-conversation",
+        &launch,
+        &spec,
+        false,
+        1006,
+    )?;
+    tx.commit()?;
+    assert_eq!(moved.conversation_revision, 1);
+    let state = conversation::read(&db, &moved.id, &launch)?;
+    assert!(state.input_seen && state.history_seen);
+    assert!(!state.transcript_bound && !state.first_input());
+    Ok(())
+}
+
+fn advance(
+    db: &mut Connection,
+    record: &moves::Record,
+    phase: moves::Phase,
+    to: moves::State,
+    evidence: moves::Evidence,
+) -> Result<moves::Record> {
+    let step = moves::Step {
+        key: moves::StepKey {
+            move_id: record.binding.id.clone(),
+            role: moves::Role::Source,
+            phase,
+            phase_epoch: 1,
+        },
+        driver: record.driver.clone(),
+        expected_revision: record.revision,
+        to,
+        launch_id: None,
+        evidence: evidence.clone(),
+    };
+    moves::store::apply(db, moves::Request::Intent(Box::new(step.clone())), 1006)?;
+    moves::store::apply(
+        db,
+        moves::Request::Resolve {
+            key: step.key,
+            driver: step.driver,
+            outcome: moves::Outcome::Completed,
+            failure: None,
+            evidence: Box::new(evidence),
+        },
+        1007,
+    )?;
+    let moves::Reply::Record(record) = moves::store::apply(
+        db,
+        moves::Request::Read {
+            id: record.binding.id.clone(),
+            role: moves::Role::Source,
+        },
+        1008,
+    )?
+    else {
+        return Err(Error::NotFound);
+    };
+    Ok(*record)
+}
+
+#[test]
+fn freeze_refreshes_monotone_facts_and_refuses_changed_conversations() -> Result<()> {
+    for changed in [false, true] {
+        let (mut db, unit) = bound(false)?;
+        let record = create_source(&mut db, &unit)?;
+        assert_eq!(record.spec["conversation"]["input_seen"], false);
+        let record = advance(
+            &mut db,
+            &record,
+            moves::Phase::Quiesce,
+            moves::State::Quiescing,
+            moves::Evidence::None,
+        )?;
+        conversation::record_input(&db, &unit.launch_id)?;
+        conversation::record_history(&db, &unit.launch_id)?;
+        if changed {
+            db.execute(
+                "UPDATE unit_conversation_generations SET revision=revision+1 WHERE unit=?1",
+                [&unit.id],
+            )?;
+        }
+        let frozen = advance(
+            &mut db,
+            &record,
+            moves::Phase::Freeze,
+            moves::State::Frozen,
+            moves::Evidence::Frozen(moves::FreezeProof {
+                launch: unit.launch_id,
+                process_identity: "process-fixture".into(),
+                source_stopped_at: 1006,
+                session_quiescent_at: 1007,
+                stopped_processes: vec![],
+            }),
+        );
+        if changed {
+            assert!(matches!(frozen, Err(Error::RevisionChanged)));
+        } else {
+            let frozen = frozen?;
+            assert_eq!(frozen.spec["conversation"]["revision"], 1);
+            assert_eq!(frozen.spec["conversation"]["input_seen"], true);
+            assert_eq!(frozen.spec["conversation"]["history_seen"], true);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn fresh_move_advances_revision_and_rollback_restores_original_facts() -> Result<()> {
+    for strategy in ["fresh", "handoff"] {
+        for expected in [None, Some("expected-destination")] {
+            let (mut db, unit) = established()?;
+            let mut record = create_source(&mut db, &unit)?;
+            record.spec["strategy"] = json!(strategy);
+            record.spec["destination_session_id"] = json!(expected);
+            db.execute("UPDATE units SET phase='stopped' WHERE id=?1", [&unit.id])?;
+            let mut spec = unit.spec.clone();
+            spec.launch.session_id = expected.map(str::to_owned);
+            spec.launch.resume_id = None;
+            let launch = crate::units::new_launch_id()?;
+            let tx = db.transaction()?;
+            let (moved, _) = move_hooks::move_launch(
+                &tx,
+                &record,
+                "moved-conversation",
+                &launch,
+                &spec,
+                false,
+                1006,
+            )?;
+            tx.commit()?;
+            assert_eq!(moved.conversation_revision, 2);
+            assert_eq!(moved.session_id.as_deref(), expected);
+            let state = conversation::read(&db, &moved.id, &launch)?;
+            assert!(state.unused_launch());
+            assert!(!state.input_seen && !state.history_seen && !state.transcript_bound);
+            let tx = db.transaction()?;
+            let (same, _) = move_hooks::move_launch(
+                &tx,
+                &record,
+                "moved-conversation",
+                &launch,
+                &spec,
+                false,
+                1007,
+            )?;
+            tx.commit()?;
+            assert_eq!(same.conversation_revision, 2);
+            db.execute("UPDATE units SET phase='stopped' WHERE id=?1", [&unit.id])?;
+            spec.launch.session_id = unit.session_id.clone();
+            spec.launch.resume_id = unit.session_id.clone();
+            let rollback = crate::units::new_launch_id()?;
+            let tx = db.transaction()?;
+            let (restored, _) =
+                move_hooks::move_launch(&tx, &record, &unit.name, &rollback, &spec, true, 1008)?;
+            tx.commit()?;
+            assert_eq!(restored.conversation_revision, 1);
+            assert_eq!(restored.session_id, unit.session_id);
+            let state = conversation::read(&db, &unit.id, &rollback)?;
+            assert!(state.input_seen && state.history_seen);
+            assert!(!state.first_input() && !state.transcript_bound);
+            let original:(bool,bool)=db.query_row("SELECT input_seen,history_seen FROM unit_conversation_facts WHERE launch=?1 AND revision=1",[&unit.launch_id],|row|Ok((row.get(0)?,row.get(1)?)))?;
+            assert_eq!(original, (true, true));
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn returning_move_refuses_older_or_missing_conversation_snapshot() -> Result<()> {
+    for missing in [false, true] {
+        let (mut source_db, unit) = established()?;
+        let mut source = create_source(&mut source_db, &unit)?;
+        let mut destination = source.clone();
+        destination.role = moves::Role::Destination;
+        destination.name = "moved-conversation".into();
+        let mut db = database()?;
+        let tx = db.transaction()?;
+        move_hooks::import_move(&tx, &source, &destination, 1005)?;
+        tx.commit()?;
+        db.execute(
+            "UPDATE units SET phase='closed',closed=1006 WHERE id=?1",
+            [&unit.id],
+        )?;
+        db.execute("DELETE FROM move_unit_leases WHERE unit_id=?1", [&unit.id])?;
+        db.execute(
+            "UPDATE unit_conversation_generations SET revision=4 WHERE unit=?1",
+            [&unit.id],
+        )?;
+        source.binding.id = "move-return".into();
+        destination.binding = source.binding.clone();
+        if missing {
+            source
+                .spec
+                .as_object_mut()
+                .ok_or(Error::Refused)?
+                .remove("conversation");
+        }
+        let tx = db.transaction()?;
+        let result = move_hooks::import_move(&tx, &source, &destination, 1007);
+        assert!(if missing {
+            matches!(
+                result,
+                Err(Error::InvalidRequest("move_conversation_unavailable"))
+            )
+        } else {
+            matches!(result, Err(Error::RevisionChanged))
+        });
+        tx.rollback()?;
+        assert_eq!(conversation::revision(&db, &unit.id)?, 4);
+        assert!(snapshot(&db)?.units[0].closed.is_some());
+        let retained:(bool,bool)=db.query_row("SELECT input_seen,history_seen FROM unit_conversation_facts WHERE launch=?1 AND revision=1",[&unit.launch_id],|row|Ok((row.get(0)?,row.get(1)?)))?;
+        assert_eq!(retained, (true, true));
+    }
+    Ok(())
+}
+
+#[test]
+fn returning_same_revision_preserves_retained_input_and_history() -> Result<()> {
+    let (mut source_db, unit) = established()?;
+    let mut source = create_source(&mut source_db, &unit)?;
+    let mut destination = source.clone();
+    destination.role = moves::Role::Destination;
+    destination.name = "moved-conversation".into();
+    let mut db = database()?;
+    let tx = db.transaction()?;
+    move_hooks::import_move(&tx, &source, &destination, 1005)?;
+    tx.commit()?;
+    db.execute(
+        "UPDATE units SET phase='closed',closed=1006 WHERE id=?1",
+        [&unit.id],
+    )?;
+    db.execute("DELETE FROM move_unit_leases WHERE unit_id=?1", [&unit.id])?;
+    source.binding.id = "move-return".into();
+    destination.binding = source.binding.clone();
+    source.spec["conversation"]["input_seen"] = json!(false);
+    source.spec["conversation"]["history_seen"] = json!(false);
+    let tx = db.transaction()?;
+    move_hooks::import_move(&tx, &source, &destination, 1007)?;
+    tx.commit()?;
+    let state = conversation::read(&db, &unit.id, &unit.launch_id)?;
+    assert!(state.input_seen && state.history_seen);
+    assert!(!state.first_input() && !state.transcript_bound);
+    Ok(())
+}
+
+#[test]
+fn legacy_source_capture_requires_matching_retained_conversation_revision() -> Result<()> {
+    for changed in [false, true] {
+        let (mut db, unit) = established()?;
+        let mut record = create_source(&mut db, &unit)?;
+        record
+            .spec
+            .as_object_mut()
+            .ok_or(Error::Refused)?
+            .remove("conversation");
+        if changed {
+            record.spec["unit"]["conversation_revision"] = json!(0);
+        }
+        db.execute(
+            "UPDATE move_records SET payload=?1 WHERE id=?2 AND role='source'",
+            params![serde_json::to_string(&record)?, record.binding.id],
+        )?;
+        let record = advance(
+            &mut db,
+            &record,
+            moves::Phase::Quiesce,
+            moves::State::Quiescing,
+            moves::Evidence::None,
+        )?;
+        let result = advance(
+            &mut db,
+            &record,
+            moves::Phase::Freeze,
+            moves::State::Frozen,
+            moves::Evidence::Frozen(moves::FreezeProof {
+                launch: unit.launch_id,
+                process_identity: "process-fixture".into(),
+                source_stopped_at: 1006,
+                session_quiescent_at: 1007,
+                stopped_processes: vec![],
+            }),
+        );
+        if changed {
+            assert!(matches!(result, Err(Error::RevisionChanged)));
+        } else {
+            let captured = result?;
+            assert_eq!(captured.spec["conversation"]["revision"], 1);
+            assert_eq!(captured.spec["conversation"]["input_seen"], true);
+            assert_eq!(captured.spec["conversation"]["history_seen"], true);
+        }
+    }
+    Ok(())
+}
