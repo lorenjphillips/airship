@@ -692,7 +692,9 @@ input token. Lookup then finds the same persisted receipt by the authentic sessi
 accepts its original or associated session only while that conversation, process, pane and token
 remain current. Replacement, clear, superseded keys and legacy unknown receipts receive no such
 association. Service restart preserves the receipt; observing closure can confirm it without
-another keypress. Queued delivery waits fairly for the unit gate rather
+another keypress. Closure polling refreshes the current unit before reading its observation,
+retaining launch, pane, runtime and conversation revision fences across the first binding.
+Queued delivery waits fairly for the unit gate rather
 than discarding a poll when an observer owns it. Observations and input controls capture the
 current viewport, excluding scrollback; historical interrupt hints or dialogs cannot keep a
 cleared screen busy or blocked. Supervisor capture accepts a `screen_only` option that defaults to false,

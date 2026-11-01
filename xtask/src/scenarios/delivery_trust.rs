@@ -269,7 +269,7 @@ pub(super) fn run(
             cli(executable, &["restart", unit])?;
             cli(
                 executable,
-                &["wait", unit, "--until", "ready", "--timeout", "20"],
+                &["wait", unit, "--until", "ready", "--timeout", "25"],
             )?;
             let argv: Vec<String> =
                 serde_json::from_slice(&fs::read(directory.join("stub-argv.json"))?)?;

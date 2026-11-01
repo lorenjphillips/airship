@@ -1849,6 +1849,19 @@ async fn control_frame(
     service: &Service,
     unit: &Unit,
 ) -> Result<(airship_engine::storage::LaunchRoot, String, Observation), ErrorRecord> {
+    let current = find_unit(service, &unit.id).await?;
+    if current.launch_id != unit.launch_id
+        || current.pane != unit.pane
+        || current.spec.runtime != unit.spec.runtime
+        || current.conversation_revision != unit.conversation_revision
+        || unit
+            .session_id
+            .as_ref()
+            .is_some_and(|session| current.session_id.as_ref() != Some(session))
+    {
+        return Err(error("not_running", "control conversation changed"));
+    }
+    let unit = &current;
     let projection = observations::projection(service, unit).await?;
     if airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
         .await

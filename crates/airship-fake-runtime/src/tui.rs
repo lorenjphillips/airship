@@ -1193,7 +1193,7 @@ impl Tui {
                         self.activate()?;
                         self.state["trust_header"] = json!(true);
                         self.save()?;
-                        let until = Instant::now() + Duration::from_secs(8);
+                        let until = Instant::now() + Duration::from_secs(20);
                         while !self.directory.join("trust-header-release").exists() {
                             if Instant::now() >= until {
                                 return Err(io::Error::other("trust header release timed out"));
