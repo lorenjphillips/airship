@@ -50,6 +50,7 @@ pub struct Tui {
     paste_busy: Duration,
     paste_busy_hook: bool,
     source_conflict_on_paste: bool,
+    header_on_paste: bool,
     paste_torn: Duration,
     render_busy: bool,
     render_torn: bool,
@@ -191,6 +192,7 @@ impl Tui {
         let mut paste_busy = Duration::ZERO;
         let mut paste_busy_hook = false;
         let mut source_conflict_on_paste = false;
+        let mut header_on_paste = false;
         let mut paste_torn = Duration::ZERO;
         let mut columns = 80;
         let mut never_render_paste = false;
@@ -242,6 +244,7 @@ impl Tui {
                 }
                 "--paste-busy-hook" => paste_busy_hook = true,
                 "--source-conflict-on-paste" => source_conflict_on_paste = true,
+                "--header-on-paste" => header_on_paste = true,
                 "--paste-busy-ms" | "--paste-torn-ms" => {
                     let millis = value()?.parse::<u64>().map_err(io::Error::other)?;
                     if millis > 15_000 {
@@ -414,6 +417,7 @@ impl Tui {
             paste_busy,
             paste_busy_hook,
             source_conflict_on_paste,
+            header_on_paste,
             paste_torn,
             render_busy: false,
             render_torn: false,
@@ -1239,15 +1243,56 @@ impl Tui {
         let mut pending = Vec::new();
         let mut escape = Vec::new();
         let mut pasted = false;
+        let mut pending_source = Vec::new();
         while self.exit.is_none() {
+            if self.directory.join("prepaste-source").exists()
+                && self.state["prepaste_source"].is_null()
+            {
+                self.activate()?;
+                let row = match self.emulation {
+                    Emulation::Claude | Emulation::Stub => {
+                        json!({"type":"mode","sessionId":self.session,"mode":"synthetic"})
+                    }
+                    Emulation::Codex => {
+                        json!({"type":"session_meta","payload":{"id":self.session,"cwd":self.cwd}})
+                    }
+                };
+                let mut bytes = serde_json::to_vec(&row)?;
+                bytes.push(b'\n');
+                pending_source = bytes.split_off(bytes.len() / 2);
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&self.transcript)?
+                    .write_all(&bytes)?;
+                self.state["prepaste_source"] = json!(true);
+                self.save()?;
+            } else if !self.directory.join("prepaste-source").exists() && !pending_source.is_empty()
+            {
+                fs::OpenOptions::new()
+                    .append(true)
+                    .open(&self.transcript)?
+                    .write_all(&pending_source)?;
+                pending_source.clear();
+                self.state["prepaste_source"] = json!(false);
+                self.save()?;
+            }
+            let busy = self.directory.join("prepaste-busy").exists();
+            if self.render_busy != busy {
+                self.render_busy = busy;
+                self.state["prepaste_busy"] = json!(busy);
+                self.state["status"] = json!(if busy { "busy" } else { "idle" });
+                self.save()?;
+                self.draw(output)?;
+            }
             let byte = match self
                 .queued
                 .pop_front()
                 .map(Ok)
-                .unwrap_or_else(|| input.recv())
+                .unwrap_or_else(|| input.recv_timeout(Duration::from_millis(20)))
             {
                 Ok(byte) => byte,
-                Err(_) => break,
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
             };
             if byte == 27 || !escape.is_empty() {
                 escape.push(byte);
@@ -1264,6 +1309,26 @@ impl Tui {
                             json!(self.state["paste_count"].as_u64().unwrap_or(0) + 1);
                         append(&self.directory.join("stub-paste.jsonl"), &json!({}))?;
                         self.save()?;
+                        if self.header_on_paste {
+                            self.header_on_paste = false;
+                            self.activate()?;
+                            self.render_busy = true;
+                            self.state["header_on_paste"] = json!(true);
+                            self.save()?;
+                            self.draw(output)?;
+                            let until = Instant::now() + Duration::from_secs(12);
+                            while !self.directory.join("release-header").exists() {
+                                if Instant::now() >= until {
+                                    return Err(io::Error::other(
+                                        "native header evidence was not released",
+                                    ));
+                                }
+                                std::thread::sleep(Duration::from_millis(20));
+                            }
+                            self.render_busy = false;
+                            self.state["status"] = json!("idle");
+                            self.save()?;
+                        }
                         if self.source_conflict_on_paste {
                             self.source_conflict_on_paste = false;
                             self.activate()?;

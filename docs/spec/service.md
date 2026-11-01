@@ -791,8 +791,14 @@ Cancelling an unattempted pending row also marks its original send operation can
 message ID and outcome. A lost cancellation reply remains recoverable through that operation;
 queue omission alone is not proof. An attempted or unknown row cannot be cancelled or replayed.
 
-The writer consumes fresh-input eligibility atomically with the terminal attempt. Hook submissions
-and authentic native user observations also consume it permanently. A crash after paste or Enter
+Terminal delivery first reserves the original accepted row and operation, marking the row delivering
+without consuming fresh-input eligibility or claiming an external effect. The writer commits a distinct
+paste-request stage immediately before either native transport requests input; that stage consumes
+fresh-input eligibility atomically. A refusal or service crash while still reserved records not-attempted
+and returns the same row to pending with its specific gate reason. Edited text retains its original
+operation identity. This recovery never resets observed input, native history or source binding and
+cannot retry a persisted paste request. Missing legacy stages provide no no-effect proof.
+Hook submissions and authentic native user observations also consume eligibility permanently. A crash after paste or Enter
 leaves delivery unknown; no hook, tick, queued retry or service restart replays that attempt.
 The attempt retains its expected ID, which may be absent, until authentic observation pins its
 first transcript file identity to the same launch, process and pane. A preallocated ID must match

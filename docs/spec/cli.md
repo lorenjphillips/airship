@@ -1060,7 +1060,9 @@ never by inserting an additional optimistic copy of a delivered queue row.
 
 Mutations require `--revision N` from the last snapshot. Cancel/edit take a message id;
 edit also takes `--text T`. Reorder takes every pending id exactly once, in the desired order.
-Any error after a native input write is attempted leaves the message `delivery_unknown`;
+A known refusal before the durable paste-request boundary returns the same accepted message and
+operation to `pending`, retaining its reason and retrying only after readiness returns. A service
+restart recovers only explicitly reserved, unattempted input. Any error after a native input write is attempted leaves the message `delivery_unknown`;
 automatic delivery never retries it, even when the error is a tmux transport failure.
 Stale revisions exit 5 `queue_changed`; delivering/delivered or unconfirmed messages cannot
 be edited/cancelled (5 `queue_delivering`). Reorder also refuses while any message is in flight.

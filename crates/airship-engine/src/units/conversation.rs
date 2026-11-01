@@ -40,10 +40,10 @@ pub(crate) fn read(db: &Connection, unit: &str, launch: &str) -> Result<State> {
         |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?)),
     ).optional()?;
     let input_seen = if let Some((_, input, _, _)) = facts {
-        input || db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND launch=?2 AND coalesce(json_extract(payload,'$.conversation_revision'),0)=?3 AND (json_extract(payload,'$.channel')<>'draft' OR confirmed=0))", params![unit, launch, storage::db(current_revision)?], |row| row.get(0))?
+        input || db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND launch=?2 AND coalesce(json_extract(payload,'$.input_stage'),'') NOT IN ('reserved','not_attempted') AND coalesce(json_extract(payload,'$.conversation_revision'),0)=?3 AND (json_extract(payload,'$.channel')<>'draft' OR confirmed=0))", params![unit, launch, storage::db(current_revision)?], |row| row.get(0))?
     } else {
         db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM unit_conversation_inputs WHERE launch=?2) OR EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND launch=?2) OR EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND json_extract(data,'$.submitted_at') IS NOT NULL) OR EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND json_extract(payload,'$.kind')='user')",
+        "SELECT EXISTS(SELECT 1 FROM unit_conversation_inputs WHERE launch=?2) OR EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND launch=?2 AND coalesce(json_extract(payload,'$.input_stage'),'') NOT IN ('reserved','not_attempted')) OR EXISTS(SELECT 1 FROM runtime_observations WHERE unit=?1 AND launch=?2 AND json_extract(data,'$.submitted_at') IS NOT NULL) OR EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND json_extract(payload,'$.kind')='user')",
         params![unit, launch], |row| row.get(0),
     )?
     };

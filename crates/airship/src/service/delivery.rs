@@ -1539,6 +1539,8 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
     if !reason.is_empty() {
         return Ok(());
     }
+    let server = super::session_cmds::server(service, &unit).await?;
+    let read_adapter = adapter(service, &unit)?;
     let attempt = if let Some(attempt) =
         make_intent(service, &unit, &projection, channel, None, None, vec![]).await?
     {
@@ -1637,15 +1639,10 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         };
         attempt
     };
-    let server = super::session_cmds::server(service, &unit).await?;
     let saved = unit.clone();
     let proof = attempt.clone();
-    let adapter = adapter(service, &unit)?;
-    let draft = queue(service, &unit.id)
-        .await?
-        .messages
-        .iter()
-        .any(|message| Some(&message.id) == attempt.message.as_ref() && message.draft);
+    let adapter = read_adapter;
+    let draft = attempt.channel == "draft";
     let writer = service.writer.clone();
     let admitted_projection = projection.clone();
     let effect_gate = context.gate.clone();
@@ -1688,7 +1685,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                     return Err(refused("Input observation unavailable"));
                 };
             if latest.fence.launch != active.fence.launch { return Err(refused("Input observation launch changed")); }
-            let mut source_pending = false;
+            let mut source_pending = None;
             if active.first_input && admitted_projection.data["first_input_ready"] == true {
                 if latest.data["input_unavailable"] == true {
                     return Err(refused("Native input source observation is unavailable"));
@@ -1699,8 +1696,13 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 if latest.data["history_seen"] == true {
                     return Err(refused("Native input source acquired history before submit"));
                 }
-                source_pending = latest.data["continuation"] == true
-                    || latest.data["source_present"] == true && (latest.data["complete"] != true || latest.data["reconciliation"] == true);
+                source_pending = if latest.data["continuation"] == true {
+                    Some("native source discovery is continuing")
+                } else if latest.data["source_present"] == true && latest.data["reconciliation"] == true {
+                    Some("current native source requires reconciliation")
+                } else if latest.data["source_present"] == true && latest.data["complete"] != true {
+                    Some("current native source observation is incomplete")
+                } else { None };
                 let native_state = latest.data["state"].as_str().unwrap_or_default().to_owned();
                 let live_observation = latest.data["observation"].clone();
                 latest = admitted_projection.clone();
@@ -1733,8 +1735,8 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 adapter.delivery_screen(&frame, &mut observed, now() as i64);
                 observed.draft.clear();
             }
-            if source_pending {
-                return Ok(RenderProbe::Pending("waiting for current native source observation".into()));
+            if let Some(reason) = source_pending {
+                return Ok(RenderProbe::Pending(reason.into()));
             }
             let reason = input_gate(adapter, &current, &latest, &observed, &frame, true);
             if !reason.is_empty() {
@@ -1756,10 +1758,16 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         });
         {
             let _effect = effect_gate.blocking_lock();
-            server.send_literal(&owned, &proof.text, || remember(check(false).and_then(|probe| {
-                if matches!(probe, RenderProbe::Ready) { Ok(()) }
-                else { Err(refused("Native input was not ready before paste")) }
-            }))).map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native paste outcome is unknown")))?;
+            server.send_literal_attempt(&owned, &proof.text, || remember(check(false).and_then(|probe| {
+                match probe {
+                    RenderProbe::Ready => Ok(()),
+                    RenderProbe::Pending(reason) => Err(refused(&format!("Native input is waiting before paste: {reason}"))),
+                    RenderProbe::Mismatch(_) => Err(refused("Native composer changed before paste")),
+                }
+            })), || remember(match writer.submit_blocking(storage::DbRequest::Delivery(Request::PasteIntent(proof.id.clone()))) {
+                Ok(storage::DbReply::Delivery(Reply::Updated(true))) => Ok(()),
+                _ => Err(refused("Paste intent refused changed input ownership")),
+            })).map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native paste outcome is unknown")))?;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
         let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -1782,7 +1790,24 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             return Ok(());
         }
     }).await;
-    if !matches!(result, Ok(Ok(())))
+    let failed = !matches!(result, Ok(Ok(())));
+    let no_effect = failed
+        && matches!(
+            request(
+                service,
+                Request::NoInputEffect {
+                    attempt: attempt.id.clone(),
+                    reason: match &result {
+                        Ok(Err(failure)) => failure.message.clone(),
+                        _ => "Input worker stopped before any native paste request".into(),
+                    },
+                }
+            )
+            .await?,
+            Reply::Updated(true)
+        );
+    if failed
+        && !no_effect
         && let Some(active) = attempts(service, &unit.id)
             .await?
             .into_iter()

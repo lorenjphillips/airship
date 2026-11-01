@@ -1134,6 +1134,7 @@ impl Database {
             crate::server::recover(&mut connection, &paths, &owner, clock.now())?;
             crate::config::host_apply::recover(&mut connection, &paths, &owner, clock.now())?;
         }
+        crate::delivery::store::recover(&mut connection, clock.now())?;
         let readers = vec![Reader::open(&paths)?, Reader::open(&paths)?];
         let watchdog = Watchdog::new(
             readers

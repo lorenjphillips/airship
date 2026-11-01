@@ -270,6 +270,8 @@ pub struct Attempt {
     pub baseline: Vec<String>,
     pub decisions: Vec<String>,
     pub message: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
     pub attachments: Vec<attachments::Attachment>,
     pub original: String,
     pub confirmed: bool,
@@ -286,6 +288,8 @@ pub struct Attempt {
     #[serde(default)]
     pub submit_intended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_stage: Option<InputStage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub receipt_diagnostic: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub control: Option<InputControl>,
@@ -298,6 +302,13 @@ pub struct Attempt {
 #[serde(rename_all = "snake_case")]
 pub enum InputControl {
     Clear,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputStage {
+    Reserved,
+    PasteRequested,
+    NotAttempted,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlReceipt {
@@ -395,6 +406,11 @@ pub enum Request {
     Job(String),
     Intent(Box<Intent>),
     InputAttempt(String),
+    PasteIntent(String),
+    NoInputEffect {
+        attempt: String,
+        reason: String,
+    },
     SubmitIntent(String),
     SealClear {
         attempt: String,

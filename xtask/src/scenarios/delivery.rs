@@ -1,5 +1,7 @@
 #[path = "delivery_launch.rs"]
 mod launch_recovery;
+#[path = "delivery_paste.rs"]
+mod paste_recovery;
 #[cfg(target_os = "macos")]
 use crate::safety::{Fixture, OwnedChild};
 #[cfg(target_os = "linux")]
@@ -160,6 +162,9 @@ pub fn run_suite() -> io::Result<()> {
                     | "draft-cleared"
                     | "metadata"
                     | "hook-context"
+                    | "paste-boundary"
+                    | "paste-source-claude"
+                    | "paste-source-codex"
                     | "clear-command"
                     | "clear-order"
                     | "clear-recovery"
@@ -171,6 +176,7 @@ pub fn run_suite() -> io::Result<()> {
                     | "source-conflict"
                     | "source-conflict-claude"
                     | "source-conflict-codex"
+                    | "header-paste"
                     | "header"
                     | "header-claude"
                     | "header-codex"
@@ -328,6 +334,9 @@ pub fn run_suite() -> io::Result<()> {
 }
 
 pub fn scenario(args: &[String]) -> io::Result<()> {
+    if args.first().map(String::as_str) == Some("--paste-gate") {
+        return paste_recovery::transport(&args[1..]);
+    }
     if args == ["--environment"] {
         println!(
             "{}",
@@ -581,6 +590,13 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     if let Some(baseline) = baseline {
         upgrade_first_message(root, executable, baseline, &mut daemon)?;
     }
+    if std::env::var("AIRSHIP_DELIVERY_CASE")
+        .ok()
+        .is_some_and(|case| case.starts_with("paste-"))
+    {
+        paste_recovery::run(root, executable, tmux, &mut daemon)?;
+        return Ok(());
+    }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-command") {
         submitted_clear_scenario(root, executable, &mut daemon, false)?;
         return Ok(());
@@ -599,6 +615,12 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("clear-recovery") {
         unsupported_manual_clear_scenario(root, executable, tmux, &mut daemon)?;
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("header-paste") {
+        for runtime in ["claude", "codex"] {
+            first_message_scenario(root, executable, tmux, runtime, "header-paste", &mut daemon)?;
+        }
         return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("first") {
@@ -1906,10 +1928,7 @@ fn unsupported_manual_clear_scenario(
                 == 1,
         "lifecycle recovery added an Enter or replayed a paste",
     )?;
-    let transcript = cli(
-        executable,
-        &["transcript", immutable, "--session", &session],
-    )?;
+    let transcript = cli(executable, &["transcript", immutable, "--session", session])?;
     require(
         transcript["events"].as_array().is_some_and(|events| {
             events
@@ -3004,6 +3023,7 @@ fn first_message_scenario(
         "render-hook" => "--paste-busy-ms=8000 --paste-busy-hook",
         "render-torn" => "--hooks-disabled --paste-torn-ms=150",
         "disabled" | "header" => "--hooks-disabled",
+        "header-paste" => "--hooks-disabled --header-on-paste",
         "header-missing" => "--session-record-disabled --startup-hook-missing",
         "header-delayed" => "--session-record-disabled --startup-hook-delayed",
         "delayed" => "--startup-hook-delayed",
@@ -3347,6 +3367,26 @@ fn first_message_scenario(
         message.is_string(),
         "acceptance omitted its message identity",
     )?;
+    if mode == "header-paste" {
+        wait(|| {
+            let state: Value = match fs::read(directory.join("stub-state.json")) {
+                Ok(bytes) => serde_json::from_slice(&bytes)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            require(
+                state["received"].as_u64().unwrap_or(0) == 0
+                    && state["enter_count"].as_u64().unwrap_or(0) == 0,
+                "header fixture received Enter before authenticated binding",
+            )?;
+            let shown = cli(executable, &["show", immutable])?;
+            Ok((state["header_on_paste"] == true
+                && shown["unit"]["session_id"] == state["session_id"]
+                && shown["unit"]["observation_complete"] == true)
+                .then_some(()))
+        })?;
+        fs::write(directory.join("release-header"), b"release")?;
+    }
     if mode == "render-hook" {
         wait(|| {
             let state: Value = match fs::read(directory.join("stub-state.json")) {
@@ -3919,11 +3959,13 @@ fn first_message_scenario(
                 && !directory.join("stub-received.jsonl").exists(),
             "edited draft or unknown attempt lost across restart",
         )?;
+        let closed = cli(executable, &["close", &name])?;
         require(
-            envelope(executable, &["close", &name])?["error"]["code"] == "busy",
-            "close hid edited input",
+            closed["history"]["unit_id"] == immutable
+                && closed["history"]["delivery_unsettled"] == true
+                && cli(executable, &["queue", "ls", immutable])? == queue,
+            "close hid or changed edited input",
         )?;
-        cli(executable, &["stop", &name])?;
         fs::write(&shim, previous_shim)?;
         fs::remove_dir_all(&directory)?;
         println!(
@@ -4202,11 +4244,13 @@ fn first_message_scenario(
             envelope(executable, &["restart", &name])?["ok"] == false,
             "unknown first input restarted without an authentic resume target",
         )?;
+        let closed = cli(executable, &["close", &name])?;
         require(
-            envelope(executable, &["close", &name])?["ok"] == false,
-            "close hid unresolved delivery",
+            closed["history"]["unit_id"] == immutable
+                && closed["history"]["delivery_unsettled"] == true
+                && cli(executable, &["queue", "ls", immutable])? == queue,
+            "close hid or changed unresolved delivery",
         )?;
-        cli(executable, &["stop", &name])?;
         fs::write(&shim, previous_shim)?;
         fs::remove_dir_all(&directory)?;
         println!(

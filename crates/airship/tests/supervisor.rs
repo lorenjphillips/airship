@@ -227,6 +227,58 @@ fn supervisor_step_windows(
                 .capture(&row.id, 24, false)
                 .is_ok_and(|capture| capture.contains(text)))
         })?;
+        let intended = std::cell::Cell::new(0);
+        assert!(
+            server
+                .send_literal_attempt(
+                    &owned,
+                    "forbidden",
+                    || Err(airship_engine::host::tmux::Error::GateClosed),
+                    || {
+                        intended.set(intended.get() + 1);
+                        Ok(())
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(intended.get(), 0);
+        assert!(
+            server
+                .send_literal_attempt(
+                    &owned,
+                    "forbidden",
+                    || Ok(()),
+                    || {
+                        intended.set(intended.get() + 1);
+                        Err(airship_engine::host::tmux::Error::GateClosed)
+                    }
+                )
+                .is_err()
+        );
+        assert_eq!(intended.get(), 1);
+        assert!(
+            !server
+                .read()
+                .capture(&row.id, 24, false)?
+                .contains("forbidden")
+        );
+        server.send_literal_attempt(
+            &owned,
+            "one supervised paste",
+            || Ok(()),
+            || {
+                intended.set(intended.get() + 1);
+                Ok(())
+            },
+        )?;
+        assert_eq!(intended.get(), 2);
+        wait(|| {
+            Ok(server
+                .read()
+                .capture(&row.id, 24, false)
+                .map_err(io::Error::other)?
+                .contains("one supervised paste"))
+        })?;
         assert!(
             server
                 .close_step_window(&row.id, "fixture", &receipt.launch, &window)

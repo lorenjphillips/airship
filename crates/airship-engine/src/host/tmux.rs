@@ -1296,6 +1296,15 @@ impl ManagedServer {
         text: &str,
         ready: impl FnOnce() -> Result<()>,
     ) -> Result<()> {
+        self.send_literal_attempt(owned, text, ready, || Ok(()))
+    }
+    pub fn send_literal_attempt(
+        &self,
+        owned: &OwnedPane,
+        text: &str,
+        ready: impl FnOnce() -> Result<()>,
+        intended: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         if text.len() > 16 * 1024 * 1024 {
             return Err(Error::Invalid("tmux text exceeds public content cap"));
         }
@@ -1303,6 +1312,7 @@ impl ManagedServer {
         ready()?;
         if let Some((registry, launch)) = self.supervisor(&owned.pane)? {
             self.verify(owned)?;
+            intended()?;
             registry.request(
                 &launch,
                 super::supervisor::Request::Input {
@@ -1323,6 +1333,7 @@ impl ManagedServer {
                 .collect::<String>()
         );
         self.verify(owned)?;
+        intended()?;
         let result = command::run_input(
             &self.0,
             &[

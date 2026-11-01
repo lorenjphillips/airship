@@ -980,10 +980,53 @@ fn regression_checks(server: &ManagedServer, root: &std::path::Path) -> io::Resu
             .map_err(error)?;
         wait(|| Ok(root.join("composer-ready").exists().then_some(())))?;
         let handle = owned(server, &unit)?;
+        let intended = std::cell::Cell::new(0);
+        require(
+            matches!(
+                server.send_literal_attempt(
+                    &handle,
+                    "forbidden",
+                    || Err(Error::GateClosed),
+                    || {
+                        intended.set(intended.get() + 1);
+                        Ok(())
+                    }
+                ),
+                Err(Error::GateClosed)
+            ),
+            "pre-paste refusal reached transport",
+        )?;
+        require(intended.get() == 0, "paste intent preceded readiness")?;
+        require(
+            matches!(
+                server.send_literal_attempt(
+                    &handle,
+                    "forbidden",
+                    || Ok(()),
+                    || {
+                        intended.set(intended.get() + 1);
+                        Err(Error::GateClosed)
+                    }
+                ),
+                Err(Error::GateClosed)
+            ),
+            "refused paste intent reached transport",
+        )?;
+        state(root, 0, 0)?;
+        require(intended.get() == 1, "paste intent callback repeated")?;
         let text = "first\nsecond";
         server
-            .send_literal(&handle, text, || Ok(()))
+            .send_literal_attempt(
+                &handle,
+                text,
+                || Ok(()),
+                || {
+                    intended.set(intended.get() + 1);
+                    Ok(())
+                },
+            )
             .map_err(error)?;
+        require(intended.get() == 2, "successful paste intent repeated")?;
         state(root, text.len(), 0)?;
         require(
             fs::read(root.join("composer.bin"))? == text.as_bytes(),
