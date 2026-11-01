@@ -310,6 +310,7 @@ async fn callback_scoped(
 
 async fn collision_units(
     service: &Service,
+    original_name: &str,
 ) -> TestResult<(airship_engine::units::Unit, airship_engine::units::Unit)> {
     use airship_engine::units as managed;
     let process = NativeProcessInspector.inspect(std::process::id())?;
@@ -327,7 +328,7 @@ async fn collision_units(
         let name = original
             .as_ref()
             .map(|unit| unit.id.as_str())
-            .unwrap_or("z-original");
+            .unwrap_or(original_name);
         let spec = serde_json::from_value(
             json!({"role":"agent","runtime":"fixture","cwd":"/fixture","permissions":"ask","framework":"none","tags":{},"capabilities":[],"oneshot":false,
             "launch":{"unit":name,"cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","permission":"ask","allow":[],"extra_dirs":[],"env":{}}}),
@@ -476,7 +477,7 @@ fn cli_two_homes_and_live_trust() -> TestResult {
             assert_eq!(envelope.ok,index<2,"{envelope:?}");
             if index>=2 { assert_eq!(envelope.error.ok_or("helper refusal")?.code,"operator_only"); }
         }
-        let (original, collision) = collision_units(&a).await?;
+        let (original, collision) = collision_units(&a, "z-original").await?;
         for (index, target) in [original.id.clone(), format!("box-a:{}", original.id)].iter().enumerate() {
             let denied = callback_scoped(&a, &binary, &xtask, &root, 20 + index, &["send",target,"--queue","--text","must remain refused"], Some(served(&collision))).await?;
             assert!(!denied.ok, "colliding helper scope accepted input: {denied:?}");
@@ -491,11 +492,12 @@ fn cli_two_homes_and_live_trust() -> TestResult {
         assert!(!denied.ok, "{denied:?}");
         assert_eq!(queued_count(&a, &collision.id).await?, 0);
         close_fixture_unit(&a, &collision).await?;
+        let (remote_original, remote_collision) = collision_units(&b, &original.id).await?;
         let closed_binary=binary.clone(); let closed_home=a.home.clone(); let closed_id=original.id.clone();
         let closed=tokio::task::spawn_blocking(move ||cli(&closed_binary,&closed_home,&["send",&closed_id,"--queue","--text","no cross-host fallback"])).await??;
         assert_eq!(closed.error.ok_or("closed target refusal")?.code,"unit_not_found");
         assert_eq!(queued_count(&a, &original.id).await?, 1);
-        let (remote_original, remote_collision) = collision_units(&b).await?;
+        assert_eq!(queued_count(&b, &remote_original.id).await?, 0);
         let stream=UnixStream::connect(b.home.join("run/bridge.sock")).await?;
         let mut channel=AuthenticatedChannel::connect(stream,&ca.identity,&ca.trust,&cb.identity.endpoint().identity,&ca.pool).await?;
         let peer=PeerCredentials {uid:a.uid,gid:NativeProcessInspector.inspect(std::process::id())?.gid,pid:Some(std::process::id())};
