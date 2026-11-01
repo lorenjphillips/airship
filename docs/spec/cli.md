@@ -935,8 +935,10 @@ Initial native binding retains revision zero; authenticated same-launch conversa
 increments it. Queue messages retain the revision under which they were accepted; old pending and
 unknown messages never move to a replacement conversation. Missing legacy ownership after retained
 clear evidence remains visibly unassigned and cannot drain automatically.
-Non-draft delivered queue rows include `native_event_id` identifying the exact public transcript user event
-in `session_id`; older retained rows and draft-paste receipts may omit it. Text and client time are not receipt identity.
+Ordinary non-draft delivered queue rows include `native_event_id` identifying the exact public transcript user event
+in `session_id`; older retained rows and draft-paste receipts may omit it. An authenticated clear control instead carries
+`control_receipt:{kind:"clear",session_id,conversation_revision}` naming the next native conversation, while retaining
+its original queue ownership and omitting `native_event_id`. Text and client time are not receipt identity.
 Close refuses with `busy` while pending or uncertain input would become inaccessible through history.
 Stop preserves the unit and its inspectable queue. An unused launch restarts without native resume
 only with durable unused-launch proof and bounded adapter verification that its assigned native

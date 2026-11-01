@@ -1643,14 +1643,21 @@ fn unsupported_clear_scenario(
         )?;
     }
     let queue = cli(executable, &["queue", "ls", name])?;
-    let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    let state: Option<Value> = match fs::read(directory.join("stub-state.json")) {
+        Ok(bytes) => Some(serde_json::from_slice(&bytes)?),
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => None,
+        Err(failure) => return Err(failure),
+    };
     require(
         queue["messages"].as_array().is_some_and(Vec::is_empty)
-            && state["received"] == 0
-            && state["paste_count"].as_u64().unwrap_or(0) == 0
-            && state["enter_count"].as_u64().unwrap_or(0) == 0
-            && state["clear_count"].as_u64().unwrap_or(0) == 0,
-        format!("unsupported command caused effects: {state} {queue}"),
+            && !directory.join("stub-received.jsonl").exists()
+            && state.as_ref().is_none_or(|state| {
+                state["received"] == 0
+                    && state["paste_count"].as_u64().unwrap_or(0) == 0
+                    && state["enter_count"].as_u64().unwrap_or(0) == 0
+                    && state["clear_count"].as_u64().unwrap_or(0) == 0
+            }),
+        format!("unsupported command caused effects: {state:?} {queue}"),
     )?;
     let mut session = Value::Null;
     for text in [
@@ -1711,7 +1718,8 @@ fn unsupported_clear_scenario(
         state["received"] == 2
             && state["enter_count"] == 2
             && state["paste_count"] == 2
-            && state["session_id"] == session,
+            && state["session_id"] == session
+            && state["clear_count"].as_u64().unwrap_or(0) == 0,
         format!("refusal or mentions duplicated input: {state}"),
     )?;
     cli(executable, &["close", name])?;
@@ -2142,6 +2150,10 @@ fn cleared_conversation_scenario(
         })?;
         if reply == "manual clear reply" {
             restart_fixture_service(root, executable, daemon)?;
+            fs::write(
+                &shim,
+                fs::read_to_string(&shim)?.replace("--edit-on-paste ", ""),
+            )?;
             cli(executable, &["restart", immutable])?;
             require(
                 cli(executable, &["show", immutable])?["unit"]["session_id"] == new_session,
