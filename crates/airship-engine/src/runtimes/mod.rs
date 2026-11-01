@@ -2,6 +2,7 @@ pub mod adoption;
 pub mod claude;
 pub mod codex;
 mod delivery;
+pub use delivery::InputRender;
 mod moves;
 pub mod providers;
 pub mod roster;

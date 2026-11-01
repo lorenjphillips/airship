@@ -9,31 +9,50 @@ use std::{
     time::Duration,
 };
 
-fn rendered_rows(text: &str, width: u32) -> Option<Vec<String>> {
-    let width = u16::try_from(width)
-        .ok()
-        .filter(|width| (3..=4096).contains(width))?;
-    let mut parser = vt100::Parser::new(120, width, 0);
-    parser.process(text.as_bytes());
-    let mut rows: Vec<_> = parser
-        .screen()
-        .rows(0, width)
-        .map(|row| row.trim_end_matches(' ').to_owned())
-        .collect();
-    while rows.last().is_some_and(String::is_empty) {
-        rows.pop();
-    }
-    Some(rows)
+#[derive(Debug, PartialEq, Eq)]
+pub enum InputRender {
+    Ready(String),
+    Pending(String),
+    Mismatch,
 }
 
-fn rendered_input(text: &str, marker: char, width: u32, indent: &str) -> Option<Vec<String>> {
-    let rows = rendered_rows(
-        &format!("{marker} {}", text.replace('\n', &format!("\r\n{indent}"))),
-        width,
-    )?;
-    rows.first()
-        .is_some_and(|row| row.starts_with(marker))
-        .then_some(rows)
+pub(crate) struct Composer {
+    pub text: String,
+    pub cleared: String,
+}
+
+pub(crate) fn composer_region(
+    frame: &str,
+    prefix: fn(&str) -> Option<(&str, &str)>,
+    footer: fn(&[&str]) -> bool,
+) -> Option<Composer> {
+    let lines: Vec<_> = frame.lines().collect();
+    let start = lines.iter().rposition(|line| prefix(line).is_some())?;
+    let (marker, first) = prefix(lines[start])?;
+    let end = (start + 1..lines.len())
+        .find(|index| {
+            lines[*index..].iter().any(|line| !line.trim().is_empty()) && footer(&lines[*index..])
+        })
+        .unwrap_or(lines.len());
+    let text = std::iter::once(first)
+        .chain(lines[start + 1..end].iter().copied())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let cleared = lines[..start]
+        .iter()
+        .copied()
+        .chain(std::iter::once(marker))
+        .chain(lines[end..].iter().copied())
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    Some(Composer { text, cleared })
+}
+
+fn display_characters(text: &str) -> String {
+    text.chars()
+        .filter(|character| !character.is_whitespace())
+        .collect()
 }
 
 impl ReadAdapter {
@@ -122,101 +141,49 @@ impl ReadAdapter {
     }
 
     pub fn pasted_input_frame(self, frame: &str, text: &str, width: u32) -> Option<String> {
-        let visible = match self {
-            Self::Claude => claude::screen::visible(frame, true),
-            Self::Codex => codex::screen::visible(frame, true),
-        };
-        let rows = rendered_rows(&visible.replace('\n', "\r\n"), width)?;
-        let lines: Vec<_> = rows.iter().map(String::as_str).collect();
-        for start in (0..lines.len()).rev().filter(|index| {
-            lines[*index]
-                .trim_start_matches([' ', '│'])
-                .starts_with(['❯', '›', '>'])
-        }) {
-            let line = lines[start].trim_start_matches([' ', '│']);
-            let marker = line.chars().next()?;
-            for indent in ["  ", ""] {
-                let displayed = line
-                    .strip_prefix(marker)
-                    .and_then(|line| line.strip_prefix(' '))
-                    .unwrap_or("");
-                let collapsed = match self {
-                    Self::Claude => displayed
-                        .strip_prefix("[Pasted text #")
-                        .and_then(|value| value.strip_suffix(']'))
-                        .is_some_and(|value| {
-                            let (id, count) = value
-                                .split_once(" +")
-                                .map_or((value, None), |(id, count)| (id, Some(count)));
-                            id.parse::<u32>().is_ok_and(|id| id > 0)
-                                && match count {
-                                    Some(count) => {
-                                        count
-                                            .strip_suffix(" lines")
-                                            .and_then(|count| count.parse::<usize>().ok())
-                                            == Some(
-                                                text.bytes().filter(|byte| *byte == b'\n').count(),
-                                            )
-                                    }
-                                    None => !text.contains('\n'),
-                                }
-                        }),
-                    Self::Codex => displayed
-                        .strip_prefix("[Pasted Content ")
-                        .and_then(|value| value.strip_suffix(" chars]"))
-                        .and_then(|value| value.parse::<usize>().ok())
-                        .is_some_and(|count| count == text.chars().count()),
-                };
-                let Some(expected) = rendered_input(
-                    if collapsed { displayed } else { text },
-                    marker,
-                    width,
-                    indent,
-                ) else {
-                    continue;
-                };
-                let end = start + expected.len();
-                if end > lines.len()
-                    || !expected.iter().enumerate().all(|(offset, expected)| {
-                        if offset == 0 {
-                            line == expected
-                        } else {
-                            lines[start + offset] == expected
-                        }
-                    })
-                {
-                    continue;
-                }
-                if lines[end..].iter().any(|line| {
-                    line.trim_start_matches([' ', '│'])
-                        .starts_with(['❯', '›', '>'])
-                }) {
-                    continue;
-                }
-                if lines[end..].iter().all(|line| line.trim().is_empty())
-                    || lines[end..]
-                        .iter()
-                        .find(|line| !line.trim().is_empty())
-                        .is_some_and(|line| {
-                            line.trim_start().starts_with("? for shortcuts")
-                                || line
-                                    .trim()
-                                    .chars()
-                                    .all(|character| "─━═└┘╰╯│ ".contains(character))
-                        })
-                {
-                    let mut remaining = lines[..start].join("\n");
-                    if !remaining.is_empty() {
-                        remaining.push('\n');
-                    }
-                    remaining.push(marker);
-                    remaining.push_str(" \n");
-                    remaining.push_str(&lines[end..].join("\n"));
-                    return Some(remaining);
-                }
-            }
+        if !(3..=4096).contains(&width) {
+            return None;
         }
-        None
+        match self.input_render(frame, text) {
+            InputRender::Ready(frame) => Some(frame),
+            _ => None,
+        }
+    }
+
+    pub fn input_render(self, frame: &str, text: &str) -> InputRender {
+        let composer = match self {
+            Self::Claude => claude::screen::composer_input(frame),
+            Self::Codex => codex::screen::composer_input(frame),
+        };
+        let Some(composer) = composer else {
+            return InputRender::Mismatch;
+        };
+        let expected = display_characters(text);
+        if expected.is_empty() {
+            return InputRender::Mismatch;
+        }
+        let collapsed = match self {
+            Self::Claude => claude::screen::pasted_summary(composer.text.trim(), text),
+            Self::Codex => codex::screen::pasted_summary(composer.text.trim(), text),
+        };
+        let actual = display_characters(&composer.text);
+        if collapsed || actual == expected {
+            InputRender::Ready(composer.cleared)
+        } else if expected.starts_with(&actual) {
+            InputRender::Pending(composer.cleared)
+        } else {
+            InputRender::Mismatch
+        }
+    }
+
+    pub fn paste_render_pending(self, frame: &str) -> bool {
+        match self {
+            Self::Claude => {
+                claude::screen::input_draft(frame).is_empty()
+                    && claude::screen::first_input_ready(frame)
+            }
+            Self::Codex => codex::screen::empty_composer(frame),
+        }
     }
 
     pub fn first_input_ready(self, frame: &str, observation: &Observation) -> bool {
@@ -608,6 +575,135 @@ mod receipt_tests {
         }
         std::fs::remove_dir_all(root)?;
         Ok(())
+    }
+
+    #[test]
+    fn native_hanging_indent_does_not_change_visible_payload() {
+        let frame = "❯\u{a0}/fixture/abcdefghijk\n  lmnopqrstuvwxyz\n────────────────────────\n? for shortcuts\n";
+        assert!(ReadAdapter::Claude.pasted_input_matches(
+            frame,
+            "/fixture/abcdefghijklmnopqrstuvwxyz",
+            24
+        ));
+    }
+
+    #[test]
+    fn footer_shaped_input_before_native_footer_is_not_discarded() {
+        for edited in ["? for shortcuts", "────────────────────────"]
+        {
+            let frame = format!(
+                "❯ exact input\n  {edited}\n  additional input\n────────────────────────\n? for shortcuts\n"
+            );
+            assert!(!ReadAdapter::Claude.pasted_input_matches(&frame, "exact input", 80));
+        }
+    }
+
+    #[test]
+    fn prompt_shaped_continuation_cannot_replace_the_current_composer() {
+        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+            assert!(!adapter.pasted_input_matches(
+                "❯ edited beginning\n  ❯ exact input\n",
+                "exact input",
+                80
+            ));
+            assert!(!adapter.pasted_input_matches(
+                "❯ exact input\n\n❯ edited input\n",
+                "exact input",
+                80
+            ));
+        }
+    }
+
+    #[test]
+    fn native_composer_separator_and_payload_spacing_are_display_equivalent() {
+        let adapter = ReadAdapter::Claude;
+        assert!(adapter.pasted_input_matches(
+            "❯\u{a0}Reply with exactly FIXTURE_OK and nothing else.\n",
+            "Reply with exactly FIXTURE_OK and nothing else.",
+            80
+        ));
+        assert!(adapter.pasted_input_matches("❯\u{a0}alpha\u{a0}beta\n", "alpha\u{a0}beta", 80));
+        assert!(adapter.pasted_input_matches("❯\u{a0}alpha\u{a0}beta\n", "alpha beta", 80));
+        assert!(adapter.pasted_input_matches("❯\u{a0}alpha beta\n", "alpha\u{a0}beta", 80));
+        assert!(adapter.pasted_input_matches(
+            "❯\u{a0}\u{a0}alpha\u{a0}\n",
+            "\u{a0}alpha\u{a0}",
+            80
+        ));
+        assert!(adapter.pasted_input_matches("❯\u{a0}alpha\u{a0}\n", "\u{a0}alpha\u{a0}", 80));
+        assert!(adapter.pasted_input_matches(
+            "❯\u{a0}\u{a0}alpha\u{a0}\n  \u{a0}beta\u{a0}\n",
+            "\u{a0}alpha\u{a0}\n\u{a0}beta\u{a0}",
+            80
+        ));
+        assert!(adapter.pasted_input_matches("❯\u{a0}\u{a0}abcde\nf\n", "\u{a0}abcdef", 8));
+    }
+
+    #[test]
+    fn native_status_footer_does_not_hide_additional_input() {
+        let adapter = ReadAdapter::Codex;
+        let frame = "\x1b[1m›\x1b[22m exact input\n\n  fixture-model high · /fixture/workspace\n                                    ⚠ 2 warnings · f2 to view\n";
+        assert!(adapter.pasted_input_matches(frame, "exact input", 80));
+        assert!(!adapter.pasted_input_matches(
+            &frame.replace("exact input", "edited input"),
+            "exact input",
+            80
+        ));
+        assert!(!adapter.pasted_input_matches(
+            &frame.replace(
+                "\n\n  fixture-model",
+                "\n  additional input\n\n  fixture-model"
+            ),
+            "exact input",
+            80
+        ));
+        assert!(!adapter.pasted_input_matches(
+            &frame.replace("2 warnings", "additional input"),
+            "exact input",
+            80
+        ));
+    }
+
+    #[test]
+    fn extracted_prefix_waits_but_other_visible_text_refuses() {
+        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+            assert!(matches!(
+                adapter.input_render("❯ exac\n", "exact input"),
+                InputRender::Pending(_)
+            ));
+            assert!(matches!(
+                adapter.input_render("❯ exacx\n", "exact input"),
+                InputRender::Mismatch
+            ));
+            assert!(matches!(
+                adapter.input_render("❯ exact input extra\n", "exact input"),
+                InputRender::Mismatch
+            ));
+            assert!(matches!(
+                adapter.input_render("❯ \n", " \t\n"),
+                InputRender::Mismatch
+            ));
+        }
+    }
+
+    #[test]
+    fn delayed_render_requires_an_empty_native_composer() {
+        for (adapter, marker) in [(ReadAdapter::Claude, '❯'), (ReadAdapter::Codex, '›')] {
+            for placeholder in ["Try a suggested task", "Ask about this workspace"] {
+                let frame = format!(
+                    "Startup notice\n{marker} \x1b[2;38;5;244m{placeholder}\x1b[0m\n\n? for shortcuts\n"
+                );
+                assert!(adapter.paste_render_pending(&frame), "{frame}");
+                assert!(!adapter.pasted_input_matches(&frame, "payload", 80));
+                assert!(!adapter.paste_render_pending(&format!("{marker} {placeholder}\n")));
+            }
+            assert!(!adapter.paste_render_pending("Startup notice\n"));
+            assert!(!adapter.paste_render_pending(&format!("{marker} edited payload\n")));
+            assert!(
+                !adapter
+                    .paste_render_pending(&format!("• Working (esc to interrupt)\n{marker} \n"))
+            );
+        }
     }
 
     #[test]

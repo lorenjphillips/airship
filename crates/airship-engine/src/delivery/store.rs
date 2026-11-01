@@ -1429,6 +1429,28 @@ mod tests {
     }
 
     #[test]
+    fn display_equivalent_whitespace_is_not_a_native_receipt() -> Result<()> {
+        let mut db = database()?;
+        let original = " \u{a0}alpha beta\t\n";
+        let id = enqueue(&mut db, original)?;
+        let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        for text in [
+            "alphabeta",
+            "  alpha beta\t\n",
+            " \u{a0}alpha beta \n",
+            " \u{a0}alpha beta\t",
+        ] {
+            let mut observed = evidence(&attempt);
+            observed.text = text.into();
+            assert!(!confirmed(&mut db, observed)?);
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        }
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(queue(&db, "unit")?.messages[0].text, original);
+        Ok(())
+    }
+
+    #[test]
     fn future_unknown_ownership_blocks_current_input() -> Result<()> {
         let mut db = database()?;
         enqueue(&mut db, "future unknown")?;

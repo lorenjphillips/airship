@@ -711,10 +711,21 @@ uncertain conversation never silently becomes fresh.
 2. `tmux load-buffer -b airship-<unit> -` with `text` on stdin, then
    `paste-buffer -p -d -b airship-<unit> -t <pane>`. The `-p` sends a bracketed paste when the app enabled
    it (both CLIs do), so newlines inside the text don't submit early, and the text arrives byte-exact.
-   Answers are never whitespace-collapsed.
-3. Compare the live composer to the adapter's rendered projection of the unchanged payload,
-   then revalidate readiness and send Enter once. Visible edits, empty or unrecognized projections
-   suppress Enter. Rendered equivalence cannot prove byte receipt.
+   Answers are never whitespace-collapsed. Composer marker padding may use a native ASCII or
+   non-breaking space; that separator is matched separately from the unchanged payload.
+3. Extract the current composer through the adapter's native marker and complete footer boundary.
+   Exclude native marker padding and known chrome, retaining the entire input region. Compare
+   display content with Unicode whitespace removed from both sides; every other character must
+   match. This accommodates native wrapping, hanging indent and NBSP without predicting editor
+   layout. Persisted and pasted payload bytes remain unchanged. Known collapsed-paste summaries
+   belong to each adapter. A footer-shaped input line or embedded prompt marker cannot hide edits
+   or select an older composer. Revalidate readiness and send Enter once after display equivalence.
+   An empty composer, dim placeholder or proper expected-text prefix may wait under a six-second
+   bound, checked every 100 ms after an initial 50 ms delay. Every poll revalidates the writer-owned
+   attempt and exact native pane/process; send-key repeats ownership validation. Other visible
+   changes, read failure, ownership change or timeout stop without Enter and retain uncertainty.
+   Polling never repeats paste. Whitespace-only concurrent edits are an accepted display limitation:
+   exact native receipt mismatch remains unknown and never replays, even if Enter already occurred.
 4. Confirm only an exact native user event under the attempt's authentic session, source and
    launch fences. Hook text, idle state, a vanished draft and process liveness are insufficient.
 5. Without a receipt retain delivery uncertainty; synchronous input returns `not_submitted`.

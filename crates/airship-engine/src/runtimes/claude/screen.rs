@@ -127,6 +127,71 @@ fn composer(lines: &[String]) -> bool {
         .any(|(i, s)| selected.is_none_or(|j| i > j) && pointer(s).is_some() && option(s).is_none())
 }
 
+fn composer_prefix(line: &str) -> Option<(&str, &str)> {
+    let line = line.strip_prefix("│ ").unwrap_or(line);
+    let marker = line
+        .chars()
+        .next()
+        .filter(|marker| matches!(marker, '❯' | '›' | '>'))?;
+    if line.len() == marker.len_utf8() {
+        return Some((line, ""));
+    }
+    let separator = composer_separator(line, marker)?;
+    let end = marker.len_utf8() + separator.len_utf8();
+    Some((&line[..end], &line[end..]))
+}
+
+pub(crate) fn composer_input(frame: &str) -> Option<super::super::delivery::Composer> {
+    super::super::delivery::composer_region(&visible(frame, true), composer_prefix, composer_footer)
+}
+
+pub(crate) fn composer_separator(line: &str, marker: char) -> Option<char> {
+    line.strip_prefix(marker)?
+        .chars()
+        .next()
+        .filter(|separator| matches!(separator, ' ' | '\u{a0}'))
+}
+
+pub(crate) fn pasted_summary(displayed: &str, text: &str) -> bool {
+    displayed
+        .strip_prefix("[Pasted text #")
+        .and_then(|value| value.strip_suffix(']'))
+        .is_some_and(|value| {
+            let (id, count) = value
+                .split_once(" +")
+                .map_or((value, None), |(id, count)| (id, Some(count)));
+            id.parse::<u32>().is_ok_and(|id| id > 0)
+                && match count {
+                    Some(count) => {
+                        count
+                            .strip_suffix(" lines")
+                            .and_then(|value| value.parse::<usize>().ok())
+                            == Some(text.bytes().filter(|byte| *byte == b'\n').count())
+                    }
+                    None => !text.contains('\n'),
+                }
+        })
+}
+
+pub(crate) fn composer_footer(lines: &[&str]) -> bool {
+    let mut rows = lines.iter().filter(|line| !line.trim().is_empty());
+    let Some(first) = rows.next() else {
+        return true;
+    };
+    let rule = |line: &str| {
+        !line.starts_with(' ') && line.chars().all(|character| "─━═└┘╰╯│".contains(character))
+    };
+    let hint = |line: &str| {
+        line.trim_start().starts_with("? for shortcuts")
+            || (line.trim_start().starts_with("⏵") && line.contains("shift+tab"))
+    };
+    if rule(first) {
+        rows.next().is_none_or(|line| hint(line)) && rows.next().is_none()
+    } else {
+        hint(first) && rows.next().is_none()
+    }
+}
+
 pub(crate) fn has_composer(frame: &str) -> bool {
     composer(&lines(frame))
 }

@@ -694,13 +694,15 @@ composer, no busy/startup discovery state or dialog, and no contradictory native
 open rollout. The service binds that evidence to the current owned launch, process and pane.
 Transcript absence does not prevent first input. Trust, login, pickers, drafts, stale roots and
 incomplete discovery close the gate. Both paste and submit revalidate the current viewport.
-The TUI compatibility adapter compares the expected rendered projection before Enter using terminal
-width, Unicode cells, whitespace rendering and supported native paste summaries. The submitted
-bytes remain unchanged, including tabs, leading/trailing spaces and multiline text. A visibly
-changed, cleared or unrecognized composer leaves the attempt unknown without Enter or replay.
-Screen equivalence cannot exclude edits that render identically and never confirms delivery;
-only the exact native user-event receipt does. This is screen evidence, not a structured runtime
-input acknowledgement. Transcripts remain an output/read model.
+Each adapter extracts the entire current composer using its native marker and complete footer
+boundary; footer-shaped input and embedded prompt markers cannot discard edits or select history.
+The display check removes Unicode whitespace from both sides while preserving every other
+character. Submitted bytes remain unchanged, including tabs, NBSP and multiline text. An empty
+composer or exact expected-text prefix may wait within the bounded render deadline. Other visible
+changes, ownership/read failures and timeout retain uncertainty without Enter or replay. A
+whitespace-only concurrent edit is an accepted display limitation; exact native receipt mismatch
+remains unknown even if Enter occurred. Screen evidence never confirms native delivery.
+Transcripts remain an output/read model.
 Late startup hooks preserve already-verified fresh native composer observations without copying
 an expected file path into an authentic transcript field. The current screen and durable unused
 boundary are rechecked; consumed input clears fresh readiness in the writer transaction. A hook

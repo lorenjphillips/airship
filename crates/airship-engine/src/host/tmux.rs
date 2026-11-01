@@ -1246,7 +1246,7 @@ impl ManagedServer {
             socket: self.0.socket.clone(),
         })
     }
-    fn verify(&self, owned: &OwnedPane) -> Result<()> {
+    pub fn verify(&self, owned: &OwnedPane) -> Result<()> {
         if owned.socket != self.0.socket {
             return Err(Error::IdentityChanged);
         }

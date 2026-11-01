@@ -118,7 +118,12 @@ pub fn run_suite() -> io::Result<()> {
     let baseline = std::env::var_os("AIRSHIP_DELIVERY_BASELINE").map(PathBuf::from);
     let selection = std::env::var("AIRSHIP_DELIVERY_CASE").ok();
     require(
-        selection.as_deref().is_none_or(|case| case == "first"),
+        selection.as_deref().is_none_or(|case| {
+            matches!(
+                case,
+                "first" | "render" | "render-claude" | "render-codex" | "render-remaining"
+            )
+        }),
         "unsupported delivery case selection",
     )?;
     require(
@@ -252,7 +257,10 @@ pub fn run_suite() -> io::Result<()> {
     )?;
     fixture.cleanup()?;
     if selection.is_some() {
-        println!("contained selected first-message cases passed; full delivery suite not run");
+        println!(
+            "contained selected {} cases passed; full delivery suite not run",
+            selection.as_deref().unwrap_or_default()
+        );
         return Ok(());
     }
     println!(
@@ -521,6 +529,34 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         }
         return Ok(());
     }
+    if let Ok(selection) = std::env::var("AIRSHIP_DELIVERY_CASE")
+        && selection.starts_with("render")
+    {
+        for runtime in ["claude", "codex"] {
+            if !matches!(selection.as_str(), "render" | "render-remaining")
+                && selection != format!("render-{runtime}")
+            {
+                continue;
+            }
+            let modes: &[&str] = if selection == "render-remaining" && runtime == "claude" {
+                &["render-stale"]
+            } else if matches!(selection.as_str(), "render" | "render-remaining") {
+                &[
+                    "render",
+                    "render-narrow",
+                    "render-edit",
+                    "render-timeout",
+                    "render-stale",
+                ]
+            } else {
+                &["render"]
+            };
+            for mode in modes {
+                first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+            }
+        }
+        return Ok(());
+    }
     for runtime in ["claude", "codex"] {
         unused_restart_scenario(root, executable, runtime, &mut daemon)?;
         unobserved_native_input_scenario(root, executable, tmux, runtime, &mut daemon)?;
@@ -539,6 +575,16 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         ("codex", "collapsed"),
         ("claude", "held"),
         ("codex", "held"),
+        ("claude", "render"),
+        ("codex", "render"),
+        ("claude", "render-edit"),
+        ("codex", "render-edit"),
+        ("claude", "render-timeout"),
+        ("codex", "render-timeout"),
+        ("claude", "render-stale"),
+        ("codex", "render-stale"),
+        ("claude", "render-narrow"),
+        ("codex", "render-narrow"),
     ] {
         first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
     }
@@ -1786,6 +1832,11 @@ fn first_message_scenario(
     let shim = root.join(format!("bin/{runtime}"));
     let previous_shim = fs::read(&shim)?;
     let options = match mode {
+        "render" => "--hooks-disabled --paste-render-delay-ms=3000",
+        "render-narrow" => "--hooks-disabled --paste-render-delay-ms=3000 --columns=32",
+        "render-edit" => "--hooks-disabled --paste-render-delay-ms=3000 --edit-on-paste",
+        "render-timeout" => "--hooks-disabled --paste-render-delay-ms=3000 --never-render-paste",
+        "render-stale" => "--hooks-disabled --paste-render-delay-ms=3000",
         "disabled" => "--hooks-disabled",
         "delayed" => "--startup-hook-delayed",
         "crash" => "--crash-on-input",
@@ -1831,6 +1882,31 @@ fn first_message_scenario(
         started["unit"]["session_id"].is_null() == (runtime == "codex"),
         "fresh start invented a session",
     )?;
+    let mut resize = Command::new(tmux);
+    resize
+        .arg("-S")
+        .arg(root.join("run/tmux.sock"))
+        .args([
+            "resize-window",
+            "-t",
+            started["unit"]["pane"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("fixture pane"))?,
+            "-x",
+            if mode == "render-narrow" { "32" } else { "80" },
+            "-y",
+            "60",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    require(
+        OwnedChild::spawn(&mut resize)?
+            .wait(Duration::from_secs(5))?
+            .success(),
+        "fixture composer resize failed",
+    )?;
+
     let absent_before_input = || -> io::Result<()> {
         if runtime == "claude" {
             let session = started["unit"]["session_id"]
@@ -1967,7 +2043,12 @@ fn first_message_scenario(
             .is_some_and(Vec::is_empty),
         "stale launch changed the queue",
     )?;
-    let text = "  leading and trailing  \n\tfn code() {\n\t  value\n}\n@reply first native reply\n@tokens 7\nUnicode input: λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café\n> quoted input  \nalpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n";
+    let first_text = "  leading and trailing  \n\tfn code() {\n\t  value\n}\n@reply first native reply\n@tokens 7\nUnicode input: λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café λ界🙂 café\n> quoted input  \nalpha\nbeta\ngamma\ndelta\nepsilon\nzeta\n";
+    let payload = format!(
+        "{first_text}\u{a0}Payload spacing\u{a0}\n/fixture/workspace/{}\n",
+        "long-unbroken-segment".repeat(10)
+    );
+    let text = payload.as_str();
     let conversation_revision = shown["unit"]["conversation_revision"]
         .as_u64()
         .ok_or_else(|| io::Error::other("conversation revision missing"))?
@@ -2027,8 +2108,29 @@ fn first_message_scenario(
         )?;
         fs::write(directory.join("release-receipt"), [])?;
     }
-    if mode == "edit" {
-        let expected_draft = "user edited draft";
+    if mode == "render-stale" {
+        wait(|| {
+            let bytes = match fs::read(directory.join("stub-state.json")) {
+                Ok(bytes) => bytes,
+                Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(failure) => return Err(failure),
+            };
+            let state: Value = serde_json::from_slice(&bytes)?;
+            Ok((state["render_pending"] == true).then_some(()))
+        })?;
+        stamp("replacement-launch")?;
+        thread::sleep(Duration::from_secs(4));
+        stamp(launch)?;
+    }
+    if matches!(
+        mode,
+        "edit" | "render-edit" | "render-timeout" | "render-stale"
+    ) {
+        let expected_draft = if matches!(mode, "render-timeout" | "render-stale") {
+            text
+        } else {
+            "user edited draft"
+        };
         wait(|| {
             let bytes = match fs::read(directory.join("stub-state.json")) {
                 Ok(bytes) => bytes,
@@ -2038,10 +2140,14 @@ fn first_message_scenario(
             let state: Value = serde_json::from_slice(&bytes)?;
             Ok((state["draft"] == expected_draft).then_some(()))
         })?;
-        thread::sleep(Duration::from_secs(1));
+        thread::sleep(Duration::from_secs(if mode == "render-timeout" {
+            10
+        } else {
+            1
+        }));
         require(
             !directory.join("stub-received.jsonl").exists(),
-            "changed user draft was submitted",
+            "unverified draft was submitted",
         )?;
         drop(follow_input);
         follower.wait(Duration::from_secs(5))?;
@@ -2051,6 +2157,12 @@ fn first_message_scenario(
         }
         let queue = cli(executable, &["queue", "ls", &name])?;
         let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        if mode.starts_with("render") {
+            require(
+                state["paste_count"] == 1,
+                "unverified input pasted more than once",
+            )?;
+        }
         require(
             queue["messages"][0]["id"] == message
                 && queue["messages"][0]["status"] == "delivery_unknown"
@@ -2067,7 +2179,7 @@ fn first_message_scenario(
         fs::write(&shim, previous_shim)?;
         fs::remove_dir_all(&directory)?;
         println!(
-            "first message {runtime} {mode}: 0 native inputs, 1 preserved edited draft, 1 unknown attempt, 0 Enter/replays across service restart"
+            "first message {runtime} {mode}: 0 native inputs, 1 preserved draft, 1 unknown attempt, 0 Enter/replays across service restart"
         );
         return Ok(());
     }
@@ -2125,6 +2237,18 @@ fn first_message_scenario(
             .then_some(shown))
     })?;
     let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+    if matches!(mode, "render" | "render-narrow") {
+        require(
+            state["prefix_drawn"] == true,
+            "fixture did not render a partial expected prefix",
+        )?;
+        require(
+            state["render_delay_ms"]
+                .as_u64()
+                .is_some_and(|ms| ms >= 3000),
+            "fixture did not delay paste rendering",
+        )?;
+    }
     require(
         shown["unit"]["session_id"] == state["session_id"]
             && shown["spec"]["session_id"] == state["session_id"],

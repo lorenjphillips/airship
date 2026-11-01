@@ -42,7 +42,40 @@ pub struct Tui {
     crash_before_input: bool,
     edit_on_paste: bool,
     collapse_paste: bool,
+    paste_render_delay: Duration,
+    columns: usize,
+    render_prefix: Option<usize>,
+    render_pending: bool,
+    never_render_paste: bool,
+    placeholder_version: u8,
     hold_receipt: bool,
+}
+
+fn composer_rows(text: &str, columns: usize) -> Vec<String> {
+    let mut rows = Vec::new();
+    for line in text.replace('\t', "        ").split('\n') {
+        let mut row = String::new();
+        let mut used = 0;
+        for character in line.chars() {
+            let width = if ('\u{300}'..='\u{36f}').contains(&character) {
+                0
+            } else if ('\u{2e80}'..='\u{a4cf}').contains(&character)
+                || ('\u{1f300}'..='\u{1faff}').contains(&character)
+            {
+                2
+            } else {
+                1
+            };
+            if used + width > columns.saturating_sub(2) {
+                rows.push(std::mem::take(&mut row));
+                used = 0;
+            }
+            row.push(character);
+            used += width;
+        }
+        rows.push(row);
+    }
+    rows
 }
 
 fn append(path: &Path, value: &Value) -> io::Result<()> {
@@ -144,6 +177,9 @@ impl Tui {
         let mut crash_on_input = false;
         let mut edit_on_paste = false;
         let mut collapse_paste = false;
+        let mut paste_render_delay = Duration::ZERO;
+        let mut columns = 80;
+        let mut never_render_paste = false;
         let mut crash_before_input = false;
         let mut hold_receipt = false;
         let expanded: Vec<String> = args
@@ -180,6 +216,20 @@ impl Tui {
                 "--crash-on-input" => crash_on_input = true,
                 "--edit-on-paste" => edit_on_paste = true,
                 "--collapse-paste" => collapse_paste = true,
+                "--never-render-paste" => never_render_paste = true,
+                "--columns" => {
+                    columns = value()?.parse::<usize>().map_err(io::Error::other)?;
+                    if !(20..=240).contains(&columns) {
+                        return Err(io::Error::other("columns out of bounds"));
+                    }
+                }
+                "--paste-render-delay-ms" => {
+                    let millis = value()?.parse::<u64>().map_err(io::Error::other)?;
+                    if millis > 15_000 {
+                        return Err(io::Error::other("paste render delay exceeds bound"));
+                    }
+                    paste_render_delay = Duration::from_millis(millis);
+                }
                 "--crash-before-input" => crash_before_input = true,
                 "--hold-receipt" => hold_receipt = true,
                 "--session-id" => session = Some(value()?.clone()),
@@ -323,6 +373,12 @@ impl Tui {
             crash_before_input,
             edit_on_paste,
             collapse_paste,
+            paste_render_delay,
+            columns,
+            render_prefix: None,
+            render_pending: false,
+            never_render_paste,
+            placeholder_version: 0,
             hold_receipt,
             record,
             resume,
@@ -533,11 +589,31 @@ impl Tui {
                     }
                 )?;
             }
-            let draft = self.state["draft"].as_str().unwrap_or("");
+            let draft: String = if self.render_pending {
+                String::new()
+            } else {
+                let text = self.state["draft"].as_str().unwrap_or("");
+                text.chars()
+                    .take(self.render_prefix.unwrap_or(usize::MAX))
+                    .collect()
+            };
+            if self.placeholder_version > 0 {
+                writeln!(output, "Startup notice {}\r", self.placeholder_version)?;
+            }
             let marker = if self.emulation == Emulation::Codex {
                 "›"
             } else {
                 "❯"
+            };
+            let separator = if self.emulation == Emulation::Claude {
+                '\u{a0}'
+            } else {
+                ' '
+            };
+            let marker = if self.emulation == Emulation::Codex {
+                format!("\x1b[1m{marker}\x1b[0m")
+            } else {
+                marker.to_string()
             };
             if self.collapse_paste && !draft.is_empty() {
                 let summary = if self.emulation == Emulation::Codex {
@@ -550,16 +626,46 @@ impl Tui {
                         format!("[Pasted text #1 +{breaks} lines]")
                     }
                 };
-                write!(output, "{marker} {summary}\r\n")?;
+                write!(output, "{marker}{separator}{summary}\r\n")?;
             } else if draft.is_empty() {
-                write!(output, "{marker} \x1b[2mTry a synthetic prompt\x1b[0m\r\n")?;
-            } else {
-                write!(output, "{marker} {}\r\n", draft.replace('\n', "\r\n  "))?;
-            }
-            if self.emulation == Emulation::Codex {
+                let placeholder = match self.placeholder_version {
+                    1 => "Try a suggested task",
+                    2 => "Ask about this workspace",
+                    _ => "Try a synthetic prompt",
+                };
                 write!(
                     output,
-                    "\r\n  ? for shortcuts                                  94% context left\r\n"
+                    "{marker}{separator}\x1b[2;38;5;244m{placeholder}\x1b[0m\r\n"
+                )?;
+            } else {
+                for (index, row) in composer_rows(&draft, self.columns).iter().enumerate() {
+                    if index == 0 {
+                        write!(output, "{marker}{separator}{row}\r\n")?;
+                    } else {
+                        write!(output, "  {row}\r\n")?;
+                    }
+                }
+            }
+            if self.emulation == Emulation::Codex {
+                if draft.is_empty() {
+                    write!(output, "\r\n  ? for shortcuts\r\n")?;
+                } else {
+                    let status = if self.columns < 60 {
+                        "fixture · /work"
+                    } else {
+                        "fixture-model high · /fixture/workspace"
+                    };
+                    write!(
+                        output,
+                        "\r\n  \x1b[38;5;223m{status}\x1b[39m\r\n{}⚠ \x1b[38;5;179m2 warnings\x1b[39m · \x1b[1mf2\x1b[0m to view\r\n",
+                        " ".repeat(self.columns.saturating_sub(25))
+                    )?;
+                }
+            } else if self.emulation == Emulation::Claude {
+                write!(
+                    output,
+                    "{}\r\n? for shortcuts\r\n",
+                    "─".repeat(self.columns)
                 )?;
             }
         }
@@ -935,6 +1041,32 @@ impl Tui {
                     }
                     b"\x1b[201~" => {
                         pasted = false;
+                        if !self.paste_render_delay.is_zero() || self.never_render_paste {
+                            let started = Instant::now();
+                            self.render_pending = true;
+                            self.state["render_pending"] = json!(true);
+                            self.state["paste_count"] =
+                                json!(self.state["paste_count"].as_u64().unwrap_or(0) + 1);
+                            self.save()?;
+                            self.placeholder_version = 1;
+                            self.draw(output)?;
+                            std::thread::sleep(self.paste_render_delay / 3);
+                            self.placeholder_version = 2;
+                            self.draw(output)?;
+                            std::thread::sleep(self.paste_render_delay / 3);
+                            self.render_pending = self.never_render_paste;
+                            self.render_prefix = Some(
+                                self.state["draft"].as_str().unwrap_or("").chars().count() / 2,
+                            );
+                            self.draw(output)?;
+                            self.state["prefix_drawn"] = json!(!self.never_render_paste);
+                            std::thread::sleep(self.paste_render_delay / 3);
+                            self.render_prefix = None;
+                            self.render_pending = self.never_render_paste;
+                            self.state["render_pending"] = json!(self.render_pending);
+                            self.state["render_delay_ms"] = json!(started.elapsed().as_millis());
+                            self.save()?;
+                        }
                         if self.edit_on_paste {
                             self.edit_on_paste = false;
                             pending = b"user edited draft".to_vec();

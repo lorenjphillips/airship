@@ -8,6 +8,24 @@ use airship_engine::{
     units::Unit,
 };
 
+fn wait_for_paste_render(
+    limit: std::time::Duration,
+    mut check: impl FnMut() -> airship_engine::host::tmux::Result<bool>,
+) -> airship_engine::host::tmux::Result<()> {
+    let until = std::time::Instant::now() + limit;
+    loop {
+        let rendered = check()?;
+        let remaining = until.saturating_duration_since(std::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(airship_engine::host::tmux::Error::GateClosed);
+        }
+        if rendered {
+            return Ok(());
+        }
+        std::thread::sleep(remaining.min(std::time::Duration::from_millis(100)));
+    }
+}
+
 async fn request(service: &Service, request: Request) -> Result<Reply, ErrorRecord> {
     delivery::request(&service.writer, request)
         .await
@@ -1373,6 +1391,7 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
         let owned = server.own(&proof.pane, &saved.name, &proof.fence.launch, process.clone())
             .map_err(|_| error("not_running", "input identity changed"))?;
         let check = |pasted: bool| {
+            server.verify(&owned)?;
             let storage::DbReply::Delivery(Reply::Attempt(Some(active))) = writer.submit_blocking(
                 storage::DbRequest::Delivery(Request::InputAttempt(proof.id.clone()))).map_err(|_| GateClosed)? else { return Err(GateClosed); };
             if active.pane != proof.pane || active.runtime != proof.runtime
@@ -1400,22 +1419,28 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             current.session_id = active.fence.session.clone();
             let mut frame = server.read().capture_screen(&proof.pane, true)?;
             let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone()).map_err(|_| GateClosed)?;
+            let mut rendered = !pasted;
             if pasted {
-                let pane = server.read().panes()?.into_iter().find(|pane| pane.id == proof.pane && pane.launch == proof.fence.launch).ok_or(GateClosed)?;
-                frame = adapter.pasted_input_frame(&frame, &proof.text, pane.width).ok_or(GateClosed)?;
+                match adapter.input_render(&frame, &proof.text) {
+                    airship_engine::runtimes::InputRender::Ready(clean) => { frame = clean; rendered = true; }
+                    airship_engine::runtimes::InputRender::Pending(clean) => { frame = clean; }
+                    airship_engine::runtimes::InputRender::Mismatch => return Err(GateClosed),
+                }
             }
             adapter.delivery_screen(&frame, &mut observed, now() as i64);
-            if pasted {
+            if pasted && rendered {
                 observed.draft.clear();
             }
-            if input_gate(adapter, &current, &latest, &observed, &frame, true).is_empty() { Ok(()) }
+            if input_gate(adapter, &current, &latest, &observed, &frame, true).is_empty() { Ok(rendered) }
             else { Err(GateClosed) }
         };
-        server.send_literal(&owned, &proof.text, || check(false))
+        server.send_literal(&owned, &proof.text, || check(false).map(|_| ()))
             .map_err(|_| error("not_submitted", "input outcome unknown"))?;
-        std::thread::sleep(adapter.delivery_delay());
-        if !draft {
-            server.send_key(&owned, "Enter", || check(true))
+        if draft {
+            std::thread::sleep(adapter.delivery_delay());
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            server.send_key(&owned, "Enter", || wait_for_paste_render(std::time::Duration::from_secs(6), || check(true)))
                 .map_err(|_| error("not_submitted", "submit outcome unknown"))?;
         }
         Ok(())
@@ -1982,4 +2007,57 @@ async fn new_interrupt_turn(
             && source.offset >= saved.offset
             && event.ts > prior.created_at as f64
     }))
+}
+
+#[cfg(test)]
+mod render_wait_tests {
+    use super::wait_for_paste_render;
+    use airship_engine::host::tmux::Error::GateClosed;
+    use std::{cell::Cell, time::Duration};
+
+    #[test]
+    fn render_check_cannot_accept_after_its_deadline() {
+        assert!(
+            wait_for_paste_render(Duration::from_millis(1), || {
+                std::thread::sleep(Duration::from_millis(2));
+                Ok(true)
+            })
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn pending_render_advances_once_and_refusal_never_retries() {
+        let polls = Cell::new(0);
+        assert!(
+            wait_for_paste_render(Duration::from_secs(1), || {
+                polls.set(polls.get() + 1);
+                Ok(polls.get() == 2)
+            })
+            .is_ok()
+        );
+        assert_eq!(polls.get(), 2);
+        polls.set(0);
+        assert!(
+            wait_for_paste_render(Duration::from_secs(1), || {
+                polls.set(polls.get() + 1);
+                if polls.get() == 1 {
+                    Ok(false)
+                } else {
+                    Err(GateClosed)
+                }
+            })
+            .is_err()
+        );
+        assert_eq!(polls.get(), 2);
+        polls.set(0);
+        assert!(
+            wait_for_paste_render(Duration::ZERO, || {
+                polls.set(polls.get() + 1);
+                Ok(false)
+            })
+            .is_err()
+        );
+        assert_eq!(polls.get(), 1);
+    }
 }

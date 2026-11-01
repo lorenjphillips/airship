@@ -460,6 +460,100 @@ pub fn ready_reason(obs: &Observation, running: bool, state: &Value, recent: boo
     }
 }
 
+fn composer_prefix(line: &str) -> Option<(&str, &str)> {
+    let line = line.strip_prefix("│ ").unwrap_or(line);
+    let marker = line
+        .chars()
+        .next()
+        .filter(|marker| matches!(marker, '❯' | '›' | '>'))?;
+    if line.len() == marker.len_utf8() {
+        return Some((line, ""));
+    }
+    let separator = composer_separator(line, marker)?;
+    let end = marker.len_utf8() + separator.len_utf8();
+    Some((&line[..end], &line[end..]))
+}
+
+pub(crate) fn composer_input(frame: &str) -> Option<super::super::delivery::Composer> {
+    super::super::delivery::composer_region(&visible(frame, true), composer_prefix, composer_footer)
+}
+
+pub(crate) fn composer_separator(line: &str, marker: char) -> Option<char> {
+    line.strip_prefix(marker)?
+        .chars()
+        .next()
+        .filter(|separator| matches!(separator, ' ' | '\u{a0}'))
+}
+
+pub(crate) fn pasted_summary(displayed: &str, text: &str) -> bool {
+    displayed
+        .strip_prefix("[Pasted Content ")
+        .and_then(|value| value.strip_suffix(" chars]"))
+        .and_then(|value| value.parse::<usize>().ok())
+        .is_some_and(|count| count == text.chars().count())
+}
+
+fn warning_footer(line: &str) -> bool {
+    let Some((count, hint)) = line
+        .trim()
+        .strip_prefix("⚠ ")
+        .and_then(|value| value.split_once(" · "))
+    else {
+        return false;
+    };
+    let Some((number, noun)) = count.split_once(' ') else {
+        return false;
+    };
+    number
+        .parse::<u32>()
+        .is_ok_and(|number| number > 0 && noun == if number == 1 { "warning" } else { "warnings" })
+        && hint.eq_ignore_ascii_case("f2 to view")
+}
+
+pub(crate) fn composer_footer(lines: &[&str]) -> bool {
+    let Some((index, first)) = lines
+        .iter()
+        .enumerate()
+        .find(|(_, line)| !line.trim().is_empty())
+    else {
+        return true;
+    };
+    if first.trim_start().starts_with("? for shortcuts")
+        || first
+            .trim()
+            .chars()
+            .all(|character| "─━═└┘╰╯│ ".contains(character))
+    {
+        return lines[index + 1..]
+            .iter()
+            .all(|line| line.trim().is_empty() || warning_footer(line));
+    }
+    if index == 0 || !first.starts_with("  ") {
+        return false;
+    }
+    let Some((model, location)) = first.trim().split_once(" · ") else {
+        return false;
+    };
+    if model.trim().is_empty()
+        || !["/", "~/", "./", "../"]
+            .iter()
+            .any(|prefix| location.starts_with(prefix))
+    {
+        return false;
+    }
+    let mut remaining = lines[index + 1..]
+        .iter()
+        .filter(|line| !line.trim().is_empty());
+    remaining.next().is_none_or(|line| warning_footer(line)) && remaining.next().is_none()
+}
+
+pub(crate) fn empty_composer(frame: &str) -> bool {
+    composer(&lines(frame))
+        && input_draft(frame).is_empty()
+        && !busy(frame)
+        && detect(frame, 0).is_none()
+}
+
 pub(crate) fn first_input_ready(frame: &str) -> bool {
     let observation = observe(
         &PaneEvidence {
