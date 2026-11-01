@@ -206,7 +206,9 @@ final class NativeChecks {
         let binary = try run(["swift", "build", "--show-bin-path", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path]).out.trimmingCharacters(in: .whitespacesAndNewlines)
         let fixture = work.appendingPathComponent("conversation-fixture-" + work.pathExtension)
         try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/ConversationTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
-        let result = try run([URL(fileURLWithPath: binary).appendingPathComponent("Airship").path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
+        let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
+        try FileManager.default.copyItem(at: URL(fileURLWithPath: binary).appendingPathComponent("Airship"), to: executable)
+        let result = try run([executable.path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
         print(result.out)
     }
 }

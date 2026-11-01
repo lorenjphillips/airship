@@ -349,7 +349,7 @@ struct ChatPane: View {
             VStack(spacing: 0) {
                 ComposerAttachments(chat: chat, support: unit?.attachment_support)
                 ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: true, onSend: { chat.send(term, store: store) }, onFiles: { urls in
-                    Task { await store.insertFiles(urls, target: term, destination: .chat) }
+                    store.stageFiles(urls, target: term, destination: .chat)
                 }, onImage: { data in
                     chat.attachImage(data, target: term, store: store)
                 }, onFileHover: { store.fileDropHover = $0 ? term.id : nil }, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)

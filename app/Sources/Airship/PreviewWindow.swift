@@ -372,6 +372,15 @@ import AppKit
                 explorer(s)
                 if let t = s.terminal { s.fileTransfers[t.id] = FileTransfer(message: "Host unavailable", hint: "Reconnect the host, then drop the files again.", command: "airship upload /example/docs /example/src --host box-a --json", failed: true) }
             }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "explorer-recovery", kind: .window, note: "Earlier uploads retain separate copyable paths after a later upload fails", prepare: { s in
+                explorer(s)
+                if let t = s.terminal {
+                    s.fileTransfers[t.id] = FileTransfer(message: "Upload failed", hint: "Completed uploads remain available below.", command: "airship upload /example/notes.md --host box-a --json", failed: true, readyBatches: [
+                        ReadyFileBatch(id: "original-projection", title: t.title, paths: ["/uploads/design.md", "/uploads/source.swift"]),
+                        ReadyFileBatch(id: "next-projection", title: t.title, paths: ["/uploads/notes.md"])
+                    ])
+                }
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "sidebar-hidden", kind: .window, note: "the terminal with the sidebar hidden (⌃⌘S)", settle: 3.5, prepare: { s in
                 ShellState.shared.columns = .detailOnly
                 openUnit(s, "planner")

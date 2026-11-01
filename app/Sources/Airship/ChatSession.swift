@@ -26,8 +26,10 @@ import Observation
     var attachmentCommand: [String] = []
     private let drafts: ConversationDrafts
     private let durableDrafts: Bool
-    init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true) {
+    let attachmentDirectory: URL
+    init(draftPreferences: UserDefaults = .standard, durableDrafts: Bool = true, attachmentDirectory: URL = AirshipPaths.support.appendingPathComponent("ComposerAttachments", isDirectory: true)) {
         drafts = ConversationDrafts(defaults: draftPreferences); self.durableDrafts = durableDrafts
+        self.attachmentDirectory = attachmentDirectory
     }
     private var draftTarget: String?
     private var draftKey: String?
@@ -52,21 +54,28 @@ import Observation
     var editingMessage: QueuedMessage?
     var queueEditText = ""
     var queueEditRevision: Int?
-    func attachments(for target: TermTarget) -> [DraftAttachment] {
-        draftTarget == target.id ? draftAttachments : drafts.get(key(target)).attachments ?? []
+    func attachmentScope(_ target: TermTarget, store: AirshipStore) -> String {
+        if store.terminal?.id == target.id { selectDraft(target, store: store) }
+        return key(target)
     }
-    func keepAttachment(_ item: DraftAttachment, target: TermTarget) {
-        if draftTarget == target.id { draftAttachments.append(item) }
+    func attachments(for target: TermTarget, scope: String? = nil) -> [DraftAttachment] {
+        let scope = scope ?? key(target)
+        return draftTarget == target.id && draftKey == scope ? draftAttachments : drafts.get(scope).attachments ?? []
+    }
+    func keepAttachment(_ item: DraftAttachment, target: TermTarget, scope: String? = nil) {
+        let scope = scope ?? key(target)
+        if draftTarget == target.id && draftKey == scope { draftAttachments.append(item) }
         else {
-            var saved = drafts.get(key(target)); saved.attachments = (saved.attachments ?? []) + [item]
-            drafts.put(saved, key: key(target))
+            var saved = drafts.get(scope); saved.attachments = (saved.attachments ?? []) + [item]
+            drafts.put(saved, key: scope)
         }
     }
-    func attachmentFailed(_ failure: Envelope, command: [String], target: TermTarget) {
-        if draftTarget == target.id { attachmentCommand = command; attachmentFailure = failure }
+    func attachmentFailed(_ failure: Envelope, command: [String], target: TermTarget, scope: String? = nil) {
+        let scope = scope ?? key(target)
+        if draftTarget == target.id && draftKey == scope { attachmentCommand = command; attachmentFailure = failure }
         else {
-            var saved = drafts.get(key(target)); saved.attachmentCommand = command; saved.attachmentFailure = failure
-            drafts.put(saved, key: key(target))
+            var saved = drafts.get(scope); saved.attachmentCommand = command; saved.attachmentFailure = failure
+            drafts.put(saved, key: scope)
         }
     }
     func persistDraft() {

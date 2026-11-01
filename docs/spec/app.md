@@ -1072,6 +1072,15 @@ remove source files. Queue rows show an attachment count and names in help, pres
 CLI descriptors through edit/reorder. Native transcript user rows draw compact attachment chips
 from the optional descriptors; the app never opens host paths locally or inserts a duplicate row.
 
+Provider decoding, image decoding and the native file picker capture the original immutable draft
+scope before waiting. Their files and validation failures return to that scope even after explicit
+same-name replacement selection. Terminal drops capture the selected unit/launch/conversation
+revision and surface before provider or upload waits; queued batches retain that capture. Selection,
+surface, reconnect, launch or revision changes prevent automatic paste, including an away-and-back
+surface change. First native-ID binding at the same revision leaves that ownership unchanged.
+Completed paths remain copyable across subsequent uploads and failures, grouped by their original
+conversation projection. A file drop never sends input.
+
 Mock mode never reads selected files, saves pasted images, opens file panels or invokes upload/send
 processes. Preview fixtures create synthetic in-memory thumbnails and paths only. Render
 `chat-attach-empty/file/many/failed/unsupported/queued/uploading/sent/range` through the standard

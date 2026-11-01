@@ -4,10 +4,22 @@ import UniformTypeIdentifiers
 
 /// A file drop always belongs to the unit and surface selected when the drop began.
 enum FileDestination { case chat, terminal }
+struct FileDropOwnership {
+    let draftScope: String
+    let projection: String
+    let surface: UUID
+    let generation: Int
+}
 struct PendingFileDrop {
     let urls: [URL]
     let target: TermTarget
     let destination: FileDestination
+    let ownership: FileDropOwnership
+}
+struct ReadyFileBatch: Identifiable {
+    let id: String
+    let title: String
+    var paths: [String]
 }
 struct FileTransfer {
     var message: String
@@ -16,53 +28,86 @@ struct FileTransfer {
     var command: String?
     var failed = false
     var copyLabel = "Copy command"
+    var readyBatches: [ReadyFileBatch] = []
+    var readyPaths: [String] { readyBatches.flatMap(\.paths) }
 }
 
 extension AirshipStore {
-    func insertFiles(_ urls: [URL], target: TermTarget, destination: FileDestination) async {
-        if destination == .chat { chat.attachFiles(urls, target: target, store: self); return }
+    func fileDropOwnership(_ target: TermTarget) -> FileDropOwnership {
+        FileDropOwnership(draftScope: chat.attachmentScope(target, store: self), projection: chat.projectionIdentity(target, store: self), surface: fileDropSurface, generation: termGeneration)
+    }
+    @discardableResult func stageFiles(_ urls: [URL], target: TermTarget, destination: FileDestination) -> Task<Void, Never> {
+        let ownership = fileDropOwnership(target)
+        return Task { await insertFiles(urls, target: target, destination: destination, ownership: ownership) }
+    }
+    @discardableResult func receiveFiles(_ providers: [NSItemProvider], target: TermTarget, destination: FileDestination) -> Task<Void, Never> {
+        let ownership = fileDropOwnership(target)
+        return Task {
+            let urls = await FileDropProviders.urls(from: providers)
+            let images = destination == .chat ? await FileDropProviders.imageData(from: providers) : []
+            for data in images { chat.attachImage(data, target: target, store: self, scope: ownership.draftScope) }
+            if urls.isEmpty && images.isEmpty {
+                if destination == .chat {
+                    chat.attachmentFailed(.local("attachment_type_unsupported", "Could not read dropped files", hint: "Try dragging the original files from Finder again."), command: ["help", "send"], target: target, scope: ownership.draftScope)
+                } else {
+                    let hint = "Try dragging the original files or folders from Finder again."
+                    if fileTransfers[target.id]?.busy == true { fileTransfers[target.id]?.hint = "Could not read dropped files. " + hint }
+                    else { fileTransfers[target.id] = FileTransfer(message: "Could not read dropped files", hint: hint, command: "airship upload --help", failed: true, readyBatches: fileTransfers[target.id]?.readyBatches ?? []) }
+                }
+            } else { await insertFiles(urls, target: target, destination: destination, ownership: ownership) }
+        }
+    }
+    func insertFiles(_ urls: [URL], target: TermTarget, destination: FileDestination, ownership: FileDropOwnership? = nil) async {
+        let ownership = ownership ?? fileDropOwnership(target)
+        if destination == .chat { chat.attachFiles(urls, target: target, store: self, scope: ownership.draftScope); return }
         guard !mock else { return }
         let urls = urls.filter(\.isFileURL)
         guard !urls.isEmpty else { return }
         if fileTransfers[target.id]?.busy == true {
-            queuedFileDrops[target.id, default: []].append(PendingFileDrop(urls: urls, target: target, destination: destination))
+            queuedFileDrops[target.id, default: []].append(PendingFileDrop(urls: urls, target: target, destination: destination, ownership: ownership))
             return
         }
         defer {
             if let next = queuedFileDrops[target.id]?.first {
                 queuedFileDrops[target.id]?.removeFirst()
-                Task { await insertFiles(next.urls, target: next.target, destination: next.destination) }
+                Task { await insertFiles(next.urls, target: next.target, destination: next.destination, ownership: next.ownership) }
             }
         }
         let remote = inventory.first(where: { $0.id == target.host })?.isLocal != true
         let args = ["upload"] + urls.map(\.path)
         var paths = urls.map(\.path)
+        let retainedBatches = fileTransfers[target.id]?.readyBatches ?? []
         if remote {
-            fileTransfers[target.id] = FileTransfer(message: "Uploading \(urls.count) item\(urls.count == 1 ? "" : "s") to \(label(target.host))…", busy: true)
+            fileTransfers[target.id] = FileTransfer(message: "Uploading \(urls.count) item\(urls.count == 1 ? "" : "s") to \(label(target.host))…", busy: true, readyBatches: retainedBatches)
             let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
             defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
             let reply = await cli.run(args, host: target.host, timeout: 660)
             let command = "airship " + Shell.join(CLIArgs.full(args, host: target.host))
             guard reply.succeeded else {
-                fileTransfers[target.id] = FileTransfer(message: reply.error?.message ?? "Upload failed", hint: reply.error?.hint ?? "Check the host connection and drop the files again.", command: command, failed: true)
+                fileTransfers[target.id] = FileTransfer(message: reply.error?.message ?? "Upload failed", hint: reply.error?.hint ?? "Check the host connection and drop the files again.", command: command, failed: true, readyBatches: retainedBatches)
                 return
             }
             paths = (reply.data?["paths"]?.array ?? []).compactMap(\.string)
             guard paths.count == urls.count, paths.allSatisfy({ !$0.isEmpty }) else {
-                fileTransfers[target.id] = FileTransfer(message: "Upload returned incomplete paths", hint: "No paths were inserted. Retry the upload to recover every item.", command: command, failed: true)
+                fileTransfers[target.id] = FileTransfer(message: "Upload returned incomplete paths", hint: "No paths were inserted. Retry the upload to recover every item.", command: command, failed: true, readyBatches: retainedBatches)
                 return
             }
         }
-        guard terminal?.id == target.id else {
-            fileTransfers[target.id] = FileTransfer(message: "Files ready for \(target.title)", hint: "Return to this unit to use the paths.", command: Shell.join(paths), copyLabel: "Copy paths")
+        var ready = retainedBatches
+        if let index = ready.firstIndex(where: { $0.id == ownership.projection }) { ready[index].paths += paths }
+        else { ready.append(ReadyFileBatch(id: ownership.projection, title: target.title, paths: paths)) }
+        let recoveryCommand = ready.count == 1 ? Shell.join(ready[0].paths) : nil
+        guard terminalModes[target.id] == true else {
+            fileTransfers[target.id] = FileTransfer(message: "Files ready for Terminal", hint: "Terminal was hidden during the upload. Copy the paths to use them.", command: recoveryCommand, copyLabel: "Copy paths", readyBatches: ready)
             return
         }
-        guard terminalModes[target.id] == true else {
-            fileTransfers[target.id] = FileTransfer(message: "Files ready for Terminal", hint: "Terminal was hidden during the upload. Copy the paths to use them.", command: Shell.join(paths), copyLabel: "Copy paths")
+        guard active, chatVisible, terminal?.id == target.id, ownership.surface == fileDropSurface,
+              ownership.generation == termGeneration, ownership.projection == chat.projectionIdentity(target, store: self) else {
+            fileTransfers[target.id] = FileTransfer(message: "Files ready for \(target.title)", hint: "The selected conversation changed. Copy the paths to use them.", command: recoveryCommand, copyLabel: "Copy paths", readyBatches: ready)
             return
         }
         NotificationCenter.default.post(name: .airshipPasteTerminal, object: DropPaths.typed(paths))
-        fileTransfers[target.id] = FileTransfer(message: "\(paths.count) item\(paths.count == 1 ? "" : "s") added to Terminal")
+        fileTransfers[target.id] = FileTransfer(message: "\(paths.count) item\(paths.count == 1 ? "" : "s") added to Terminal", readyBatches: retainedBatches)
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
     }
 }
@@ -131,14 +176,7 @@ struct FileDropZone: ViewModifier {
     func body(content: Content) -> some View {
         content.onDrop(of: FileDropProviders.types, isTargeted: $targeted) { providers in
             guard enabled else { return false }
-            Task {
-                let urls = await FileDropProviders.urls(from: providers)
-                let images = destination == .chat ? await FileDropProviders.imageData(from: providers) : []
-                for data in images { store.chat.attachImage(data, target: target, store: store) }
-                if urls.isEmpty && images.isEmpty {
-                    store.fileTransfers[target.id] = FileTransfer(message: "Could not read dropped files", hint: "Try dragging the original files or folders from Finder again.", command: "airship upload --help", failed: true)
-                } else { await store.insertFiles(urls, target: target, destination: destination) }
-            }
+            store.receiveFiles(providers, target: target, destination: destination)
             return true
         }
         .onDisappear { if highlightFromComposer && store.fileDropHover == target.id { store.fileDropHover = nil } }
@@ -169,6 +207,11 @@ struct FileTransferFeedback: View {
                 if let hint = transfer.hint { Text(hint).textStyle(.caption).foregroundStyle(P.text2).lineLimit(2).help(hint) }
                 if let command = transfer.command {
                     AButton(transfer.copyLabel, kind: .quiet, size: .sm, help: command) { copyText(command) }
+                }
+                if transfer.command == nil || transfer.copyLabel != "Copy paths" {
+                    ForEach(Array(transfer.readyBatches.enumerated()), id: \.element.id) { index, batch in
+                        AButton(transfer.readyBatches.count == 1 ? "Copy paths" : "Copy paths · \(index + 1)", kind: .quiet, size: .sm, help: batch.title + "\n" + Shell.join(batch.paths)) { copyText(Shell.join(batch.paths)) }
+                    }
                 }
             }.accessibilityElement(children: .contain)
         }

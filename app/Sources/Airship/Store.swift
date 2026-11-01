@@ -90,9 +90,10 @@ enum ConnectionPhase: String {
     var launchQueued = false
     var pendingSession: SessionLaunch?
     var sessions: [String: SessionLaunch] = [:]
-    var terminal: TermTarget?
+    var terminal: TermTarget? { didSet { if oldValue?.id != terminal?.id { fileDropSurface = UUID() } } }
     var terminalModes: [String: Bool] = [:] {
         didSet {
+            if let target = terminal, (oldValue[target.id] == true) != (terminalModes[target.id] == true) { fileDropSurface = UUID() }
             // Stop the follower before SwiftUI schedules the replacement workspace task.
             if let target = terminal, terminalModes[target.id] == true,
                oldValue[target.id] != true { chat.close() }
@@ -119,9 +120,9 @@ enum ConnectionPhase: String {
     func canSend(_ target: TermTarget) -> Bool {
         canMutate(target.host) && units.contains { $0.0 == target.host && $0.1.displayName == target.target && $0.1.unit_id == unitForDisplay(target)?.unit_id }
     }
-    var chatVisible = true
+    var chatVisible = true { didSet { if oldValue != chatVisible { fileDropSurface = UUID() } } }
     let historySearch = HistorySearch()
-    var historyHit: HistoryHit?
+    var historyHit: HistoryHit? { didSet { if oldValue?.id != historyHit?.id { fileDropSurface = UUID() } } }
     var findPreview: String?
     var chatPreviewExpanded = false
     var commandPreview: String?
@@ -145,6 +146,7 @@ enum ConnectionPhase: String {
     var showNumbers = false
     /// ⇧⌘E: the trailing Explorer inspector (Explorer.swift). Remembered across launches.
     var fileTransfers: [String: FileTransfer] = [:]
+    var fileDropSurface = UUID()
     var queuedFileDrops: [String: [PendingFileDrop]] = [:]
     var fileDropHover: String?
     var explorerOpen: Bool
@@ -399,6 +401,7 @@ enum ConnectionPhase: String {
                 }
                 if let unit = visible.units?.first(where: { $0.displayName == target.target && ($0.unit_id == nil || previous?.unit_id == nil || $0.unit_id == previous?.unit_id) }) ?? previous {
                     if previous?.conversationBinding != unit.conversationBinding {
+                        fileDropSurface = UUID()
                         cancelDraftReads(sessions[target.id]); chat.invalidateProjection()
                     }
                     selectedUnit = (target.id, unit)
@@ -518,6 +521,7 @@ enum ConnectionPhase: String {
         let previous = terminal.flatMap { unitForDisplay($0) }
         let next = units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 ?? retainedUnits[id]
         if terminal?.id != id || previous?.conversationBinding != next?.conversationBinding {
+            fileDropSurface = UUID()
             if let prior = terminal { cancelDraftReads(sessions[prior.id]) }
             chat.invalidateProjection()
         }
@@ -543,7 +547,7 @@ enum ConnectionPhase: String {
     /// Terminal drops capture their destination before asynchronous provider loading or upload.
     func dropFiles(_ urls: [URL]) {
         guard let target = terminal else { return }
-        Task { await insertFiles(urls, target: target, destination: .terminal) }
+        stageFiles(urls, target: target, destination: .terminal)
     }
     func reconnectTerminal() { termGeneration += 1; termEnded = false }
     func revealDecision(_ id: String) { focusedDecision = id; if !mock { NSApp.activate(ignoringOtherApps: true) } }
