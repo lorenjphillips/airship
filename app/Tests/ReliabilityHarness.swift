@@ -7,6 +7,7 @@ import Foundation
     var failure: Envelope?
     var suspendedSend: CheckedContinuation<Envelope, Never>?
     var suspendSend = false
+    var sendReply: Envelope?
     var failModels = false
     var suspendInventory = false
     var inventoryReads: [CheckedContinuation<Envelope, Never>] = []
@@ -26,6 +27,7 @@ import Foundation
             if args.first == "send", suspendSend {
                 return await withCheckedContinuation { suspendedSend = $0 }
             }
+            if args.first == "send", let sendReply { return sendReply }
             return .success()
         }
     }
@@ -34,6 +36,7 @@ import Foundation
 
 @main struct ReliabilityHarness {
     @MainActor static func main() async throws {
+        await sheetRecovery()
         await sendRecovery()
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
@@ -176,6 +179,29 @@ import Foundation
         gated.shutdown()
         check(!gated.canMutate("box-a"), "Shutdown fences further session mutations")
         print("Reliability harness: \(checks) checks passed")
+    }
+    @MainActor static func sheetRecovery() async {
+        for runtime in ["claude", "codex"] {
+            let runner = ReliabilityRunner()
+            runner.sendReply = .local("not_ready", "Working")
+            let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+            defer { store.shutdown() }
+            let unit = Unit(name: "worker", runtime: runtime, activity: "idle")
+            store.frames["box-a"] = HostStatus(id: "box-a", units: [unit])
+            store.openTerminal("box-a", "worker")
+            store.chat.draft = "  Same text\n"
+            let message = UnitMessageDraft(host: "box-a", unit: unit)
+            message.load(store: store); message.text = store.chat.draft
+            await message.send(store: store)
+            precondition(message.text == "  Same text\n" && store.chat.draft == message.text)
+            precondition(message.receipt?.restoresDraft == false && message.receipt?.phase == .notAttempted)
+            precondition(store.toast?.retry == nil, "Sheet failure must not offer a retry that consumes an equal independent composer draft")
+            runner.sendReply = .success(.object(["result": .string("queued"), "message_id": .string("sheet-message")]))
+            await message.send(store: store)
+            precondition(store.chat.draft == "  Same text\n" && message.text.isEmpty && message.receipt?.phase == .queued)
+            precondition(runner.calls.filter { $0.first == "send" && $0.contains("--queue") }.count == 2)
+        }
+        print("Message sheet recovery: 10 independent composer ownership checks passed")
     }
     @MainActor static func sendRecovery() async {
         for runtime in ["claude", "codex"] {

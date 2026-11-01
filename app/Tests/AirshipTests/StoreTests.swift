@@ -74,6 +74,28 @@ final class StoreTests: XCTestCase {
         XCTAssertEqual(s.chat.inputs.last?.phase, .queued)
         s.shutdown()
     }
+    @MainActor func testMessageSheetRetryPreservesEqualIndependentComposerDraft() async {
+        let runner = ScriptCLI([.local("not_ready", "working"), .success(.object(["result": .string("queued"), "message_id": .string("message")]))])
+        let s = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+        defer { s.shutdown() }
+        let unit = Unit(name: "worker", activity: "idle")
+        s.frames["box-a"] = HostStatus(id: "box-a", units: [unit])
+        s.openTerminal("box-a", "worker")
+        s.chat.draft = "  Equal text\n"
+        let message = UnitMessageDraft(host: "box-a", unit: unit)
+        message.load(store: s); message.text = s.chat.draft
+        await message.send(store: s)
+        XCTAssertNil(s.toast?.retry)
+        XCTAssertEqual(message.text, "  Equal text\n")
+        XCTAssertEqual(s.chat.draft, message.text)
+        XCTAssertEqual(message.receipt?.restoresDraft, false)
+        XCTAssertEqual(message.receipt?.phase, .notAttempted)
+        await message.send(store: s)
+        XCTAssertEqual(s.chat.draft, "  Equal text\n")
+        XCTAssertTrue(message.text.isEmpty)
+        XCTAssertEqual(message.receipt?.phase, .queued)
+        XCTAssertEqual(runner.calls.filter { $0.contains("--queue") }.count, 2)
+    }
     func testEvacuateOfferThresholds() {
         XCTAssertTrue(EvacuateOfferPolicy.battery(PowerState(onBattery: true, percent: 15)))
         XCTAssertFalse(EvacuateOfferPolicy.battery(PowerState(onBattery: false, percent: 5)))

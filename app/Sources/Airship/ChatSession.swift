@@ -553,7 +553,8 @@ import Observation
         if let snapshot = snapshots.max(by: { ($0.revision ?? 0) < ($1.revision ?? 0) }),
            let message = snapshot.messages?.first(where: { completed.matches($0) }) { completed.observe(message, revision: snapshot.revision) }
         finishInput(completed, target: target)
-        if completed.phase == .notAttempted, !completed.placesDraft, completed.failure?.code == "not_ready", draftTarget == target.id, draftKey == completed.draftKey {
+        if completed.phase == .notAttempted, completed.restoresDraft != false, !completed.placesDraft,
+           completed.failure?.code == "not_ready", draftTarget == target.id, draftKey == completed.draftKey {
             let failed = completed
             store.setToast(Toast(message: result.error?.message ?? "Message was not sent", hint: result.error?.hint,
                                  command: "airship " + Shell.join(CLIArgs.full(input.command, host: target.host)), error: true, retry: { [weak self, weak store] in
