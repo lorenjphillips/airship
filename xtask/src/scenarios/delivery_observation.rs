@@ -226,7 +226,7 @@ pub(super) fn run(
                 receipts == i64::from(expected == 1)
                     && events
                         .iter()
-                        .filter(|event| event["kind"] == "user")
+                        .filter(|event| event["kind"] == "user" && event["text"] == text)
                         .count()
                         == expected
                     && events
