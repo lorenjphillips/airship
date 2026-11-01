@@ -1492,12 +1492,9 @@ async fn dispatch_inner(
             let name = name
                 .strip_prefix(&format!("{}:", service.host))
                 .unwrap_or(name);
-            units::snapshot(service)
-                .await?
-                .units
-                .into_iter()
-                .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
-                .map(|unit| unit.id)
+            airship_engine::units::resolve_target(&units::snapshot(service).await?.units, name)
+                .filter(|unit| unit.closed.is_none())
+                .map(|unit| unit.id.clone())
         } else {
             None
         };

@@ -91,11 +91,8 @@ pub(super) async fn resolve(
             _ => return Err(error("internal", "unexpected discovery reply")),
         }
     } else {
-        units::snapshot(service)
-            .await?
-            .units
-            .iter()
-            .any(|unit| unit.closed.is_none() && (unit.id == argument || unit.name == argument))
+        airship_engine::units::resolve_target(&units::snapshot(service).await?.units, argument)
+            .is_some()
     };
     if present {
         return Ok(service.host.clone());

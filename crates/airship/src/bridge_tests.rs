@@ -228,6 +228,18 @@ async fn callback(
     index: usize,
     args: &[&str],
 ) -> TestResult<Envelope> {
+    callback_scoped(service, binary, xtask, root, index, args, None).await
+}
+
+async fn callback_scoped(
+    service: &Arc<Service>,
+    binary: &Path,
+    xtask: &Path,
+    root: &Path,
+    index: usize,
+    args: &[&str],
+    served: Option<identity::ServedUnit>,
+) -> TestResult<Envelope> {
     let gate = root.join(format!("helper-release-{index}"));
     let mut command = Command::new(xtask);
     command
@@ -249,7 +261,7 @@ async fn callback(
             hook_id: job.clone(),
             scope: CallbackScope {
                 framework_label: "framework:sample".into(),
-                served: None,
+                served,
             },
             policy_revision: 0,
             deadline: now() + 30,
@@ -294,6 +306,94 @@ async fn callback(
         )
         .into()
     })
+}
+
+async fn collision_units(
+    service: &Service,
+) -> TestResult<(airship_engine::units::Unit, airship_engine::units::Unit)> {
+    use airship_engine::units as managed;
+    let process = NativeProcessInspector.inspect(std::process::id())?;
+    let caller = identity::verify_local(
+        PeerCredentials {
+            uid: service.uid,
+            gid: process.gid,
+            pid: Some(process.identity.pid),
+        },
+        &NativeProcessInspector,
+        &scope(&service.host, service.uid, &[]),
+    )?;
+    let mut original: Option<managed::Unit> = None;
+    for _ in 0..2 {
+        let name = original
+            .as_ref()
+            .map(|unit| unit.id.as_str())
+            .unwrap_or("z-original");
+        let spec = serde_json::from_value(
+            json!({"role":"agent","runtime":"fixture","cwd":"/fixture","permissions":"ask","framework":"none","tags":{},"capabilities":[],"oneshot":false,
+            "launch":{"unit":name,"cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","permission":"ask","allow":[],"extra_dirs":[],"env":{}}}),
+        )?;
+        let request = managed::Begin {
+            authorization: airship_engine::operations::Authorization::for_caller(
+                &caller,
+                false,
+                Some("fixture"),
+            )?,
+            generation: service.generation.clone(),
+            key: airship_engine::operations::RequestKey::generate(now())?,
+            command: "start".into(),
+            payload: json!({"name":name}),
+            name: name.into(),
+            spec: Some(Box::new(spec)),
+            launch_id: managed::new_launch_id()?,
+            slots: 4,
+            heavy_slots: 4,
+            dry_run: false,
+        };
+        let managed::Reply::Accepted { unit, .. } =
+            managed::request(&service.writer, managed::Request::Begin(Box::new(request))).await?
+        else {
+            return Err("unit fixture admission".into());
+        };
+        if let Some(original) = original {
+            return Ok((original, *unit));
+        }
+        original = Some(*unit);
+    }
+    Err("unit fixture collision".into())
+}
+
+fn served(unit: &airship_engine::units::Unit) -> identity::ServedUnit {
+    identity::ServedUnit {
+        unit_id: unit.id.clone(),
+        launch_id: unit.launch_id.clone(),
+        parent: unit.spec.parent.clone(),
+    }
+}
+
+async fn close_fixture_unit(service: &Service, unit: &airship_engine::units::Unit) -> TestResult {
+    airship_engine::units::request(
+        &service.writer,
+        airship_engine::units::Request::Transition {
+            unit: unit.id.clone(),
+            operation: unit.operation_id.clone(),
+            phase: "closed".into(),
+            diagnostic: None,
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+async fn queued_count(service: &Service, unit: &str) -> TestResult<usize> {
+    match airship_engine::delivery::request(
+        &service.writer,
+        airship_engine::delivery::Request::Queue(unit.into()),
+    )
+    .await?
+    {
+        airship_engine::delivery::Reply::Queue(queue) => Ok(queue.messages.len()),
+        _ => Err("queue fixture reply".into()),
+    }
 }
 
 #[test]
@@ -376,12 +476,51 @@ fn cli_two_homes_and_live_trust() -> TestResult {
             assert_eq!(envelope.ok,index<2,"{envelope:?}");
             if index>=2 { assert_eq!(envelope.error.ok_or("helper refusal")?.code,"operator_only"); }
         }
+        let (original, collision) = collision_units(&a).await?;
+        for (index, target) in [original.id.clone(), format!("box-a:{}", original.id)].iter().enumerate() {
+            let denied = callback_scoped(&a, &binary, &xtask, &root, 20 + index, &["send",target,"--queue","--text","must remain refused"], Some(served(&collision))).await?;
+            assert!(!denied.ok, "colliding helper scope accepted input: {denied:?}");
+            assert_eq!(queued_count(&a, &original.id).await?, 0);
+            assert_eq!(queued_count(&a, &collision.id).await?, 0);
+        }
+        let accepted = callback_scoped(&a, &binary, &xtask, &root, 22, &["send",&original.id,"--queue","--text","owned queued input"], Some(served(&original))).await?;
+        assert!(accepted.ok, "{accepted:?}");
+        assert_eq!(queued_count(&a, &original.id).await?, 1);
+        close_fixture_unit(&a, &original).await?;
+        let denied = callback_scoped(&a, &binary, &xtask, &root, 23, &["send",&original.id,"--queue","--text","closed identity must remain refused"], Some(served(&collision))).await?;
+        assert!(!denied.ok, "{denied:?}");
+        assert_eq!(queued_count(&a, &collision.id).await?, 0);
+        close_fixture_unit(&a, &collision).await?;
+        let closed_binary=binary.clone(); let closed_home=a.home.clone(); let closed_id=original.id.clone();
+        let closed=tokio::task::spawn_blocking(move ||cli(&closed_binary,&closed_home,&["send",&closed_id,"--queue","--text","no cross-host fallback"])).await??;
+        assert_eq!(closed.error.ok_or("closed target refusal")?.code,"unit_not_found");
+        assert_eq!(queued_count(&a, &original.id).await?, 1);
+        let (remote_original, remote_collision) = collision_units(&b).await?;
         let stream=UnixStream::connect(b.home.join("run/bridge.sock")).await?;
         let mut channel=AuthenticatedChannel::connect(stream,&ca.identity,&ca.trust,&cb.identity.endpoint().identity,&ca.pool).await?;
         let peer=PeerCredentials {uid:a.uid,gid:NativeProcessInspector.inspect(std::process::id())?.gid,pid:Some(std::process::id())};
         let caller=identity::verify_local(peer,&NativeProcessInspector,&scope("box-a",a.uid,&[]))?;
         let request=||ForwardRequest {invocation:Invocation { command:CommandId::Status,arguments:Default::default(),options:Default::default() },body:None,request_key:RequestKey{random:"c".repeat(32),issued_at:now()},scope:TargetScope{host:"box-b".into(),unit:None},remaining:Duration::from_secs(5),policy_revision:0};
         assert!(matches!(channel.forward(request(),&caller).await?,Message::Reply {exit:0,..}));
+        for target in [remote_original.id.clone(), format!("box-b:{}", remote_original.id)] {
+            let mut scoped=request();
+            scoped.invocation.command=CommandId::Send;
+            scoped.invocation.arguments=json!({"target":target,"queue":true,"text":"delegated exact owner"}).as_object().ok_or("send arguments")?.clone();
+            scoped.scope.unit=Some(remote_collision.id.clone());
+            assert!(!matches!(channel.forward(scoped,&caller).await?,Message::Reply {exit:0,..}), "delegated collision accepted wrong scope");
+            let mut scoped=request();
+            scoped.invocation.command=CommandId::Send;
+            scoped.invocation.arguments=json!({"target":target,"queue":true,"text":"delegated exact owner"}).as_object().ok_or("send arguments")?.clone();
+            scoped.scope.unit=Some(remote_original.id.clone());
+            scoped.request_key.random=airship_engine::operations::RequestKey::generate(now())?.random;
+            assert!(matches!(channel.forward(scoped,&caller).await?,Message::Reply {exit:0,..}));
+        }
+        assert_eq!(queued_count(&b, &remote_collision.id).await?, 0);
+        assert_eq!(queued_count(&b, &remote_original.id).await?, 2);
+        close_fixture_unit(&b, &remote_original).await?;
+        let mut closed=request(); closed.invocation.command=CommandId::Send; closed.invocation.arguments=json!({"target":remote_original.id,"queue":true,"text":"closed delegated owner"}).as_object().ok_or("send arguments")?.clone(); closed.scope.unit=Some(remote_collision.id.clone());
+        assert!(!matches!(channel.forward(closed,&caller).await?,Message::Reply {exit:0,..}));
+        assert_eq!(queued_count(&b, &remote_collision.id).await?, 0);
         let mut scoped=request(); scoped.scope.unit=Some("restricted-unit".into());
         assert!(matches!(channel.forward(scoped,&caller).await?,Message::Reply {exit:6,..}));
         inventory::request(&b.writer,Request::Rotate(ea.clone())).await?;

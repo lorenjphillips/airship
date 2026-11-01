@@ -513,6 +513,16 @@ pub async fn dispatch(
         ));
     }
     revalidate(service, caller).await?;
+    if invocation.command == CommandId::Send
+        && matches!(caller.principal(), Principal::Helper { .. })
+    {
+        airship_engine::operations::authorize_callback(
+            caller,
+            invocation,
+            unit.as_ref().map(|unit| unit.id.as_str()),
+        )
+        .map_err(storage_error)?;
+    }
     if invocation.command == CommandId::Dialog && number(invocation, "choose").is_none() {
         let unit = unit
             .as_ref()

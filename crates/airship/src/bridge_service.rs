@@ -302,10 +302,8 @@ async fn admit_target(
             return Err(error("delegation_invalid", "unit scope requires a target"));
         }
         let snapshot = units::snapshot(service).await?;
-        let unit = snapshot
-            .units
-            .iter()
-            .find(|unit| unit.closed.is_none() && (unit.id == name || unit.name == name))
+        let unit = airship_engine::units::resolve_target(&snapshot.units, name)
+            .filter(|unit| unit.closed.is_none())
             .ok_or_else(|| error("unit_not_found", "delegated target was not found"))?;
         if &unit.id != expected {
             return Err(error(
