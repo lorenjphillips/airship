@@ -22,7 +22,9 @@ fn folder_trust_move_reads_heading_padding_and_embedded_spaces() -> Result<()> {
     let root = root.canonicalize()?;
     let padding = 75usize
         .checked_sub(root.as_os_str().len() + 1)
-        .ok_or_else(|| io::Error::other("fixture path cannot place a space at the wrap boundary"))?;
+        .ok_or_else(|| {
+            io::Error::other("fixture path cannot place a space at the wrap boundary")
+        })?;
     for path in [
         root.join("workspace with spaces"),
         root.join(format!("{} next part", "a".repeat(padding))),
