@@ -2545,7 +2545,24 @@ fn first_message_scenario(
             Ok((state["render_pending"] == true && state["paste_count"] == 1).then_some(()))
         })?;
         if mode == "presubmit-refused" {
-            thread::sleep(Duration::from_secs(8));
+            let until = Instant::now() + Duration::from_secs(35);
+            loop {
+                let row = cli(executable, &["queue", "ls", immutable])?["messages"][0].clone();
+                if row["error"]["details"]["receipt_closed"] == true
+                    && row.to_string().contains("deadline expired")
+                {
+                    break;
+                }
+                require(
+                    Instant::now() < until,
+                    "manual input preceded the durable render refusal",
+                )?;
+                thread::sleep(Duration::from_millis(100));
+            }
+            require(
+                acceptance_started.elapsed() >= Duration::from_secs(30),
+                "manual input did not wait for the render deadline",
+            )?;
             require(
                 !directory.join("stub-received.jsonl").exists(),
                 "refused attempt reached Enter",
