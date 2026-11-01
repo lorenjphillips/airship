@@ -1101,9 +1101,8 @@ pub async fn dispatch(
             }
             CommandId::Show => {
                 let name = target(service, text(invocation, "target"))?;
-                let unit = active
-                    .into_iter()
-                    .find(|unit| unit.name == name || unit.id == name)
+                let unit = units::resolve_target(&snapshot.units, name)
+                    .filter(|unit| unit.closed.is_none())
                     .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
                 let observed = super::observations::public_unit(service, unit).await?;
                 let dir = context.launcher.paths.home().join("units").join(&unit.name);
@@ -1312,12 +1311,9 @@ pub async fn dispatch(
             })
     } else {
         let requested = target(service, text(invocation, "target"))?;
-        snapshot(service)
-            .await?
-            .units
-            .into_iter()
-            .find(|unit| unit.closed.is_none() && (unit.id == requested || unit.name == requested))
-            .map(|unit| unit.name)
+        units::resolve_target(&snapshot(service).await?.units, requested)
+            .filter(|unit| unit.closed.is_none())
+            .map(|unit| unit.name.clone())
             .ok_or_else(|| error("unit_not_found", "unit was not found"))?
     };
     if !units::valid_name(&name) {

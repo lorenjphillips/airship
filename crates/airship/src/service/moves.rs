@@ -2790,12 +2790,11 @@ pub(super) async fn inspect_preflight(
     let name = target
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(target);
-    let mut saved = units::snapshot(service)
-        .await?
-        .units
-        .into_iter()
-        .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
-        .ok_or_else(|| error("unit_not_found", "move target is unavailable"))?;
+    let mut saved =
+        airship_engine::units::resolve_target(&units::snapshot(service).await?.units, name)
+            .filter(|unit| unit.closed.is_none())
+            .cloned()
+            .ok_or_else(|| error("unit_not_found", "move target is unavailable"))?;
     if service.home.starts_with(Path::new(&saved.spec.cwd)) {
         return Err(error(
             "preflight_failed",

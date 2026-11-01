@@ -31,6 +31,11 @@ This doc and `00-architecture.md` are the authorities for command names, flags, 
 | Move id | `mv-<UTC yyyymmddThhmmss>-<unit[:32]>-<4 hex>` | see `moves.md`. |
 | History id | `h-<12 hex>` | |
 
+Managed unit targets also accept immutable unit IDs, with the same optional host prefix. An exact
+ID takes precedence over every display name. Closed IDs retain that ownership: commands that
+require an active unit refuse them instead of falling back to another unit named after the ID.
+Retained reads may inspect the original closed unit by its ID.
+
 ### 1.3 Output modes
 
 - **Text mode** (default): human output on stdout; progress, warnings and errors on stderr.

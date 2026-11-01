@@ -26,9 +26,9 @@ fn select_unit(host: &str, target: &str, units: Vec<Unit>) -> Result<Unit, Error
         }
         None => target,
     };
-    units
-        .into_iter()
-        .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
+    airship_engine::units::resolve_target(&units, name)
+        .filter(|unit| unit.closed.is_none())
+        .cloned()
         .ok_or_else(|| error("unit_not_found", "unit was not found"))
 }
 
@@ -413,6 +413,35 @@ mod tests {
         );
         for target in ["%1", "fixture:%1"] {
             assert!(select_unit("fixture", target, vec![unit.clone()]).is_err());
+        }
+        let mut original = unit.clone();
+        original.id = "u-1234567890abcdef1234567890abcdef".into();
+        original.name = "z-original".into();
+        let mut collision = unit;
+        collision.id = "u-abcdef1234567890abcdef1234567890".into();
+        collision.name = original.id.clone();
+        assert!(airship_engine::units::valid_name(&collision.name));
+        assert!(collision.name < original.name);
+        for target in [original.id.clone(), format!("fixture:{}", original.id)] {
+            assert!(
+                select_unit(
+                    "fixture",
+                    &target,
+                    vec![collision.clone(), original.clone()]
+                )
+                .is_ok_and(|found| found.id == original.id)
+            );
+            let mut closed = original.clone();
+            closed.closed = Some(1001);
+            let retained = vec![collision.clone(), closed];
+            assert!(
+                airship_engine::units::resolve_target(&retained, &original.id)
+                    .is_some_and(|unit| unit.closed == Some(1001))
+            );
+            assert!(
+                select_unit("fixture", &target, retained)
+                    .is_err_and(|failure| failure.code == "unit_not_found")
+            );
         }
         Ok(())
     }

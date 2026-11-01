@@ -280,6 +280,14 @@ pub enum Reply {
     Updated,
 }
 
+pub fn resolve_target<'a>(units: &'a [Unit], target: &str) -> Option<&'a Unit> {
+    units.iter().find(|unit| unit.id == target).or_else(|| {
+        units
+            .iter()
+            .find(|unit| unit.name == target && unit.closed.is_none())
+    })
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40

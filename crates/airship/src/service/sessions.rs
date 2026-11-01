@@ -66,15 +66,13 @@ pub(super) async fn dispatch(
             }
             let mut session = text(invocation, "session").to_owned();
             if session.is_empty() {
-                session = units::snapshot(service)
-                    .await?
-                    .units
-                    .into_iter()
-                    .find(|unit| {
-                        (unit.name == target || unit.id == target) && unit.closed.is_none()
-                    })
-                    .and_then(|unit| unit.session_id)
-                    .ok_or_else(|| error("invalid_value", "current session is unknown"))?;
+                session = airship_engine::units::resolve_target(
+                    &units::snapshot(service).await?.units,
+                    target,
+                )
+                .filter(|unit| unit.closed.is_none())
+                .and_then(|unit| unit.session_id.clone())
+                .ok_or_else(|| error("invalid_value", "current session is unknown"))?;
             }
             Request::Transcript(Transcript {
                 host: service.host.clone(),

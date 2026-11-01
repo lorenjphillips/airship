@@ -60,12 +60,11 @@ async fn exclusions(service: &Service) -> Result<Vec<PathBuf>, ErrorRecord> {
     Ok(paths)
 }
 async fn capture(service: &Service, target: &str) -> Result<engine::Summary, ErrorRecord> {
-    let unit = units::snapshot(service)
-        .await?
-        .units
-        .into_iter()
-        .find(|u| u.closed.is_none() && (u.name == target || u.id == target))
-        .ok_or_else(|| error("unit_not_found", "checkpoint unit was not found"))?;
+    let unit =
+        airship_engine::units::resolve_target(&units::snapshot(service).await?.units, target)
+            .filter(|unit| unit.closed.is_none())
+            .cloned()
+            .ok_or_else(|| error("unit_not_found", "checkpoint unit was not found"))?;
     let metadata = engine::Metadata {
         source: service.host.clone(),
         unit: unit.name.clone(),

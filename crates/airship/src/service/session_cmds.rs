@@ -39,11 +39,9 @@ async fn unit(service: &Service, target: &str) -> Result<engine_units::Unit, Err
     } else {
         target
     };
-    units::snapshot(service)
-        .await?
-        .units
-        .into_iter()
-        .find(|unit| unit.closed.is_none() && (unit.name == target || unit.id == target))
+    engine_units::resolve_target(&units::snapshot(service).await?.units, target)
+        .filter(|unit| unit.closed.is_none())
+        .cloned()
         .ok_or_else(|| error("unit_not_found", "unit was not found"))
 }
 

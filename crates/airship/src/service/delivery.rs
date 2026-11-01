@@ -100,14 +100,9 @@ async fn find_retained_unit(
     let name = target
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(target);
-    units::snapshot(service)
-        .await?
-        .units
-        .into_iter()
-        .find(|unit| {
-            (unit.closed.is_none() && unit.name == name)
-                || unit.id == name && (unit.closed.is_none() || retained)
-        })
+    airship_engine::units::resolve_target(&units::snapshot(service).await?.units, name)
+        .filter(|unit| unit.closed.is_none() || retained)
+        .cloned()
         .ok_or_else(|| {
             error(
                 if name.contains('%') {
