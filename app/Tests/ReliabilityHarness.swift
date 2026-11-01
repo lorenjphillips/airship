@@ -183,7 +183,7 @@ import Foundation
     }
     @MainActor static func reservations() async {
         var checks = 0
-        func check(_ value: Bool) { precondition(value, "Accepted reservation compose recovery"); checks += 1 }
+        func check(_ value: Bool) { precondition(value, "Accepted reservation compose recovery check \(checks + 1)"); checks += 1 }
         for runtime in ["claude", "codex"] {
             let runner = ReliabilityRunner()
             runner.suspendSend = true
