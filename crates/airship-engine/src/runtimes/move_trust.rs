@@ -1,4 +1,5 @@
 use super::{AdapterError, ReadAdapter};
+use crate::host::process::{NativeProcessInspector, ProcessInspector};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -16,6 +17,13 @@ fn error(message: &str) -> AdapterError {
         code: "preflight_failed".into(),
         message: format!("Destination runtime trust cannot be prepared: {message}"),
     }
+}
+
+fn owner_uid() -> Result<u32> {
+    NativeProcessInspector
+        .inspect(std::process::id())
+        .map(|process| process.identity.uid)
+        .map_err(|_| error("configuration owner identity unavailable"))
 }
 
 fn config(adapter: ReadAdapter, env: &BTreeMap<String, String>) -> PathBuf {
@@ -59,7 +67,7 @@ fn read(path: &Path) -> Result<Option<Vec<u8>>> {
         || metadata.file_type().is_symlink()
         || metadata.nlink() != 1
         || metadata.len() > 8 * 1024 * 1024
-        || metadata.uid() != nix::unistd::getuid().as_raw()
+        || metadata.uid() != owner_uid()?
     {
         return Err(error(
             "runtime configuration file ownership or type is unsafe",
@@ -108,7 +116,7 @@ fn writable(path: &Path) -> Result<()> {
     let directory = parent(path)?;
     let metadata = fs::metadata(directory)
         .map_err(|_| error("runtime configuration directory is unreadable"))?;
-    if metadata.uid() != nix::unistd::getuid().as_raw() {
+    if metadata.uid() != owner_uid()? {
         return Err(error(
             "runtime configuration directory belongs to another user",
         ));
@@ -234,7 +242,7 @@ fn lock(path: &Path) -> Result<File> {
         .map_err(|_| error("runtime configuration lock identity is unavailable"))?;
     if !metadata.is_file()
         || metadata.nlink() != 1
-        || metadata.uid() != nix::unistd::getuid().as_raw()
+        || metadata.uid() != owner_uid()?
         || metadata.mode() & 0o077 != 0
     {
         return Err(error("runtime configuration lock ownership is unsafe"));

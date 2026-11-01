@@ -1,4 +1,5 @@
 use super::session;
+use crate::host::process::{NativeProcessInspector, ProcessInspector};
 use crate::runtimes::AdapterError;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -240,7 +241,12 @@ pub fn prepare_path(path: &Path, move_directory: &Path) -> Result<PathBuf> {
     empty(path)?;
     let current = fs::symlink_metadata(path).map_err(error)?;
     if path.canonicalize().ok().as_deref() != Some(path)
-        || current.uid() != nix::unistd::getuid().as_raw()
+        || current.uid()
+            != NativeProcessInspector
+                .inspect(std::process::id())
+                .map_err(error)?
+                .identity
+                .uid
     {
         return Err(error("Destination directory ownership or path is unsafe"));
     }
