@@ -223,6 +223,14 @@ import Foundation
                 check(store.chat.draft == "Next edit\n" && store.chat.draftAttachments == [attachment])
                 check(runner.calls.filter { $0.first == "send" }.count == 1 && store.chat.history.items.isEmpty)
             }
+            store.chat.send(target, store: store)
+            for _ in 0..<1000 where runner.suspendedSend == nil { await Task.yield() }
+            check(runner.suspendedSend != nil && runner.calls.filter { $0.first == "send" }.count == 2)
+            runner.suspendedSend?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("next"), "operation_id": .string("next-operation")]))); runner.suspendedSend = nil
+            for _ in 0..<1000 where store.chat.isSending(target) { await Task.yield() }
+            check(store.chat.inputs.last?.text == "Next edit\n" && store.chat.inputs.last?.attachments == [attachment])
+            check(store.chat.inputs[0].phase == .queued && store.chat.inputs[0].id == original.id && store.chat.inputs.count == 2)
+            store.chat.draft = "Later draft"
             row.status = "delivery_unknown"
             store.chat.observeQueue(MessageQueue(revision: 9, messages: [row]), target: target)
             row.status = "pending"
@@ -231,12 +239,6 @@ import Foundation
             row.status = "delivered"; row.native_event_id = "native-user"; row.session_id = "native-session"
             store.chat.observeQueue(MessageQueue(revision: 11, messages: [row]), target: target)
             check(store.chat.canSubmit(target, store: store) && store.chat.inputs[0].nativeEventID == "native-user")
-            store.chat.send(target, store: store)
-            for _ in 0..<1000 where runner.suspendedSend == nil { await Task.yield() }
-            check(runner.suspendedSend != nil && runner.calls.filter { $0.first == "send" }.count == 2)
-            runner.suspendedSend?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("next"), "operation_id": .string("next-operation")]))); runner.suspendedSend = nil
-            for _ in 0..<1000 where store.chat.isSending(target) { await Task.yield() }
-            check(store.chat.inputs.last?.text == "Next edit\n" && store.chat.inputs.last?.attachments == [attachment])
         }
         print("Reservation compose: \(checks) checks passed")
     }
