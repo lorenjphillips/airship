@@ -772,19 +772,27 @@ Authenticated source binding and native history remain durable facts: losing an 
 source refuses input, including an admitted first attempt, until that same conversation is readable.
 An in-flight first attempt may retain its admitted unused-launch permission after consuming that
 permission in storage. It cannot replace current source evidence with its admission snapshot:
-new native history, invalid identity or an observation failure stops before Enter; a present but
-incomplete source waits within the same render deadline. Expected hook paths do not prove source
+new native history or invalid identity stops before Enter; a temporary inspection failure or a present but
+incomplete source waits within the same render deadline. Live-process inspection failures retain the
+last published projection and reader progress while scheduling another bounded observation. A
+per-launch inspection barrier prevents input from using that retained projection until fresh source
+discovery succeeds. Process loss and contradictory source evidence remain visible failures.
+Inspection unavailability uses `runtime_observation_unavailable` with exit kind `not_ready`, independently of caller authentication.
+Expected hook paths do not prove source
 presence. Current authenticated busy, compaction and dialog evidence remains authoritative.
 Each adapter extracts the entire current composer using its native marker and complete footer
 boundary; footer-shaped input and embedded prompt markers cannot discard edits or select history.
 The display check removes Unicode whitespace from both sides while preserving every other
 character. Submitted bytes remain unchanged, including tabs, NBSP and multiline text. An empty
 composer, exact expected-text prefix or busy runtime with matching text may wait within one
-30-second render deadline. A mismatching composer must remain identical across captures at least
+30-second render deadline shared by pre-paste inspection and submit checks. Every poll revalidates
+the same attempt, launch, conversation, policy, pane, process and source. Recovery rechecks source
+conflicts and history before input. Expiry before paste releases only a proven no-effect reservation;
+expiry after paste retains an unknown outcome and cannot replay. A mismatching composer must remain identical across captures at least
 300 ms apart before refusal; changing or transient frames cannot extend the deadline. Visual waits
 release the service mutation gate, while paste and the final fresh capture/submit-intent/Enter
 boundary retain it. Authenticated hooks and other units can therefore progress during the wait.
-Ownership/read failures, manual supersession and dialogs stop immediately; mismatch or timeout
+Ownership loss, terminal capture failures, manual supersession and dialogs stop immediately; mismatch or timeout
 retains its specific diagnostic without Enter or replay. A
 whitespace-only concurrent edit is an accepted display limitation and the versioned native receipt
 rule also accepts whitespace-only differences. Non-whitespace mismatch remains unknown even if

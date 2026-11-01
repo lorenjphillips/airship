@@ -251,6 +251,10 @@ pub const ERRORS: &[ErrorSpec] = &[
         kind: ExitKind::NotReady,
     },
     ErrorSpec {
+        code: "runtime_observation_unavailable",
+        kind: ExitKind::NotReady,
+    },
+    ErrorSpec {
         code: "starting",
         kind: ExitKind::NotReady,
     },

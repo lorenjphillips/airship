@@ -1,3 +1,4 @@
+pub(super) mod fault;
 pub(super) mod policy;
 use super::*;
 use airship_engine::{
@@ -30,6 +31,7 @@ pub struct Observers {
     idle: std::sync::atomic::AtomicBool,
     policy_presence: tokio::sync::Mutex<Option<(u64, bool)>>,
     terminal: Arc<std::sync::Mutex<TerminalEvidence>>,
+    pub(super) retrying: Arc<std::sync::Mutex<BTreeSet<String>>>,
 }
 
 #[derive(Default)]
@@ -186,6 +188,7 @@ impl Default for Observers {
             idle: std::sync::atomic::AtomicBool::new(false),
             policy_presence: Default::default(),
             terminal: Default::default(),
+            retrying: Default::default(),
             readers: tokio::sync::Mutex::new(BTreeMap::new()),
             next: std::sync::atomic::AtomicUsize::new(0),
             discovery: Arc::new(std::sync::Mutex::new(None)),
@@ -473,6 +476,11 @@ struct Discovery {
     verification: Option<Verification>,
 }
 
+enum Sample<T> {
+    Current(T),
+    Retry(Box<(Option<Reader>, Discovery, ErrorRecord)>),
+}
+
 impl Discovery {
     fn reconcile_processes(
         &mut self,
@@ -534,7 +542,7 @@ fn verify_open_rollout(
         })
     {
         return Err(error(
-            "caller_unverified",
+            "runtime_observation_unavailable",
             "runtime open file evidence changed",
         ));
     }
@@ -967,6 +975,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     let active: BTreeSet<_> = live.iter().map(|unit| unit.launch_id.as_str()).collect();
     let mut readers = context.observers.readers.lock().await;
     readers.retain(|launch, _| active.contains(launch.as_str()));
+    context
+        .observers
+        .retrying
+        .lock()
+        .map_err(|_| error("internal", "inspection retry state unavailable"))?
+        .retain(|launch| active.contains(launch.as_str()));
     if live.is_empty() {
         return Ok(());
     }
@@ -1003,6 +1017,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .next
         .store(index + 1, std::sync::atomic::Ordering::Relaxed);
     let mut unit = live[index].clone();
+    if fault::hold(&service.home, &unit.id)? {
+        return Ok(());
+    }
     let mut conversation =
         airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
             .await
@@ -1091,6 +1108,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     }
     previous["started"] = json!(unit.started);
     previous["session_id"] = json!(unit.session_id);
+    let fault_home = service.home.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
         let mut terminal = terminal
             .lock()
@@ -1194,29 +1212,45 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         .lock()
                         .map_err(|_| error("internal", "discovery state unavailable"))? =
                         Some(pending);
-                    return Ok((
+                    return Ok(Sample::Current((
                         reader,
                         deferred(&saved, &previous, adapter, &frame),
                         pane.exit_status,
                         pane.dead,
                         None,
                         activity_at,
-                    ));
+                    )));
                 }
                 Err(_) => {
-                    return Ok((
+                    return Ok(Sample::Current((
                         reader,
                         deferred(&saved, &previous, adapter, &frame),
                         pane.exit_status,
                         pane.dead,
                         None,
                         activity_at,
-                    ));
+                    )));
                 }
             }
         }
         if !running {
             pending.reconcile_processes(Vec::new());
+        }
+        if running && fault::sample(&fault_home, &saved.id)? {
+            if fault::publish(&fault_home, &saved.id)? {
+                return Err(error(
+                    "runtime_observation_unavailable",
+                    "runtime inspection unavailable",
+                ));
+            }
+            return Ok(Sample::Retry(Box::new((
+                Some(reader),
+                pending,
+                error(
+                    "runtime_observation_unavailable",
+                    "runtime file observation unavailable",
+                ),
+            ))));
         }
         if adapter.requires_open_files() {
             while pending.next < pending.processes.len() {
@@ -1225,14 +1259,14 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         .lock()
                         .map_err(|_| error("internal", "discovery state unavailable"))? =
                         Some(pending);
-                    return Ok((
+                    return Ok(Sample::Current((
                         reader,
                         deferred(&saved, &previous, adapter, &frame),
                         pane.exit_status,
                         pane.dead,
                         None,
                         activity_at,
-                    ));
+                    )));
                 }
                 let process = &pending.processes[pending.next];
                 let paths =
@@ -1243,16 +1277,23 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                                 .inspect_metadata(process.pid)
                                 .is_ok_and(|current| current.identity == *process) =>
                         {
+                            if root.as_ref().is_some_and(|root| root.process == *process) {
+                                return Err(error("not_running", "runtime launch root changed"));
+                            }
                             let mut processes = pending.processes.clone();
                             processes.remove(pending.next);
                             pending.reconcile_processes(processes);
                             continue;
                         }
                         Err(_) => {
-                            return Err(error(
-                                "caller_unverified",
-                                "runtime file observation unavailable",
-                            ));
+                            return Ok(Sample::Retry(Box::new((
+                                Some(reader),
+                                pending,
+                                error(
+                                    "runtime_observation_unavailable",
+                                    "runtime file observation unavailable",
+                                ),
+                            ))));
                         }
                     };
                 pending.opened.extend(
@@ -1272,14 +1313,14 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 *discovery
                     .lock()
                     .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
-                return Ok((
+                return Ok(Sample::Current((
                     reader,
                     deferred(&saved, &previous, adapter, &frame),
                     pane.exit_status,
                     pane.dead,
                     None,
                     activity_at,
-                ));
+                )));
             }
         }
         let processes = pending.processes.clone();
@@ -1297,7 +1338,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .map(|verification| verification.turn);
         let already_verified = verified_turn.is_some();
         if !already_verified && !budget.available() {
-            return Ok((
+            return Ok(Sample::Current((
                 reader,
                 defer_discovery(
                     &discovery, pending, opened, &saved, &previous, adapter, &frame,
@@ -1306,7 +1347,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 pane.dead,
                 None,
                 activity_at,
-            ));
+            )));
         }
         let turn = if let Some(turn) = verified_turn {
             turn
@@ -1331,13 +1372,18 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             )
         };
         if adapter.requires_open_files() && turn.complete && !already_verified {
-            let path = turn
-                .observation
-                .transcript
-                .clone()
-                .ok_or_else(|| error("caller_unverified", "runtime transcript unavailable"))?;
-            let stamp = file_stamp(Path::new(&path))
-                .ok_or_else(|| error("caller_unverified", "runtime transcript changed"))?;
+            let path = turn.observation.transcript.clone().ok_or_else(|| {
+                error(
+                    "runtime_observation_unavailable",
+                    "runtime transcript unavailable",
+                )
+            })?;
+            let stamp = file_stamp(Path::new(&path)).ok_or_else(|| {
+                error(
+                    "runtime_observation_unavailable",
+                    "runtime transcript changed",
+                )
+            })?;
             let files = opened
                 .iter()
                 .filter(|opened| opened.path == Path::new(&path))
@@ -1356,19 +1402,26 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             *discovery
                 .lock()
                 .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
-            return Ok((
+            return Ok(Sample::Current((
                 reader,
                 deferred(&saved, &previous, adapter, &frame),
                 pane.exit_status,
                 pane.dead,
                 None,
                 activity_at,
-            ));
+            )));
         }
         if adapter.requires_open_files()
             && let Some(path) = turn.observation.transcript.as_deref()
         {
             verify_open_rollout(Path::new(path), &opened)?;
+        }
+        if running
+            && !root
+                .as_ref()
+                .is_some_and(|root| managed_server.process_matches(pane, &root.process))
+        {
+            return Err(error("not_running", "runtime launch root changed"));
         }
         if running
             && !processes.iter().all(|process| {
@@ -1377,7 +1430,17 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                     .is_ok_and(|current| current.identity == *process)
             })
         {
-            return Err(error("caller_unverified", "runtime observation changed"));
+            pending.next = 0;
+            pending.tree_ready = false;
+            pending.verification = None;
+            return Ok(Sample::Retry(Box::new((
+                None,
+                pending,
+                error(
+                    "runtime_observation_unavailable",
+                    "runtime observation changed",
+                ),
+            ))));
         }
         let binding = if !transcript_bound && running && turn.complete {
             turn.observation
@@ -1396,20 +1459,48 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         } else {
             None
         };
-        Ok((
+        Ok(Sample::Current((
             reader,
             turn,
             pane.exit_status,
             pane.dead,
             binding,
             activity_at,
-        ))
+        )))
     })
     .await
     .map_err(|_| error("internal", "runtime observer failed"))
     .and_then(|result| result);
     let (reader, mut turn, exit, dead, binding, activity_at) = match result {
-        Ok(result) => result,
+        Ok(Sample::Current(result)) => result,
+        Ok(Sample::Retry(retry)) => {
+            let (reader, pending, failure) = *retry;
+            if let Some(reader) = reader {
+                readers.insert(unit.launch_id.clone(), reader);
+            }
+            *context
+                .observers
+                .discovery
+                .lock()
+                .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
+            context
+                .observers
+                .retrying
+                .lock()
+                .map_err(|_| error("internal", "inspection retry state unavailable"))?
+                .insert(unit.launch_id.clone());
+            {
+                let mut files = context
+                    .observers
+                    .files
+                    .lock()
+                    .map_err(|_| error("internal", "file watcher state unavailable"))?;
+                files.dirty.insert(unit.launch_id.clone());
+                files.attention.insert(unit.launch_id.clone());
+            }
+            fault::sampled(&service.home, &unit.id, &failure)?;
+            return Err(failure);
+        }
         Err(failure) => {
             projection.data["first_input_ready"] = json!(false);
             projection.data["complete"] = json!(false);
@@ -1430,6 +1521,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             )
             .await
             .map_err(storage_error)?;
+            fault::sampled(&service.home, &unit.id, &failure)?;
             return Err(failure);
         }
     };
@@ -1623,6 +1715,14 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         return Err(storage_error(failure));
     }
     drop(readers);
+    if !turn.continuation && (!turn.source_present || !turn.reconciliation) {
+        context
+            .observers
+            .retrying
+            .lock()
+            .map_err(|_| error("internal", "inspection retry state unavailable"))?
+            .remove(&unit.launch_id);
+    }
     if (followup || turn.continuation || turn.reconciliation)
         && let Ok(mut files) = context.observers.files.lock()
     {

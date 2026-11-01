@@ -2,6 +2,8 @@
 mod idle_trust;
 #[path = "delivery_launch.rs"]
 mod launch_recovery;
+#[path = "delivery_observation.rs"]
+mod observation_failure;
 #[path = "delivery_paste.rs"]
 mod paste_recovery;
 #[path = "delivery_source.rs"]
@@ -167,6 +169,9 @@ pub fn run_suite() -> io::Result<()> {
                     | "metadata"
                     | "hook-context"
                     | "paste-boundary"
+                    | "observer-failure"
+                    | "observer-failure-claude"
+                    | "observer-failure-codex"
                     | "idle-trust"
                     | "idle-trust-codex-header"
                     | "idle-trust-navigation"
@@ -594,6 +599,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .managed(Hosting::Unregistered);
     let baseline = args.get(2).map(Path::new);
     let mut command = Command::new(baseline.unwrap_or(executable));
+    if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("observer-failure"))
+    {
+        command.env("AIRSHIP_TEST_OBSERVATION_FAULT", "1");
+    }
     command
         .args(["service", "run"])
         .stdin(Stdio::null())
@@ -603,6 +612,11 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
     if let Some(baseline) = baseline {
         upgrade_first_message(root, executable, baseline, &mut daemon)?;
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("observer-failure"))
+    {
+        observation_failure::run(root, executable, &mut daemon)?;
+        return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE")
         .ok()
@@ -1643,6 +1657,10 @@ fn restart_fixture_service(
 ) -> io::Result<()> {
     drop(daemon.take());
     let mut command = Command::new(executable);
+    if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("observer-failure"))
+    {
+        command.env("AIRSHIP_TEST_OBSERVATION_FAULT", "1");
+    }
     command
         .args(["service", "run"])
         .stdin(Stdio::null())

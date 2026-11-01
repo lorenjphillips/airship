@@ -114,6 +114,13 @@ optionally names an older executable to launch and queue under the old schema be
 only the contained foreground service; the original pending row, pane, launch and ID must survive
 with one native input, one receipt and one reply. Neither executable uses the host service or homes.
 
+`AIRSHIP_DELIVERY_CASE=observer-failure` injects a contained inspection failure between paste and
+submit for both adapters. Each recovered send joins exactly one native input, receipt and public
+reply, retains the authentic session across service restart and never replays. Sustained inspection
+failure exhausts the shared render deadline: after paste it retains an unknown attempt without
+Enter; before paste it preserves the accepted queue row for no-effect recovery. The fixture fault
+requires an explicit test environment, disposable fixture home and inherited native containment.
+
 `AIRSHIP_DELIVERY_CASE=idle-trust` selects idle startup recovery for both adapters, with enabled
 and disabled hooks, absent source files, native headers appearing after trust Enter, service
 restart with an uncertain key, explicit closure reconciliation, rejected trust and synthetic

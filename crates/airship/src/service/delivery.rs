@@ -34,6 +34,7 @@ pub(super) fn require_staged_remote_attachments(
 
 enum RenderProbe {
     Ready,
+    ObservationPending,
     Pending(String),
     Mismatch(String),
 }
@@ -50,6 +51,10 @@ fn wait_for_paste_render(
         let reason = match probe {
             RenderProbe::Ready if now < until => return Ok(()),
             RenderProbe::Ready => "render completed after deadline".into(),
+            RenderProbe::ObservationPending => {
+                mismatch = None;
+                "native input source observation is pending".into()
+            }
             RenderProbe::Pending(reason) => {
                 mismatch = None;
                 reason
@@ -218,7 +223,7 @@ pub(super) async fn gate(
     service: &Service,
     unit: &Unit,
 ) -> Result<(String, Projection), ErrorRecord> {
-    service
+    let context = service
         .units
         .as_ref()
         .ok_or_else(|| error("not_running", "unit context unavailable"))?;
@@ -228,6 +233,15 @@ pub(super) async fn gate(
         .map_err(storage_error)?
     {
         return Ok(("unit_moving".into(), projection));
+    }
+    if context
+        .observers
+        .retrying
+        .lock()
+        .map_err(|_| error("internal", "inspection retry state unavailable"))?
+        .contains(&unit.launch_id)
+    {
+        return Ok(("runtime_observation_unavailable".into(), projection));
     }
     ready_projection(service, unit, projection).await
 }
@@ -1646,6 +1660,8 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
     let writer = service.writer.clone();
     let admitted_projection = projection.clone();
     let effect_gate = context.gate.clone();
+    let inspection_retry = context.observers.retrying.clone();
+    let fault_home = service.home.clone();
     drop(_guard);
     let result = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
         use airship_engine::host::tmux::Error::GateClosed;
@@ -1685,11 +1701,11 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                     return Err(refused("Input observation unavailable"));
                 };
             if latest.fence.launch != active.fence.launch { return Err(refused("Input observation launch changed")); }
+            let observation_pending = latest.data["input_unavailable"] == true
+                || inspection_retry.lock().map_err(|_| refused("Input inspection state unavailable"))?
+                    .contains(&active.fence.launch);
             let mut source_pending = None;
             if active.first_input && admitted_projection.data["first_input_ready"] == true {
-                if latest.data["input_unavailable"] == true {
-                    return Err(refused("Native input source observation is unavailable"));
-                }
                 if let Some(reason) = latest.data["input_error"].as_str() {
                     return Err(refused(&format!("Native input source refused: {reason}")));
                 }
@@ -1735,6 +1751,10 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
                 adapter.delivery_screen(&frame, &mut observed, now() as i64);
                 observed.draft.clear();
             }
+            if observation_pending {
+                super::observations::fault::checked(&fault_home, &saved.id)?;
+                return Ok(RenderProbe::ObservationPending);
+            }
             if let Some(reason) = source_pending {
                 return Ok(RenderProbe::Pending(reason.into()));
             }
@@ -1756,21 +1776,43 @@ async fn flush_channel(service: &Service, unit: &Unit, channel: &str) -> Result<
             *failure.borrow_mut() = Some(reason);
             GateClosed
         });
-        {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        super::observations::fault::wait(&fault_home, &saved.id, "before")?;
+        let before_paste = || check(false).and_then(|probe| match probe {
+            RenderProbe::Pending(reason) => Err(refused(&format!("Native input is waiting before paste: {reason}"))),
+            RenderProbe::Mismatch(_) => Err(refused("Native composer changed before paste")),
+            probe => Ok(probe),
+        });
+        loop {
+            wait_for_paste_render(until.saturating_duration_since(std::time::Instant::now()), before_paste)?;
             let _effect = effect_gate.blocking_lock();
-            server.send_literal_attempt(&owned, &proof.text, || remember(check(false).and_then(|probe| {
+            let retry = std::cell::Cell::new(false);
+            let pasted = server.send_literal_attempt(&owned, &proof.text, || remember(before_paste().and_then(|probe| {
+                if std::time::Instant::now() >= until {
+                    return Err(refused("Input render deadline expired before paste"));
+                }
                 match probe {
                     RenderProbe::Ready => Ok(()),
+                    RenderProbe::ObservationPending => {
+                        retry.set(true);
+                        Err(refused("Native input source observation is pending"))
+                    }
                     RenderProbe::Pending(reason) => Err(refused(&format!("Native input is waiting before paste: {reason}"))),
                     RenderProbe::Mismatch(_) => Err(refused("Native composer changed before paste")),
                 }
             })), || remember(match writer.submit_blocking(storage::DbRequest::Delivery(Request::PasteIntent(proof.id.clone()))) {
                 Ok(storage::DbReply::Delivery(Reply::Updated(true))) => Ok(()),
                 _ => Err(refused("Paste intent refused changed input ownership")),
-            })).map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native paste outcome is unknown")))?;
+            }));
+            if retry.get() {
+                failure.borrow_mut().take();
+                continue;
+            }
+            pasted.map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native paste outcome is unknown")))?;
+            break;
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        super::observations::fault::wait(&fault_home, &saved.id, "after")?;
         loop {
             wait_for_paste_render(until.saturating_duration_since(std::time::Instant::now()), || check(true))?;
             let _effect = effect_gate.blocking_lock();
@@ -2505,5 +2547,38 @@ mod render_wait_tests {
             .is_err()
         );
         assert_eq!(polls.get(), 1);
+    }
+
+    #[test]
+    fn inspection_wait_rechecks_refusals_and_keeps_its_deadline() -> Result<(), String> {
+        for reason in [
+            "input ownership changed",
+            "native source conflict",
+            "native history acquired",
+        ] {
+            let polls = Cell::new(0);
+            let failure = wait_for_paste_render(Duration::from_secs(1), || {
+                polls.set(polls.get() + 1);
+                if polls.get() == 1 {
+                    Ok(RenderProbe::ObservationPending)
+                } else {
+                    Err(error("not_submitted", reason))
+                }
+            })
+            .err()
+            .ok_or("inspection wait ignored refusal")?;
+            assert_eq!(failure.message, reason);
+            assert_eq!(polls.get(), 2);
+        }
+        let polls = Cell::new(0);
+        let failure = wait_for_paste_render(Duration::from_millis(120), || {
+            polls.set(polls.get() + 1);
+            Ok(RenderProbe::ObservationPending)
+        })
+        .err()
+        .ok_or("inspection wait accepted unavailable evidence")?;
+        assert!(failure.message.contains("deadline expired"));
+        assert!(polls.get() >= 2);
+        Ok(())
     }
 }
