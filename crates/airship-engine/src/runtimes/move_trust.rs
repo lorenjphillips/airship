@@ -278,28 +278,21 @@ fn recover(journal: &Path) -> Result<Option<(usize, Entry)>> {
         if !journal.join(&name).exists() {
             continue;
         }
-        if marked(journal, index, "skipped") || marked(journal, index, "removed") {
+        if marked(journal, index, "unpublished") || marked(journal, index, "removed") {
             continue;
         }
         let entry: Entry =
             serde_json::from_slice(&crate::moves::session::read(journal, Path::new(&name))?)
                 .map_err(|_| error("trust creation journal is invalid"))?;
         if !marked(journal, index, "applied") {
-            let value = document(&read(&entry.config)?)?;
-            let key = entry
-                .path
-                .to_str()
-                .ok_or_else(|| error("destination path is not UTF-8"))?;
+            document(&read(&entry.config)?)?;
             let identity = fs::symlink_metadata(&entry.config)
                 .ok()
                 .is_some_and(|metadata| {
                     metadata.dev() == entry.device && metadata.ino() == entry.inode
                 });
-            if identity && prior(&value, key) == Some(json!(true)) {
+            if identity {
                 mark(journal, index, "applied")?;
-            } else if prior(&value, key) == entry.previous {
-                mark(journal, index, "skipped")?;
-                continue;
             } else {
                 return Err(error(
                     "trust write outcome is unknown; retained creation journal requires inspection",
@@ -465,7 +458,7 @@ fn prepare_with(
             mark(journal, index, "applied")?;
             return Ok(vec![json!({"kind":"trust","path":cwd,"previous":previous})]);
         }
-        mark(journal, index, "skipped")?;
+        mark(journal, index, "unpublished")?;
     }
     Err(error(
         "runtime configuration changed repeatedly; source remains running",
@@ -721,6 +714,8 @@ mod tests {
                 },
             )?;
             assert_eq!(entries.len(), usize::from(!concurrent_trust));
+            assert!(marked(&journal, 0, "unpublished"));
+            assert_eq!(marked(&journal, 1, "applied"), !concurrent_trust);
             let current = document(&read(&config)?)?;
             assert_eq!(current["concurrent"], true);
             assert_eq!(current["projects"][key]["hasTrustDialogAccepted"], true);
@@ -736,7 +731,7 @@ mod tests {
     }
 
     #[test]
-    fn restart_recovers_published_inode_and_does_not_claim_unpublished_intent() -> TestResult {
+    fn restart_recovers_published_inode_and_cleanup_ownership() -> TestResult {
         let (_root, env, workspace, journal, config) = fixture()?;
         prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?;
         fs::remove_file(journal.join("runtime-trust-0.applied"))?;
@@ -746,6 +741,11 @@ mod tests {
         );
         cleanup(&journal)?;
         assert_eq!(document(&read(&config)?)?, json!({}));
+        Ok(())
+    }
+
+    #[test]
+    fn unpublished_intent_without_receipt_remains_unknown() -> TestResult {
         let (_root, env, workspace, journal, config) = fixture()?;
         assert!(
             prepare_with(
@@ -758,9 +758,98 @@ mod tests {
             )
             .is_err()
         );
-        cleanup(&journal)?;
+        let intent = fs::read(journal.join("runtime-trust-0.json"))?;
+        for _ in 0..2 {
+            let Err(failure) = prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)
+            else {
+                return Err("an intent alone cannot establish non-publication".into());
+            };
+            assert_eq!(failure.code, "preflight_failed");
+            assert!(failure.message.contains("trust write outcome is unknown"));
+            assert!(cleanup(&journal).is_err());
+            assert_eq!(fs::read(journal.join("runtime-trust-0.json"))?, intent);
+            assert!(!marked(&journal, 0, "skipped"));
+            assert!(!marked(&journal, 0, "applied"));
+            assert!(!journal.join("runtime-trust-1.json").exists());
+        }
         assert!(!config.exists());
         Ok(())
+    }
+
+    fn revoked_publication(replacement: bool) -> TestResult {
+        for (completion, skipped) in [(false, false), (true, false), (false, true)] {
+            for previous in [Some(json!(false)), Some(Value::Null), None] {
+                let (_root, env, workspace, journal, config) = fixture()?;
+                let key = workspace.to_str().ok_or("non-UTF8 fixture path")?;
+                let mut original = json!({"setting":"retained","projects":{"/unrelated":{"hasTrustDialogAccepted":true},key:{"setting":"kept"}}});
+                if let Some(previous) = previous {
+                    original["projects"][key]["hasTrustDialogAccepted"] = previous;
+                }
+                write(&config, &original)?;
+                let entries = prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?;
+                assert_eq!(entries.len(), 1);
+                assert_eq!(
+                    document(&read(&config)?)?["projects"][key]["hasTrustDialogAccepted"],
+                    true
+                );
+                let intent = fs::read(journal.join("runtime-trust-0.json"))?;
+                let entry: Entry = serde_json::from_slice(&intent)?;
+                if !completion {
+                    fs::remove_file(journal.join("runtime-trust-0.applied"))?;
+                }
+                if skipped {
+                    mark(&journal, 0, "skipped")?;
+                }
+                let mut revoked = original;
+                revoked["later"] = json!("revoked");
+                if replacement {
+                    let temporary = config.with_extension("replacement");
+                    write(&temporary, &revoked)?;
+                    fs::rename(temporary, &config)?;
+                } else {
+                    write(&config, &revoked)?;
+                }
+                let metadata = fs::metadata(&config)?;
+                assert_eq!(
+                    (metadata.dev(), metadata.ino()) == (entry.device, entry.inode),
+                    !replacement
+                );
+                let bytes = fs::read(&config)?;
+                let reason = if replacement && !completion {
+                    "trust write outcome is unknown"
+                } else {
+                    "destination trust was revoked after preparation"
+                };
+                for _ in 0..2 {
+                    let Err(failure) =
+                        prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)
+                    else {
+                        return Err("recovery must not republish revoked trust".into());
+                    };
+                    assert_eq!(failure.code, "preflight_failed");
+                    assert!(failure.message.contains(reason), "{}", failure.message);
+                    assert_eq!(fs::read(&config)?, bytes);
+                    assert_eq!(fs::read(journal.join("runtime-trust-0.json"))?, intent);
+                    assert_eq!(marked(&journal, 0, "skipped"), skipped);
+                    assert!(!marked(&journal, 0, "unpublished"));
+                    assert!(!journal.join("runtime-trust-1.json").exists());
+                    assert_eq!(marked(&journal, 0, "applied"), completion || !replacement);
+                }
+                assert_eq!(cleanup(&journal).is_ok(), completion || !replacement);
+                assert_eq!(fs::read(&config)?, bytes);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_publication_preserves_in_place_revocation() -> TestResult {
+        revoked_publication(false)
+    }
+
+    #[test]
+    fn interrupted_publication_preserves_atomic_replacement_revocation() -> TestResult {
+        revoked_publication(true)
     }
 
     #[test]

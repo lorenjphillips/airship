@@ -582,6 +582,11 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
   for additions this import owns. Existing trust is left alone. Abort, rollback and reservation
   expiry remove only owned additions, preserving concurrent unrelated config edits. A config
   ownership, write or unresolved publication failure refuses preparation before freeze.
+  Recovery never infers non-publication from the flag matching its prior value. A matching
+  publication inode retains ownership and any later revocation refuses preparation without a
+  config write. Otherwise an incomplete publication remains unknown, with its journal retained;
+  only a durable receipt proving no replacement occurred permits retry. Legacy inferred skips
+  are not such receipts. A later-phase recovery failure retains the same restriction.
 - Codex records its own trust decision through its native dialog. Launch configuration overrides
   are not proof of folder trust and are not used by Move. During destination verification, the
   adapter must read the complete displayed path, including wrapped lines, canonicalize it and

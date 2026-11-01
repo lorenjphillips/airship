@@ -310,8 +310,12 @@ private journal; `created[]` contains a `trust` entry only for an owned addition
 use an owner-checked regular file, private lock, same-directory atomic replacement, directory
 sync and bounded reread/retry when another writer changes the snapshot. Existing fields are
 preserved; config contents are never diagnostics or journal payloads. Abort and rollback restore
-only the owned flag if it is still true. An ambiguous interrupted publication fails closed with
-its journal retained. Explicit runtime config directories use their own `.claude.json`.
+only the owned flag if it is still true. Recovery records a matching publication inode even if
+the flag was subsequently revoked; preparation then refuses the revocation without rewriting it.
+An unchanged flag is not evidence of non-publication. An ambiguous interrupted publication fails
+closed with its journal retained, including an older `skipped` marker without independent proof.
+Only a durable `unpublished` receipt from a snapshot conflict before replacement permits another
+attempt. Explicit runtime config directories use their own `.claude.json`.
 
 **Brief and skills.**
 - The brief goes in through `--append-system-prompt-file`.
