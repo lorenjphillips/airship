@@ -481,6 +481,16 @@ enum Sample<T> {
     Retry(Box<(Option<Reader>, Discovery, ErrorRecord)>),
 }
 
+impl<T> Sample<T> {
+    fn retry(reader: Option<Reader>, pending: Discovery, reason: &str) -> Self {
+        Self::Retry(Box::new((
+            reader,
+            pending,
+            error("runtime_observation_unavailable", reason),
+        )))
+    }
+}
+
 impl Discovery {
     fn reconcile_processes(
         &mut self,
@@ -1250,14 +1260,11 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                     "runtime inspection unavailable",
                 ));
             }
-            return Ok(Sample::Retry(Box::new((
+            return Ok(Sample::retry(
                 Some(reader),
                 pending,
-                error(
-                    "runtime_observation_unavailable",
-                    "runtime file observation unavailable",
-                ),
-            ))));
+                "runtime file observation unavailable",
+            ));
         }
         if adapter.requires_open_files() {
             while pending.next < pending.processes.len() {
@@ -1293,14 +1300,11 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                             continue;
                         }
                         Err(_) => {
-                            return Ok(Sample::Retry(Box::new((
+                            return Ok(Sample::retry(
                                 Some(reader),
                                 pending,
-                                error(
-                                    "runtime_observation_unavailable",
-                                    "runtime file observation unavailable",
-                                ),
-                            ))));
+                                "runtime file observation unavailable",
+                            ));
                         }
                     };
                 pending.opened.extend(
@@ -1440,14 +1444,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             pending.next = 0;
             pending.tree_ready = false;
             pending.verification = None;
-            return Ok(Sample::Retry(Box::new((
-                None,
-                pending,
-                error(
-                    "runtime_observation_unavailable",
-                    "runtime observation changed",
-                ),
-            ))));
+            return Ok(Sample::retry(None, pending, "runtime observation changed"));
         }
         let binding = if !transcript_bound && running && turn.complete {
             turn.observation
