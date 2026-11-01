@@ -155,3 +155,56 @@ fn move_input_restart_and_repeated_intents_never_repeat_a_native_effect() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn closed_move_continuation_retains_uncertainty_without_blocking_future_placement() -> Result<()> {
+    let mut db = database()?;
+    let (step, intent) = move_input_fixture(&mut db)?;
+    let Reply::Attempt(Some(attempt)) = apply(
+        &mut db,
+        Request::MoveIntent {
+            step: Box::new(step),
+            intent: Box::new(intent),
+        },
+        1000,
+    )?
+    else {
+        return Err(Error::NotFound);
+    };
+    submit(&mut db, &attempt)?;
+    assert!(crate::units::move_hooks::unsettled_delivery(&db, "unit")?);
+    apply(
+        &mut db,
+        Request::ReceiptIssue {
+            attempt: attempt.id.clone(),
+            reason: "Continuation receipt unknown; no replay".into(),
+            terminal: true,
+        },
+        1001,
+    )?;
+    assert!(!crate::units::move_hooks::unsettled_delivery(&db, "unit")?);
+    assert!(crate::units::move_hooks::require_input_available(&db, "unit").is_err());
+    assert!(matches!(
+        apply(&mut db, Request::Receipt(attempt.id.clone()), 1001)?,
+        Reply::Receipt(None)
+    ));
+    assert!(matches!(
+        apply(&mut db, Request::PasteIntent(attempt.id.clone()), 1001)?,
+        Reply::Updated(false)
+    ));
+    assert!(matches!(
+        apply(&mut db, Request::SubmitIntent(attempt.id.clone()), 1001)?,
+        Reply::Updated(false)
+    ));
+    db.execute(
+        "UPDATE delivery_attempts SET payload=json_set(payload,'$.move_step',NULL) WHERE id=?1",
+        [&attempt.id],
+    )?;
+    assert!(crate::units::move_hooks::unsettled_delivery(&db, "unit")?);
+    db.execute(
+        "UPDATE delivery_attempts SET payload=json_remove(payload,'$.move_step') WHERE id=?1",
+        [&attempt.id],
+    )?;
+    assert!(crate::units::move_hooks::unsettled_delivery(&db, "unit")?);
+    Ok(())
+}
