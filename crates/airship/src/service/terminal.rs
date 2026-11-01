@@ -12,8 +12,12 @@ pub(super) fn target_host(target: &str) -> Option<&str> {
 }
 
 async fn unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
+    select_unit(&service.host, target, units::snapshot(service).await?.units)
+}
+
+fn select_unit(host: &str, target: &str, units: Vec<Unit>) -> Result<Unit, ErrorRecord> {
     let name = match target.split_once(':') {
-        Some((host, name)) if host == service.host => name,
+        Some((requested, name)) if requested == host => name,
         Some(_) => {
             return Err(error(
                 "host_not_found",
@@ -22,11 +26,9 @@ async fn unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
         }
         None => target,
     };
-    units::snapshot(service)
-        .await?
-        .units
+    units
         .into_iter()
-        .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == target))
+        .find(|unit| unit.closed.is_none() && (unit.name == name || unit.id == name))
         .ok_or_else(|| error("unit_not_found", "unit was not found"))
 }
 
@@ -369,6 +371,51 @@ fn condition(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_targets_keep_qualified_immutable_identity() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let unit: Unit = serde_json::from_value(json!({
+            "id":"original-unit","name":"display","host":"fixture","launch_id":"launch",
+            "session_id":"native-session","pane":"%1","phase":"live","revision":1,"started":1000,"operation_id":"start",
+            "spec":{"role":"agent","runtime":"fixture","cwd":"/fixture","permissions":"ask","framework":"none","tags":{},"capabilities":[],"oneshot":false,
+            "launch":{"unit":"display","cwd":"/fixture","unit_dir":"/fixture/unit","mode":"tui","permission":"ask","allow":[],"extra_dirs":[],"env":{}}}
+        }))?;
+        for target in [
+            "original-unit",
+            "display",
+            "fixture:original-unit",
+            "fixture:display",
+        ] {
+            assert!(
+                select_unit("fixture", target, vec![unit.clone()])
+                    .is_ok_and(|found| found.id == unit.id),
+                "{target}"
+            );
+        }
+        for target in ["foreign:original-unit", "foreign:display"] {
+            assert!(
+                select_unit("fixture", target, vec![unit.clone()])
+                    .is_err_and(|failure| failure.code == "host_not_found")
+            );
+        }
+        let mut closed = unit.clone();
+        closed.closed = Some(1001);
+        let mut replacement = unit.clone();
+        replacement.id = "replacement-unit".into();
+        assert!(
+            select_unit(
+                "fixture",
+                "fixture:original-unit",
+                vec![closed, replacement]
+            )
+            .is_err_and(|failure| failure.code == "unit_not_found")
+        );
+        for target in ["%1", "fixture:%1"] {
+            assert!(select_unit("fixture", target, vec![unit.clone()]).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn terminal_routes_distinguish_server_and_host_prefixes() {
