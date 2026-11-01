@@ -104,7 +104,7 @@ pub async fn request(writer: &storage::Writer, mut request: Request) -> storage:
 pub fn public_unit(unit: &crate::units::Unit, projection: Option<&Projection>) -> Value {
     let mut value = crate::units::public_unit(unit);
     value["wait_reason"] = Value::Null;
-    if unit.phase == "launch_unknown" {
+    if unit.phase == "launch_unknown" || unit.phase == "live" && unit.diagnostic.is_some() {
         value["activity"] = serde_json::json!("unknown");
         value["reason"] = serde_json::json!(unit.diagnostic.as_deref().unwrap_or_default());
         value["observation_complete"] = serde_json::json!(false);
@@ -220,6 +220,13 @@ mod tests {
             assert_eq!(public["reason"], reason);
             assert_eq!(public["wait_reason"], reason);
             assert_eq!(public["turn_active"], false);
+            let mut unavailable = unit.clone();
+            unavailable.diagnostic = Some("terminal evidence unavailable".into());
+            let fenced = public_unit(&unavailable, Some(&projection));
+            assert_eq!(fenced["activity"], "unknown");
+            assert_eq!(fenced["reason"], "terminal evidence unavailable");
+            assert_eq!(fenced["observation_complete"], false);
+            assert!(fenced["wait_reason"].is_null());
             let mut stopped = unit.clone();
             stopped.phase = "stopped".into();
             assert_eq!(

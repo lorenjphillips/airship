@@ -89,6 +89,12 @@ fn adopted_runtime_is_fenced_by_both_pane_and_runtime_identity() -> Result<()> {
         height: 0,
     };
     adoption.verify_tree(&pane, &[root.clone(), runtime.clone()])?;
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::WouldBlock] {
+        assert!(
+            matches!(adoption.verify_observed_tree(&pane, Err(io::Error::new(kind, "fixture inspection unavailable"))), Err(Error::Io(error)) if error.kind() == kind)
+        );
+        adoption.verify_observed_tree(&pane, Ok(vec![root.clone(), runtime.clone()]))?;
+    }
     assert!(
         adoption
             .verify_tree(&pane, std::slice::from_ref(&root))

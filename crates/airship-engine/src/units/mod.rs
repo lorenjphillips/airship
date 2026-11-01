@@ -218,6 +218,14 @@ pub enum Request {
         pane: String,
         root: LaunchRoot,
     },
+    Recover {
+        unit: String,
+        launch: String,
+        operation: String,
+        revision: u64,
+        pane: String,
+        root: LaunchRoot,
+    },
     RetirePane {
         unit: String,
         launch: String,
@@ -420,6 +428,21 @@ impl Request {
             } => unit.len() + operation.len() + launch.len() + permissions.len(),
             Self::Client { launch, root } | Self::Receipt { launch, root, .. } => {
                 launch.len() + serde_json::to_vec(root)?.len() + 256
+            }
+            Self::Recover {
+                unit,
+                launch,
+                operation,
+                pane,
+                root,
+                ..
+            } => {
+                unit.len()
+                    + launch.len()
+                    + operation.len()
+                    + pane.len()
+                    + serde_json::to_vec(root)?.len()
+                    + 256
             }
             Self::RetirePane { unit, launch, pane } => unit.len() + launch.len() + pane.len(),
             Self::Transition {

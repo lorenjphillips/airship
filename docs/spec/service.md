@@ -360,6 +360,16 @@ stamp gap. Read `show-environment -t <name> AIRSHIP_LAUNCH` and verify pane_pid/
 the receipt; mirror verified launch ID to @airship_launch for the recoverable pane index.
 Released-launch reconciliation may batch session-environment receipt reads, but every fast-path
 match requires that authoritative receipt as well as pane tags and exact process identity.
+Unreadable terminal or process evidence retains the current launch and publishes an idempotent
+diagnostic that fences readiness and every input effect. It is not proof of process exit or
+identity contradiction, including for adopted panes. A released launch never rewrites pane tags
+to establish recovery. Exact current receipt, pane and native process identity can restore an
+older `launch_unknown` row through one writer transition fenced by unit, launch, revision and
+operation; a concurrent Stop wins. Repeated unchanged probes emit no events or state writes.
+Live diagnostics bypass the periodic delay and stable-audit shortcut until recovery verifies
+the launch and clears the diagnostic through that writer transition.
+Recovery preserves native session identity, pending messages and unknown attempts; it cannot
+replay an attempted input. Missing adopted panes may close only after a successful pane read.
 Periodic launch reconciliation queues fairly behind observation work on the lifecycle gate, so
 a continuously dirty observer cannot starve receipt validation or launch-authority revocation.
 Periodic delivery selects only units with pending queue messages, unanswered delivery receipts

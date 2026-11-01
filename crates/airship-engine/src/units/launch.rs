@@ -19,6 +19,12 @@ use std::{
 fn failure(value: impl std::fmt::Display) -> storage::Error {
     storage::Error::Io(io::Error::other(value.to_string()))
 }
+fn terminal_failure(value: tmux::Error) -> storage::Error {
+    match value {
+        tmux::Error::IdentityChanged => storage::Error::RevisionChanged,
+        other => failure(other),
+    }
+}
 fn quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\"'\"'"))
 }
@@ -466,6 +472,41 @@ impl Launcher {
         }
         Ok(())
     }
+    fn probe_unavailable(&self, unit: &Unit, detail: &str) -> storage::Result<()> {
+        let diagnostic = Some(format!(
+            "Terminal launch evidence unavailable: {detail}. The current launch is retained; input requires fresh verification."
+        ));
+        if unit.phase == "live" {
+            self.request(Request::Transition {
+                unit: unit.id.clone(),
+                operation: unit.operation_id.clone(),
+                phase: unit.phase.clone(),
+                diagnostic,
+            })?;
+            Ok(())
+        } else {
+            self.mark(unit, "launch_unknown", diagnostic)
+        }
+    }
+    fn recover(&self, unit: &Unit, root: &LaunchRoot) -> storage::Result<()> {
+        self.request(Request::Recover {
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            operation: unit.operation_id.clone(),
+            revision: unit.revision,
+            pane: unit.pane.clone().ok_or(storage::Error::RevisionChanged)?,
+            root: root.clone(),
+        })?;
+        Ok(())
+    }
+    fn probe_failed(&self, unit: &Unit, error: tmux::Error) -> storage::Result<()> {
+        match error {
+            tmux::Error::IdentityChanged => self.mark(unit, "launch_unknown", Some(
+                "Terminal launch evidence contradicts the recorded pane or process identity; input is fenced.".into()
+            )),
+            other => self.probe_unavailable(unit, &other.to_string()),
+        }
+    }
     pub fn verification_roots(&self) -> storage::Result<Vec<ManagedRoot>> {
         let mut roots = self.roots.write().map_err(|_| storage::Error::Closed)?;
         let Reply::VerificationRoots(current) = self.request(Request::VerificationRoots)? else {
@@ -547,10 +588,15 @@ impl Launcher {
         server.send_key(&pane, "Enter", || Ok(())).map_err(failure)
     }
     pub fn receipt(&self, unit: &Unit, launch: &Launch, release: bool) -> storage::Result<()> {
-        if self.server.launch_receipt(&unit.name).map_err(failure)? != unit.launch_id {
+        if self
+            .server
+            .launch_receipt(&unit.name)
+            .map_err(terminal_failure)?
+            != unit.launch_id
+        {
             return Err(storage::Error::RevisionChanged);
         }
-        let rows = self.server.read().panes().map_err(failure)?;
+        let rows = self.server.read().panes().map_err(terminal_failure)?;
         let matches: Vec<_> = rows
             .iter()
             .filter(|pane| {
@@ -571,6 +617,21 @@ impl Launcher {
         if pane.dead {
             return Err(storage::Error::RevisionChanged);
         }
+        if launch.phase == "released" {
+            let root = launch
+                .root
+                .as_ref()
+                .ok_or(storage::Error::RevisionChanged)?;
+            if pane.unit != unit.name || pane.launch != unit.launch_id {
+                return Err(storage::Error::RevisionChanged);
+            }
+            self.server
+                .verify_process(pane, &root.managed()?.process)
+                .map_err(terminal_failure)?;
+            self.recover(unit, root)?;
+            self.verification_roots()?;
+            return Ok(());
+        }
         let process = NativeProcessInspector.inspect(pane.pid)?;
         if let Some(root) = &launch.root {
             if root.managed()?.process != process.identity {
@@ -586,7 +647,7 @@ impl Launcher {
                 &unit.launch_id,
                 process.identity.clone(),
             )
-            .map_err(failure)?;
+            .map_err(terminal_failure)?;
         let managed = ManagedRoot {
             process: process.identity,
             unit_id: unit.id.clone(),
@@ -1157,28 +1218,64 @@ impl Launcher {
                 let server = self
                     .server
                     .for_adoption(adoption.clone())
-                    .map_err(failure)?;
-                if server.read().panes().map_err(failure)?.iter().any(|pane| {
-                    pane.id == adoption.pane
-                        && pane.unit == unit.name
-                        && pane.launch == unit.launch_id
-                        && server.process_matches(pane, &adoption.runtime)
-                }) {
+                    .map_err(terminal_failure)?;
+                let panes = match server.read().panes() {
+                    Ok(panes) => panes,
+                    Err(error) => {
+                        self.probe_failed(unit, error)?;
+                        continue;
+                    }
+                };
+                let Some(pane) = panes.iter().find(|pane| pane.id == adoption.pane) else {
+                    self.mark(unit, "closed", Some("adopted pane is gone".into()))?;
+                    continue;
+                };
+                if pane.unit != unit.name || pane.launch != unit.launch_id {
+                    self.probe_failed(unit, tmux::Error::IdentityChanged)?;
                     continue;
                 }
-                self.mark(unit, "closed", Some("adopted pane is gone".into()))?;
+                if pane.dead {
+                    self.mark(unit, "closed", Some("adopted pane is gone".into()))?;
+                    continue;
+                }
+                match server.verify_process(pane, &adoption.runtime) {
+                    Ok(()) => {
+                        if unit.phase != "live" || unit.diagnostic.is_some() {
+                            self.recover(
+                                unit,
+                                launch
+                                    .root
+                                    .as_ref()
+                                    .ok_or(storage::Error::RevisionChanged)?,
+                            )?;
+                        }
+                    }
+                    Err(error) => self.probe_failed(unit, error)?,
+                }
                 continue;
             }
             if self.prove_not_attempted(unit, launch).unwrap_or(false) {
                 continue;
             }
-            if unit.phase == "live"
+            if matches!(unit.phase.as_str(), "live" | "launch_unknown")
                 && launch.phase == "released"
                 && let Some(root) = launch.root.as_ref()
             {
                 let panes = match &live_panes {
                     Some(panes) => panes,
-                    None => live_panes.insert(self.server.read().panes().map_err(failure)?),
+                    None => live_panes.insert(
+                        self.server
+                            .read()
+                            .panes()
+                            .map_err(|failure| failure.to_string()),
+                    ),
+                };
+                let panes = match panes {
+                    Ok(panes) => panes,
+                    Err(detail) => {
+                        self.probe_unavailable(unit, detail)?;
+                        continue;
+                    }
                 };
                 let receipts = match &live_receipts {
                     Some(receipts) => receipts,
@@ -1188,36 +1285,59 @@ impl Launcher {
                             .iter()
                             .filter(|unit| {
                                 unit.closed.is_none()
-                                    && unit.phase == "live"
+                                    && matches!(unit.phase.as_str(), "live" | "launch_unknown")
                                     && panes.iter().any(|pane| pane.session == unit.name)
                             })
                             .map(|unit| unit.name.as_str())
                             .collect();
-                        live_receipts
-                            .insert(self.server.launch_receipts(&names).unwrap_or_default())
+                        live_receipts.insert(
+                            self.server
+                                .launch_receipts(&names)
+                                .map_err(|failure| failure.to_string()),
+                        )
                     }
                 };
-                let process = root.managed()?.process;
-                if receipts.get(&unit.name) == Some(&unit.launch_id)
-                    && panes.iter().any(|pane| {
-                        Some(&pane.id) == unit.pane.as_ref()
-                            && pane.session == unit.name
-                            && pane.unit == unit.name
-                            && pane.launch == unit.launch_id
-                            && !pane.dead
-                            && self.server.process_matches(pane, &process)
+                let receipts = match receipts {
+                    Ok(receipts) => receipts,
+                    Err(detail) => {
+                        self.probe_unavailable(unit, detail)?;
+                        continue;
+                    }
+                };
+                let pane = panes
+                    .iter()
+                    .find(|pane| Some(&pane.id) == unit.pane.as_ref());
+                if receipts.get(&unit.name) != Some(&unit.launch_id)
+                    || pane.is_none_or(|pane| {
+                        pane.session != unit.name
+                            || pane.unit != unit.name
+                            || pane.launch != unit.launch_id
                     })
                 {
-                    if let Some(step) = super::step_exec::current(self, &unit.id)?
-                        && step
-                            .execution
-                            .as_ref()
-                            .is_some_and(|execution| execution.dispatching && !execution.stopped)
-                    {
-                        let _ = super::step_exec::reconcile(self, unit, &step);
-                    }
+                    self.probe_failed(unit, tmux::Error::IdentityChanged)?;
                     continue;
                 }
+                let pane = pane.ok_or(storage::Error::RevisionChanged)?;
+                if pane.dead {
+                    self.stop(unit)?;
+                    continue;
+                }
+                match self.server.verify_process(pane, &root.managed()?.process) {
+                    Ok(()) => {
+                        if unit.phase != "live" || unit.diagnostic.is_some() {
+                            self.recover(unit, root)?;
+                        }
+                        if let Some(step) = super::step_exec::current(self, &unit.id)?
+                            && step.execution.as_ref().is_some_and(|execution| {
+                                execution.dispatching && !execution.stopped
+                            })
+                        {
+                            let _ = super::step_exec::reconcile(self, unit, &step);
+                        }
+                    }
+                    Err(error) => self.probe_failed(unit, error)?,
+                }
+                continue;
             }
             let result = (|| {
                 let stamp = self.server.launch_receipt(&unit.name).map_err(failure)?;
@@ -1275,7 +1395,11 @@ impl Launcher {
                 Ok(())
             })();
             if let Err(error) = result {
-                self.mark(unit,"launch_unknown",Some(format!("Launch evidence is incomplete; inspect the unit before restart. No spawn was retried. {error}")))?;
+                if let storage::Error::Io(cause) = error {
+                    self.probe_unavailable(unit, &cause.to_string())?;
+                } else {
+                    self.mark(unit,"launch_unknown",Some(format!("Launch evidence contradicts the recorded launch or process identity; no spawn was retried. {error}")))?;
+                }
             }
         }
         self.verification_roots()?;

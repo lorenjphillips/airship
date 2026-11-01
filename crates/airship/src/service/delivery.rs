@@ -182,6 +182,9 @@ async fn ready_projection(
     unit: &Unit,
     projection: Projection,
 ) -> Result<(String, Projection), ErrorRecord> {
+    if unit.diagnostic.is_some() {
+        return Ok(("busy".into(), projection));
+    }
     let mut observation: Observation =
         serde_json::from_value(projection.data["observation"].clone()).unwrap_or(Observation {
             activity: "unknown".into(),

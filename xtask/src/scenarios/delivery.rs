@@ -1,3 +1,5 @@
+#[path = "delivery_launch.rs"]
+mod launch_recovery;
 #[cfg(target_os = "macos")]
 use crate::safety::{Fixture, OwnedChild};
 #[cfg(target_os = "linux")]
@@ -134,6 +136,7 @@ pub fn run_suite() -> io::Result<()> {
                     | "header-claude"
                     | "header-codex"
                     | "collapsed"
+                    | "launch-recovery"
             )
         }),
         "unsupported delivery case selection",
@@ -541,6 +544,14 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         }
         return Ok(());
     }
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("launch-recovery") {
+        for runtime in ["claude", "codex"] {
+            for mode in ["recovery-pending", "recovery-unknown"] {
+                first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+            }
+        }
+        return Ok(());
+    }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("collapsed") {
         for runtime in ["claude", "codex"] {
             first_message_scenario(root, executable, tmux, runtime, "collapsed", &mut daemon)?;
@@ -647,6 +658,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         ("codex", "draft-timeout"),
         ("claude", "draft-cleared"),
         ("codex", "draft-cleared"),
+        ("claude", "recovery-pending"),
+        ("codex", "recovery-pending"),
+        ("claude", "recovery-unknown"),
+        ("codex", "recovery-unknown"),
         ("claude", "header"),
         ("codex", "header"),
     ] {
@@ -1911,6 +1926,8 @@ fn first_message_scenario(
         "delayed" => "--startup-hook-delayed",
         "crash" => "--crash-on-input",
         "edit" => "--edit-on-paste",
+        "recovery-unknown" => "--edit-on-paste --hooks-disabled --paste-render-delay-ms=3000",
+        "recovery-pending" => "--hooks-disabled",
         "collapsed" => "--collapse-paste --paste-render-delay-ms=3000",
         "held" => "--hold-receipt --hooks-disabled",
         _ => "",
@@ -2149,6 +2166,9 @@ fn first_message_scenario(
         .as_u64()
         .ok_or_else(|| io::Error::other("conversation revision missing"))?
         .to_string();
+    if mode == "recovery-pending" {
+        stamp("held-launch")?;
+    }
     let acceptance_started = Instant::now();
     let draft = mode.starts_with("draft");
     let sent = envelope(
@@ -2203,6 +2223,51 @@ fn first_message_scenario(
         message.is_string(),
         "acceptance omitted its message identity",
     )?;
+    if mode.starts_with("recovery-") {
+        let status = if mode == "recovery-pending" {
+            "pending"
+        } else {
+            "delivery_unknown"
+        };
+        wait(|| {
+            let queue = cli(executable, &["queue", "ls", immutable])?;
+            if status == "pending" {
+                require(
+                    !directory.join("stub-received.jsonl").exists(),
+                    "held pending input was submitted",
+                )?;
+                return Ok((queue["messages"][0]["status"] == status).then_some(()));
+            }
+            let bytes = match fs::read(directory.join("stub-state.json")) {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            let state: Value = serde_json::from_slice(&bytes)?;
+            Ok(
+                (queue["messages"][0]["status"] == status && state["draft"] == "user edited draft")
+                    .then_some(()),
+            )
+        })?;
+        drop(follow_input);
+        require(
+            follower.wait(Duration::from_secs(5))?.success(),
+            "recovery follower did not stop on EOF",
+        )?;
+        drop(daemon.take());
+        stamp(launch)?;
+        launch_recovery::run(root, tmux, &name, status)?;
+        launch_recovery::service_probe(root, executable, tmux, &name, daemon)?;
+        let (input, resumed_input) = std::io::pipe()?;
+        follow_input = resumed_input;
+        let mut resumed_follow = Command::new(executable);
+        resumed_follow
+            .args(["transcript", &name, "--follow", "--json"])
+            .stdin(Stdio::from(input))
+            .stdout(fs::File::create(&follow_output)?)
+            .stderr(fs::File::create(root.join("first-follow.stderr"))?);
+        follower = OwnedChild::spawn(&mut resumed_follow)?;
+    }
     if mode == "held" {
         require(
             acceptance_ms < 3000,
@@ -2236,7 +2301,13 @@ fn first_message_scenario(
     }
     if matches!(
         mode,
-        "edit" | "render-edit" | "render-timeout" | "render-stale" | "draft-edit" | "draft-timeout"
+        "edit"
+            | "render-edit"
+            | "render-timeout"
+            | "render-stale"
+            | "draft-edit"
+            | "draft-timeout"
+            | "recovery-unknown"
     ) {
         let expected_draft = if matches!(mode, "render-timeout" | "render-stale" | "draft-timeout")
         {
@@ -2272,7 +2343,7 @@ fn first_message_scenario(
         }
         let queue = cli(executable, &["queue", "ls", &name])?;
         let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
-        if mode.starts_with("render") || draft {
+        if mode.starts_with("render") || draft || mode == "recovery-unknown" {
             require(
                 state["paste_count"] == 1,
                 "unverified input pasted more than once",

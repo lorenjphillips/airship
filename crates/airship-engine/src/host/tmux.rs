@@ -531,10 +531,17 @@ impl Adoption {
         Ok(())
     }
     pub fn verify(&self, pane: &Pane) -> Result<()> {
-        self.verify_tree(
+        self.verify_observed_tree(
             pane,
-            &crate::observations::process::descendants(&self.pane_root)?,
+            crate::observations::process::descendants(&self.pane_root),
         )
+    }
+    fn verify_observed_tree(
+        &self,
+        pane: &Pane,
+        tree: io::Result<Vec<ProcessIdentity>>,
+    ) -> Result<()> {
+        self.verify_tree(pane, &tree?)
     }
 }
 
@@ -711,13 +718,20 @@ impl ManagedServer {
         Ok(())
     }
     pub fn process_matches(&self, pane: &Pane, identity: &ProcessIdentity) -> bool {
+        self.verify_process(pane, identity).is_ok()
+    }
+    pub fn verify_process(&self, pane: &Pane, identity: &ProcessIdentity) -> Result<()> {
         match &self.4 {
-            Some(adoption) => adoption.runtime == *identity && adoption.verify(pane).is_ok(),
+            Some(adoption) if adoption.runtime == *identity => adoption.verify(pane),
+            Some(_) => Err(Error::IdentityChanged),
             None => {
-                pane.pid == identity.pid
-                    && NativeProcessInspector
-                        .inspect(identity.pid)
-                        .is_ok_and(|current| current.identity == *identity)
+                if pane.pid != identity.pid || pane.dead {
+                    return Err(Error::IdentityChanged);
+                }
+                if NativeProcessInspector.inspect(identity.pid)?.identity != *identity {
+                    return Err(Error::IdentityChanged);
+                }
+                Ok(())
             }
         }
     }

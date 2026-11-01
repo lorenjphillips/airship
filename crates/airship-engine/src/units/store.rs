@@ -718,97 +718,252 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         return Ok(Reply::Snapshot(snapshot(connection)?));
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    transaction.execute(
-        "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
-        [db(now)?],
-    )?;
     match request {
-        Request::NotAttempted {unit,launch,revision,client} => {
-            let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.closed.is_none() && matches!(row.phase.as_str(),"launch_intent"|"launch_unknown"|"stop_intent")).ok_or(Error::RevisionChanged)?;
+        Request::NotAttempted {
+            unit,
+            launch,
+            revision,
+            client,
+        } => {
+            let saved = units(&transaction)?
+                .into_iter()
+                .find(|row| {
+                    row.id == unit
+                        && row.launch_id == launch
+                        && row.revision == revision
+                        && row.closed.is_none()
+                        && matches!(
+                            row.phase.as_str(),
+                            "launch_intent" | "launch_unknown" | "stop_intent"
+                        )
+                })
+                .ok_or(Error::RevisionChanged)?;
             let valid = if let Some(client) = client {
                 client.unit_id==unit && client.launch_id==launch && transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid=?3 AND client_start=?4 AND client_boot=?5 AND client_uid=?6 AND root_launch IS NULL AND phase='client')",params![launch,unit,client.pid,client.native_start,client.boot_id,client.uid],|row|row.get::<_,bool>(0))?
             } else {
                 transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2 AND client_pid IS NULL AND root_launch IS NULL AND phase='intent')",params![launch,unit],|row|row.get::<_,bool>(0))?
             };
-            if !valid {return Err(Error::RevisionChanged);}
-            transaction.execute("UPDATE unit_launches SET phase='not_attempted' WHERE id=?1",[&launch])?;
+            if !valid {
+                return Err(Error::RevisionChanged);
+            }
+            transaction.execute(
+                "UPDATE unit_launches SET phase='not_attempted' WHERE id=?1",
+                [&launch],
+            )?;
             transaction.execute("UPDATE units SET phase='stopped',session_id=?2,revision=revision+1,diagnostic='Launch was not attempted' WHERE id=?1",params![unit,saved.spec.launch.resume_id])?;
-            transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;
+            transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1", [&unit])?;
             if saved.phase != "stop_intent" {
-                transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&saved.operation_id])?;
+                transaction.execute(
+                    "UPDATE unit_jobs SET phase='finished' WHERE operation=?1",
+                    [&saved.operation_id],
+                )?;
                 transaction.execute("UPDATE operations SET phase='failed',outcome='not_attempted',revision=revision+1,updated_at=?1 WHERE id=?2 AND phase<>'succeeded'",params![db(now)?,saved.operation_id])?;
             }
-            event(&transaction,&unit,"not_attempted",now)?;
+            event(&transaction, &unit, "not_attempted", now)?;
         }
         Request::ExpireAccepted => {
-            let floor:u64=transaction.query_row("SELECT clock_floor FROM meta WHERE singleton=1",[],|row|unsigned(row,0))?;
-            let effective=now.max(floor);
+            let floor: u64 = transaction.query_row(
+                "SELECT clock_floor FROM meta WHERE singleton=1",
+                [],
+                |row| unsigned(row, 0),
+            )?;
+            let effective = now.max(floor);
             let mut statement=transaction.prepare("SELECT j.operation,j.unit,j.command,j.launch FROM unit_jobs j JOIN operations o ON o.id=j.operation WHERE j.phase='accepted' AND o.phase='accepted' AND o.issued_at<?1 LIMIT 1024")?;
-            let candidates=statement.query_map([db(effective.saturating_sub(86400))?],|row|Ok((row.get::<_,String>(0)?,row.get::<_,String>(1)?,row.get::<_,String>(2)?,row.get::<_,String>(3)?)))?.collect::<std::result::Result<Vec<_>,_>>()?;
+            let candidates = statement
+                .query_map([db(effective.saturating_sub(86400))?], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
             drop(statement);
-            for (operation,unit,command,launch) in candidates {
+            for (operation, unit, command, launch) in candidates {
                 let safe: bool=transaction.query_row("SELECT NOT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND (client_pid IS NOT NULL OR root_launch IS NOT NULL OR phase<>'intent'))",[&launch],|row|row.get(0))?;
-                if !safe {continue;}
-                if command=="start" {
+                if !safe {
+                    continue;
+                }
+                if command == "start" {
                     if transaction.execute("UPDATE units SET phase='closed',closed=?1,revision=revision+1,diagnostic='Acceptance expired before effects' WHERE id=?2 AND operation_id=?3 AND phase='launch_intent'",params![db(effective)?,unit,operation])?!=1 {continue;}
-                    transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;
+                    transaction
+                        .execute("DELETE FROM unit_reservations WHERE unit_id=?1", [&unit])?;
                 } else {
-                    let mut prior:Option<(String,String)>=transaction.query_row("SELECT phase,prior_operation FROM unit_job_origins WHERE operation=?1",[&operation],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
+                    let mut prior: Option<(String, String)> = transaction
+                        .query_row(
+                            "SELECT phase,prior_operation FROM unit_job_origins WHERE operation=?1",
+                            [&operation],
+                            |row| Ok((row.get(0)?, row.get(1)?)),
+                        )
+                        .optional()?;
                     if prior.is_none() {
                         prior=transaction.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM unit_history h WHERE h.unit_id=u.id AND h.launch_id=u.launch_id) THEN 'stopped' ELSE 'live' END,l.operation_id FROM units u JOIN unit_launches l ON l.id=u.launch_id WHERE u.id=?1 AND u.operation_id=?2 AND u.pane IS NOT NULL AND l.root_launch IS NOT NULL",params![unit,operation],|row|Ok((row.get(0)?,row.get(1)?))).optional()?;
                     }
-                    let Some((phase,prior_operation))=prior else {continue;};
+                    let Some((phase, prior_operation)) = prior else {
+                        continue;
+                    };
                     if transaction.execute("UPDATE units SET phase=?1,operation_id=?2,revision=revision+1,diagnostic=NULL WHERE id=?3 AND operation_id=?4 AND phase IN ('stop_intent','restart_intent')",params![phase,prior_operation,unit,operation])?!=1 {continue;}
-                    if phase=="stopped" {transaction.execute("DELETE FROM unit_reservations WHERE unit_id=?1",[&unit])?;}
+                    if phase == "stopped" {
+                        transaction
+                            .execute("DELETE FROM unit_reservations WHERE unit_id=?1", [&unit])?;
+                    }
                 }
                 transaction.execute("UPDATE unit_jobs SET phase='cancelled' WHERE operation=?1 AND phase='accepted'",[&operation])?;
                 transaction.execute("UPDATE operations SET phase='cancelled',outcome='not_attempted',revision=revision+1,updated_at=?1 WHERE id=?2",params![db(effective)?,operation])?;
-                event(&transaction,&unit,"acceptance_expired",effective)?;
+                event(&transaction, &unit, "acceptance_expired", effective)?;
             }
         }
-        Request::BindSession {unit,launch,revision,expected,session,runtime,pane,root,evidence} => {
-            let saved=units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.session_id==expected && row.spec.runtime==runtime && row.pane.as_deref()==Some(pane.as_str()) && row.phase=="live" && row.closed.is_none()).ok_or(Error::RevisionChanged)?;
+        Request::BindSession {
+            unit,
+            launch,
+            revision,
+            expected,
+            session,
+            runtime,
+            pane,
+            root,
+            evidence,
+        } => {
+            let saved = units(&transaction)?
+                .into_iter()
+                .find(|row| {
+                    row.id == unit
+                        && row.launch_id == launch
+                        && row.revision == revision
+                        && row.session_id == expected
+                        && row.spec.runtime == runtime
+                        && row.pane.as_deref() == Some(pane.as_str())
+                        && row.phase == "live"
+                        && row.closed.is_none()
+                })
+                .ok_or(Error::RevisionChanged)?;
             let valid = match &evidence {
-                SessionEvidence::Adopted {path,pane_pid,runtime_pid} => {
-                    let payload:String=transaction.query_row("SELECT payload FROM unit_session_state WHERE unit=?1",[&unit],|row|row.get(0))?;
-                    let saved:super::session_ops::State=serde_json::from_str(&payload)?;
-                    expected.is_none() && !path.is_empty() && path.len()<=4096 && saved.adoption.is_some_and(|adoption|adoption.runtime.pid==*runtime_pid && adoption.pane_root.pid==*pane_pid && adoption.pane==pane)
-                },
-                SessionEvidence::StartingTranscript {path,..} => expected.as_deref().is_none_or(|expected| expected == session) && !path.is_empty() && path.len()<=4096 && !super::conversation::read(&transaction, &unit, &launch)?.transcript_bound,
+                SessionEvidence::Adopted {
+                    path,
+                    pane_pid,
+                    runtime_pid,
+                } => {
+                    let payload: String = transaction.query_row(
+                        "SELECT payload FROM unit_session_state WHERE unit=?1",
+                        [&unit],
+                        |row| row.get(0),
+                    )?;
+                    let saved: super::session_ops::State = serde_json::from_str(&payload)?;
+                    expected.is_none()
+                        && !path.is_empty()
+                        && path.len() <= 4096
+                        && saved.adoption.is_some_and(|adoption| {
+                            adoption.runtime.pid == *runtime_pid
+                                && adoption.pane_root.pid == *pane_pid
+                                && adoption.pane == pane
+                        })
+                }
+                SessionEvidence::StartingTranscript { path, .. } => {
+                    expected
+                        .as_deref()
+                        .is_none_or(|expected| expected == session)
+                        && !path.is_empty()
+                        && path.len() <= 4096
+                        && !super::conversation::read(&transaction, &unit, &launch)?
+                            .transcript_bound
+                }
                 SessionEvidence::ClearingHook => {
                     super::move_hooks::require_available(&transaction, &unit)?;
-                    expected.is_some() && expected.as_deref()!=Some(session.as_str())
-                },
+                    expected.is_some() && expected.as_deref() != Some(session.as_str())
+                }
             };
-            if !valid || session.is_empty() || session.len()>256 || session.contains(['/', '\\', '\0']) || session=="." || session==".." {return Err(Error::InvalidRequest("session_binding"));}
-            let current=storage::load_launch_roots(&transaction)?.into_iter().find(|current|current.launch_id==launch && current.unit_id==unit).ok_or(Error::RevisionChanged)?;
-            if current.managed()?.process != root.managed()?.process || root.launch_id!=launch || root.unit_id!=unit {return Err(Error::RevisionChanged);}
-            crate::delivery::store::bind_first_input(&transaction, &root, &runtime, &pane, &session, &evidence)?;
+            if !valid
+                || session.is_empty()
+                || session.len() > 256
+                || session.contains(['/', '\\', '\0'])
+                || session == "."
+                || session == ".."
+            {
+                return Err(Error::InvalidRequest("session_binding"));
+            }
+            let current = storage::load_launch_roots(&transaction)?
+                .into_iter()
+                .find(|current| current.launch_id == launch && current.unit_id == unit)
+                .ok_or(Error::RevisionChanged)?;
+            if current.managed()?.process != root.managed()?.process
+                || root.launch_id != launch
+                || root.unit_id != unit
+            {
+                return Err(Error::RevisionChanged);
+            }
+            crate::delivery::store::bind_first_input(
+                &transaction,
+                &root,
+                &runtime,
+                &pane,
+                &session,
+                &evidence,
+            )?;
             match &evidence {
                 SessionEvidence::ClearingHook => {
                     super::conversation::preserve(&transaction, &launch)?;
                     let revision = super::conversation::revision(&transaction, &unit)?;
-                    crate::delivery::store::bind_queue_generation(&transaction, &unit, revision, true, now)?;
+                    crate::delivery::store::bind_queue_generation(
+                        &transaction,
+                        &unit,
+                        revision,
+                        true,
+                        now,
+                    )?;
                     transaction.execute("INSERT INTO unit_conversation_generations VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET revision=excluded.revision", params![unit, db(revision.checked_add(1).ok_or(Error::StoreBusy)?)?])?;
-                    super::conversation::clear(&transaction, &unit, &launch, revision.checked_add(1).ok_or(Error::StoreBusy)?)?;
-                },
-                SessionEvidence::StartingTranscript {..} => {
-                    crate::delivery::store::bind_queue_generation(&transaction, &unit, saved.conversation_revision, false, now)?;
+                    super::conversation::clear(
+                        &transaction,
+                        &unit,
+                        &launch,
+                        revision.checked_add(1).ok_or(Error::StoreBusy)?,
+                    )?;
+                }
+                SessionEvidence::StartingTranscript { .. } => {
+                    crate::delivery::store::bind_queue_generation(
+                        &transaction,
+                        &unit,
+                        saved.conversation_revision,
+                        false,
+                        now,
+                    )?;
                     super::conversation::record_source(&transaction, &launch)?;
-                },
-                SessionEvidence::Adopted {..} => super::conversation::record_source(&transaction, &launch)?,
+                }
+                SessionEvidence::Adopted { .. } => {
+                    super::conversation::record_source(&transaction, &launch)?
+                }
             }
-            let mut spec=saved.spec;
-            spec.launch.session_id=Some(session.clone());
-            let payload=serde_json::to_string(&spec)?;
-            transaction.execute("UPDATE units SET session_id=?1,spec=?2,revision=revision+1 WHERE id=?3",params![session,payload,unit])?;
+            let mut spec = saved.spec;
+            spec.launch.session_id = Some(session.clone());
+            let payload = serde_json::to_string(&spec)?;
+            transaction.execute(
+                "UPDATE units SET session_id=?1,spec=?2,revision=revision+1 WHERE id=?3",
+                params![session, payload, unit],
+            )?;
             transaction.execute("INSERT INTO unit_session_bindings VALUES(?1,?2,?3) ON CONFLICT(launch) DO UPDATE SET session=excluded.session,evidence=excluded.evidence",params![launch,session,serde_json::to_string(&evidence)?])?;
             transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET spec=excluded.spec",params![launch,payload])?;
-            transaction.execute("UPDATE unit_jobs SET spec=?1 WHERE launch=?2",params![payload,launch])?;
-            event(&transaction,&unit,"session_bound",now)?;
+            transaction.execute(
+                "UPDATE unit_jobs SET spec=?1 WHERE launch=?2",
+                params![payload, launch],
+            )?;
+            event(&transaction, &unit, "session_bound", now)?;
         }
-        Request::AppliedSpec {unit,launch,revision,spec} => {
-            let saved = units(&transaction)?.into_iter().find(|row|row.id==unit && row.launch_id==launch && row.revision==revision && row.closed.is_none() && row.phase=="live").ok_or(Error::RevisionChanged)?;
+        Request::AppliedSpec {
+            unit,
+            launch,
+            revision,
+            spec,
+        } => {
+            let saved = units(&transaction)?
+                .into_iter()
+                .find(|row| {
+                    row.id == unit
+                        && row.launch_id == launch
+                        && row.revision == revision
+                        && row.closed.is_none()
+                        && row.phase == "live"
+                })
+                .ok_or(Error::RevisionChanged)?;
             let mut expected = saved.spec.clone();
             expected.model = spec.model.clone();
             expected.effort = spec.effort.clone();
@@ -817,40 +972,93 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             expected.launch.model = spec.launch.model.clone();
             expected.launch.effort = spec.launch.effort.clone();
             expected.launch.permission = spec.launch.permission.clone();
-            if serde_json::to_value(&expected)? != serde_json::to_value(&spec)? || spec.model != spec.launch.model || spec.effort != spec.launch.effort || spec.permissions != spec.launch.permission {
+            if serde_json::to_value(&expected)? != serde_json::to_value(&spec)?
+                || spec.model != spec.launch.model
+                || spec.effort != spec.launch.effort
+                || spec.permissions != spec.launch.permission
+            {
                 return Err(Error::InvalidRequest("applied_spec"));
             }
             let payload = serde_json::to_string(&spec)?;
-            if payload.len()>512*1024 {return Err(Error::StoreBusy);}
-            transaction.execute("UPDATE units SET spec=?1,revision=revision+1 WHERE id=?2",params![payload,unit])?;
+            if payload.len() > 512 * 1024 {
+                return Err(Error::StoreBusy);
+            }
+            transaction.execute(
+                "UPDATE units SET spec=?1,revision=revision+1 WHERE id=?2",
+                params![payload, unit],
+            )?;
             transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET spec=excluded.spec",params![launch,payload])?;
-            transaction.execute("UPDATE unit_jobs SET spec=?1 WHERE launch=?2",params![payload,launch])?;
-            event(&transaction,&unit,"spec_applied",now)?;
+            transaction.execute(
+                "UPDATE unit_jobs SET spec=?1 WHERE launch=?2",
+                params![payload, launch],
+            )?;
+            event(&transaction, &unit, "spec_applied", now)?;
         }
-        Request::StopEvidence {launch,evidence} => {
-            let payload=serde_json::to_string(&evidence)?;
-            if payload.len()>8*1024*1024 || evidence.as_array().is_none_or(|members|members.len()>8192) {return Err(Error::InvalidRequest("stop_evidence"));}
-            let unit:String=transaction.query_row("SELECT unit_id FROM unit_launches WHERE id=?1",[&launch],|row|row.get(0))?;
+        Request::StopEvidence { launch, evidence } => {
+            let payload = serde_json::to_string(&evidence)?;
+            if payload.len() > 8 * 1024 * 1024
+                || evidence
+                    .as_array()
+                    .is_none_or(|members| members.len() > 8192)
+            {
+                return Err(Error::InvalidRequest("stop_evidence"));
+            }
+            let unit: String = transaction.query_row(
+                "SELECT unit_id FROM unit_launches WHERE id=?1",
+                [&launch],
+                |row| row.get(0),
+            )?;
             let changed=transaction.execute("INSERT INTO unit_stop_evidence VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload",params![launch,payload])?;
-            if changed!=0 {
-                transaction.execute("UPDATE units SET revision=revision+1 WHERE id=?1",[&unit])?;
-                event(&transaction,&unit,"stop_evidence",now)?;
+            if changed != 0 {
+                transaction.execute("UPDATE units SET revision=revision+1 WHERE id=?1", [&unit])?;
+                event(&transaction, &unit, "stop_evidence", now)?;
             }
         }
-        Request::JobPhase { operation, from, phase } => {
-            if !matches!((from.as_str(),phase.as_str()),("accepted","ready")|("ready","prepared")|("prepared","dispatching")|("prepared","stopping")) {
+        Request::JobPhase {
+            operation,
+            from,
+            phase,
+        } => {
+            if !matches!(
+                (from.as_str(), phase.as_str()),
+                ("accepted", "ready")
+                    | ("ready", "prepared")
+                    | ("prepared", "dispatching")
+                    | ("prepared", "stopping")
+            ) {
                 return Err(Error::InvalidRequest("job_phase"));
             }
-            if transaction.execute("UPDATE unit_jobs SET phase=?1 WHERE operation=?2 AND phase=?3",params![phase,operation,from])? != 1 { return Err(Error::RevisionChanged); }
+            if transaction.execute(
+                "UPDATE unit_jobs SET phase=?1 WHERE operation=?2 AND phase=?3",
+                params![phase, operation, from],
+            )? != 1
+            {
+                return Err(Error::RevisionChanged);
+            }
             transaction.execute("UPDATE operations SET phase='running',updated_at=?1,revision=revision+1 WHERE id=?2 AND phase<>'succeeded'",params![db(now)?,operation])?;
         }
-        Request::Released {launch} => {
-            if transaction.execute("UPDATE unit_launches SET phase='released' WHERE id=?1 AND phase IN ('receipt','released')",[launch])?!=1 {return Err(Error::RevisionChanged);}
+        Request::Released { launch } => {
+            let phase: String = transaction.query_row(
+                "SELECT phase FROM unit_launches WHERE id=?1",
+                [&launch],
+                |row| row.get(0),
+            )?;
+            if phase == "released" {
+                return Ok(Reply::Updated);
+            }
+            if transaction.execute(
+                "UPDATE unit_launches SET phase='released' WHERE id=?1 AND phase='receipt'",
+                [launch],
+            )? != 1
+            {
+                return Err(Error::RevisionChanged);
+            }
         }
         Request::Replace {
             unit,
             operation,
-            launch,permissions,
+            launch,
+            permissions,
         } => {
             let saved = units(&transaction)?
                 .into_iter()
@@ -861,14 +1069,27 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                         && row.closed.is_none()
                 })
                 .ok_or(Error::RevisionChanged)?;
-            let adoption: Option<String> = transaction.query_row("SELECT payload FROM unit_session_state WHERE unit=?1",[&unit],|row|row.get(0)).optional()?;
-            let mut adoption = adoption.map(|payload|serde_json::from_str::<super::session_ops::State>(&payload)).transpose()?;
-            let was_adopted = adoption.as_ref().is_some_and(|state|state.adoption.is_some());
-            if let Some(state) = adoption.as_mut().filter(|state|state.adoption.is_some()) {
+            let adoption: Option<String> = transaction
+                .query_row(
+                    "SELECT payload FROM unit_session_state WHERE unit=?1",
+                    [&unit],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let mut adoption = adoption
+                .map(|payload| serde_json::from_str::<super::session_ops::State>(&payload))
+                .transpose()?;
+            let was_adopted = adoption
+                .as_ref()
+                .is_some_and(|state| state.adoption.is_some());
+            if let Some(state) = adoption.as_mut().filter(|state| state.adoption.is_some()) {
                 state.adoption = None;
                 state.in_place = false;
-                transaction.execute("UPDATE unit_session_state SET payload=?1 WHERE unit=?2",params![serde_json::to_string(state)?,unit])?;
-                transaction.execute("UPDATE units SET pane=NULL WHERE id=?1",[&unit])?;
+                transaction.execute(
+                    "UPDATE unit_session_state SET payload=?1 WHERE unit=?2",
+                    params![serde_json::to_string(state)?, unit],
+                )?;
+                transaction.execute("UPDATE units SET pane=NULL WHERE id=?1", [&unit])?;
             }
             transaction.execute("INSERT INTO unit_launches(id,unit_id,previous,phase,created_at,operation_id) VALUES(?1,?2,?3,'intent',?4,?5)",params![launch,unit,if was_adopted || saved.pane.is_none(){None}else{Some(&saved.launch_id)},db(now)?,operation])?;
             transaction.execute(
@@ -876,23 +1097,71 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 params![unit, saved.spec.weight, db(now)?],
             )?;
             let payload: String = transaction.query_row("SELECT spec FROM unit_jobs WHERE operation=?1 AND unit=?2 AND launch=?3 AND command='restart'",params![operation,unit,launch],|row|row.get(0))?;
-            let mut spec: Spec=serde_json::from_str(&payload)?;
-            if spec.permissions != permissions {return Err(Error::RevisionChanged);}
-            spec.launch.prompt=None;
-            let prior_conversation = super::conversation::read(&transaction, &unit, &saved.launch_id)?;
+            let mut spec: Spec = serde_json::from_str(&payload)?;
+            if spec.permissions != permissions {
+                return Err(Error::RevisionChanged);
+            }
+            spec.launch.prompt = None;
+            let prior_conversation =
+                super::conversation::read(&transaction, &unit, &saved.launch_id)?;
             if spec.launch.resume_id.is_none() && prior_conversation.unused_launch() {
                 transaction.execute("INSERT INTO unit_fresh_launches VALUES(?1)", [&launch])?;
             }
-            super::conversation::initialize(&transaction, &launch, saved.conversation_revision, Some(&prior_conversation))?;
-            transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2)",params![launch,serde_json::to_string(&spec)?])?;
+            super::conversation::initialize(
+                &transaction,
+                &launch,
+                saved.conversation_revision,
+                Some(&prior_conversation),
+            )?;
+            transaction.execute(
+                "INSERT INTO unit_launch_specs VALUES(?1,?2)",
+                params![launch, serde_json::to_string(&spec)?],
+            )?;
             transaction.execute("UPDATE units SET launch_id=?1,phase='launch_intent',revision=revision+1,spec=?3 WHERE id=?2",params![launch,unit,serde_json::to_string(&spec)?])?;
-            transaction.execute("UPDATE unit_jobs SET phase='prepared' WHERE operation=?1",[&operation])?;
+            transaction.execute(
+                "UPDATE unit_jobs SET phase='prepared' WHERE operation=?1",
+                [&operation],
+            )?;
             super::steps::rebind(&transaction, &unit, &saved.launch_id, &launch, now)?;
             event(&transaction, &saved.id, "launch_intent", now)?;
         }
         Request::Client { launch, root } => {
             root.managed()?;
             if transaction.execute("UPDATE unit_launches SET client_pid=?1,client_start=?2,client_boot=?3,client_uid=?4,phase='client' WHERE id=?5 AND phase='intent'",params![root.pid,root.native_start,root.boot_id,root.uid,launch])? != 1 {return Err(Error::RevisionChanged);}
+        }
+        Request::Recover {
+            unit,
+            launch,
+            operation,
+            revision,
+            pane,
+            root,
+        } => {
+            root.managed()?;
+            let saved = units(&transaction)?
+                .into_iter()
+                .find(|saved| {
+                    saved.id == unit
+                        && saved.launch_id == launch
+                        && saved.operation_id == operation
+                        && saved.revision == revision
+                        && saved.pane.as_deref() == Some(pane.as_str())
+                        && saved.closed.is_none()
+                        && matches!(saved.phase.as_str(), "live" | "launch_unknown")
+                })
+                .ok_or(Error::RevisionChanged)?;
+            let verified: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_launches l JOIN launch_roots r ON r.launch_id=l.root_launch WHERE l.id=?1 AND l.unit_id=?2 AND l.phase IN ('receipt','released') AND r.pid=?3 AND r.native_start=?4 AND r.boot_id=?5 AND r.uid=?6 AND r.gid=?7)", params![launch,unit,root.pid,root.native_start,root.boot_id,root.uid,root.gid], |row| row.get(0))?;
+            if !verified || root.launch_id != launch || root.unit_id != unit {
+                return Err(Error::RevisionChanged);
+            }
+            if saved.phase == "live" && saved.diagnostic.is_none() {
+                return Ok(Reply::Updated);
+            }
+            transaction.execute(
+                "UPDATE units SET phase='live',diagnostic=NULL,revision=revision+1 WHERE id=?1",
+                [&unit],
+            )?;
+            event(&transaction, &unit, "live", now)?;
         }
         Request::Receipt { launch, pane, root } => {
             let unit_id: String = transaction.query_row(
@@ -935,21 +1204,33 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 )?;
             }
             transaction.execute(
-                "UPDATE unit_launches SET phase='receipt',root_launch=?1 WHERE id=?1",
+                "UPDATE unit_launches SET phase=CASE WHEN phase='released' THEN 'released' ELSE 'receipt' END,root_launch=?1 WHERE id=?1 AND (root_launch IS NOT ?1 OR phase NOT IN ('receipt','released'))",
                 [&launch],
             )?;
-            transaction.execute("UPDATE units SET pane=?1,phase='live',diagnostic=NULL,revision=revision+1 WHERE id=?2 AND launch_id=?3 AND closed IS NULL",params![pane,unit_id,launch])?;
-            event(&transaction, &unit_id, "live", now)?;
+            let changed = transaction.execute("UPDATE units SET pane=?1,phase='live',diagnostic=NULL,revision=revision+1 WHERE id=?2 AND launch_id=?3 AND closed IS NULL AND (pane IS NOT ?1 OR phase<>'live' OR diagnostic IS NOT NULL)",params![pane,unit_id,launch])?;
+            if changed != 0 {
+                event(&transaction, &unit_id, "live", now)?;
+            }
         }
         Request::RetirePane { unit, launch, pane } => {
             super::move_hooks::require_available(&transaction, &unit)?;
-            let saved = units(&transaction)?.into_iter().find(|saved| {
-                saved.id == unit && saved.launch_id == launch && saved.closed.is_some()
-                    && saved.phase == "closed"
-            }).ok_or(Error::RevisionChanged)?;
+            let saved = units(&transaction)?
+                .into_iter()
+                .find(|saved| {
+                    saved.id == unit
+                        && saved.launch_id == launch
+                        && saved.closed.is_some()
+                        && saved.phase == "closed"
+                })
+                .ok_or(Error::RevisionChanged)?;
             if let Some(current) = saved.pane {
-                if current != pane { return Err(Error::RevisionChanged); }
-                transaction.execute("UPDATE units SET pane=NULL,revision=revision+1 WHERE id=?1", [&unit])?;
+                if current != pane {
+                    return Err(Error::RevisionChanged);
+                }
+                transaction.execute(
+                    "UPDATE units SET pane=NULL,revision=revision+1 WHERE id=?1",
+                    [&unit],
+                )?;
                 event(&transaction, &unit, "terminal_retired", now)?;
             }
         }
@@ -963,8 +1244,13 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 .into_iter()
                 .find(|row| row.id == unit && row.operation_id == operation && row.closed.is_none())
                 .ok_or(Error::RevisionChanged)?;
-            if !["stopped", "launch_unknown", "closed"].contains(&phase.as_str()) {
+            if !["stopped", "launch_unknown", "closed"].contains(&phase.as_str())
+                && !(phase == "live" && saved.phase == "live")
+            {
                 return Err(Error::InvalidRequest("phase"));
+            }
+            if saved.phase == phase && saved.diagnostic == diagnostic {
+                return Ok(Reply::Updated);
             }
             if matches!(phase.as_str(), "stopped" | "closed") {
                 archive(&transaction, &saved, now)?;
@@ -1000,15 +1286,48 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             if !matches!(saved.phase.as_str(), "live" | "stopped" | "closed") {
                 return Err(Error::RevisionChanged);
             }
-            if command=="restart" {
-                crate::notifications::emit(&transaction,&crate::notifications::Event {kind:"restarted".into(),level:"quiet".into(),unit:Some(saved.name.clone()),title:format!("{} restarted",saved.name),body:String::new(),key:format!("restarted:{}:{}",saved.name,saved.launch_id),data:serde_json::json!({"launch":saved.launch_id})},now)?;
+            let completed: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM operations o JOIN unit_jobs j ON j.operation=o.id WHERE o.id=?1 AND o.phase='succeeded' AND o.outcome='confirmed' AND j.phase='finished')", [&operation], |row| row.get(0))?;
+            if completed {
+                return Ok(Reply::Updated);
+            }
+            if command == "restart" {
+                crate::notifications::emit(
+                    &transaction,
+                    &crate::notifications::Event {
+                        kind: "restarted".into(),
+                        level: "quiet".into(),
+                        unit: Some(saved.name.clone()),
+                        title: format!("{} restarted", saved.name),
+                        body: String::new(),
+                        key: format!("restarted:{}:{}", saved.name, saved.launch_id),
+                        data: serde_json::json!({"launch":saved.launch_id}),
+                    },
+                    now,
+                )?;
             }
             transaction.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,result=?1,updated_at=?2 WHERE id=?3",params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
-            transaction.execute("UPDATE unit_jobs SET phase='finished' WHERE operation=?1",[&operation])?;
+            transaction.execute(
+                "UPDATE unit_jobs SET phase='finished' WHERE operation=?1",
+                [&operation],
+            )?;
             event(&transaction, &unit, &saved.phase, now)?;
         }
-        Request::Conversation { .. } | Request::Capacity | Request::Session(_) | Request::Runner(_) | Request::Begin(_) | Request::VerificationRoots | Request::ReadStopEvidence {..} | Request::Replay { .. } | Request::JobResult { .. } | Request::Read | Request::View => return Err(Error::InvalidRequest("request")),
+        Request::Conversation { .. }
+        | Request::Capacity
+        | Request::Session(_)
+        | Request::Runner(_)
+        | Request::Begin(_)
+        | Request::VerificationRoots
+        | Request::ReadStopEvidence { .. }
+        | Request::Replay { .. }
+        | Request::JobResult { .. }
+        | Request::Read
+        | Request::View => return Err(Error::InvalidRequest("request")),
     }
+    transaction.execute(
+        "UPDATE meta SET clock_floor=?1 WHERE singleton=1 AND clock_floor<?1",
+        [db(now)?],
+    )?;
     transaction.commit()?;
     Ok(Reply::Updated)
 }

@@ -369,6 +369,183 @@ fn replacement_applies_job_spec_and_preserves_each_launch_history() -> Result<()
 }
 
 #[test]
+fn launch_reconciliation_repeated_unknown_is_idempotent() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "reconcile")?;
+    let request = Request::Transition {
+        unit: unit.id.clone(),
+        operation: unit.operation_id,
+        phase: "launch_unknown".into(),
+        diagnostic: Some("terminal evidence contradicted".into()),
+    };
+    apply(&mut connection, request.clone(), 1002)?;
+    let changes = connection.total_changes();
+    let revision = snapshot(&connection)?.units[0].revision;
+    for _ in 0..5 {
+        apply(&mut connection, request.clone(), 1003)?;
+    }
+    assert_eq!(connection.total_changes(), changes);
+    assert_eq!(snapshot(&connection)?.units[0].revision, revision);
+    Ok(())
+}
+
+#[test]
+fn launch_reconciliation_recovers_old_unknown_with_one_transition() -> Result<()> {
+    let mut connection = database()?;
+    let unit = live(&mut connection, "recover")?;
+    let complete = Request::Complete {
+        unit: unit.id.clone(),
+        operation: unit.operation_id.clone(),
+        command: "start".into(),
+        result: super::super::start_result(&unit),
+    };
+    apply(
+        &mut connection,
+        Request::Released {
+            launch: unit.launch_id.clone(),
+        },
+        1002,
+    )?;
+    apply(&mut connection, complete.clone(), 1002)?;
+    connection.execute("UPDATE units SET phase='launch_unknown',diagnostic='Launch evidence is incomplete; storage IO failure'", [])?;
+    let saved = snapshot(&connection)?;
+    assert!(verification_roots(&connection)?[0].launch_id.is_empty());
+    let before: i64 = connection.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+    let root = saved.launches[0].root.clone().ok_or(Error::NotFound)?;
+    for _ in 0..3 {
+        let current = snapshot(&connection)?.units.remove(0);
+        apply(
+            &mut connection,
+            recovery_request(&current, root.clone())?,
+            1003,
+        )?;
+        apply(
+            &mut connection,
+            Request::Released {
+                launch: unit.launch_id.clone(),
+            },
+            1003,
+        )?;
+        apply(&mut connection, complete.clone(), 1003)?;
+    }
+    let recovered = snapshot(&connection)?;
+    let after: i64 = connection.query_row("SELECT count(*) FROM events", [], |row| row.get(0))?;
+    assert_eq!(after - before, 1);
+    assert_eq!(recovered.units[0].revision, saved.units[0].revision + 1);
+    assert_eq!(recovered.units[0].phase, "live");
+    assert!(recovered.units[0].diagnostic.is_none());
+    assert_eq!(recovered.units[0].session_id, unit.session_id);
+    assert_eq!(recovered.units[0].launch_id, unit.launch_id);
+    assert_eq!(recovered.launches[0].phase, "released");
+    assert_eq!(
+        verification_roots(&connection)?[0].launch_id,
+        unit.launch_id
+    );
+    Ok(())
+}
+
+fn recovery_request(unit: &Unit, root: LaunchRoot) -> Result<Request> {
+    Ok(Request::Recover {
+        unit: unit.id.clone(),
+        launch: unit.launch_id.clone(),
+        operation: unit.operation_id.clone(),
+        revision: unit.revision,
+        pane: unit.pane.clone().ok_or(Error::NotFound)?,
+        root,
+    })
+}
+
+#[test]
+fn launch_recovery_refuses_changed_native_identity_and_snapshot() -> Result<()> {
+    for change in [
+        "pid",
+        "start",
+        "boot",
+        "uid",
+        "gid",
+        "unit",
+        "launch",
+        "pane",
+        "revision",
+        "operation",
+    ] {
+        let mut connection = database()?;
+        let mut unit = live(&mut connection, "proof")?;
+        let mut root = snapshot(&connection)?.launches[0]
+            .root
+            .clone()
+            .ok_or(Error::NotFound)?;
+        match change {
+            "pid" => root.pid += 1,
+            "start" => root.native_start = "ticks:101".into(),
+            "boot" => root.boot_id = "different-boot".into(),
+            "uid" => root.uid += 1,
+            "gid" => root.gid += 1,
+            "unit" => root.unit_id = "different-unit".into(),
+            "launch" => root.launch_id = "different-launch".into(),
+            "pane" => unit.pane = Some("%2".into()),
+            "revision" => unit.revision += 1,
+            "operation" => unit.operation_id = "different-operation".into(),
+            _ => return Err(Error::InvalidRequest("fixture")),
+        }
+        let changes = connection.total_changes();
+        assert!(
+            matches!(
+                apply(&mut connection, recovery_request(&unit, root)?, 1003),
+                Err(Error::RevisionChanged)
+            ),
+            "{change}"
+        );
+        assert_eq!(connection.total_changes(), changes, "{change}");
+    }
+    Ok(())
+}
+
+#[test]
+fn launch_recovery_refuses_a_concurrent_stop_without_changing_queue() -> Result<()> {
+    for status in ["pending", "delivery_unknown"] {
+        let mut connection = database()?;
+        let unit = live(&mut connection, "race")?;
+        apply(
+            &mut connection,
+            Request::Released {
+                launch: unit.launch_id.clone(),
+            },
+            1002,
+        )?;
+        let captured = snapshot(&connection)?;
+        let root = captured.launches[0].root.clone().ok_or(Error::NotFound)?;
+        let recovery = recovery_request(&unit, root)?;
+        let payload = serde_json::json!({"messages":[{"id":"message","text":"retained work","status":status}]}).to_string();
+        connection.execute(
+            "INSERT INTO delivery_queues VALUES(?1,1,?2)",
+            params![unit.id, payload],
+        )?;
+        let mut stop = begin_request("race")?;
+        stop.command = "stop".into();
+        stop.spec = None;
+        apply(&mut connection, Request::Begin(Box::new(stop)), 1003)?;
+        let stopped = snapshot(&connection)?.units.remove(0);
+        assert_eq!(stopped.phase, "stop_intent");
+        let changes = connection.total_changes();
+        assert!(matches!(
+            apply(&mut connection, recovery, 1004),
+            Err(Error::RevisionChanged)
+        ));
+        assert_eq!(connection.total_changes(), changes);
+        let after = snapshot(&connection)?.units.remove(0);
+        assert_eq!(after.phase, "stop_intent");
+        assert_eq!(after.revision, stopped.revision);
+        assert_eq!(after.operation_id, stopped.operation_id);
+        assert_eq!(after.session_id, unit.session_id);
+        let saved: String =
+            connection.query_row("SELECT payload FROM delivery_queues", [], |row| row.get(0))?;
+        assert_eq!(saved, payload);
+    }
+    Ok(())
+}
+
+#[test]
 fn applied_inputs_check_revision_and_leave_identity_unchanged() -> Result<()> {
     let mut connection = database()?;
     let unit = live(&mut connection, "inputs")?;

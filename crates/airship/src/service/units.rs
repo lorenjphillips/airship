@@ -1801,7 +1801,9 @@ pub async fn reconcile(service: &Service) -> Result<(), ErrorRecord> {
     let current = shared_snapshot(service).await?;
     let urgent = current.units.iter().any(|unit| {
         unit.closed.is_none()
-            && (!matches!(unit.phase.as_str(), "live" | "stopped") || unit.spec.runner.is_some())
+            && (!matches!(unit.phase.as_str(), "live" | "stopped")
+                || unit.spec.runner.is_some()
+                || unit.phase == "live" && unit.diagnostic.is_some())
     }) || current
         .jobs
         .iter()

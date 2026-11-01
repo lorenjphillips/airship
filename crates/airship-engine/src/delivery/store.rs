@@ -940,7 +940,7 @@ fn input_attempt(db: &Connection, id: &str) -> Result<Reply> {
     };
     let attempt: Attempt = serde_json::from_str(&payload)?;
     let valid: bool = db.query_row(
-        "SELECT EXISTS(SELECT 1 FROM units u JOIN unit_launches l ON l.id=u.launch_id AND l.root_launch=l.id JOIN delivery_input_tokens t ON t.unit=u.id JOIN meta m ON m.singleton=1 WHERE u.id=?1 AND u.launch_id=?2 AND u.session_id IS ?3 AND u.pane=?4 AND json_extract(u.spec,'$.runtime')=?5 AND coalesce(json_extract(u.spec,'$.socket'),'')=?6 AND u.closed IS NULL AND u.phase='live' AND t.token=?7 AND m.policy_revision=?8)",
+        "SELECT EXISTS(SELECT 1 FROM units u JOIN unit_launches l ON l.id=u.launch_id AND l.root_launch=l.id JOIN delivery_input_tokens t ON t.unit=u.id JOIN meta m ON m.singleton=1 WHERE u.id=?1 AND u.launch_id=?2 AND u.session_id IS ?3 AND u.pane=?4 AND json_extract(u.spec,'$.runtime')=?5 AND coalesce(json_extract(u.spec,'$.socket'),'')=?6 AND u.closed IS NULL AND u.phase='live' AND u.diagnostic IS NULL AND t.token=?7 AND m.policy_revision=?8)",
         params![attempt.fence.unit, attempt.fence.launch, attempt.fence.session, attempt.pane, attempt.runtime, attempt.socket, attempt.id, attempt.policy_revision.map(integer).transpose()?],
         |row| row.get(0),
     )?;
@@ -1518,6 +1518,10 @@ mod tests {
             })?;
         assert!(observed.is_none());
         for (change, restore) in [
+            (
+                "UPDATE units SET diagnostic='Terminal launch evidence unavailable'",
+                "UPDATE units SET diagnostic=NULL",
+            ),
             (
                 "UPDATE launch_roots SET native_start='ticks:8'",
                 "UPDATE launch_roots SET native_start='ticks:7'",

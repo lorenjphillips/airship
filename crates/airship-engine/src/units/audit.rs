@@ -11,7 +11,10 @@ pub(crate) fn eligible(connection: &mut Connection, snapshot: &Snapshot, now: u6
         return Ok(false);
     }
     for unit in snapshot.units.iter().filter(|unit| unit.closed.is_none()) {
-        if !matches!(unit.phase.as_str(), "live" | "stopped") || unit.spec.runner.is_some() {
+        if !matches!(unit.phase.as_str(), "live" | "stopped")
+            || unit.spec.runner.is_some()
+            || unit.phase == "live" && unit.diagnostic.is_some()
+        {
             return Ok(false);
         }
         let session_ops::Reply::State(state) =
