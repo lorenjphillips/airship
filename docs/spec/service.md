@@ -793,7 +793,12 @@ and authentic native user observations also consume it permanently. A crash afte
 leaves delivery unknown; no hook, tick, queued retry or service restart replays that attempt.
 The attempt retains its expected ID, which may be absent, until authentic observation pins its
 first transcript file identity to the same launch, process and pane. A preallocated ID must match
-exactly. Only an exact new native user event confirms delivery. No session, transcript file,
+exactly. Only an exact new native user event confirms delivery.
+Text comparison rules never grant effect attribution. Every receipt requires the attempt's active
+single-owner window and first eligible native user event. Terminal and tick attempts require a
+persisted submit intent; a hook's persisted return intent is its effect boundary. Superseding input,
+control or effect closes either window. Legacy unknown attempts without this evidence remain unknown
+without synthesized stages, owner backfill or replay; already-confirmed legacy receipts remain intact. No session, transcript file,
 completed observation or reply is synthesized. Established and resumed sessions require their
 exact native transcript and retain their ordinary readiness and receipt fences.
 

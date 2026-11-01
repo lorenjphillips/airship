@@ -294,6 +294,13 @@ pub enum ReceiptRule {
     NativeWhitespaceV1,
 }
 impl Attempt {
+    pub fn effect_intended(&self) -> bool {
+        match self.channel.as_str() {
+            "terminal" | "tick" => self.submit_intended,
+            "Stop" | "SessionStart" => true,
+            _ => false,
+        }
+    }
     pub fn receipt_matches(&self, native: &str, body: Option<&str>) -> bool {
         match self.receipt_rule {
             ReceiptRule::Exact => self.text == native,

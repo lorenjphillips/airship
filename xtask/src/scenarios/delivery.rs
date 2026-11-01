@@ -159,6 +159,10 @@ pub fn run_suite() -> io::Result<()> {
                     | "draft-codex"
                     | "draft-cleared"
                     | "metadata"
+                    | "hook-context"
+                    | "legacy"
+                    | "legacy-claude"
+                    | "legacy-codex"
                     | "source-conflict"
                     | "source-conflict-claude"
                     | "source-conflict-codex"
@@ -647,6 +651,23 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         }
         return Ok(());
     }
+    if let Ok(selection) = std::env::var("AIRSHIP_DELIVERY_CASE")
+        && selection.starts_with("legacy")
+    {
+        for runtime in ["claude", "codex"] {
+            if selection == "legacy" || selection == format!("legacy-{runtime}") {
+                first_message_scenario(
+                    root,
+                    executable,
+                    tmux,
+                    runtime,
+                    "legacy-unsubmitted",
+                    &mut daemon,
+                )?;
+            }
+        }
+        return Ok(());
+    }
     if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("metadata") {
         for runtime in ["claude", "codex"] {
             for mode in ["header-missing", "header-delayed"] {
@@ -746,74 +767,76 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         }
         return Ok(());
     }
-    for runtime in ["claude", "codex"] {
-        unused_restart_scenario(root, executable, runtime, &mut daemon)?;
-        unobserved_native_input_scenario(root, executable, tmux, runtime, &mut daemon)?;
-    }
-    cleared_conversation_scenario(root, executable, tmux, &mut daemon)?;
-    for (runtime, mode) in [
-        ("claude", "enabled"),
-        ("claude", "disabled"),
-        ("claude", "delayed"),
-        ("codex", "disabled"),
-        ("claude", "crash"),
-        ("codex", "crash"),
-        ("claude", "edit"),
-        ("codex", "edit"),
-        ("claude", "collapsed"),
-        ("codex", "collapsed"),
-        ("claude", "receipt-mismatch"),
-        ("codex", "receipt-mismatch"),
-        ("claude", "receipt-multiblock"),
-        ("codex", "receipt-multiblock"),
-        ("claude", "receipt-limit"),
-        ("codex", "receipt-limit"),
-        ("claude", "receipt-oversize"),
-        ("codex", "receipt-oversize"),
-        ("claude", "receipt-partial"),
-        ("codex", "receipt-partial"),
-        ("claude", "receipt-unavailable"),
-        ("codex", "receipt-unavailable"),
-        ("claude", "receipt-large"),
-        ("codex", "receipt-large"),
-        ("claude", "receipt-late-limit"),
-        ("codex", "receipt-late-limit"),
-        ("claude", "presubmit-exact"),
-        ("codex", "presubmit-exact"),
-        ("claude", "presubmit-space"),
-        ("codex", "presubmit-space"),
-        ("claude", "presubmit-refused"),
-        ("codex", "presubmit-refused"),
-        ("claude", "receipt-unbound"),
-        ("codex", "receipt-unbound"),
-        ("claude", "held"),
-        ("codex", "held"),
-        ("claude", "render"),
-        ("codex", "render"),
-        ("claude", "render-edit"),
-        ("codex", "render-edit"),
-        ("claude", "render-timeout"),
-        ("codex", "render-timeout"),
-        ("claude", "render-stale"),
-        ("codex", "render-stale"),
-        ("claude", "render-narrow"),
-        ("codex", "render-narrow"),
-        ("claude", "draft"),
-        ("codex", "draft"),
-        ("claude", "draft-edit"),
-        ("codex", "draft-edit"),
-        ("claude", "draft-timeout"),
-        ("codex", "draft-timeout"),
-        ("claude", "draft-cleared"),
-        ("codex", "draft-cleared"),
-        ("claude", "recovery-pending"),
-        ("codex", "recovery-pending"),
-        ("claude", "recovery-unknown"),
-        ("codex", "recovery-unknown"),
-        ("claude", "header"),
-        ("codex", "header"),
-    ] {
-        first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() != Some("hook-context") {
+        for runtime in ["claude", "codex"] {
+            unused_restart_scenario(root, executable, runtime, &mut daemon)?;
+            unobserved_native_input_scenario(root, executable, tmux, runtime, &mut daemon)?;
+        }
+        cleared_conversation_scenario(root, executable, tmux, &mut daemon)?;
+        for (runtime, mode) in [
+            ("claude", "enabled"),
+            ("claude", "disabled"),
+            ("claude", "delayed"),
+            ("codex", "disabled"),
+            ("claude", "crash"),
+            ("codex", "crash"),
+            ("claude", "edit"),
+            ("codex", "edit"),
+            ("claude", "collapsed"),
+            ("codex", "collapsed"),
+            ("claude", "receipt-mismatch"),
+            ("codex", "receipt-mismatch"),
+            ("claude", "receipt-multiblock"),
+            ("codex", "receipt-multiblock"),
+            ("claude", "receipt-limit"),
+            ("codex", "receipt-limit"),
+            ("claude", "receipt-oversize"),
+            ("codex", "receipt-oversize"),
+            ("claude", "receipt-partial"),
+            ("codex", "receipt-partial"),
+            ("claude", "receipt-unavailable"),
+            ("codex", "receipt-unavailable"),
+            ("claude", "receipt-large"),
+            ("codex", "receipt-large"),
+            ("claude", "receipt-late-limit"),
+            ("codex", "receipt-late-limit"),
+            ("claude", "presubmit-exact"),
+            ("codex", "presubmit-exact"),
+            ("claude", "presubmit-space"),
+            ("codex", "presubmit-space"),
+            ("claude", "presubmit-refused"),
+            ("codex", "presubmit-refused"),
+            ("claude", "receipt-unbound"),
+            ("codex", "receipt-unbound"),
+            ("claude", "held"),
+            ("codex", "held"),
+            ("claude", "render"),
+            ("codex", "render"),
+            ("claude", "render-edit"),
+            ("codex", "render-edit"),
+            ("claude", "render-timeout"),
+            ("codex", "render-timeout"),
+            ("claude", "render-stale"),
+            ("codex", "render-stale"),
+            ("claude", "render-narrow"),
+            ("codex", "render-narrow"),
+            ("claude", "draft"),
+            ("codex", "draft"),
+            ("claude", "draft-edit"),
+            ("codex", "draft-edit"),
+            ("claude", "draft-timeout"),
+            ("codex", "draft-timeout"),
+            ("claude", "draft-cleared"),
+            ("codex", "draft-cleared"),
+            ("claude", "recovery-pending"),
+            ("codex", "recovery-pending"),
+            ("claude", "recovery-unknown"),
+            ("codex", "recovery-unknown"),
+            ("claude", "header"),
+            ("codex", "header"),
+        ] {
+            first_message_scenario(root, executable, tmux, runtime, mode, &mut daemon)?;
+        }
     }
     let session = "12345678-1234-4234-8234-123456789abc";
     let project = airship_engine::runtimes::claude::session::project_key(root)
@@ -1234,6 +1257,12 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         retained["events"].as_array().map(Vec::len) == Some(1),
         "stopped retained transcript unavailable",
     )?;
+    if std::env::var("AIRSHIP_DELIVERY_CASE").ok().as_deref() == Some("hook-context") {
+        println!(
+            "hook context: 1 exact native answer receipt, 2 queued input receipts with public replies, dropped hook response remains unknown without replay"
+        );
+        return Ok(());
+    }
     control_scenario(root, executable)?;
     startup_trust_scenario(root, executable)?;
     startup_screen_scenario(root, executable)?;
@@ -2133,6 +2162,7 @@ fn first_message_scenario(
     let header = matches!(
         mode,
         "header"
+            | "legacy-unsubmitted"
             | "header-missing"
             | "header-delayed"
             | "receipt-partial"
@@ -2156,6 +2186,7 @@ fn first_message_scenario(
         "render-conflict" => {
             "--hooks-disabled --paste-render-delay-ms=3000 --source-conflict-on-paste"
         }
+        "legacy-unsubmitted" => "--hooks-disabled --edit-on-paste --paste-render-delay-ms=3000",
         "render-stale" => "--hooks-disabled --paste-render-delay-ms=3000",
         "render-busy" => "--hooks-disabled --paste-busy-ms=8000",
         "render-hook" => "--paste-busy-ms=8000 --paste-busy-hook",
@@ -2417,7 +2448,11 @@ fn first_message_scenario(
         "{large_text}{first_text}\u{a0}Payload spacing\u{a0}\n/fixture/workspace/{}\n",
         "long-unbroken-segment".repeat(10)
     );
-    let text = payload.as_str();
+    let text = if mode == "legacy-unsubmitted" {
+        "@reply legacy exact reply"
+    } else {
+        payload.as_str()
+    };
     let native_text = if matches!(mode, "collapsed" | "receipt-large") {
         let native = text.replace('\t', "    ");
         if runtime == "codex" {
@@ -2569,6 +2604,126 @@ fn first_message_scenario(
             .stdout(fs::File::create(&follow_output)?)
             .stderr(fs::File::create(root.join("first-follow.stderr"))?);
         follower = OwnedChild::spawn(&mut resumed_follow)?;
+    }
+    if mode == "legacy-unsubmitted" {
+        wait(|| {
+            let row = cli(executable, &["queue", "ls", immutable])?["messages"][0].clone();
+            Ok((row["error"]["details"]["receipt_closed"] == true
+                && row.to_string().contains("mismatch persisted"))
+            .then_some(()))
+        })?;
+        let operation = sent["data"]["operation_id"].clone();
+        drop(follow_input);
+        require(
+            follower.wait(Duration::from_secs(5))?.success(),
+            "legacy follower did not stop",
+        )?;
+        drop(daemon.take());
+        {
+            use std::os::unix::fs::MetadataExt;
+            let home = root.join("home/.airship");
+            let paths = airship_engine::paths::Paths::resolve(&home, fs::metadata(&home)?.uid())
+                .map_err(io::Error::other)?;
+            let _owner = paths.acquire_owner().map_err(io::Error::other)?;
+            let connection = rusqlite::Connection::open(home.join("state/control.sqlite3"))
+                .map_err(io::Error::other)?;
+            let attempt: String = connection.query_row(
+                "SELECT id FROM delivery_attempts WHERE unit=?1 AND json_extract(payload,'$.message')=?2",
+                rusqlite::params![immutable, message.as_str()], |row| row.get(0)
+            ).map_err(io::Error::other)?;
+            connection.execute(
+                "UPDATE delivery_attempts SET payload=json_remove(payload,'$.receipt_rule','$.submit_intended','$.receipt_closed','$.receipt_diagnostic') WHERE id=?1 AND confirmed=0",
+                [&attempt]
+            ).map_err(io::Error::other)?;
+            connection
+                .execute(
+                    "DELETE FROM delivery_receipt_owners WHERE unit=?1",
+                    [immutable],
+                )
+                .map_err(io::Error::other)?;
+            connection.execute("UPDATE delivery_queues SET payload=json_remove(payload,'$.messages[0].error') WHERE unit=?1", [immutable]).map_err(io::Error::other)?;
+        }
+        restart_fixture_service(root, executable, daemon)?;
+        let key = |args: &[&str]| -> io::Result<()> {
+            let mut command = Command::new(tmux);
+            command
+                .arg("-S")
+                .arg(root.join("run/tmux.sock"))
+                .args(["send-keys", "-t", pane])
+                .args(args)
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null());
+            require(
+                OwnedChild::spawn(&mut command)?
+                    .wait(Duration::from_secs(5))?
+                    .success(),
+                "legacy manual input failed",
+            )
+        };
+        key(&vec!["BSpace"; "user edited draft".len()])?;
+        let other = "@reply other manual reply";
+        for (manual, reply) in [(other, "other manual reply"), (text, "legacy exact reply")] {
+            key(&["-l", manual])?;
+            key(&["Enter"])?;
+            wait(|| {
+                let state: Value =
+                    serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+                let page = complete_transcript(executable, immutable)?;
+                Ok((state["status"] == "idle"
+                    && page["events"].as_array().is_some_and(|events| {
+                        events
+                            .iter()
+                            .any(|event| event["kind"] == "user" && event["text"] == manual)
+                            && events
+                                .iter()
+                                .any(|event| event["kind"] == "assistant" && event["text"] == reply)
+                    }))
+                .then_some(()))
+            })?;
+        }
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        let before = cli(executable, &["queue", "ls", immutable])?;
+        require(
+            before["messages"][0]["status"] == "delivery_unknown"
+                && before["messages"][0]["native_event_id"].is_null()
+                && before["messages"][0]["error"]["details"]["receipt_closed"] == true,
+            "legacy attempt without submit proof claimed later manual input",
+        )?;
+        restart_fixture_service(root, executable, daemon)?;
+        for _ in 0..3 {
+            cli(executable, &["tick", "--fast"])?;
+        }
+        let after = cli(executable, &["queue", "ls", immutable])?;
+        let state: Value = serde_json::from_slice(&fs::read(directory.join("stub-state.json"))?)?;
+        let received: Vec<Value> = fs::read_to_string(directory.join("stub-received.jsonl"))?
+            .lines()
+            .map(serde_json::from_str)
+            .collect::<Result<_, _>>()?;
+        require(
+            after["messages"][0] == before["messages"][0]
+                && after["messages"][0]["id"] == message
+                && after["messages"][0]["text"] == text
+                && after["messages"][0]["operation"] == operation
+                && state["paste_count"] == 1
+                && state["received"] == 2
+                && state["enter_count"] == 2
+                && received.len() == 2
+                && received[0]["text"] == other
+                && received[1]["text"] == text
+                && cli(executable, &["show", immutable])?["unit"]["session_id"]
+                    == state["session_id"],
+            "legacy upgrade changed original work, native identity or replayed input",
+        )?;
+        cli(executable, &["stop", immutable])?;
+        fs::write(&shim, previous_shim)?;
+        fs::remove_dir_all(&directory)?;
+        println!(
+            "legacy upgrade {runtime}: 2 manual inputs, 2 public replies, 0 attempt receipts, 0 service Enter/replay, original queue/operation/session retained across restart"
+        );
+        return Ok(());
     }
     if mode.starts_with("presubmit-") {
         wait(|| {

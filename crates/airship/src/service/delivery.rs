@@ -1349,14 +1349,9 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
             }
         };
         let mut handled = false;
-        for entry in read.events {
+        if let Some(entry) = read.events.into_iter().next() {
             let event = entry.event;
-            if attempt.receipt_rule == delivery::ReceiptRule::Exact
-                && !attempt.receipt_matches(&event.text, entry.body_v1.as_deref())
-            {
-                continue;
-            }
-            let result = request(
+            request(
                 service,
                 Request::Confirm(Box::new(Evidence {
                     attempt: attempt.id.clone(),
@@ -1373,12 +1368,7 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
                 })),
             )
             .await?;
-            if matches!(result, Reply::Updated(true))
-                || attempt.receipt_rule == delivery::ReceiptRule::NativeWhitespaceV1
-            {
-                handled = true;
-                break;
-            }
+            handled = true;
         }
         if !handled && let Some(issue) = read.issue {
             request(

@@ -725,7 +725,7 @@ fn intent(db: &mut Connection, intent: Intent, now: u64) -> Result<Reply> {
         "A newer input attempt closed native receipt attribution",
         now,
     )?;
-    if attempt.receipt_rule == ReceiptRule::NativeWhitespaceV1 {
+    if attempt.channel != "draft" {
         tx.execute(
             "INSERT INTO delivery_receipt_owners VALUES(?1,?2,0)",
             params![attempt.fence.unit, attempt.id],
@@ -920,12 +920,11 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
     };
     let mut attempt: Attempt = serde_json::from_str(&payload)?;
     let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![attempt.fence.unit,attempt.fence.launch,attempt.fence.session],|row|row.get(0))?;
-    let owner = attempt.receipt_rule == ReceiptRule::Exact
-        || tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2)",
-            params![attempt.fence.unit, attempt.id],
-            |row| row.get::<_, bool>(0),
-        )?;
+    let owner = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2)",
+        params![attempt.fence.unit, attempt.id],
+        |row| row.get::<_, bool>(0),
+    )?;
     let source = match (&attempt.source, &evidence.source) {
         (Some(saved), Some(observed)) => {
             saved.path == observed.path
@@ -939,7 +938,6 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
         || attempt.receipt_closed
         || attempt.channel == "draft"
         || !current
-        || !owner
         || !attempt.belongs_to(crate::units::conversation::revision(
             &tx,
             &attempt.fence.unit,
@@ -954,14 +952,13 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
         return Ok(Reply::Updated(false));
     }
     let consumed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_native_receipts WHERE unit=?1 AND session=?2 AND native_id=?3)", params![attempt.fence.unit,evidence.session,evidence.native_id], |row| row.get(0))?;
-    if attempt.receipt_rule == ReceiptRule::NativeWhitespaceV1 && !attempt.submit_intended {
-        receipt_diagnostic(
-            &tx,
-            &mut attempt,
-            "Native input preceded the attempt's submit boundary",
-            true,
-            now,
-        )?;
+    if !attempt.effect_intended() || !owner {
+        let reason = if !attempt.effect_intended() {
+            "Native input has no persisted attempt effect boundary"
+        } else {
+            "Native input receipt attribution has no active owner"
+        };
+        receipt_diagnostic(&tx, &mut attempt, reason, true, now)?;
         tx.commit()?;
         return Ok(Reply::Updated(false));
     }
@@ -971,20 +968,18 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
         || evidence.ts + 1.0 < attempt.created_at as f64
         || attempt.baseline.contains(&evidence.native_id)
     {
-        if attempt.receipt_rule == ReceiptRule::NativeWhitespaceV1 {
-            let reason = if consumed {
-                "Native user event already belongs to another input attempt"
-            } else if attempt.baseline.contains(&evidence.native_id)
-                || !evidence.ts.is_finite()
-                || evidence.ts + 1.0 < attempt.created_at as f64
-            {
-                "First native user event does not follow the input attempt"
-            } else {
-                "First native user event differs from the attempted input"
-            };
-            receipt_diagnostic(&tx, &mut attempt, reason, true, now)?;
-            tx.commit()?;
-        }
+        let reason = if consumed {
+            "Native user event already belongs to another input attempt"
+        } else if attempt.baseline.contains(&evidence.native_id)
+            || !evidence.ts.is_finite()
+            || evidence.ts + 1.0 < attempt.created_at as f64
+        {
+            "First native user event does not follow the input attempt"
+        } else {
+            "First native user event differs from the attempted input"
+        };
+        receipt_diagnostic(&tx, &mut attempt, reason, true, now)?;
+        tx.commit()?;
         return Ok(Reply::Updated(false));
     }
     tx.execute(
@@ -1136,7 +1131,10 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             let Reply::Attempt(Some(mut attempt)) = input_attempt(&tx, &id)? else {
                 return Ok(Reply::Updated(false));
             };
-            if attempt.submit_intended || attempt.receipt_closed || attempt.channel == "draft" {
+            if attempt.submit_intended
+                || attempt.receipt_closed
+                || !matches!(attempt.channel.as_str(), "terminal" | "tick")
+            {
                 return Ok(Reply::Updated(false));
             }
             attempt.submit_intended = true;
@@ -1472,6 +1470,18 @@ mod tests {
             _ => Err(Error::NotFound),
         }
     }
+    fn submit(db: &mut Connection, attempt: &Attempt) -> Result<()> {
+        if !db.query_row("SELECT EXISTS(SELECT 1 FROM launch_roots)", [], |row| {
+            row.get::<_, bool>(0)
+        })? {
+            own_input(db)?;
+        }
+        assert!(matches!(
+            apply(db, Request::SubmitIntent(attempt.id.clone()), 1000)?,
+            Reply::Updated(true)
+        ));
+        Ok(())
+    }
     fn evidence(attempt: &Attempt) -> Evidence {
         Evidence {
             attempt: attempt.id.clone(),
@@ -1620,6 +1630,7 @@ mod tests {
         assert_eq!(after.messages[1].id, pending);
         assert_eq!(after.messages[2].id, current);
         assert_eq!(after.messages[2].status, "delivery_unknown");
+        submit(&mut db, &attempt)?;
         assert!(!confirmed(&mut db, evidence(&original))?);
         assert!(confirmed(&mut db, evidence(&attempt))?);
         Ok(())
@@ -1627,23 +1638,32 @@ mod tests {
 
     #[test]
     fn display_equivalent_whitespace_is_not_a_native_receipt() -> Result<()> {
-        let mut db = database()?;
         let original = " \u{a0}alpha beta\t\n";
-        let id = enqueue(&mut db, original)?;
-        let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
         for text in [
             "alphabeta",
             "  alpha beta\t\n",
             " \u{a0}alpha beta \n",
             " \u{a0}alpha beta\t",
+            original,
         ] {
+            let mut db = database()?;
+            let id = enqueue(&mut db, original)?;
+            let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+            submit(&mut db, &attempt)?;
             let mut observed = evidence(&attempt);
             observed.text = text.into();
-            assert!(!confirmed(&mut db, observed)?);
-            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+            assert_eq!(confirmed(&mut db, observed)?, text == original);
+            assert_eq!(
+                queue(&db, "unit")?.messages[0].status,
+                if text == original {
+                    "delivered"
+                } else {
+                    "delivery_unknown"
+                }
+            );
+            assert!(!confirmed(&mut db, evidence(&attempt))?);
+            assert_eq!(queue(&db, "unit")?.messages[0].text, original);
         }
-        assert!(confirmed(&mut db, evidence(&attempt))?);
-        assert_eq!(queue(&db, "unit")?.messages[0].text, original);
         Ok(())
     }
 
@@ -1797,7 +1817,12 @@ mod tests {
     }
     #[test]
     fn first_input_requires_ready_launch_and_binds_only_observed_receipt() -> Result<()> {
-        for expected in [None, Some("session")] {
+        for (expected, old_event) in [
+            (None, false),
+            (None, true),
+            (Some("session"), false),
+            (Some("session"), true),
+        ] {
             let mut db = database()?;
             db.execute("INSERT INTO unit_fresh_launches VALUES('launch')", [])?;
             db.execute("INSERT INTO unit_jobs VALUES('start','unit','start','launch','{\"launch\":{\"mode\":\"tui\"}}','finished')", [])?;
@@ -1829,6 +1854,7 @@ mod tests {
                 super::intent(&mut db, intent, 1000)?,
                 Reply::Attempt(None)
             ));
+            submit(&mut db, &attempt)?;
             assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
             assert!(!confirmed(&mut db, evidence(&attempt))?);
             let binding = crate::units::SessionEvidence::StartingTranscript {
@@ -1871,9 +1897,14 @@ mod tests {
             }
             bind_first_input(&db, &attempt.process, "fixture", "%1", "session", &binding)?;
             db.execute("UPDATE units SET session_id='session'", [])?;
-            let mut old = evidence(&attempt);
-            old.ts = 998.0;
-            assert!(!confirmed(&mut db, old)?);
+            if old_event {
+                let mut old = evidence(&attempt);
+                old.ts = 998.0;
+                assert!(!confirmed(&mut db, old)?);
+                assert!(!confirmed(&mut db, evidence(&attempt))?);
+                assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+                continue;
+            }
             let mut wrong = evidence(&attempt);
             if let Some(source) = wrong.source.as_mut() {
                 source.inode = 3;
@@ -1931,44 +1962,53 @@ mod tests {
     }
     #[test]
     fn receipts_reject_partial_assistant_old_offset_wrong_identity_and_launch() -> Result<()> {
-        let mut db = database()?;
-        let id = enqueue(&mut db, "whole message")?;
-        let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
-        let mut cases = vec![];
-        let mut value = evidence(&attempt);
-        value.text = "whole".into();
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.user = false;
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.ts = 998.0;
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.launch = "new-launch".into();
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.session = "other-session".into();
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        if let Some(source) = value.source.as_mut() {
-            source.offset = 99;
+        for index in 0..8 {
+            let mut db = database()?;
+            let id = enqueue(&mut db, "whole message")?;
+            let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+            submit(&mut db, &attempt)?;
+            let mut cases = vec![];
+            let mut value = evidence(&attempt);
+            value.text = "whole".into();
+            cases.push(value);
+            let mut value = evidence(&attempt);
+            value.user = false;
+            cases.push(value);
+            let mut value = evidence(&attempt);
+            value.ts = 998.0;
+            cases.push(value);
+            let mut value = evidence(&attempt);
+            value.launch = "new-launch".into();
+            cases.push(value);
+            let mut value = evidence(&attempt);
+            value.session = "other-session".into();
+            cases.push(value);
+            let mut value = evidence(&attempt);
+            if let Some(source) = value.source.as_mut() {
+                source.offset = 99;
+            }
+            cases.push(value);
+            let mut value = evidence(&attempt);
+            if let Some(source) = value.source.as_mut() {
+                source.inode = 3;
+            }
+            cases.push(value);
+            let mut value = evidence(&attempt);
+            value.source = None;
+            cases.push(value);
+            assert!(!confirmed(&mut db, cases.remove(index))?);
+            let closes = matches!(index, 0 | 2);
+            assert_eq!(confirmed(&mut db, evidence(&attempt))?, !closes);
+            assert_eq!(
+                queue(&db, "unit")?.messages[0].status,
+                if closes {
+                    "delivery_unknown"
+                } else {
+                    "delivered"
+                }
+            );
+            assert!(!confirmed(&mut db, evidence(&attempt))?);
         }
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        if let Some(source) = value.source.as_mut() {
-            source.inode = 3;
-        }
-        cases.push(value);
-        let mut value = evidence(&attempt);
-        value.source = None;
-        cases.push(value);
-        for value in cases {
-            assert!(!confirmed(&mut db, value)?);
-        }
-        assert!(confirmed(&mut db, evidence(&attempt))?);
-        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
-        assert!(!confirmed(&mut db, evidence(&attempt))?);
         Ok(())
     }
     fn unsubmitted_native_attempt(db: &mut Connection, text: &str) -> Result<Attempt> {
@@ -2232,27 +2272,195 @@ mod tests {
         assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
         Ok(())
     }
+    fn exact_hook_attempt(db: &mut Connection, channel: &str) -> Result<Attempt> {
+        insert_decision(db, "hook-receipt")?;
+        answer(db, "hook-receipt")?;
+        begin(db, None, channel)?.ok_or(Error::NotFound)
+    }
+
     #[test]
-    fn legacy_receipt_without_rule_stays_exact_after_schema_reopen() -> Result<()> {
-        let mut db = database()?;
-        let id = enqueue(&mut db, "  exact\tinput  ")?;
-        let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
-        let mut stored = serde_json::to_value(&attempt)?;
-        stored
-            .as_object_mut()
-            .ok_or(Error::NotFound)?
-            .remove("receipt_rule");
-        db.execute(
-            "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
-            params![stored.to_string(), attempt.id],
-        )?;
-        db.execute_batch(SCHEMA)?;
-        let mut changed = evidence(&attempt);
-        changed.text = "exact input".into();
-        assert!(!confirmed(&mut db, changed)?);
-        assert!(confirmed(&mut db, evidence(&attempt))?);
+    fn exact_terminal_receipt_requires_owner_even_after_submit_intent() -> Result<()> {
+        for channel in ["terminal", "tick"] {
+            let mut db = database()?;
+            let id = enqueue(&mut db, "exact submitted input")?;
+            let attempt = begin(&mut db, Some(id), channel)?.ok_or(Error::NotFound)?;
+            submit(&mut db, &attempt)?;
+            db.execute("DELETE FROM delivery_receipt_owners WHERE unit='unit'", [])?;
+            db.execute_batch(SCHEMA)?;
+            assert!(!confirmed(&mut db, evidence(&attempt))?);
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        }
         Ok(())
     }
+
+    #[test]
+    fn exact_hook_receipt_cannot_skip_an_intervening_native_user() -> Result<()> {
+        for channel in ["Stop", "SessionStart"] {
+            let mut db = database()?;
+            let attempt = exact_hook_attempt(&mut db, channel)?;
+            let mut other = evidence(&attempt);
+            other.native_id = "manual-other".into();
+            other.text = "other manual input".into();
+            assert!(!confirmed(&mut db, other)?);
+            db.execute_batch(SCHEMA)?;
+            assert!(!confirmed(&mut db, evidence(&attempt))?);
+            assert_eq!(decision(&db, "hook-receipt")?.status, "delivery_unknown");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn exact_hook_receipt_requires_its_unsuperseded_owner() -> Result<()> {
+        for channel in ["Stop", "SessionStart"] {
+            for boundary in ["manual", "control", "legacy"] {
+                let mut db = database()?;
+                let attempt = exact_hook_attempt(&mut db, channel)?;
+                match boundary {
+                    "manual" => {
+                        apply(
+                            &mut db,
+                            Request::Supersede {
+                                fence: attempt.fence.clone(),
+                            },
+                            1000,
+                        )?;
+                    }
+                    "control" => {
+                        let tx = db.transaction()?;
+                        close_receipt_owner(
+                            &tx,
+                            "unit",
+                            "A native control closed receipt attribution",
+                            1000,
+                        )?;
+                        tx.commit()?;
+                    }
+                    _ => {
+                        db.execute("DELETE FROM delivery_receipt_owners WHERE unit='unit'", [])?;
+                    }
+                }
+                db.execute_batch(SCHEMA)?;
+                assert!(!confirmed(&mut db, evidence(&attempt))?);
+                assert!(!decision(&db, "hook-receipt")?.delivered);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_terminal_without_submit_proof_cannot_claim_later_manual_input() -> Result<()> {
+        for channel in ["terminal", "tick"] {
+            let mut db = database()?;
+            let id = enqueue(&mut db, "legacy exact input")?;
+            let attempt = begin(&mut db, Some(id.clone()), channel)?.ok_or(Error::NotFound)?;
+            let mut stored = serde_json::to_value(&attempt)?;
+            let fields = stored.as_object_mut().ok_or(Error::NotFound)?;
+            for field in [
+                "receipt_rule",
+                "submit_intended",
+                "receipt_closed",
+                "receipt_diagnostic",
+            ] {
+                fields.remove(field);
+            }
+            db.execute(
+                "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+                params![stored.to_string(), attempt.id],
+            )?;
+            db.execute("DELETE FROM delivery_receipt_owners WHERE unit='unit'", [])?;
+            db.execute_batch(SCHEMA)?;
+            let restored = attempts(&db, "unit")?
+                .into_iter()
+                .find(|row| row.id == attempt.id)
+                .ok_or(Error::NotFound)?;
+            assert_eq!(restored.receipt_rule, ReceiptRule::Exact);
+            assert!(!restored.submit_intended);
+            let mut other = evidence(&attempt);
+            other.native_id = "manual-other".into();
+            other.text = "other manual input".into();
+            assert!(!confirmed(&mut db, other)?);
+            db.execute_batch(SCHEMA)?;
+            let mut identical = evidence(&attempt);
+            identical.native_id = "manual-identical".into();
+            assert!(!confirmed(&mut db, identical)?);
+            let after = queue(&db, "unit")?;
+            assert_eq!(after.messages[0].id, id);
+            assert_eq!(after.messages[0].text, "legacy exact input");
+            assert_eq!(after.messages[0].status, "delivery_unknown");
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM delivery_receipts", [], |row| row
+                    .get::<_, i64>(0))?,
+                0
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM delivery_native_receipts", [], |row| {
+                    row.get::<_, i64>(0)
+                })?,
+                0
+            );
+            assert_eq!(
+                db.query_row("SELECT count(*) FROM delivery_attempts", [], |row| row
+                    .get::<_, i64>(0))?,
+                1
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn confirmed_legacy_receipt_survives_missing_submit_fields_and_reopen() -> Result<()> {
+        let mut db = database()?;
+        let attempt = native_attempt(&mut db, "confirmed legacy input")?;
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        let before = serde_json::to_value(queue(&db, "unit")?)?;
+        let receipt: String = db.query_row(
+            "SELECT native_id FROM delivery_native_receipts WHERE attempt=?1",
+            [&attempt.id],
+            |row| row.get(0),
+        )?;
+        db.execute("UPDATE delivery_attempts SET payload=json_remove(payload,'$.receipt_rule','$.submit_intended','$.receipt_closed','$.receipt_diagnostic') WHERE id=?1", [&attempt.id])?;
+        db.execute_batch(SCHEMA)?;
+        assert_eq!(serde_json::to_value(queue(&db, "unit")?)?, before);
+        assert_eq!(
+            db.query_row(
+                "SELECT native_id FROM delivery_native_receipts WHERE attempt=?1",
+                [&attempt.id],
+                |row| row.get::<_, String>(0)
+            )?,
+            receipt
+        );
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM delivery_native_receipts WHERE attempt=?1",
+                [&attempt.id],
+                |row| row.get::<_, i64>(0)
+            )?,
+            1
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn legacy_receipt_without_rule_stays_exact_after_schema_reopen() -> Result<()> {
+        for text in ["exact input", "  exact\tinput  "] {
+            let mut db = database()?;
+            let id = enqueue(&mut db, "  exact\tinput  ")?;
+            let attempt = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+            submit(&mut db, &attempt)?;
+            db.execute("UPDATE delivery_attempts SET payload=json_remove(payload,'$.receipt_rule') WHERE id=?1", [&attempt.id])?;
+            db.execute_batch(SCHEMA)?;
+            let restored = attempts(&db, "unit")?.remove(0);
+            assert_eq!(restored.receipt_rule, ReceiptRule::Exact);
+            assert!(restored.submit_intended);
+            let mut observed = evidence(&attempt);
+            observed.text = text.into();
+            assert_eq!(confirmed(&mut db, observed)?, text == attempt.text);
+            assert!(!confirmed(&mut db, evidence(&attempt))?);
+        }
+        Ok(())
+    }
+
     #[test]
     fn native_receipt_keeps_every_non_whitespace_character() -> Result<()> {
         for text in [
@@ -2305,6 +2513,7 @@ mod tests {
         )?;
         let id = enqueue(&mut db, "same text")?;
         let first = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        submit(&mut db, &first)?;
         let mut old = evidence(&first);
         old.native_id = "old".into();
         assert!(!confirmed(&mut db, old)?);
@@ -2315,7 +2524,7 @@ mod tests {
         generic.token = Some(first.id.clone());
         generic.source = None;
         assert!(!confirmed(&mut db, generic)?);
-        assert!(confirmed(&mut db, evidence(&first))?);
+        assert!(!confirmed(&mut db, evidence(&first))?);
         assert!(confirmed(&mut db, evidence(&second))?);
         Ok(())
     }
@@ -2332,8 +2541,10 @@ mod tests {
         answer(&mut db, "d-priority")?;
         let priority = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
         assert_eq!(priority.decisions, vec!["d-priority"]);
-        assert!(confirmed(&mut db, evidence(&unknown))?);
-        assert!(begin(&mut db, Some(second), "terminal")?.is_some());
+        assert!(!confirmed(&mut db, evidence(&unknown))?);
+        assert!(confirmed(&mut db, evidence(&priority))?);
+        assert!(begin(&mut db, Some(second), "terminal")?.is_none());
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
         Ok(())
     }
     #[test]
@@ -2389,6 +2600,7 @@ mod tests {
             Err(Error::DeliveryCode("outbox_full"))
         ));
         assert_eq!(queue(&db, "unit")?.messages.len(), 20);
+        submit(&mut db, &attempt)?;
         assert!(confirmed(&mut db, evidence(&attempt))?);
         assert!(
             matches!(apply(&mut db, Request::PendingUnits, 1000)?, Reply::PendingUnits(units) if units.is_empty())
@@ -2410,6 +2622,7 @@ mod tests {
         assert_eq!(work(&mut db)?, ["unit"]);
         let attempt = begin(&mut db, Some(id), "tick")?.ok_or(Error::NotFound)?;
         assert_eq!(work(&mut db)?, ["unit"]);
+        submit(&mut db, &attempt)?;
         assert!(confirmed(&mut db, evidence(&attempt))?);
         assert!(work(&mut db)?.is_empty());
         insert_decision(&db, "decision")?;
@@ -2418,6 +2631,7 @@ mod tests {
         assert_eq!(work(&mut db)?, ["unit"]);
         let attempt = begin(&mut db, None, "tick")?.ok_or(Error::NotFound)?;
         assert_eq!(work(&mut db)?, ["unit"]);
+        submit(&mut db, &attempt)?;
         assert!(confirmed(&mut db, evidence(&attempt))?);
         assert!(work(&mut db)?.is_empty());
         Ok(())
@@ -2572,6 +2786,7 @@ mod tests {
             if index == 0 {
                 first = attempt.id.clone();
             }
+            submit(&mut db, &attempt)?;
             let mut proof = evidence(&attempt);
             proof.native_id = format!("native-{index}");
             assert!(confirmed(&mut db, proof)?);
@@ -2627,9 +2842,11 @@ mod tests {
         let mut db = database()?;
         let id = enqueue(&mut db, "repeated exact text")?;
         let first = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        submit(&mut db, &first)?;
         assert!(confirmed(&mut db, evidence(&first))?);
         let id = enqueue(&mut db, "repeated exact text")?;
         let next = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        submit(&mut db, &next)?;
         let mut delayed_hook = evidence(&next);
         delayed_hook.source = None;
         delayed_hook.native_id.clear();
@@ -2655,9 +2872,12 @@ mod tests {
         generic.source = None;
         generic.token = Some(attempt.id.clone());
         assert!(!confirmed(&mut db, generic)?);
-        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        let mut db = database()?;
         let id = enqueue(&mut db, "another input")?;
         let prior = begin(&mut db, Some(id), "terminal")?.ok_or(Error::NotFound)?;
+        submit(&mut db, &prior)?;
         let Reply::Accepted { operation, .. } = mutate(
             &mut db,
             Action::Control {
@@ -2700,7 +2920,7 @@ mod tests {
         generic.source = None;
         generic.token = Some(prior.id.clone());
         assert!(!confirmed(&mut db, generic)?);
-        assert!(confirmed(&mut db, evidence(&prior))?);
+        assert!(!confirmed(&mut db, evidence(&prior))?);
         Ok(())
     }
     #[test]
@@ -3136,6 +3356,7 @@ mod tests {
             if session.is_some() {
                 let attempt =
                     begin(&mut db, Some(id.clone()), "terminal")?.ok_or(Error::NotFound)?;
+                submit(&mut db, &attempt)?;
                 assert!(confirmed(&mut db, evidence(&attempt))?);
                 assert!(begin(&mut db, Some(id), "terminal")?.is_none());
             }

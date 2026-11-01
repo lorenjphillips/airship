@@ -751,7 +751,10 @@ uncertain conversation never silently becomes fresh.
    every other character must match. Queue/paste bytes and raw native evidence remain unchanged.
    This accepts undetected whitespace-only differences, including semantically different code
    indentation or word spacing. It does not establish causality beyond these recorded fences.
-   An unrelated first input closes the window even if a later input matches. Native event consumption
+   An unrelated first input closes the window even if a later input matches.
+   Window ownership applies to exact hook-context receipts as well as terminal input, independently
+   of comparison version. A hook return intent supplies its own effect boundary; it never invents
+   terminal submit proof. Legacy unknown rows without a persisted owner cannot claim later input. Native event consumption
    is unique across attempts. Hook text, idle state, a vanished draft and process liveness are
    insufficient. Existing attempts without a rule and hook-context attempts retain exact native-byte
    matching. Wrapper grammar changes require a new receipt rule version.
