@@ -3020,7 +3020,7 @@ fn first_message_scenario(
             if runtime == "claude" {
                 "Native receipt source is not authenticated: transcript state bound reached; reconciliation required"
             } else {
-                "Native receipt source is not authenticated: rollout state requires reconciliation"
+                "Native receipt source is not authenticated: transcript store bound reached"
             }
         } else {
             match mode {
