@@ -4,6 +4,7 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
 
 @main struct DraftHarness {
     @MainActor static func main() throws {
+        try reservations()
         let name = "airship-draft-tests-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!
         defer { defaults.removePersistentDomain(forName: name) }
@@ -112,5 +113,54 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         precondition(generationStore.get("box-a|unit:current").text == "Newer saved text" && generationStore.get("box-a|unit:current").attachments == [file], "Same-host recovery preserves the exact draft")
         precondition(generationStore.get("box-a|unit:current").attachmentFailure == nil && generationStore.get("box-a|unit:current").attachmentCommand == [], "Recovery never transfers a source-targeted failure command")
         print("Draft, attachment, delivery acknowledgement, paging and tolerance checks passed")
+    }
+    static func reservations() throws {
+        var checks = 0
+        func check(_ value: Bool) { precondition(value, "Reservation receipt ownership"); checks += 1 }
+        var input = ConversationInput(text: "  Exact input\n", command: ["send", "unit", "--queue"], messageID: "message", operationID: "operation", unitID: "unit", launchID: "launch", conversationRevision: 0, phase: .queued)
+        var row = QueuedMessage(id: "message", text: input.text, status: "delivering", operation: "operation", conversation_revision: 0)
+        for cycle in 0..<4 {
+            let revision = cycle * 3 + 1
+            row.status = "delivering"
+            input.observe(row, revision: revision)
+            check(input.fenced)
+            var released = row
+            released.status = "pending"
+            released.error = CLIError(kind: "not_ready", code: "busy", message: "Waiting before input", details: .object(["attempt_id": .string("attempt-\(cycle)"), "input_outcome": .string("not_attempted")]))
+            for stale in [revision - 1, revision] {
+                var copy = input; copy.observe(released, revision: stale, authoritative: true)
+                check(copy.fenced)
+            }
+            for field in ["message", "operation", "conversation", "proof", "attempt"] {
+                var wrong = released
+                switch field {
+                case "message": wrong.id = "other"
+                case "operation": wrong.operation = "other"
+                case "conversation": wrong.conversation_revision = 1
+                case "proof": wrong.error?.details = .object(["attempt_id": .string("attempt-\(cycle)")])
+                default: wrong.error?.details = .object(["attempt_id": .string(""), "input_outcome": .string("not_attempted")])
+                }
+                var copy = input; copy.observe(wrong, revision: revision + 1, authoritative: true)
+                check(copy.fenced)
+            }
+            var unknown = input
+            unknown.observe(QueuedMessage(id: row.id, status: "delivery_unknown", operation: row.operation, conversation_revision: 0), revision: revision + 1)
+            unknown.observe(released, revision: revision + 2, authoritative: true)
+            check(unknown.phase == .unknown && unknown.fenced)
+            if cycle > 0 {
+                var staleAttempt = row; staleAttempt.status = "pending"
+                var copy = input; copy.observe(staleAttempt, revision: revision + 1)
+                check(copy.fenced)
+            }
+            input.observe(released, revision: revision + 1)
+            check(input.phase == .queued && !input.fenced && !input.blocksInput(to: input.binding))
+            check(input.messageID == "message" && input.operationID == "operation" && input.text == "  Exact input\n")
+            input = try JSONDecoder().decode(ConversationInput.self, from: JSONEncoder().encode(input))
+            row = released
+        }
+        row.status = "delivered"; row.native_event_id = "user"; row.session_id = "native"
+        input.observe(row, revision: 20)
+        check(input.phase == .delivered && input.nativeEventID == "user")
+        print("Reservation model: \(checks) checks passed")
     }
 }

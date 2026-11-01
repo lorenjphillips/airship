@@ -1062,6 +1062,12 @@ remains available without assigning the attempt to a replacement unit or queryin
 Queue completion updates its captured scope after selection changes. Rendering, mutation revisions
 and admission use the newest queue snapshot. Unresolved inputs are retained; at most 100 settled
 native acknowledgments or cancellations remain as local receipt records.
+Queue `delivering` remains conservatively fenced but does not itself prove an external input effect.
+A strictly newer `pending` row with explicit `not_attempted` evidence and a new reservation attempt
+ID returns the exact accepted message and operation to queued. Message, operation and conversation
+ownership must match; stale snapshots or reused release receipts cannot clear the fence. Actual
+unknown effects remain inspectable and fenced. Reservation recovery never sends, duplicates or
+restores accepted input into the next draft.
 
 Native Chat sends ordinary text through `send --queue`. The shared status feed’s `unit.queue`
 drives `ChatQueue.swift`: 28 pt single-line rows above the composer, at most four visible before

@@ -873,6 +873,11 @@ struct MessageQueue: Codable, Equatable {
 }
 
 extension QueuedMessage {
+    var notAttemptedID: String? {
+        guard error?.kind == "not_ready", error?.code == "busy", error?.details?["input_outcome"]?.string == "not_attempted",
+              let attempt = error?.details?["attempt_id"]?.string, !attempt.isEmpty else { return nil }
+        return attempt
+    }
     var deliveryLabel: String {
         switch status {
         case "delivered": draft == true ? "Placed in Terminal · press Return there" : "Delivered"

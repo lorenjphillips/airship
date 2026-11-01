@@ -17,6 +17,7 @@ struct ConversationInput: Codable, Identifiable {
     var queuedAttachments: [ChatAttachment]?
     var queueRevision: Int?
     var attemptObserved: Bool?
+    var releasedAttemptID: String?
     var draftPlacement: Bool?
     var nativeEventID: String?
     var unitID: String?
@@ -80,6 +81,13 @@ struct ConversationInput: Codable, Identifiable {
     mutating func observe(_ message: QueuedMessage, revision: Int? = nil, authoritative: Bool = false) {
         guard matches(message) else { return }
         if let previous = queueRevision, let revision, revision < previous { return }
+        let release = message.notAttemptedID
+        let releasesReservation = release != nil && release != releasedAttemptID
+            && revision.map { $0 > (queueRevision ?? $0) } == true
+            && messageID == message.id && operationID != nil && operationID == message.operation
+            && conversationRevision == message.conversation_revision && message.native_event_id == nil
+            && (phase == .attempted || phase == .unknown && !inputMayHaveBeenAttempted)
+            && !["terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(failure?.code ?? "")
         queueRevision = revision ?? queueRevision
         if unitID != nil, conversationRevision == nil { conversationRevision = message.conversation_revision }
         messageID = message.id; operationID = message.operation ?? operationID
@@ -95,8 +103,12 @@ struct ConversationInput: Codable, Identifiable {
         guard ![.delivered, .drafted, .cancelled].contains(phase) else { return }
         switch message.status {
         case "pending":
-            if ![.attempted, .unknown].contains(phase) || phase == .unknown && !inputMayHaveBeenAttempted && authoritative && revision != nil { phase = .queued }
-        case "delivering": attemptObserved = true; if phase != .unknown { phase = .attempted }
+            if releasesReservation { phase = .queued; attemptObserved = false }
+            else if ![.attempted, .unknown].contains(phase) || phase == .unknown && !inputMayHaveBeenAttempted && authoritative && revision != nil && release == nil { phase = .queued }
+            if phase == .queued { releasedAttemptID = release ?? releasedAttemptID }
+        case "delivering":
+            releasedAttemptID = release ?? releasedAttemptID
+            if phase != .unknown { phase = .attempted }
         case "delivered": attemptObserved = true; phase = placesDraft ? .drafted : .delivered
         case "delivery_unknown": attemptObserved = true; phase = .unknown
         default: return
@@ -105,6 +117,8 @@ struct ConversationInput: Codable, Identifiable {
     }
     func matches(_ message: QueuedMessage) -> Bool {
         if let revision = conversationRevision, let received = message.conversation_revision, revision != received { return false }
+        if let messageID, message.id != messageID { return false }
+        if let operationID, let received = message.operation, operationID != received { return false }
         return message.id == messageID || operationID != nil && message.operation == operationID
     }
     static func retained(_ inputs: [Self]) -> [Self] {

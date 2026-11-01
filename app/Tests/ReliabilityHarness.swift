@@ -36,6 +36,7 @@ import Foundation
 
 @main struct ReliabilityHarness {
     @MainActor static func main() async throws {
+        await reservations()
         await sheetRecovery()
         await sendRecovery()
         var checks = 0
@@ -179,6 +180,65 @@ import Foundation
         gated.shutdown()
         check(!gated.canMutate("box-a"), "Shutdown fences further session mutations")
         print("Reliability harness: \(checks) checks passed")
+    }
+    @MainActor static func reservations() async {
+        var checks = 0
+        func check(_ value: Bool) { precondition(value, "Accepted reservation compose recovery"); checks += 1 }
+        for runtime in ["claude", "codex"] {
+            let runner = ReliabilityRunner()
+            runner.suspendSend = true
+            let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+            defer { store.shutdown() }
+            var unit = Unit(name: "worker", runtime: runtime, activity: "idle")
+            unit.unit_id = "unit"; unit.launch_id = "launch"; unit.conversation_revision = 0
+            store.frames["box-a"] = HostStatus(id: "box-a", units: [unit])
+            store.openTerminal("box-a", "worker")
+            let target = store.terminal!
+            let send = Task { await store.chat.sendFirst(target, text: "  Original input\n", store: store, unit: unit) }
+            for _ in 0..<1000 where runner.suspendedSend == nil { await Task.yield() }
+            check(runner.suspendedSend != nil && store.chat.history.items.isEmpty)
+            runner.suspendedSend?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("message"), "operation_id": .string("operation")]))); runner.suspendedSend = nil
+            await send.value
+            let original = store.chat.inputs[0]
+            let attachment = DraftAttachment(path: "/example/next.txt", name: "next.txt", size: 1, kind: "file")
+            store.chat.draft = "Next edit\n"; store.chat.draftAttachments = [attachment]
+            var row = QueuedMessage(id: "message", text: original.text, status: "pending", operation: "operation", conversation_revision: 0)
+            for cycle in 0..<4 {
+                row.status = "delivering"
+                store.chat.observeQueue(MessageQueue(revision: cycle * 2 + 1, messages: [row]), target: target)
+                check(!store.chat.canSubmit(target, store: store))
+                row.status = "pending"
+                row.error = CLIError(kind: "not_ready", code: "busy", message: "Waiting before input", details: .object(["attempt_id": .string("attempt-\(cycle)"), "input_outcome": .string("not_attempted")]))
+                if cycle == 2 {
+                    store.openTerminal("box-b", "other")
+                    store.chat.draft = "Other draft"
+                }
+                store.chat.observeQueue(MessageQueue(revision: cycle * 2 + 2, messages: [row]), target: target)
+                if cycle == 2 {
+                    check(store.chat.draft == "Other draft" && store.chat.inputs.isEmpty)
+                    store.openTerminal(target.host, target.target)
+                }
+                check(store.chat.canSubmit(target, store: store) && store.chat.inputs[0].phase == .queued)
+                check(store.chat.inputs[0].id == original.id && store.chat.inputs[0].messageID == "message" && store.chat.inputs[0].operationID == "operation")
+                check(store.chat.draft == "Next edit\n" && store.chat.draftAttachments == [attachment])
+                check(runner.calls.filter { $0.first == "send" }.count == 1 && store.chat.history.items.isEmpty)
+            }
+            row.status = "delivery_unknown"
+            store.chat.observeQueue(MessageQueue(revision: 9, messages: [row]), target: target)
+            row.status = "pending"
+            store.chat.observeQueue(MessageQueue(revision: 10, messages: [row]), target: target)
+            check(!store.chat.canSubmit(target, store: store) && store.chat.inputs[0].phase == .unknown)
+            row.status = "delivered"; row.native_event_id = "native-user"; row.session_id = "native-session"
+            store.chat.observeQueue(MessageQueue(revision: 11, messages: [row]), target: target)
+            check(store.chat.canSubmit(target, store: store) && store.chat.inputs[0].nativeEventID == "native-user")
+            store.chat.send(target, store: store)
+            for _ in 0..<1000 where runner.suspendedSend == nil { await Task.yield() }
+            check(runner.suspendedSend != nil && runner.calls.filter { $0.first == "send" }.count == 2)
+            runner.suspendedSend?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("next"), "operation_id": .string("next-operation")]))); runner.suspendedSend = nil
+            for _ in 0..<1000 where store.chat.isSending(target) { await Task.yield() }
+            check(store.chat.inputs.last?.text == "Next edit\n" && store.chat.inputs.last?.attachments == [attachment])
+        }
+        print("Reservation compose: \(checks) checks passed")
     }
     @MainActor static func sheetRecovery() async {
         for runtime in ["claude", "codex"] {

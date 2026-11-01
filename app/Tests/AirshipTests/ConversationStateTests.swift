@@ -2,6 +2,37 @@ import XCTest
 @testable import Airship
 
 @MainActor final class ConversationStateTests: XCTestCase {
+    func testReservationReleaseKeepsAcceptedIdentityAndNextDraft() async {
+        for runtime in ["claude", "codex"] {
+            let cli = MockCLI(fixtures: nil)
+            cli.useChatResponse("send", .success(.object(["result": .string("queued"), "message_id": .string("message"), "operation_id": .string("operation")])))
+            let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
+            defer { store.shutdown() }
+            var unit = Unit(name: "worker", runtime: runtime, activity: "idle")
+            unit.unit_id = "unit"; unit.launch_id = "launch"; unit.conversation_revision = 0
+            store.frames["studio"] = HostStatus(id: "studio", units: [unit])
+            store.openTerminal("studio", "worker")
+            let target = store.terminal!
+            await store.chat.sendFirst(target, text: " Exact input\n", store: store, unit: unit)
+            let input = store.chat.inputs.first
+            store.chat.draft = "Next draft"
+            var row = QueuedMessage(id: "message", text: " Exact input\n", status: "pending", operation: "operation", conversation_revision: 0)
+            for cycle in 0..<4 {
+                row.status = "delivering"
+                store.chat.observeQueue(MessageQueue(revision: cycle * 2 + 1, messages: [row]), target: target)
+                XCTAssertFalse(store.chat.canSubmit(target, store: store))
+                row.status = "pending"
+                row.error = CLIError(kind: "not_ready", code: "busy", details: .object(["attempt_id": .string("attempt-\(cycle)"), "input_outcome": .string("not_attempted")]))
+                store.chat.observeQueue(MessageQueue(revision: cycle * 2 + 2, messages: [row]), target: target)
+                XCTAssertTrue(store.chat.canSubmit(target, store: store))
+                XCTAssertEqual(store.chat.inputs.first?.phase, .queued)
+                XCTAssertEqual(store.chat.inputs.first?.id, input?.id)
+                XCTAssertEqual(store.chat.inputs.first?.text, " Exact input\n")
+                XCTAssertEqual(store.chat.draft, "Next draft")
+                XCTAssertTrue(store.chat.history.items.isEmpty)
+            }
+        }
+    }
     func testSelectionAndSessionRefreshPreserveDraftAndSlashState() async {
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
         store.openTerminal("studio", "worker")
