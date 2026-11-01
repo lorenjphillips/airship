@@ -18,7 +18,12 @@ fn no_input(directory: &Path) -> io::Result<()> {
     )
 }
 
-fn delivered(executable: &Path, unit: &str, accepted: &Value, text: &str) -> io::Result<Value> {
+pub(super) fn delivered(
+    executable: &Path,
+    unit: &str,
+    accepted: &Value,
+    text: &str,
+) -> io::Result<Value> {
     let row = wait(|| {
         cli(executable, &["tick", "--fast"])?;
         let queue = cli(executable, &["queue", "ls", unit])?;

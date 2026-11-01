@@ -4,6 +4,8 @@ mod idle_trust;
 mod launch_recovery;
 #[path = "delivery_paste.rs"]
 mod paste_recovery;
+#[path = "delivery_source.rs"]
+mod startup_source;
 #[cfg(target_os = "macos")]
 use crate::safety::{Fixture, OwnedChild};
 #[cfg(target_os = "linux")]
@@ -169,6 +171,11 @@ pub fn run_suite() -> io::Result<()> {
                     | "idle-trust-codex-header"
                     | "idle-trust-navigation"
                     | "idle-trust-codex-navigation"
+                    | "startup-source"
+                    | "startup-source-disappear"
+                    | "startup-source-neighbor"
+                    | "startup-source-loss"
+                    | "startup-source-bound-loss"
                     | "paste-source-claude"
                     | "paste-source-codex"
                     | "clear-command"
@@ -601,6 +608,13 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .is_some_and(|case| case.starts_with("idle-trust"))
     {
         idle_trust::run(root, executable, &mut daemon)?;
+        return Ok(());
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE")
+        .ok()
+        .is_some_and(|case| case.starts_with("startup-source"))
+    {
+        startup_source::run(root, executable, &mut daemon)?;
         return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE")

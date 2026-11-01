@@ -39,6 +39,7 @@ pub struct Tui {
     header_on_trust: bool,
     header_on_navigation: bool,
     startup_login: bool,
+    startup_source: Option<String>,
     session_on_input: bool,
     delayed_start: bool,
     missing_start: bool,
@@ -53,6 +54,7 @@ pub struct Tui {
     paste_busy: Duration,
     paste_busy_hook: bool,
     source_conflict_on_paste: bool,
+    source_loss_on_paste: bool,
     header_on_paste: bool,
     paste_torn: Duration,
     render_busy: bool,
@@ -186,6 +188,7 @@ impl Tui {
         let mut header_on_trust = false;
         let mut header_on_navigation = false;
         let mut startup_login = false;
+        let mut startup_source = None;
         let mut session_on_input = false;
         let mut hooks_disabled = false;
         let mut delayed_start = false;
@@ -198,6 +201,7 @@ impl Tui {
         let mut paste_busy = Duration::ZERO;
         let mut paste_busy_hook = false;
         let mut source_conflict_on_paste = false;
+        let mut source_loss_on_paste = false;
         let mut header_on_paste = false;
         let mut paste_torn = Duration::ZERO;
         let mut columns = 80;
@@ -236,6 +240,7 @@ impl Tui {
                 "--header-on-trust" => header_on_trust = true,
                 "--header-on-navigation" => header_on_navigation = true,
                 "--startup-login" => startup_login = true,
+                "--startup-source" => startup_source = Some(value()?.clone()),
                 "--session-on-input" => session_on_input = true,
                 "--hooks-disabled" => hooks_disabled = true,
                 "--startup-hook-delayed" => delayed_start = true,
@@ -253,6 +258,7 @@ impl Tui {
                 }
                 "--paste-busy-hook" => paste_busy_hook = true,
                 "--source-conflict-on-paste" => source_conflict_on_paste = true,
+                "--source-loss-on-paste" => source_loss_on_paste = true,
                 "--header-on-paste" => header_on_paste = true,
                 "--paste-busy-ms" | "--paste-torn-ms" => {
                     let millis = value()?.parse::<u64>().map_err(io::Error::other)?;
@@ -419,6 +425,7 @@ impl Tui {
             header_on_trust,
             header_on_navigation,
             startup_login,
+            startup_source: startup_source.filter(|_| !resume),
             session_on_input,
             delayed_start,
             missing_start,
@@ -433,6 +440,7 @@ impl Tui {
             paste_busy,
             paste_busy_hook,
             source_conflict_on_paste,
+            source_loss_on_paste,
             header_on_paste,
             paste_torn,
             render_busy: false,
@@ -1182,6 +1190,97 @@ impl Tui {
     }
 
     pub fn run(&mut self, input: &Receiver<u8>, output: &mut impl Write) -> io::Result<u8> {
+        if let Some(mode) = self.startup_source.take() {
+            if self.emulation != Emulation::Codex || !self.session_on_input {
+                return Err(io::Error::other(
+                    "startup source requires deferred native session",
+                ));
+            }
+            let parent = self
+                .transcript
+                .parent()
+                .ok_or_else(|| io::Error::other("source parent"))?;
+            let neighbor = parent.join("rollout-11111111-2222-4333-8444-555555555555.jsonl");
+            fs::write(
+                &neighbor,
+                format!(
+                    "{}\n",
+                    json!({"type":"session_meta","payload":{"id":"11111111-2222-4333-8444-555555555555","cwd":self.cwd}})
+                ),
+            )?;
+            let neighbor_reader = if mode == "disappear" {
+                None
+            } else {
+                Some(File::open(&neighbor)?)
+            };
+            let source_id = if mode == "bound-loss" {
+                "bbbbbbbb-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+            } else {
+                "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
+            };
+            let partial = parent.join(format!("rollout-{source_id}.jsonl"));
+            let mut writer = OpenOptions::new()
+                .create_new(true)
+                .write(true)
+                .open(&partial)?;
+            writer.write_all(b"{\"type\":\"session_meta\",\"payload\":")?;
+            if mode == "bound-loss" {
+                serde_json::to_writer(&mut writer, &json!({"id":source_id,"cwd":self.cwd}))?;
+                writer.write_all(b"}\n")?;
+                self.session = source_id.into();
+                self.transcript = partial.clone();
+                self.state["session_id"] = json!(self.session);
+                self.session_on_input = false;
+            }
+            self.state["startup_source"] = json!(mode);
+            self.save()?;
+            self.draw(output)?;
+            let until = Instant::now() + Duration::from_secs(30);
+            while !self.directory.join("source-release").exists() {
+                if Instant::now() >= until {
+                    return Err(io::Error::other("startup source release timed out"));
+                }
+                match input.recv_timeout(Duration::from_millis(20)) {
+                    Ok(_) => return Err(io::Error::other("input arrived during partial source")),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(error) => return Err(io::Error::other(error)),
+                }
+            }
+            drop(neighbor_reader);
+            if mode == "complete" {
+                serde_json::to_writer(&mut writer, &json!({"id":source_id,"cwd":self.cwd}))?;
+                writer.write_all(b"}\n")?;
+                self.session = source_id.into();
+                self.transcript = partial;
+                self.state["session_id"] = json!(self.session);
+                self.session_on_input = false;
+                self.held.push(writer);
+            } else if mode == "bound-loss" {
+                drop(writer);
+                self.state["source_released"] = json!(true);
+                self.save()?;
+                let until = Instant::now() + Duration::from_secs(30);
+                while !self.directory.join("source-restore").exists() {
+                    if Instant::now() >= until {
+                        return Err(io::Error::other("source restore timed out"));
+                    }
+                    match input.recv_timeout(Duration::from_millis(20)) {
+                        Ok(_) => {
+                            return Err(io::Error::other("input arrived after bound source loss"));
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                        Err(error) => return Err(io::Error::other(error)),
+                    }
+                }
+                self.held
+                    .push(OpenOptions::new().append(true).open(partial)?);
+            } else {
+                drop(writer);
+                fs::remove_file(partial)?;
+            }
+            self.state["source_released"] = json!(true);
+            self.save()?;
+        }
         if self.startup_login {
             self.dialog = Some("login".into());
             self.draw(output)?;
@@ -1393,6 +1492,38 @@ impl Tui {
                             }
                             self.render_busy = false;
                             self.state["status"] = json!("idle");
+                            self.save()?;
+                        }
+                        if self.source_loss_on_paste {
+                            self.source_loss_on_paste = false;
+                            self.held.clear();
+                            let retained = self.directory.join("lost-source.jsonl");
+                            fs::rename(&self.transcript, &retained)?;
+                            self.state["source_lost"] = json!(true);
+                            self.save()?;
+                            let until = Instant::now() + Duration::from_secs(30);
+                            while !self.directory.join("source-restore").exists() {
+                                if Instant::now() >= until {
+                                    return Err(io::Error::other(
+                                        "pasted source restore timed out",
+                                    ));
+                                }
+                                match input.recv_timeout(Duration::from_millis(20)) {
+                                    Ok(_) => {
+                                        return Err(io::Error::other(
+                                            "input arrived after pasted source loss",
+                                        ));
+                                    }
+                                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                                    Err(error) => return Err(io::Error::other(error)),
+                                }
+                            }
+                            fs::rename(retained, &self.transcript)?;
+                            if self.emulation == Emulation::Codex {
+                                self.held
+                                    .push(OpenOptions::new().append(true).open(&self.transcript)?);
+                            }
+                            self.state["source_restored"] = json!(true);
                             self.save()?;
                         }
                         if self.source_conflict_on_paste {

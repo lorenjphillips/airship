@@ -798,3 +798,17 @@ sandbox, disposable environment and deadlines. The runner rejects zero or incomp
 executes the containment-marked tests explicitly, and retains evidence on failure. The optional
 service fixture proves opt-in periodic capture, cadence suppression and unchanged unit/launch
 identity without launching any runtime. Cross-host live service validation remains a separate gate.
+
+The contained delivery selector `AIRSHIP_DELIVERY_CASE=startup-source` exercises an initially
+partial native metadata record that disappears, a same-workspace neighboring rollout held
+read-only by the target runtime, partial metadata completed on its original writer, and an
+authenticated empty source lost and restored across service restart. Partial-source cases wait
+for committed writable-source observation before release. Each
+case preserves the original accepted message, joins its authentic native user receipt to an
+ordered public reply, restarts the service and resumes the exact native conversation for one
+continued message. Native logs require two inputs, two pastes and two message Enter effects
+per case with no duplicates. The focused `startup-source-disappear` and
+`startup-source-neighbor` selectors retain failing-before evidence independently.
+Both runtimes also lose an authenticated source after paste but before Enter. These negative
+cases require one paste, zero Enter effects and receipts, the same native ID and original unknown
+queue/operation through service restart and exact-source restoration, and no automatic replay.
