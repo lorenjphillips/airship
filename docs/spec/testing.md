@@ -37,6 +37,9 @@ These rules apply before the first native executable integration test lands:
   nested plugin sandbox and allow writes to fresh atomic-staging and build-temp directories created by
   the Swift build and XCTest tools; final renames still land under the fixture root.
   Production NO_SERVICES refusal and runner checks remain defense in depth on both platforms.
+- App source or test merges require `app/Tests/check.sh swiftpm` on a host with XCTest, in addition
+  to the contained standalone and full production harnesses. Record the tested commit and executed,
+  skipped and failed counts. Missing XCTest is pending, never a substitute passing build.
 - Assert public JSON/exits, durable state and effect receipts. Keep all required legacy assertions;
   a compiling fixture or parser/schema check is not behavior coverage.
 

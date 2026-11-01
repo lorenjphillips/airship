@@ -374,7 +374,9 @@ A "Moves" strip appears above the hosts only while a terminal-state move exists:
 
 Managed Move entries capture the optional immutable unit ID separately from the display label.
 Drag serialization, destination preflight and final dispatch retain the same selector across
-feed changes. Legacy and raw-pane payloads remain compatible. Historical move records currently
+feed changes. Bound drags use `airship-move-v2` with exactly host, display name and immutable unit ID;
+the legacy `airship-move` form accepts exactly host and display name. Extra fields never become
+implicit ownership. Legacy and raw-pane payloads remain compatible. Historical move records currently
 lack an immutable source binding; rolled-back rows offer inspection rather than reconstructing a
 new Move from their old display name. Select the original current unit explicitly to move again.
 

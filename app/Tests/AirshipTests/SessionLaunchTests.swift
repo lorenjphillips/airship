@@ -133,7 +133,7 @@ private final class SessionRunner: CLIRunner, @unchecked Sendable {
         XCTAssertFalse(runner.calls.contains { $0.first == "start" })
         XCTAssertTrue(session.editable)
         await store.startSession(session)
-        XCTAssertEqual(session.state.runtime, "")
+        XCTAssertEqual(session.state.runtime, "codex")
         XCTAssertEqual(session.launchedUnit?.runtime, "codex")
         XCTAssertEqual(session.state.cwd, "/project")
         XCTAssertEqual(store.terminal?.target, "fresh")

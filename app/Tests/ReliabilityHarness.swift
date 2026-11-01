@@ -215,6 +215,6 @@ import Foundation
             await UnitActions.run("box-b", Unit(name: "missing"), store, closing: true)
             precondition(store.terminal == nil, "Close must close the unchanged selected legacy detail even without a feed row")
         }
-        print("Send recovery: 18 exact-input, explicit retry, changed-draft, unknown-outcome and missing-row close checks passed")
+        print("Send recovery: 16 exact-input, explicit retry, changed-draft, unknown-outcome and missing-row close checks passed")
     }
 }

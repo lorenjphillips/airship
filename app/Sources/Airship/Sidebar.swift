@@ -490,7 +490,7 @@ struct UnitSidebarRow: View {
         let undoArgs: [String]
         if closing {
             if let target = s.terminal, target.host == host, target.target == name,
-               s.unitForDisplay(target)?.conversationBinding == unit.conversationBinding,
+               (s.unitForDisplay(target)?.conversationBinding ?? ConversationBinding()) == unit.conversationBinding,
                s.chat.projectionIdentity(target, store: s) == selection, s.termGeneration == generation { s.closeTerminal() }
             guard let id = result.data?["history"]?["id"]?.string else {
                 s.setToast(Toast(message: "Closed \(name) to History", hint: "Open History to resume this session", error: false))

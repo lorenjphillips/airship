@@ -6,7 +6,7 @@ struct MoveSource: Equatable {
     var name: String
     var unitID: String? = nil
     var target: String { host + ":" + (unitID ?? name) }
-    var payload: String { "airship-move\t\(host)\t\(name)" + (unitID.map { "\t" + $0 } ?? "") }
+    var payload: String { unitID.map { "airship-move-v2\t\(host)\t\(name)\t" + $0 } ?? "airship-move\t\(host)\t\(name)" }
     static func recovery(_ move: MoveRecord) -> MoveSource? {
         guard move.state == "rolled_back", let host = move.from, !host.isEmpty,
               let id = move.unit_id, !id.isEmpty, let label = move.unit, !label.isEmpty else { return nil }
@@ -16,8 +16,8 @@ struct MoveSource: Equatable {
     }
     static func decode(_ text: String) -> MoveSource? {
         let pieces = text.split(separator: "\t", omittingEmptySubsequences: false)
-        guard [3, 4].contains(pieces.count), pieces[0] == "airship-move", !pieces[1].isEmpty, !pieces[2].isEmpty else { return nil }
-        if pieces.count == 4, pieces[3].isEmpty { return nil }
+        guard pieces.count == 3 && pieces[0] == "airship-move" || pieces.count == 4 && pieces[0] == "airship-move-v2" else { return nil }
+        guard pieces.dropFirst().allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isNewline) }) else { return nil }
         return MoveSource(host: String(pieces[1]), name: String(pieces[2]), unitID: pieces.count == 4 ? String(pieces[3]) : nil)
     }
 }
