@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Write},
     os::unix::process::CommandExt,
     path::Path,
     process::{Command, Stdio},
@@ -28,6 +29,13 @@ pub fn ssh(args: &[String]) -> io::Result<()> {
     let remote = args
         .get(separator + 2)
         .ok_or_else(|| io::Error::other("SSH command missing"))?;
+    writeln!(
+        fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(root.join("ssh-attempts"))?,
+        "{alias}"
+    )?;
     let cluster: serde_json::Value = serde_json::from_slice(&fs::read(root.join("cluster.json"))?)?;
     let home = cluster[alias]
         .as_str()

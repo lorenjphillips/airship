@@ -77,6 +77,11 @@ cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|
 
 The full unit suite runs the launchd check in a separate fixture so initialization cannot rename
 the host used by the placement and resolver refusal checks.
+The transport suite also exercises initial Move reservation with two isolated service writers over
+the authenticated stdio bridge, both native adapter specifications and an offline configured controller.
+It checks writer-owned conversation capture, exact destination records, idempotent reservation and
+refusal of altered role, binding, driver and conversation facts. The runtime state in this reservation
+test is seeded through writer requests; full runtime cutover remains covered by the unit Move scenarios.
 On macOS, `test-launchd` renders the installer plist inside a disposable fixture and starts its
 arguments with a cleared launchd-style environment, closed stdin and cwd `/`, under inherited
 containment. It verifies stub lifecycle and repeated managed runtime probe cleanup without loading

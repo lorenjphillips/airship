@@ -91,6 +91,12 @@ destination launch never advances revision again. Original facts remain
 inspectable. Legacy records can acquire this snapshot only from the still-matching source unit,
 launch and session at a source transition; a destination cannot infer missing facts as fresh.
 
+Initial destination reservation carries the specification returned by the source writer, including
+its captured conversation facts, just as reservation recovery does. The destination requires exact
+agreement with the authenticated source record for role, binding, driver authority and specification.
+The source record carried by the delegated request is the authority for this comparison; a source
+driving its own move does not need the configured controller online when peer trust is already enrolled.
+
 ## 3. CLI
 
 ```

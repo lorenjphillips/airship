@@ -25,7 +25,8 @@ pub fn run_suite() -> io::Result<()> {
     #[cfg(target_os = "linux")]
     {
         run_linux(binary, "transport::tests::", 9, false)?;
-        service_suite()
+        service_suite("service::bridge::tests::", 2)?;
+        service_suite("service::moves::reservation_tests::", 1)
     }
     #[cfg(target_os = "macos")]
     {
@@ -64,11 +65,12 @@ pub fn run_suite() -> io::Result<()> {
             "transport core contained acceptance passed ({})",
             std::env::consts::OS
         );
-        service_suite()
+        service_suite("service::bridge::tests::", 2)?;
+        service_suite("service::moves::reservation_tests::", 1)
     }
 }
 
-fn service_suite() -> io::Result<()> {
+fn service_suite(filter: &str, count: usize) -> io::Result<()> {
     let xtask = std::env::current_exe()?.canonicalize()?;
     let debug = xtask
         .parent()
@@ -95,7 +97,7 @@ fn service_suite() -> io::Result<()> {
         .1;
     #[cfg(target_os = "linux")]
     {
-        run_linux(binary, "service::bridge::tests::", 2, true)
+        run_linux(binary, filter, count, true)
     }
     #[cfg(target_os = "macos")]
     {
@@ -105,7 +107,7 @@ fn service_suite() -> io::Result<()> {
         let measured = fixture.run_measured(
             binary.as_os_str(),
             &[
-                "service::bridge::tests::".into(),
+                filter.into(),
                 "--ignored".into(),
                 "--test-threads=1".into(),
                 "--nocapture".into(),
@@ -117,7 +119,7 @@ fn service_suite() -> io::Result<()> {
         if !status.success() {
             eprint!("{}", String::from_utf8_lossy(&measured.stderr));
         }
-        if !status.success() || !output.contains("test result: ok. 2 passed;") {
+        if !status.success() || !output.contains(&format!("test result: ok. {count} passed;")) {
             return Err(io::Error::other(format!(
                 "{output} service transport failed; evidence {}",
                 fixture.root().display()

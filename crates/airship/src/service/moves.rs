@@ -3847,7 +3847,7 @@ async fn admit_move(
                 .join("handoff.md");
             let (on_move, resume_note) = move_policy(service, &saved)?;
             let spec = json!({"on_move":on_move,"resume_note":resume_note,"destination_session_id":destination_session,"strategy":strategy,"handoff_path":handoff_path,"handoff_before":handoff_stamp(&handoff_path),"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or_else(|| if context.runtimes.contains_key(&saved.spec.runtime) { &saved.spec.runtime } else { context.runtimes.keys().next().map(String::as_str).unwrap_or(&saved.spec.runtime) }),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some() && !airship_engine::units::plain::is_plain(&saved.spec),"command":airship_engine::units::plain::is_plain(&saved.spec) || saved.spec.runner.is_none() && saved.spec.oneshot});
-            let mut create = moves::Create {
+            let create = moves::Create {
                 binding,
                 role: Role::Source,
                 driver,
@@ -3867,38 +3867,7 @@ async fn admit_move(
             };
             let _guard = context.gate.lock().await;
             test_fault(service, &id, moves::Phase::Reserve, "before")?;
-            moves::request(&service.writer, Request::Create(Box::new(create.clone())))
-                .await
-                .map_err(failure)?;
-            create.role = Role::Destination;
-            let source = record(service, &id, Role::Source).await?;
-            create.driver = source.driver.clone();
-            if source.binding.destination == service.host {
-                if let Err(failed) =
-                    moves::request(&service.writer, Request::Create(Box::new(create))).await
-                {
-                    cancel_source(service, &source).await?;
-                    return Err(failure(failed));
-                }
-            } else {
-                if let Err(problem) = remote(
-                    service,
-                    &source,
-                    CommandId::InternalMoveReserve,
-                    json!({"create":create}),
-                    None,
-                )
-                .await
-                {
-                    if !matches!(
-                        problem.code.as_str(),
-                        "unreachable" | "service_unavailable" | "operation_outcome_unknown"
-                    ) {
-                        cancel_source(service, &record(service, &id, Role::Source).await?).await?;
-                    }
-                    return Err(problem);
-                }
-            }
+            reserve(service, create).await?;
         }
         Err(failure) => return Err(failure),
     }
@@ -3909,6 +3878,47 @@ async fn admit_move(
         return Ok((outcome(&view(service, &id).await?, true)?, None));
     }
     wait_move(service, &id, Duration::from_secs(120)).await
+}
+
+async fn reserve(service: &Service, mut create: moves::Create) -> Result<(), ErrorRecord> {
+    moves::request(&service.writer, Request::Create(Box::new(create.clone())))
+        .await
+        .map_err(failure)?;
+    create.role = Role::Destination;
+    let source = record(service, &create.binding.id, Role::Source).await?;
+    create.driver = source.driver.clone();
+    create.spec = source.spec.clone();
+    if source.binding.destination == service.host {
+        if let Err(failed) =
+            moves::request(&service.writer, Request::Create(Box::new(create))).await
+        {
+            cancel_source(service, &source).await?;
+            return Err(failure(failed));
+        }
+    } else {
+        if let Err(problem) = remote(
+            service,
+            &source,
+            CommandId::InternalMoveReserve,
+            json!({"create":create}),
+            None,
+        )
+        .await
+        {
+            if !matches!(
+                problem.code.as_str(),
+                "unreachable" | "service_unavailable" | "operation_outcome_unknown"
+            ) {
+                cancel_source(
+                    service,
+                    &record(service, &source.binding.id, Role::Source).await?,
+                )
+                .await?;
+            }
+            return Err(problem);
+        }
+    }
+    Ok(())
 }
 
 async fn mutate_planned(
@@ -6118,6 +6128,10 @@ pub(super) async fn forward_live(
     }
     Ok(envelope.data)
 }
+
+#[cfg(test)]
+#[path = "move_reservation_tests.rs"]
+mod reservation_tests;
 
 #[cfg(test)]
 mod tests {
