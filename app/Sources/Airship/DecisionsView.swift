@@ -3,15 +3,15 @@ import SwiftUI
 /// One thing that needs the operator: an open decision or a runtime dialog on a unit or an unmanaged pane.
 enum NeedsItem: Identifiable {
     case decision(String, Decision)
-    case dialog(host: String, target: String, blocked: Blocked, adoptFirst: Bool, canAnswer: Bool)
+    case dialog(host: String, target: String, blocked: Blocked, adoptFirst: Bool, canAnswer: Bool, owner: Unit? = nil)
 
     var id: String {
         switch self {
         case .decision(_, let d): return "decision-" + (d.id ?? d.question ?? "")
-        case .dialog(let h, let t, _, _, _): return "dialog-\(h):\(t)"
+        case .dialog(let h, let t, _, _, _, _): return "dialog-\(h):\(t)"
         }
     }
-    var host: String { switch self { case .decision(let h, _): return h; case .dialog(let h, _, _, _, _): return h } }
+    var host: String { switch self { case .decision(let h, _): return h; case .dialog(let h, _, _, _, _, _): return h } }
 }
 
 /// What the Needs You inbox lists (app.md §6.3): every open decision, then every blocking dialog, oldest first.
@@ -20,7 +20,7 @@ enum NeedsItem: Identifiable {
     static func items(_ store: AirshipStore) -> [NeedsItem] {
         let decisions = store.decisions.map { NeedsItem.decision($0.0, $0.1) }
         let blocked = store.units.filter { $0.1.blocked != nil }.sorted { ($0.1.blocked?.since ?? 0) < ($1.1.blocked?.since ?? 0) }
-            .map { NeedsItem.dialog(host: $0.0, target: $0.1.displayName, blocked: $0.1.blocked!, adoptFirst: false, canAnswer: true) }
+            .map { NeedsItem.dialog(host: $0.0, target: $0.1.displayName, blocked: $0.1.blocked!, adoptFirst: false, canAnswer: true, owner: $0.1) }
         let others = store.hosts.flatMap { h in (store.frames[h]?.other ?? []).filter { $0.blocked != nil && $0.runtime != nil }.map { p in
             NeedsItem.dialog(host: h, target: p.paneRef, blocked: p.blocked!, adoptFirst: true, canAnswer: p.adoptable?.in_place == true) } }
         return (decisions + blocked + others).filter { matches($0, store) }
@@ -28,7 +28,7 @@ enum NeedsItem: Identifiable {
     static func matches(_ item: NeedsItem, _ store: AirshipStore) -> Bool {
         switch item {
         case .decision(let host, let d): return store.matchesFilter(any: [d.question, d.asker?.unit, d.asker?.label, host, store.label(host)])
-        case .dialog(let host, let target, let b, _, _): return store.matchesFilter(any: [target, b.kindLabel, b.text, host, store.label(host)])
+        case .dialog(let host, let target, let b, _, _, _): return store.matchesFilter(any: [target, b.kindLabel, b.text, host, store.label(host)])
         }
     }
 }
@@ -226,6 +226,8 @@ struct DialogCard: View {
     let host: String
     let target: String
     let blocked: Blocked
+    var owner: Unit? = nil
+    var restartTarget: String { owner?.commandTarget ?? target }
     var terminalOutput: String? = nil
     @State private var firstBlockedSince: Double?
     @State private var showOutput = false
@@ -240,7 +242,7 @@ struct DialogCard: View {
     @FocusState private var focusedOption: Int?
 
     private var runtime: String? {
-        store.frames[host]?.units?.first(where: { $0.name == target })?.runtime
+        owner?.runtime ?? store.frames[host]?.units?.first(where: { $0.name == target })?.runtime
         ?? store.frames[host]?.other?.first(where: { $0.id == target || $0.paneRef == target })?.runtime
     }
     private var runtimeLabel: String { runtime == "claude" ? "Claude Code" : runtime?.capitalized ?? "Runtime" }
@@ -273,7 +275,7 @@ struct DialogCard: View {
                 }
                 if blocked.kind == "login" {
                     if let runtime {
-                        RuntimeSignInView(host: host, runtime: runtime, target: adoptFirst ? nil : target,
+                        RuntimeSignInView(host: host, runtime: runtime, target: adoptFirst ? nil : restartTarget,
                                           loginBlocked: true, blockedSince: firstBlockedSince ?? blocked.since, blockedFingerprint: blocked.fingerprint)
                     } else {
                         HostRuntimeSignIns(host: host, loginBlocked: true)

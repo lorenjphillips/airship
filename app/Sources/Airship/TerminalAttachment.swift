@@ -36,6 +36,12 @@ struct TerminalAttachment: Equatable {
 
     func owns(_ value: UUID) -> Bool { token == value }
 
+    @discardableResult func cancelRead() -> Bool {
+        guard let pending = task else { return false }
+        task = nil; pending.cancel()
+        return true
+    }
+
     func read(_ attachment: TerminalAttachment, token value: UUID, runner: any CLIRunner) async -> Envelope? {
         guard owns(value), !Task.isCancelled else { return nil }
         let pending = Task { await runner.run(attachment.arguments, host: attachment.target.host) }

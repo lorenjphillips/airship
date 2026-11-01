@@ -68,8 +68,8 @@ struct NeedsYouPane: View {
                             Group {
                                 switch item {
                                 case .decision(let host, let decision): DecisionCard(host: host, decision: decision, current: item.id == current)
-                                case .dialog(let host, let target, let blocked, let adoptFirst, let canAnswer):
-                                    DialogCard(host: host, target: target, blocked: blocked, adoptFirst: adoptFirst, canAnswer: canAnswer, current: item.id == current)
+                                case .dialog(let host, let target, let blocked, let adoptFirst, let canAnswer, let owner):
+                                    DialogCard(host: host, target: target, blocked: blocked, owner: owner, adoptFirst: adoptFirst, canAnswer: canAnswer, current: item.id == current)
                                 }
                             }
                             .id(item.id)

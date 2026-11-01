@@ -49,13 +49,9 @@ struct TerminalPane: View {
                 .id(attachment.id)
                 .padding(.leading, 10).padding(.top, 6).padding(.bottom, 4)
         }
-        .task(id: term.id) {
-            guard store.sessions[term.id] == nil,
-                  let unit = store.units.first(where: { $0.0 == term.host && $0.1.displayName == term.target })?.1 else { return }
-            let session = SessionLaunch(CreateState(kind: unit.roleName, name: unit.displayName, host: term.host, runtime: unit.runtime ?? "", cwd: unit.dir ?? "", model: ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "", provider: unit.provider ?? "")))
-            session.target = term; session.markSubmitted(); store.sessions[term.id] = session
-            let (roster, defaults) = await store.sessionRoster(term.host)
-            session.roster = roster; session.defaults = defaults
+        .task(id: attachment.id) {
+            guard store.ownsTerminalAttachment(attachment) else { return }
+            store.ensureSession(term)
         }
         .animation(Motion.fast, value: store.termEnded)
         .background(P.sidebar)

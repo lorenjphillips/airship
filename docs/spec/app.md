@@ -986,6 +986,12 @@ invalidate pending dialog reads. Reads keep a matching visible card.
 New resolves configuration read-only before launch; optional roster/default reads run concurrently in a separate cancellable task. Existing-chat transcript loading is independent of roster loading. Guard queued New synchronously
 and seed the sidebar immediately from its result. SessionLaunch records New/config/roster/start/Chat/
 first-idle timestamps for synthetic audits.
+Successful Start results retain their immutable unit and launch even after the user selects another
+conversation. A delayed result cannot replace a conflicting feed row, mounted owner or session
+metadata. Chat and Terminal metadata share the displayed owner; optional roster callbacks lose
+ownership synchronously on replacement. Original first-input receipts and completion belong to
+that retained launch, independently of a reused display name. Late draft seeding preserves edits
+already present in the original composer.
 
 Pending creation/failure has a finite viewport and vertically scrolling SessionBar; long commands
 must not enlarge the split view or hide the sidebar. New closes the old follower before awaiting
@@ -1143,6 +1149,9 @@ launch replacement synchronously cancels the old plan read and releases its surf
 replacement view can mount. Late plans and old teardown callbacks cannot acquire a newer surface.
 Reconnect retains the selected immutable unit. First native-ID binding and same-process clear
 preserve the existing Terminal; raw pane and independent shell routing remain compatible.
+Feed errors cancel pending plan reads with explicit reconnect recovery, while established native
+surfaces remain attached across metadata failure and service loss. Their transport reports exit;
+feed recovery alone neither retires the surface nor starts an attachment loop.
 
 ## 26. Programmatic sessions
 

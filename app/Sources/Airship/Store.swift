@@ -90,6 +90,7 @@ enum ConnectionPhase: String {
     var launchQueued = false
     var pendingSession: SessionLaunch?
     var sessions: [String: SessionLaunch] = [:]
+    var ownedSessions: [String: SessionLaunch] = [:]
     var terminal: TermTarget? {
         willSet { if terminal?.id != newValue?.id { invalidateTerminalAttachment() } }
         didSet { if oldValue?.id != terminal?.id { fileDropSurface = UUID() } }
@@ -418,6 +419,7 @@ enum ConnectionPhase: String {
                     }
                     selectedUnit = (target.id, unit)
                     retainedUnits[target.id] = unit
+                    selectSession(target, unit: unit)
                 }
             }
             frames[id] = visible; lastSeen[id] = Date()
@@ -448,7 +450,10 @@ enum ConnectionPhase: String {
             if frames[id] == nil { frames[id] = HostStatus(id: id) }
             frames[id]?.reachable = error.reachable ?? false; frames[id]?.error = error
             if lastSeen[id] == nil { lastSeen[id] = Date() }
-            if terminal?.host == id { invalidateTerminalAttachment(); chat.close(); chat.ended = true }
+            if terminal?.host == id {
+                if terminalReader.cancelRead() { termEnded = true }
+                chat.close(); chat.ended = true
+            }
             if pendingSession?.state.host == id { cancelDraftReads(pendingSession) }
         case .resync:
             frameTimes.removeAll()
@@ -542,6 +547,7 @@ enum ConnectionPhase: String {
         if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }
         if terminal?.id != id { selectedUnit = nil }
         if let next { selectedUnit = (id, next); retainedUnits[id] = next }
+        selectSession(destination, unit: next)
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
         saveNewDraft(pendingSession)

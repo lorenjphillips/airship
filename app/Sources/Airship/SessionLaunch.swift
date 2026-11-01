@@ -345,14 +345,15 @@ enum RecentFolders {
         let target = TermTarget(host: host, target: name, title: name)
         draft.launchedUnit = decoded
         chat.keepFirstDraft(draft.text, target: target, store: self, unit: decoded)
-        sessionPreferences.removeObject(forKey: "newDraft.v1")
+        if pendingSession == nil || pendingSession === draft { sessionPreferences.removeObject(forKey: "newDraft.v1") }
         draft.target = target
-        let shouldOpen = active && (pendingSession === draft || terminal == draft.target)
-        sessions[target.id] = draft
+        let selected = unitForDisplay(target)
+        let sameOwner = terminal?.id == target.id && TerminalAttachment.processIdentity(selected) == TerminalAttachment.processIdentity(decoded)
+        let shouldOpen = active && (pendingSession === draft || sameOwner)
+        retainSession(draft, target: target, unit: decoded)
+        if sameOwner { sessions[target.id] = draft }
         if frames[host] == nil { frames[host] = HostStatus(id: host) }
-        if let index = frames[host]?.units?.firstIndex(where: { $0.displayName == name }) {
-            frames[host]?.units?[index] = decoded
-        } else {
+        if frames[host]?.units?.contains(where: { $0.displayName == name }) != true {
             if frames[host]?.units == nil { frames[host]?.units = [] }
             frames[host]?.units?.append(decoded)
         }
@@ -370,7 +371,7 @@ enum RecentFolders {
         ShellState.shared.terminalAutofocus = true
         ShellState.shared.selection = .unit(host: host, name: name)
         terminalModes[target.id] = draft.startInTerminal
-        openTerminal(host, name)
+        openTerminal(host, name, unit: sameOwner ? selected : decoded)
         draft.record("chat.open")
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
     }

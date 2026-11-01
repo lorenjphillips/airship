@@ -390,9 +390,11 @@ import Observation
     func keepFirstDraft(_ text: String, target: TermTarget, store: AirshipStore, unit: Unit? = nil) {
         drafts.configure(durable: !store.mock && durableDrafts)
         let scope = unit?.unit_id.map { target.host + "|unit:" + $0 } ?? key(target)
-        var saved = drafts.get(scope); saved.text = text; saved.title = target.title
+        var saved = drafts.get(scope)
+        if saved.text.isEmpty && (saved.attachments ?? []).isEmpty { saved.text = text }
+        saved.title = target.title
         drafts.put(saved, key: scope)
-        if store.terminal?.id == target.id, unit == nil || unit?.unit_id == store.unitForDisplay(target)?.unit_id { selectDraft(target, store: store); draft = text }
+        if store.terminal?.id == target.id, unit == nil || unit?.unit_id == store.unitForDisplay(target)?.unit_id { selectDraft(target, store: store); draft = saved.text }
     }
 
     func sendFirst(_ target: TermTarget, text: String, store: AirshipStore, unit: Unit? = nil) async {
@@ -485,7 +487,7 @@ import Observation
             input.id = prior.id
             saved.inputs?.removeLast()
         }
-        store.sessions[target.id]?.markSubmitted()
+        store.sessionForInput(input, target: target)?.markSubmitted()
         inFlight.insert(target.id)
         saved.inputs = (saved.inputs ?? []) + [input]
         if consumesDraft && saved.text == text && (saved.attachments ?? []) == attachments { saved.text = ""; saved.attachments = [] }
@@ -502,6 +504,7 @@ import Observation
     }
 
     @discardableResult private func submit(_ input: ConversationInput, target: TermTarget, store: AirshipStore) async -> ConversationInput {
+        let session = store.sessionForInput(input, target: target)
         let scoped = input.attachments.map { URL(fileURLWithPath: $0.path) }.filter { $0.startAccessingSecurityScopedResource() }
         defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
         let result = await store.cli.run(input.command, host: target.host, timeout: input.attachments.isEmpty ? 30 : 660)
@@ -513,7 +516,7 @@ import Observation
         if let snapshot = snapshots.max(by: { ($0.revision ?? 0) < ($1.revision ?? 0) }),
            let message = snapshot.messages?.first(where: { completed.matches($0) }) { completed.observe(message, revision: snapshot.revision) }
         finishInput(completed, target: target)
-        store.sessions[target.id]?.pendingText = ""
+        if session?.pendingText == input.text { session?.pendingText = "" }
         store.refresh()
         return completed
     }

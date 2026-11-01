@@ -11,6 +11,8 @@ import Foundation
     var actionPending: CheckedContinuation<Envelope, Never>?
     var attachPending: CheckedContinuation<Envelope, Never>?
     var attachCancelled = 0
+    var startPending: CheckedContinuation<Envelope, Never>?
+    var holdStart = false
     var holdActions = false
     var holdQueue = false
     var queue = MessageQueue()
@@ -33,6 +35,7 @@ import Foundation
             catch { modelsCancelled += 1 }
             return .success()
         case "start":
+            if holdStart { return await withCheckedContinuation { startPending = $0 } }
             var unit: [String: JSONValue] = ["host": .string("box-a"), "name": .string(name), "runtime": .string(runtime), "role": .string("orchestrator"), "activity": .string("starting"), "started": .number(100), "unit_id": .string(unitID), "launch_id": .string(launchID)]
             if runtime == "claude" { unit["session_id"] = .string(session) }
             return .success(.object(["unit": .object(unit)]))
@@ -653,6 +656,72 @@ import Foundation
                 check(messageRunner.calls.count == beforeOffline && offlineMessage.text == "Preserve offline sheet text\t  " && offlineMessage.receipt == nil && staleStore.chat.messageDraft(messageTarget, unit: messageReplacement, store: staleStore) == offlineMessage.text, "Host refusal preserves exact separate sheet draft and issues zero CLI calls")
             }
             staleStore.shutdown()
+            let lateStartRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+            lateStartRunner.namespace = "late-start-"; lateStartRunner.holdStart = true
+            let lateStartStore = AirshipStore(env: [:], runner: lateStartRunner, preferences: prefs)
+            lateStartStore.chat = ChatSession(draftPreferences: prefs)
+            lateStartStore.frames["box-a"] = HostStatus(id: "box-a", units: [])
+            lateStartStore.beginNew(host: "box-a", folder: "/workspace/project")
+            let originalLaunch = lateStartStore.pendingSession!
+            let originalLaunchText = "  Original delayed start\nwith exact text.  "
+            originalLaunch.text = originalLaunchText
+            await originalLaunch.resolution?.value
+            let delayedStart = Task { await lateStartStore.launchDraft(originalLaunch) }
+            try await until("Original Start response is held", { lateStartRunner.startPending != nil })
+            let newerStartUnit = Unit(name: lateStartRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: "newer-start-" + runtime, launch_id: "newer-start-launch", conversation_revision: 0)
+            lateStartStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [newerStartUnit]), ts: nil))
+            lateStartStore.openTerminal("box-a", lateStartRunner.name)
+            let newerStartTarget = lateStartStore.terminal!
+            lateStartStore.chat.draft = "Newer selected draft\t  "
+            let newerSession = SessionLaunch(CreateState(name: newerStartUnit.displayName, host: "box-a", runtime: runtime))
+            newerSession.target = newerStartTarget; newerSession.launchedUnit = newerStartUnit; newerSession.pendingText = "Newer pending input"
+            lateStartStore.sessions[newerStartTarget.id] = newerSession
+            let originalStartUnit = Unit(name: lateStartRunner.name, host: "box-a", role: "orchestrator", runtime: runtime, activity: "idle", session_id: runtime == "claude" ? lateStartRunner.session : nil, unit_id: lateStartRunner.unitID, launch_id: lateStartRunner.launchID, conversation_revision: 0)
+            let originalStartData = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(originalStartUnit))
+            lateStartRunner.startPending?.resume(returning: .success(.object(["unit": originalStartData]))); lateStartRunner.startPending = nil
+            try await until("Delayed original Start proceeds only with its captured first input", { lateStartRunner.pending != nil })
+            check(lateStartStore.unitForDisplay(newerStartTarget)?.unit_id == newerStartUnit.unit_id && lateStartStore.frames["box-a"]?.units?.first?.unit_id == newerStartUnit.unit_id && lateStartStore.sessions[newerStartTarget.id] === newerSession, "Late Start cannot replace a newer same-name selected owner or session metadata")
+            check(lateStartStore.chat.draft == "Newer selected draft\t  " && !newerSession.submitted && newerSession.pendingText == "Newer pending input", "Original first input never marks or consumes replacement session work")
+            let delayedRequest = lateStartRunner.calls.last { $0.first == "send" }!
+            check(delayedRequest[1] == originalStartUnit.unit_id && delayedRequest.contains(originalLaunchText), "Delayed first Send retains original immutable owner and exact text")
+            lateStartRunner.pending?.resume(returning: .local("operation_outcome_unknown", "Original send needs inspection")); lateStartRunner.pending = nil
+            await delayedStart.value
+            check(newerSession.pendingText == "Newer pending input" && lateStartStore.chat.inputs.isEmpty && lateStartStore.chat.draft == "Newer selected draft\t  ", "Late original outcome preserves replacement pending text, receipts and next edits")
+            let startDrafts = ConversationDrafts(defaults: prefs); startDrafts.configure(durable: true)
+            let savedOriginalStart = startDrafts.get("box-a|unit:" + originalStartUnit.unit_id!)
+            check(savedOriginalStart.inputs?.last?.text == originalLaunchText && savedOriginalStart.inputs?.last?.phase == .unknown && savedOriginalStart.inputs?.last?.unitID == originalStartUnit.unit_id, "Original unknown input remains durable in its original immutable scope")
+            lateStartStore.openTerminal("box-a", originalStartUnit.displayName, unit: originalStartUnit)
+            check(lateStartStore.sessions[newerStartTarget.id] === originalLaunch && lateStartStore.chat.inputs.last?.phase == .unknown, "Explicit original-owner reopen recovers its original launch model and receipt")
+            lateStartStore.sessions.removeValue(forKey: newerStartTarget.id)
+            lateStartStore.ownedSessions.removeAll()
+            let metadataCalls = lateStartRunner.calls.filter { $0.first == "models" }.count
+            lateStartStore.ensureSession(newerStartTarget)
+            let pinnedMetadata = lateStartStore.sessions[newerStartTarget.id]!
+            let pinnedRead = pinnedMetadata.metadata
+            try await until("Pinned owner roster reads are suspended", { lateStartRunner.calls.filter { $0.first == "models" }.count > metadataCalls })
+            check(pinnedMetadata.launchedUnit?.unit_id == originalStartUnit.unit_id, "Session metadata is created from the displayed original owner despite same-name feed reuse")
+            lateStartStore.openTerminal("box-a", newerStartUnit.displayName, unit: newerStartUnit)
+            lateStartStore.ensureSession(newerStartTarget)
+            check(lateStartStore.sessions[newerStartTarget.id]?.launchedUnit?.unit_id == newerStartUnit.unit_id && pinnedRead?.isCancelled == true, "Explicit replacement cancels old roster ownership before creating replacement metadata")
+            await pinnedRead?.value
+            let replacementMetadata = lateStartStore.sessions[newerStartTarget.id]
+            var lateBoundReplacement = newerStartUnit; lateBoundReplacement.session_id = "late-metadata-native"
+            lateStartStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [lateBoundReplacement]), ts: nil))
+            lateStartStore.ensureSession(newerStartTarget)
+            check(lateStartStore.sessions[newerStartTarget.id] === replacementMetadata, "First native binding does not churn the captured session metadata model")
+            lateStartStore.chat.draft = "Existing next edit before original seeding"
+            lateStartStore.chat.keepFirstDraft("Earlier launch input", target: newerStartTarget, store: lateStartStore, unit: newerStartUnit)
+            check(lateStartStore.chat.draft == "Existing next edit before original seeding", "Late first-draft seeding preserves already edited text")
+            var loginUnit = originalStartUnit; loginUnit.blocked = Blocked(kind: "login", fingerprint: "original-login")
+            lateStartStore.frames["box-a"]?.units = [loginUnit]
+            let loginItem = NeedsYou.items(lateStartStore).first!
+            lateStartStore.frames["box-a"]?.units = [newerStartUnit]
+            if case .dialog(let host, let target, let blocked, _, _, let owner) = loginItem {
+                let card = DialogCard(host: host, target: target, blocked: blocked, owner: owner)
+                check(card.restartTarget == originalStartUnit.unit_id && card.target == originalStartUnit.displayName, "Captured sign-in recovery retains the original restart selector and display label")
+            } else { check(false, "Captured login item remains a dialog") }
+            lateStartStore.shutdown()
+
             let terminalRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             let terminalStore = AirshipStore(env: [:], runner: terminalRunner, preferences: prefs)
             let terminalOriginal = Unit(name: "terminal-shared", runtime: runtime, started: 100, unit_id: "terminal-original", launch_id: "terminal-launch", conversation_revision: 2)
@@ -694,9 +763,23 @@ import Foundation
             check(TerminalAttachment(target: rawTarget, unit: terminalReplacement, generation: 0).arguments == ["attach", "%41", "--dry-run"], "Raw pane routing remains compatible")
             let shellTarget = TermTarget(host: "box-a", target: terminalOriginal.unit_id!, title: terminalOriginal.displayName, isShell: true)
             check(TerminalAttachment(target: shellTarget, generation: 0).arguments == ["attach", terminalOriginal.unit_id!, "--shell", "--dry-run"], "Independent shell retains its captured managed selector")
-            let shutdownToken = terminalStore.terminalReader.begin()
-            terminalStore.apply(.hostError(id: "box-a", error: BriefError(code: "offline", message: "Synthetic disconnection"), ts: nil))
-            check(!terminalStore.terminalReader.owns(shutdownToken), "Host disconnection synchronously cancels attachment reads")
+            var retiredOnFeedError = false
+            let surfaceToken = terminalStore.terminalReader.begin { retiredOnFeedError = true }
+            let feedErrorAttachment = terminalStore.terminalAttachment(terminalTarget)
+            for reachable in [true, false] {
+                let pendingPlan = Task { await terminalStore.terminalReader.read(feedErrorAttachment, token: surfaceToken, runner: terminalRunner) }
+                try await until("Attachment read is suspended before a feed error", { terminalRunner.attachPending != nil })
+                terminalStore.apply(.hostError(id: "box-a", error: BriefError(code: "offline", message: "Synthetic feed error", reachable: reachable), ts: nil))
+                terminalRunner.attachPending?.resume(returning: .success()); terminalRunner.attachPending = nil
+                let latePlan = await pendingPlan.value
+                check(terminalStore.terminalReader.owns(surfaceToken) && !retiredOnFeedError && terminalStore.terminalAttachment(terminalTarget) == feedErrorAttachment, "Feed error does not retire an existing native surface or schedule an attachment loop")
+                check(latePlan == nil && terminalStore.termEnded, "Feed error cancels a pending plan and offers explicit reconnect")
+                terminalStore.termEnded = false
+                terminalStore.apply(.hostError(id: "box-a", error: BriefError(code: "busy", message: "Synthetic metadata error", reachable: reachable), ts: nil))
+                check(!terminalStore.termEnded && !retiredOnFeedError, "A feed error without pending plan leaves the established Terminal transport in control of exit")
+                terminalStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [terminalReplacement]), ts: nil))
+                check(terminalStore.terminalAttachment(terminalTarget) == feedErrorAttachment && !retiredOnFeedError, "Feed recovery preserves established Terminal identity")
+            }
             let finalToken = terminalStore.terminalReader.begin()
             terminalStore.shutdown()
             check(!terminalStore.terminalReader.owns(finalToken), "Shutdown releases attachment ownership")

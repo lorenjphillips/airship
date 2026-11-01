@@ -108,7 +108,7 @@ import AppKit
     private static func canAcceptCurrent(_ s: AirshipStore) -> Bool {
         switch currentAnswerItem(s) {
         case .decision(_, let d)?: return !d.isDeliveryUnknown && d.recommendation?.isEmpty == false
-        case .dialog(_, _, let blocked, _, let canAnswer)?:
+        case .dialog(_, _, let blocked, _, let canAnswer, _)?:
             return canAnswer && !blocked.terminalOnly && blocked.fingerprint != nil && blocked.options?.isEmpty == false
         default: return false
         }
@@ -126,7 +126,7 @@ import AppKit
             } else if decision.recommendation?.isEmpty == false {
                 Task { await s.answer(decision, host: host, accept: true) }
             }
-        case .dialog(let host, let target, let blocked, let adoptFirst, let canAnswer):
+        case .dialog(let host, let target, let blocked, let adoptFirst, let canAnswer, _):
             let choice = option ?? 1
             guard canAnswer, !blocked.terminalOnly, blocked.fingerprint != nil,
                   choice > 0, choice <= (blocked.options?.count ?? 0) else { return }

@@ -33,14 +33,7 @@ struct UnitWorkspace: View {
         .onDisappear { if store.terminal?.id == term.id { store.chat.close() } }
     }
     private func ensureSession() {
-        guard store.sessions[term.id] == nil, let unit else { return }
-        let session = SessionLaunch(CreateState(kind: unit.roleName, name: unit.displayName, host: term.host, runtime: unit.runtime ?? "", cwd: unit.dir ?? "", model: ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "", provider: unit.provider ?? "")))
-        session.target = term; session.markSubmitted(); store.sessions[term.id] = session
-        session.metadata = Task {
-            let pair = await store.sessionRoster(term.host)
-            guard !Task.isCancelled, store.active, store.terminal?.id == term.id else { return }
-            session.roster = pair.0; session.defaults = pair.1
-        }
+        store.ensureSession(term)
     }
 }
 
@@ -242,7 +235,7 @@ struct ChatPane: View {
             DecisionCard(host: host, decision: decision, current: proposals.first?.1.id == decision.id && chat.dialog == nil)
         }
         if let dialog = chat.dialog {
-            DialogCard(host: term.host, target: term.target, blocked: dialog, terminalOutput: chat.dialogOutput, conversation: true)
+            DialogCard(host: term.host, target: term.target, blocked: dialog, owner: store.unitForDisplay(term), terminalOutput: chat.dialogOutput, conversation: true)
                 .id(dialog.fingerprint)
         }
         if let failure = chat.dialogFailure {
