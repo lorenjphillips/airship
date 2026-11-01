@@ -33000,6 +33000,186 @@
           "expected": "Successful and failed schema discovery leave the disposable home absent and start no service or runtime."
         }
       ]
+    },
+    {
+      "id": "argument:send:launch_id",
+      "kind": "argument",
+      "owner": "units-delivery",
+      "wave": 2,
+      "scenario": "ARG-send-launch-id-ownership",
+      "expected": "Input acceptance compares captured ownership atomically and preserves prior work when the fence is stale.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "3204608",
+          "check": "cargo test -p airship-engine --lib captured_launch_and_close_fence_queue_acceptance_atomically"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "ARG-send-launch-id-ownership",
+          "action": "Send with --launch-id against matching and stale native conversation ownership.",
+          "expected": "Matching input receives its original queue and operation identity; stale input is refused before queue admission or native effects."
+        }
+      ]
+    },
+    {
+      "id": "argument:send:conversation_revision",
+      "kind": "argument",
+      "owner": "units-delivery",
+      "wave": 2,
+      "scenario": "ARG-send-conversation-revision-ownership",
+      "expected": "Input acceptance compares captured ownership atomically and preserves prior work when the fence is stale.",
+      "status": "tested",
+      "evidence": [
+        {
+          "commit": "3204608",
+          "check": "cargo test -p airship-engine --lib conversation_replacement_refuses_old_acceptance_and_old_pending_input"
+        }
+      ],
+      "scenarios": [
+        {
+          "id": "ARG-send-conversation-revision-ownership",
+          "action": "Send with --conversation-revision against matching and stale native conversation ownership.",
+          "expected": "Matching input receives its original queue and operation identity; stale input is refused before queue admission or native effects."
+        }
+      ]
+    },
+    {
+      "id": "command:folders",
+      "kind": "command",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "NATIVE-command-folders",
+      "expected": "Read a bounded destination folder page without changing the filesystem.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "NATIVE-command-folders",
+          "action": "Exercise command:folders with valid and invalid synthetic inputs under native containment.",
+          "expected": "Read a bounded destination folder page without changing the filesystem."
+        }
+      ]
+    },
+    {
+      "id": "argument:folders:path",
+      "kind": "argument",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "NATIVE-argument-folders-path",
+      "expected": "Preserve the destination folder path as a literal until destination resolution.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "NATIVE-argument-folders-path",
+          "action": "Exercise argument:folders:path with valid and invalid synthetic inputs under native containment.",
+          "expected": "Preserve the destination folder path as a literal until destination resolution."
+        }
+      ]
+    },
+    {
+      "id": "argument:folders:cursor",
+      "kind": "argument",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "NATIVE-argument-folders-cursor",
+      "expected": "Continue the same bounded destination folder listing or refuse an invalid cursor.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "NATIVE-argument-folders-cursor",
+          "action": "Exercise argument:folders:cursor with valid and invalid synthetic inputs under native containment.",
+          "expected": "Continue the same bounded destination folder listing or refuse an invalid cursor."
+        }
+      ]
+    },
+    {
+      "id": "argument:folders:limit",
+      "kind": "argument",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "NATIVE-argument-folders-limit",
+      "expected": "Validate and honor the declared folder page bound.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "NATIVE-argument-folders-limit",
+          "action": "Exercise argument:folders:limit with valid and invalid synthetic inputs under native containment.",
+          "expected": "Validate and honor the declared folder page bound."
+        }
+      ]
+    },
+    {
+      "id": "schema:folders",
+      "kind": "schema",
+      "owner": "clients-release",
+      "wave": 2,
+      "scenario": "NATIVE-schema-folders",
+      "expected": "Expose the native folder page schema through offline discovery.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "NATIVE-schema-folders",
+          "action": "Exercise schema:folders with valid and invalid synthetic inputs under native containment.",
+          "expected": "Expose the native folder page schema through offline discovery."
+        }
+      ]
+    },
+    {
+      "id": "command:service ensure",
+      "kind": "command",
+      "owner": "identity-service",
+      "wave": 2,
+      "scenario": "NATIVE-command-service-ensure",
+      "expected": "Validate service ensure authority and refuse native service effects under the test guard.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "NATIVE-command-service-ensure",
+          "action": "Exercise command:service ensure with valid and invalid synthetic inputs under native containment.",
+          "expected": "Validate service ensure authority and refuse native service effects under the test guard."
+        }
+      ]
+    },
+    {
+      "id": "argument:service ensure:operator",
+      "kind": "argument",
+      "owner": "identity-service",
+      "wave": 2,
+      "scenario": "NATIVE-argument-service-ensure-operator",
+      "expected": "Require verified operator authority for native service ensure.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "NATIVE-argument-service-ensure-operator",
+          "action": "Exercise argument:service ensure:operator with valid and invalid synthetic inputs under native containment.",
+          "expected": "Require verified operator authority for native service ensure."
+        }
+      ]
+    },
+    {
+      "id": "schema:service-ensure",
+      "kind": "schema",
+      "owner": "identity-service",
+      "wave": 2,
+      "scenario": "NATIVE-schema-service-ensure",
+      "expected": "Expose the native service ensure result schema through offline discovery.",
+      "status": "pending",
+      "evidence": [],
+      "scenarios": [
+        {
+          "id": "NATIVE-schema-service-ensure",
+          "action": "Exercise schema:service-ensure with valid and invalid synthetic inputs under native containment.",
+          "expected": "Expose the native service ensure result schema through offline discovery."
+        }
+      ]
     }
   ]
 }

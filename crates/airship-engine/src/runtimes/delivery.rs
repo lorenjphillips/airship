@@ -126,9 +126,7 @@ impl ReadAdapter {
             Self::Claude => claude::screen::visible(frame, true),
             Self::Codex => codex::screen::visible(frame, true),
         };
-        let Some(rows) = rendered_rows(&visible.replace('\n', "\r\n"), width) else {
-            return None;
-        };
+        let rows = rendered_rows(&visible.replace('\n', "\r\n"), width)?;
         let lines: Vec<_> = rows.iter().map(String::as_str).collect();
         for start in (0..lines.len()).rev().filter(|index| {
             lines[*index]
@@ -136,9 +134,7 @@ impl ReadAdapter {
                 .starts_with(['❯', '›', '>'])
         }) {
             let line = lines[start].trim_start_matches([' ', '│']);
-            let Some(marker) = line.chars().next() else {
-                return None;
-            };
+            let marker = line.chars().next()?;
             for indent in ["  ", ""] {
                 let displayed = line
                     .strip_prefix(marker)

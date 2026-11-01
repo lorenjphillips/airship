@@ -1109,6 +1109,8 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: send.
 
 | Argument | Required | Meaning |
 |---|---|---|
+| `--conversation-revision` | false | require this conversation revision before accepting input |
+| `--launch-id` | false | require this launch before accepting input |
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
 | `--text` | false | message text |
 | `--file` | false | message from a file (- = stdin) |

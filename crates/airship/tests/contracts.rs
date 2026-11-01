@@ -127,7 +127,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 402);
+    assert_eq!(tested, 404);
 }
 
 #[test]
@@ -548,7 +548,22 @@ fn remove_schema_fields(
         .as_object()
         .ok_or("missing schema additions")?
     {
-        if let Some(field) = expected.as_str() {
+        if let Some(additions) = expected.as_array() {
+            let values = native
+                .pointer_mut(pointer)
+                .and_then(Value::as_array_mut)
+                .ok_or("missing extended values")?;
+            let prior = reference
+                .pointer(pointer)
+                .and_then(Value::as_array)
+                .ok_or("missing reference values")?;
+            for value in additions {
+                assert_eq!(values.iter().filter(|saved| *saved == value).count(), 1);
+                assert!(!prior.contains(value));
+            }
+            values.retain(|value| !additions.contains(value));
+            assert_eq!(values, prior);
+        } else if let Some(field) = expected.as_str() {
             let values = native
                 .pointer_mut(pointer)
                 .and_then(Value::as_array_mut)

@@ -39,6 +39,29 @@
           "string",
           "null"
         ]
+      },
+      "/$defs/history/properties/unit_id": {
+        "type": "string"
+      },
+      "/$defs/history/properties/launch_id": {
+        "type": "string"
+      },
+      "/$defs/unit/properties/unit_id": {
+        "type": "string"
+      },
+      "/$defs/unit/properties/launch_id": {
+        "type": "string"
+      },
+      "/$defs/unit/properties/conversation_revision": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "/$defs/unit/properties/queue/properties/messages/items/properties/native_event_id": {
+        "type": "string"
+      },
+      "/$defs/unit/properties/queue/properties/messages/items/properties/conversation_revision": {
+        "type": "integer",
+        "minimum": 0
       }
     },
     "unit": {
@@ -47,6 +70,29 @@
           "string",
           "null"
         ]
+      },
+      "/$defs/history/properties/unit_id": {
+        "type": "string"
+      },
+      "/$defs/history/properties/launch_id": {
+        "type": "string"
+      },
+      "/$defs/unit/properties/unit_id": {
+        "type": "string"
+      },
+      "/$defs/unit/properties/launch_id": {
+        "type": "string"
+      },
+      "/$defs/unit/properties/conversation_revision": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "/$defs/unit/properties/queue/properties/messages/items/properties/native_event_id": {
+        "type": "string"
+      },
+      "/$defs/unit/properties/queue/properties/messages/items/properties/conversation_revision": {
+        "type": "integer",
+        "minimum": 0
       }
     },
     "move-report": {
@@ -72,6 +118,72 @@
             "null"
           ]
         }
+      }
+    },
+    "history": {
+      "/$defs/history/properties/unit_id": {
+        "type": "string"
+      },
+      "/$defs/history/properties/launch_id": {
+        "type": "string"
+      }
+    },
+    "queue": {
+      "/$defs/message/properties/native_event_id": {
+        "type": "string"
+      },
+      "/$defs/message/properties/conversation_revision": {
+        "type": "integer",
+        "minimum": 0
+      }
+    },
+    "send": {
+      "/properties/operation_id": {
+        "type": "string"
+      },
+      "/properties/result/enum": [
+        "cancelled"
+      ],
+      "/properties/status/enum": [
+        "delivered",
+        "cancelled"
+      ]
+    },
+    "transcript": {
+      "/$defs/data_transcript/properties/unit_id": {
+        "type": "string"
+      },
+      "/$defs/data_transcript/properties/conversation_revision": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "/$defs/data_transcript/properties/launch_id": {
+        "type": "string"
+      },
+      "/$defs/transcript_event/properties/unit_id": {
+        "type": "string"
+      },
+      "/$defs/transcript_event/properties/launch_id": {
+        "type": "string"
+      },
+      "/$defs/transcript_event/properties/conversation_revision": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "/$defs/transcript_event/properties/session_id": {
+        "type": [
+          "string",
+          "null"
+        ]
+      }
+    },
+    "usage": {
+      "/$defs/unit/properties/queue/properties/messages/items/properties/native_event_id": {
+        "type": "string"
+      },
+      "/$defs/unit/properties/queue/properties/messages/items/properties/conversation_revision": {
+        "type": "integer",
+        "minimum": 0
       }
     }
   }
