@@ -582,6 +582,11 @@ the screen before publishing idle. Dialog key receipts preserve an absent sessio
 fence, so initial trust choices do not require an existing transcript or native session. A
 pending startup trust Enter holds automatic delivery until closure is confirmed; a native kickoff
 submission updates the turn identity without superseding that pending dialog receipt.
+If the native header appears after trust Enter but before its closure receipt, the authenticated
+first binding associates that original receipt with the native session within the same launch
+and conversation revision. It does not replay the key or infer a submitted user message. A
+transcript deferred until the first user input requires no association; trust closure still
+releases the original queued input through the ordinary first-input gate.
 
 - Option lines (`❯ 1. Yes`, `2. …`) are parsed into `options[]`.
 - `fingerprint = sha1(kind + "\0" + text + "\0" + "\0".join(options))`.

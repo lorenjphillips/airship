@@ -684,7 +684,15 @@ Startup trust key receipts can fence an absent session; the indexed session uses
 sentinel while the receipt retains null. A verified trust screen without a transcript marks the
 receipt as startup trust. Until its Enter closure is confirmed, automatic messages wait and a
 native kickoff advances the turn token without replacing that key receipt. Generic dialog and
-interrupt supersession remains unchanged. Queued delivery waits fairly for the unit gate rather
+interrupt supersession remains unchanged. The writer captures the conversation revision at key
+intent. An authenticated first transcript binding may associate the active startup trust Enter
+with the newly discovered session, preserving its original absent-session fence. This association
+requires the original launch, process, pane, unit revision, conversation revision, policy and
+input token. Lookup then finds the same persisted receipt by the authentic session. Confirmation
+accepts its original or associated session only while that conversation, process, pane and token
+remain current. Replacement, clear, superseded keys and legacy unknown receipts receive no such
+association. Service restart preserves the receipt; observing closure can confirm it without
+another keypress. Queued delivery waits fairly for the unit gate rather
 than discarding a poll when an observer owns it. Observations and input controls capture the
 current viewport, excluding scrollback; historical interrupt hints or dialogs cannot keep a
 cleared screen busy or blocked. Supervisor capture accepts a `screen_only` option that defaults to false,

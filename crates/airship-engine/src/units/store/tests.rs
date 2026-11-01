@@ -1,5 +1,6 @@
 use super::*;
 use crate::operations::InspectionScope;
+mod trust;
 fn database() -> Result<Connection> {
     let connection = Connection::open_in_memory()?;
     connection.execute_batch(storage::SCHEMA)?;

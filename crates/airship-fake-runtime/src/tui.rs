@@ -36,6 +36,7 @@ pub struct Tui {
     resume: bool,
     last_output: Option<PathBuf>,
     startup_trust: bool,
+    header_on_trust: bool,
     session_on_input: bool,
     delayed_start: bool,
     missing_start: bool,
@@ -180,6 +181,7 @@ impl Tui {
         let mut last_output = None;
         let mut resume = false;
         let mut startup_trust = false;
+        let mut header_on_trust = false;
         let mut session_on_input = false;
         let mut hooks_disabled = false;
         let mut delayed_start = false;
@@ -227,6 +229,7 @@ impl Tui {
                     }
                 }
                 "--startup-trust" => startup_trust = true,
+                "--header-on-trust" => header_on_trust = true,
                 "--session-on-input" => session_on_input = true,
                 "--hooks-disabled" => hooks_disabled = true,
                 "--startup-hook-delayed" => delayed_start = true,
@@ -403,6 +406,7 @@ impl Tui {
             headless,
             last_output,
             startup_trust,
+            header_on_trust,
             session_on_input,
             delayed_start,
             missing_start,
@@ -1171,6 +1175,10 @@ impl Tui {
                         return Err(io::Error::other("unsupported trust key"));
                     }
                 } else if matches!(byte, b'\r' | b'\n') {
+                    append(
+                        &self.directory.join("stub-trust-keys.jsonl"),
+                        &json!({"choice":self.selected}),
+                    )?;
                     self.state["choices"] = json!([{"kind":"trust","choice":self.selected}]);
                     let accepted = if self.emulation == Emulation::Claude {
                         2
@@ -1178,7 +1186,20 @@ impl Tui {
                         1
                     };
                     if self.selected != accepted {
+                        self.save()?;
                         return Ok(0);
+                    }
+                    if self.header_on_trust {
+                        self.activate()?;
+                        self.state["trust_header"] = json!(true);
+                        self.save()?;
+                        let until = Instant::now() + Duration::from_secs(8);
+                        while !self.directory.join("trust-header-release").exists() {
+                            if Instant::now() >= until {
+                                return Err(io::Error::other("trust header release timed out"));
+                            }
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
                     }
                     self.dialog = None;
                     self.startup_trust = false;

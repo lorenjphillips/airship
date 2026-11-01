@@ -3545,6 +3545,8 @@ mod tests {
             source: None,
             turn_token: None,
             startup_trust: false,
+            conversation_revision: None,
+            bound_session: None,
         };
         apply(
             &mut db,
@@ -3836,6 +3838,8 @@ mod tests {
             source: None,
             turn_token: None,
             startup_trust: false,
+            conversation_revision: None,
+            bound_session: None,
         };
         let Reply::Result(saved) = apply(
             &mut db,
@@ -3926,6 +3930,8 @@ mod tests {
                 source: None,
                 turn_token: None,
                 startup_trust: true,
+                conversation_revision: None,
+                bound_session: None,
             };
             let Reply::Result(saved) = apply(
                 &mut db,

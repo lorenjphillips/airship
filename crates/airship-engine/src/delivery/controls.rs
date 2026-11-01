@@ -26,6 +26,10 @@ pub struct Step {
     pub turn_token: Option<String>,
     #[serde(default)]
     pub startup_trust: bool,
+    #[serde(default)]
+    pub conversation_revision: Option<u64>,
+    #[serde(default)]
+    pub bound_session: Option<String>,
 }
 pub enum Request {
     Find {
@@ -55,6 +59,48 @@ pub(super) fn awaiting_startup_trust(db: &Connection, unit: &str, launch: &str) 
         "SELECT EXISTS(SELECT 1 FROM delivery_controls c JOIN delivery_input_tokens t ON t.token=c.id AND t.unit=c.unit WHERE c.unit=?1 AND c.launch=?2 AND c.kind='dialog' AND c.confirmed=0 AND json_extract(c.payload,'$.key')='Enter' AND json_extract(c.payload,'$.startup_trust')=1)",
         params![unit, launch], |row| row.get(0),
     )?)
+}
+
+pub(crate) fn bind_startup_trust(
+    db: &Connection,
+    unit: &crate::units::Unit,
+    root: &storage::LaunchRoot,
+    session: &str,
+) -> Result<()> {
+    if unit.session_id.is_some() {
+        return Ok(());
+    }
+    let payload: Option<String> = db.query_row(
+        "SELECT c.payload FROM delivery_controls c JOIN delivery_input_tokens t ON t.unit=c.unit AND t.token=c.id JOIN operations o ON o.id=c.operation JOIN meta m ON m.singleton=1 WHERE c.unit=?1 AND c.launch=?2 AND c.confirmed=0 AND o.policy_revision=m.policy_revision",
+        params![unit.id,unit.launch_id], |row| row.get(0),
+    ).optional()?;
+    let Some(payload) = payload else {
+        return Ok(());
+    };
+    let mut step: Step = serde_json::from_str(&payload)?;
+    if !step.startup_trust
+        || step.kind != "dialog"
+        || step.key != "Enter"
+        || step.fence.session.is_some()
+        || step.bound_session.is_some()
+        || step.source.is_some()
+        || step.conversation_revision != Some(unit.conversation_revision)
+        || step.fence.unit_revision != unit.revision
+        || step.fence.unit != unit.id
+        || step.fence.launch != unit.launch_id
+        || unit.pane.as_deref() != Some(step.pane.as_str())
+        || step.process.unit_id != unit.id
+        || step.process.launch_id != unit.launch_id
+        || step.process.managed()?.process != root.managed()?.process
+    {
+        return Ok(());
+    }
+    step.bound_session = Some(session.into());
+    db.execute(
+        "UPDATE delivery_controls SET session=?1,payload=?2 WHERE id=?3",
+        params![session, serde_json::to_string(&step)?, step.id],
+    )?;
+    Ok(())
 }
 
 pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
@@ -105,6 +151,9 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
             step.id = format!("k-{}", random_hex(16)?);
             step.created_at = now;
             step.confirmed = false;
+            step.conversation_revision =
+                Some(crate::units::conversation::revision(&tx, &fence.unit)?);
+            step.bound_session = None;
             tx.execute(
                 "INSERT INTO delivery_controls VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,0)",
                 params![
@@ -146,7 +195,18 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
                 return Ok(Reply::Updated(false));
             };
             let mut step: Step = serde_json::from_str(&payload)?;
-            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND closed IS NULL)",params![fence.unit,fence.launch,fence.session],|row|row.get(0))?;
+            let session = step.bound_session.as_ref().or(step.fence.session.as_ref());
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND closed IS NULL)",params![fence.unit,fence.launch,session],|row|row.get(0))?;
+            let same_conversation = match step.conversation_revision {
+                Some(revision) => {
+                    crate::units::conversation::revision(&tx, &fence.unit)? == revision
+                }
+                None => true,
+            };
+            let bound_current = step.bound_session.is_none() || tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM units u JOIN unit_launches l ON l.id=u.launch_id JOIN launch_roots r ON r.launch_id=l.root_launch JOIN operations o ON o.id=?1 JOIN meta m ON m.singleton=1 WHERE u.id=?2 AND u.launch_id=?3 AND u.pane=?4 AND u.phase='live' AND r.unit_id=u.id AND r.pid=?5 AND r.native_start=?6 AND r.boot_id=?7 AND r.uid=?8 AND r.gid=?9 AND o.policy_revision=m.policy_revision)",
+                params![step.operation,step.fence.unit,step.fence.launch,step.pane,step.process.pid,step.process.native_start,step.process.boot_id,step.process.uid,step.process.gid], |row| row.get::<_,bool>(0),
+            )?;
             let latest: Option<String> = tx
                 .query_row(
                     "SELECT token FROM delivery_input_tokens WHERE unit=?1",
@@ -155,10 +215,16 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<R
                 )
                 .optional()?;
             if !valid
+                || !same_conversation
+                || !bound_current
                 || latest.as_deref() != Some(step.id.as_str())
                 || step.fence.unit != fence.unit
                 || step.fence.launch != fence.launch
-                || step.fence.session != fence.session
+                || (step.fence.session != fence.session
+                    && !step
+                        .bound_session
+                        .as_ref()
+                        .is_some_and(|session| fence.session.as_ref() == Some(session)))
                 || step.confirmed
             {
                 return Ok(Reply::Updated(false));

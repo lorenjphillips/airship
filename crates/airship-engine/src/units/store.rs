@@ -942,6 +942,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                     )?;
                 }
                 SessionEvidence::StartingTranscript { .. } => {
+                    crate::delivery::controls::bind_startup_trust(
+                        &transaction,
+                        &saved,
+                        &root,
+                        &session,
+                    )?;
                     crate::delivery::store::bind_queue_generation(
                         &transaction,
                         &unit,

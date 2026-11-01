@@ -1,3 +1,5 @@
+#[path = "delivery_trust.rs"]
+mod idle_trust;
 #[path = "delivery_launch.rs"]
 mod launch_recovery;
 #[path = "delivery_paste.rs"]
@@ -163,6 +165,8 @@ pub fn run_suite() -> io::Result<()> {
                     | "metadata"
                     | "hook-context"
                     | "paste-boundary"
+                    | "idle-trust"
+                    | "idle-trust-codex-header"
                     | "paste-source-claude"
                     | "paste-source-codex"
                     | "clear-command"
@@ -589,6 +593,13 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
     if let Some(baseline) = baseline {
         upgrade_first_message(root, executable, baseline, &mut daemon)?;
+    }
+    if std::env::var("AIRSHIP_DELIVERY_CASE")
+        .ok()
+        .is_some_and(|case| case.starts_with("idle-trust"))
+    {
+        idle_trust::run(root, executable, &mut daemon)?;
+        return Ok(());
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE")
         .ok()

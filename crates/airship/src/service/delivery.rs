@@ -2071,6 +2071,8 @@ async fn run_control(
             operation: operation.into(),
             source,
             startup_trust,
+            conversation_revision: None,
+            bound_session: None,
             fence: projection.fence,
             turn_token: turn_token.as_str().map(String::from),
             kind: kind.into(),

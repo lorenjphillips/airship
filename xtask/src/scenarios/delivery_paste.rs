@@ -68,7 +68,7 @@ pub(super) fn transport(args: &[String]) -> io::Result<()> {
     Err(command.args(&args[2..]).exec())
 }
 
-fn received(directory: &Path) -> io::Result<Vec<Value>> {
+pub(super) fn received(directory: &Path) -> io::Result<Vec<Value>> {
     match fs::read_to_string(directory.join("stub-received.jsonl")) {
         Ok(text) => text
             .lines()
@@ -95,7 +95,7 @@ fn busy(directory: &Path, value: bool) -> io::Result<()> {
     })
 }
 
-fn joined(events: &[Value], id: &Value, text: &str, reply: &str) -> bool {
+pub(super) fn joined(events: &[Value], id: &Value, text: &str, reply: &str) -> bool {
     let users: Vec<_> = events
         .iter()
         .enumerate()
