@@ -7,6 +7,13 @@ struct MoveSource: Equatable {
     var unitID: String? = nil
     var target: String { host + ":" + (unitID ?? name) }
     var payload: String { "airship-move\t\(host)\t\(name)" + (unitID.map { "\t" + $0 } ?? "") }
+    static func recovery(_ move: MoveRecord) -> MoveSource? {
+        guard move.state == "rolled_back", let host = move.from, !host.isEmpty,
+              let id = move.unit_id, !id.isEmpty, let label = move.unit, !label.isEmpty else { return nil }
+        let name = label.hasPrefix(host + ":") ? String(label.dropFirst(host.count + 1)) : label
+        guard !name.isEmpty else { return nil }
+        return MoveSource(host: host, name: name, unitID: id)
+    }
     static func decode(_ text: String) -> MoveSource? {
         let pieces = text.split(separator: "\t", omittingEmptySubsequences: false)
         guard [3, 4].contains(pieces.count), pieces[0] == "airship-move", !pieces[1].isEmpty, !pieces[2].isEmpty else { return nil }
@@ -14,7 +21,14 @@ struct MoveSource: Equatable {
         return MoveSource(host: String(pieces[1]), name: String(pieces[2]), unitID: pieces.count == 4 ? String(pieces[3]) : nil)
     }
 }
-struct PendingMove: Equatable { var source: MoveSource; var to: String }
+struct PendingMove: Equatable {
+    var source: MoveSource
+    var to: String
+    static func recovery(_ move: MoveRecord, to destination: String? = nil) -> PendingMove? {
+        guard let source = MoveSource.recovery(move), let to = destination ?? move.to, !to.isEmpty, to != source.host else { return nil }
+        return PendingMove(source: source, to: to)
+    }
+}
 struct MoveRequest: Hashable {
     var target: String
     var destination: String
@@ -82,7 +96,7 @@ enum MovePhase {
     static func explanation(_ m: MoveRecord) -> String {
         if m.state == "frozen" { return "Not running anywhere. Work is safe on \(m.from ?? "source"). \(m.to ?? "Destination") can't be reached to confirm it stopped." }
         if m.state == "release_pending" { return "Running on \(m.to ?? "destination"). Cleanup on \(m.from ?? "source") didn't finish." }
-        return "Move failed at \(m.failed_phase ?? m.phase ?? "unknown"): \(m.error ?? "see details"). Still on \(m.from ?? "source"), work intact. Select the original session to move again."
+        return "Move failed at \(m.failed_phase ?? m.phase ?? "unknown"): \(m.error ?? "see details"). Still on \(m.from ?? "source"), work intact." + (MoveSource.recovery(m) == nil ? " Select the original session to move again." : "")
     }
     static func stateChip(_ state: String?) -> (text: String, tone: Tone) {
         switch state {

@@ -291,7 +291,16 @@ import AppKit
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "search", kind: .window, note: "the sidebar search (⌘F) narrowing rows, items and moves", prepare: { _ in ShellState.shared.filterText = "build" }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-selected", kind: .window, note: "↓ ↓ through the router: the second unit selected and its terminal showing", settle: 3.5, keys: "down,down") { s in AnyView(RootView().environment(s)) },
-            Screen(name: "moves", kind: .window, note: "the Moves table: stuck moves first, with their actions", prepare: { _ in ShellState.shared.page = .moves; ShellState.shared.panel.id = RowID.page(.moves).key }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "moves", kind: .window, note: "the Moves table: stuck moves first, with their actions", prepare: { s in
+                ShellState.shared.page = .moves; ShellState.shared.panel.id = RowID.page(.moves).key
+                for host in s.frames.keys {
+                    guard let moves = s.frames[host]?.moves, let index = moves.firstIndex(where: { $0.state == "rolled_back" }) else { continue }
+                    var legacy = moves[index]
+                    legacy.id = "legacy-move"; legacy.unit = "legacy-session"
+                    s.frames[host]?.moves?[index].unit_id = "original-move-unit"
+                    s.frames[host]?.moves?.append(legacy)
+                }
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "history", kind: .window, note: "History: closed units on every host", prepare: { _ in ShellState.shared.page = .history; ShellState.shared.panel.id = RowID.page(.history).key }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "empty", kind: .window, note: "initialized, nothing running", prepare: { clearUnits($0) }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "moves-empty", kind: .window, note: "Moves with no records", prepare: { s in
@@ -434,6 +443,27 @@ import AppKit
                     s.chat.draft = "Next draft remains editable while delivery is checked."
                     s.sessions[target.id]?.markSubmitted()
                 }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-draft-placed", kind: .window, note: "Native composer placement remains distinct from submission", prepare: { s in
+                await freshSession(s, transcript: "transcript-awaiting")
+                if let target = s.terminal {
+                    s.chat.inputs = [ConversationInput(text: "Review this change.", command: ["send", target.target, "--draft"], messageID: "synthetic-placement", phase: .drafted)]
+                    s.chat.queueOverride = MessageQueue(revision: 1, messages: [QueuedMessage(id: "synthetic-placement", text: "Review this change.", status: "delivered", draft: true)])
+                    s.chat.draft = "Next draft remains editable."
+                    s.sessions[target.id]?.markSubmitted()
+                }
+            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-configuration-locked", kind: .window, note: "Launched configuration preserves its original session", prepare: { s in
+                let host = "box-a", name = "test-queue"
+                s.openTerminal(host, name)
+                if let target = s.terminal { s.ensureSession(target) }
+                if let session = s.sessions[host + "|" + name] {
+                    session.submitted = false; session.expanded = true
+                    session.failure = .local("session_configuration_locked", "Started sessions keep their launch settings", hint: "Use New conversation for different settings. The original session and its draft are preserved; Stop remains available in session controls.")
+                    session.command = ["help", "start"]
+                    session.retryState = session.state; session.retryState?.cwd = "/workspace/changed"
+                }
+                s.chat.draft = "Keep this draft in the original session."
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-cleared", kind: .window, note: "Previous conversation input retained after a verified clear", prepare: { s in
                 await freshSession(s, transcript: "transcript-awaiting")

@@ -126,7 +126,7 @@ enum ConnectionPhase: String {
     }
     var chatVisible = true { didSet { if oldValue != chatVisible { fileDropSurface = UUID(); invalidateTerminalAttachment() } } }
     let historySearch = HistorySearch()
-    var historyHit: HistoryHit? { didSet { if oldValue?.id != historyHit?.id { fileDropSurface = UUID() } } }
+    var historyHit: HistoryHit? { didSet { if oldValue?.id != historyHit?.id { fileDropSurface = UUID(); laneDetails.invalidate() } } }
     var findPreview: String?
     var chatPreviewExpanded = false
     var commandPreview: String?
@@ -135,13 +135,14 @@ enum ConnectionPhase: String {
     var termEnded = false
     var termGeneration = 0
     let terminalReader = TerminalAttachmentReader()
+    let laneDetails = LaneDetailReader()
     func terminalAttachment(_ target: TermTarget) -> TerminalAttachment {
         TerminalAttachment(target: target, unit: unitForDisplay(target), generation: termGeneration)
     }
     func ownsTerminalAttachment(_ attachment: TerminalAttachment) -> Bool {
         active && chatVisible && terminal?.id == attachment.target.id && terminalAttachment(attachment.target) == attachment
     }
-    func invalidateTerminalAttachment() { terminalReader.cancel(); termGeneration += 1 }
+    func invalidateTerminalAttachment() { terminalReader.cancel(); laneDetails.invalidate(); termGeneration += 1 }
     var sheet: AppSheet?
     var settingsOpen = false
     var settingsTab = "General"
@@ -290,6 +291,7 @@ enum ConnectionPhase: String {
         feedUp = up
         if up { feedFailures = 0; connection = .connected }
         else {
+            laneDetails.invalidate()
             frameTimes.removeAll()
             feedFailures += 1
             if let connectionFailure, !CLIArgs.connectionFailure(connectionFailure) || connectionFailure.error?.details?["retryable"]?.bool == false { connection = .failed }
@@ -298,6 +300,7 @@ enum ConnectionPhase: String {
     }
 
     private func failConnection(_ result: Envelope, args: [String]) {
+        laneDetails.invalidate()
         connectionFailure = result; connectionCommand = args
         connection = CLIArgs.connectionFailure(result) && result.error?.details?["retryable"]?.bool != false ? .offline : .failed
     }
@@ -405,6 +408,7 @@ enum ConnectionPhase: String {
                 } else { clearedDialogs.removeValue(forKey: key) }
             }
             if let target = terminal, target.host == id {
+                if visible.reachable == false || visible.error != nil { laneDetails.invalidate() }
                 let previous = unitForDisplay(target)
                 if let index = visible.units?.firstIndex(where: { $0.displayName == target.target }),
                    let previous, previous.unit_id == visible.units?[index].unit_id,
@@ -416,7 +420,7 @@ enum ConnectionPhase: String {
                     if previous?.conversationBinding != unit.conversationBinding {
                         if TerminalAttachment.processIdentity(previous) != TerminalAttachment.processIdentity(unit) { invalidateTerminalAttachment() }
                         fileDropSurface = UUID()
-                        cancelDraftReads(sessions[target.id]); chat.invalidateProjection()
+                        laneDetails.invalidate(); cancelDraftReads(sessions[target.id]); chat.invalidateProjection()
                     }
                     selectedUnit = (target.id, unit)
                     retainedUnits[target.id] = unit
@@ -452,6 +456,7 @@ enum ConnectionPhase: String {
             frames[id]?.reachable = error.reachable ?? false; frames[id]?.error = error
             if lastSeen[id] == nil { lastSeen[id] = Date() }
             if terminal?.host == id {
+                laneDetails.invalidate()
                 if terminalReader.cancelRead() { termEnded = true }
                 chat.close(); chat.ended = true
             }
@@ -543,7 +548,7 @@ enum ConnectionPhase: String {
         if terminal?.id != id || previous?.conversationBinding != next?.conversationBinding {
             fileDropSurface = UUID()
             if let prior = terminal { cancelDraftReads(sessions[prior.id]) }
-            chat.invalidateProjection()
+            laneDetails.invalidate(); chat.invalidateProjection()
         }
         if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }
         if terminal?.id != id { selectedUnit = nil }
@@ -664,6 +669,7 @@ enum ConnectionPhase: String {
         return e
     }
     func wake() {
+        laneDetails.invalidate()
         feedUp = false; connection = frames.isEmpty ? .connecting : .reconnecting
         if feed == nil { recoverConnection() } else { feed?.restart() }
     }

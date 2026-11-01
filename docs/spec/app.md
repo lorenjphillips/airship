@@ -73,9 +73,9 @@ and attachments. Four failed reconnections show Offline; explicit nontransient s
 shows Failed. A fresh feed observation establishes Connected. Local connection status and the
 selected host's status appear inline, with Reconnect for this Mac or Recheck for another machine.
 Unavailable hosts disable message submission. Other hosts remain usable when one remote host is
-unreachable. First launch, explicit retry and session replacement recheck connection readiness
-after asynchronous resolution; replacement requires both the source and destination before stopping
-the original session. Shutdown fences new mutations and invalidates both queued callbacks and outstanding startup
+unreachable. First launch and explicit retry recheck connection readiness after asynchronous
+resolution. Launched configuration changes preserve the original session and offer a separate
+local New conversation until an atomic unused-session replacement operation is available. Shutdown fences new mutations and invalidates both queued callbacks and outstanding startup
 reads; old results cannot reopen the feed or overwrite newer inventory.
 
 Only a fresh full frame from the affected host clears a corresponding safe-read connection
@@ -362,7 +362,7 @@ A "Moves" strip appears above the hosts only while a terminal-state move exists:
 
 | `move.state` | Copy | Actions |
 |---|---|---|
-| `rolled_back` | amber: "Move failed at verify: codex not logged in on box-b. Still on box-a, work intact. Select the original session to move again." (`failed_phase`, `error`) | Details |
+| `rolled_back` | amber: "Move failed at verify: codex not logged in on box-b. Still on box-a, work intact. Select the original session to move again." (`failed_phase`, `error`) | Retry · Another Host when the record includes `unit_id`; Details otherwise |
 | `frozen` | red: "Not running anywhere. Work is safe on box-a. box-b can't be reached to confirm it stopped." Before the fence it adds "box-a brings itself back at 14:32" (`self_heal_at`). | Retry now (`move resume <id>`) · Bring back on box-a… |
 | `release_pending` | amber: "Running on box-b. Cleanup on box-a didn't finish." | Finish (`move resume <id>`) |
 
@@ -498,7 +498,7 @@ Successful acceptance also retains the returned operation ID. Inspection accepts
 cancellation of that exact send operation and message; disappearance from a queue alone never
 proves cancellation. Cancellation retires the local progress without restoring or replaying input.
 
-⇧⌘J or the toolbar's Terminal segment on a draft means Start in Terminal: start using the current choices, attach explicitly, and keep any typed text in that unit's Chat draft without pasting it. Only a launched, unsubmitted session uses the existing stop-then-replace rules. Native sends and observed terminal submit/paste lock placement; startup activity and screen-tail text never mark submission. Existing/relaunched sessions remain immutable except model/effort/context through `set`. Programmatic read-only Chat and explicit Take over remain unchanged.
+⇧⌘J or the toolbar's Terminal segment on a draft means Start in Terminal: start using the current choices, attach explicitly, and keep any typed text in that unit's Chat draft without pasting it. A launched session keeps its original placement; a requested change offers a separate local New conversation. Native sends and observed terminal submit/paste lock placement; startup activity and screen-tail text never mark submission. Existing/relaunched sessions remain immutable except model/effort/context through `set`. Programmatic read-only Chat and explicit Take over remain unchanged.
 
 Missing first transcripts show a neutral waiting notice while preserving the composer. Authentic native
 binding is retained across reopening; disappearance after binding remains a source/read error.
@@ -791,7 +791,7 @@ The predecessor's sources (`app/Sources/<P>`, written with the `<P>` placeholder
 | (new) | new | UnitSheets.swift | Adopt-as-orchestrator, Send and Rename sheets (pane rows live in Sidebar.swift). |
 | (new) | new | PermissionsSheet.swift | §7: badge, sheet, typed confirmation, undo toast. |
 | (new) | new | ModelPickers.swift | §8: Settings → Defaults, chip popover, unit popover. |
-| NewLaneView.swift | rewrite | SessionLaunch.swift, SessionBar.swift | Immediate start, safe fresh-session replacement, inline chips and lane choices (§12). |
+| NewLaneView.swift | rewrite | SessionLaunch.swift, SessionBar.swift | Local draft configuration, captured launch ownership, inline chips and lane choices (§12). |
 | LocalSessions.swift | cut | — | Local agents are ordinary units on the local host. History lives in the CLI. Keep only the runtime enum, folded into SessionLaunch. |
 | Moves.swift | keep UI, rewrite plumbing | Moves.swift | Drag and drop, MoveSheet, MoveBadge, Moves strip, EvacuateBanner, and the evacuate offer (the predecessor's `PowerWatch` type). Uses `move check --to all`, `move … --detach`, `move show`, `move resume`, `move rollback --dest-down`. The host alias map is replaced by inventory. |
 | (new) | new | CheckList.swift | Shared checks renderer (§10). |
@@ -854,9 +854,10 @@ with `--before`; paging evicts the far end. Jump reloads the tail. No archive of
 
 The native multiline composer sends on Return, inserts a newline on Shift Return and preserves IME
 composition. It uses the existing `send <unit> --text T` ready gate and preserves drafts on failure.
-Input freezes fresh-session replacement synchronously before sending. SessionBar’s kind/runtime/host/
-folder/model chips live in the footer: replacement before submission, model/effort/context through `set`
-afterwards. Feed activity draws a quiet Working indicator; the composer shows Interrupt with its catalog keycap. Stop remains in unit controls.
+Input captures the current launch and conversation binding synchronously before sending.
+SessionBar’s kind/runtime/host/folder/model chips live in the footer: local choices before launch,
+separate New conversation recovery for launched placement changes, and model/effort/context through
+`set` after submission. Feed activity draws a quiet Working indicator; the composer shows Interrupt with its catalog keycap. Stop remains in unit controls.
 `interrupt <unit>` interrupts the current turn without ending the session. Feed blocked state triggers `dialog`; the inline card uses the
 existing fingerprint-checked choose path. The title is the question, with a quiet context caption;
 full-width 28 pt answer rows show compact 1–9 keycaps and single-line labels, wrapping only when needed, with full text in help. The
@@ -1205,3 +1206,9 @@ Chat keeps its explicit unavailable reason with Retry/Open Terminal, including r
 views. The terminal attachment is created only after an explicit Terminal action. Synthetic
 fixtures are generated by `Fixtures/generate.py`; previews are
 `programmatic-tree/command/finished/running/takeover/unavailable`, with no real runtime launch.
+
+Queue draft placement retains its optional `draft` discriminator and captured send mode. A completed placement is shown as placed in Terminal with an explicit Return action by the user; it is never a submitted user event. Exact queue recovery can settle an unknown placement, and subsequent queue/completion callbacks cannot regress that settled state. Older rows without the optional field retain the locally captured placement mode.
+
+Programmatic detail and command-log reads capture the same selected immutable unit, launch and conversation revision. Selection, launch/revision changes, hiding, disconnection and shutdown cancel the owned read synchronously before replacement state is installed. Late replies cannot populate another projection. Missing feed rows and an unchanged-revision first native ID retain the mounted owner. Command logs retain their single visible bounded polling task; transcripts gain no timers.
+
+Rolled-back move recovery uses the optional public move record `unit_id` and original source host. Retry and Another Host retain that immutable selector through preflight and dispatch. Legacy records without it remain Details-only; the client never resolves their historical owner through a current display name.

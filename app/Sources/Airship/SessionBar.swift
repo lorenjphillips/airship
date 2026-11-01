@@ -160,7 +160,7 @@ struct SessionBar: View {
         case "folder":
             ProjectPicker(host: session.state.host, current: session.state.cwd, projects: session.projects) { path, host in
                 guard host == session.state.host, session.editable else { return }
-                session.folderExplicit = true; session.folderChoices[host] = path
+                if session.target == nil { session.folderExplicit = true; session.folderChoices[host] = path }
                 if session.state.cwd == path { store.saveNewDraft(session) }
                 change { $0.cwd = path }
             }
@@ -211,7 +211,8 @@ struct SessionBar: View {
     private func startLane() {
         var next = session.state; next.kind = "lane"; next.ref = next.ref.trimmingCharacters(in: .whitespacesAndNewlines)
         if next.role.isEmpty { next.role = store.framework.laneRoles.first?.name ?? "" }
-        session.laneOpen = false; session.frameworkDispatch = true
+        session.laneOpen = false
+        if session.target == nil { session.frameworkDispatch = true }
         Task {
             await session.resolution?.value
             await store.replaceSession(session, with: next)
@@ -221,12 +222,12 @@ struct SessionBar: View {
     private func change(_ mutate: (inout CreateState) -> Void) {
         var next = session.state; mutate(&next); chooser = nil; session.previewPopover = false
         if next.host != session.state.host, session.target != nil {
-            if session.folderExplicit { session.folderChoices[session.state.host] = session.state.cwd }
             next.cwd = session.folderChoices[next.host] ?? "~"
-            session.folderExplicit = session.folderChoices[next.host] != nil
         }
-        if next.host != session.state.host || next.kind != session.state.kind { session.rememberRuntime = false }
-        else if next.runtime != session.state.runtime { session.rememberRuntime = true }
+        if session.target == nil {
+            if next.host != session.state.host || next.kind != session.state.kind { session.rememberRuntime = false }
+            else if next.runtime != session.state.runtime { session.rememberRuntime = true }
+        }
         guard next.kind != session.state.kind || next.host != session.state.host || next.runtime != session.state.runtime || next.cwd != session.state.cwd || next.model != session.state.model else { refocus(); return }
         if session.target == nil { store.editDraft(session, next); refocus(); return }
         Task { await store.replaceSession(session, with: next) }

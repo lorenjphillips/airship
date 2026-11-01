@@ -17,6 +17,7 @@ struct ConversationInput: Codable, Identifiable {
     var queuedAttachments: [ChatAttachment]?
     var queueRevision: Int?
     var attemptObserved: Bool?
+    var draftPlacement: Bool?
     var nativeEventID: String?
     var unitID: String?
     var launchID: String?
@@ -33,12 +34,26 @@ struct ConversationInput: Codable, Identifiable {
         case .accepted: "Checking delivery…"
         case .queued: "Queued"
         case .attempted: "Checking delivery…"
-        case .delivered: "Sent"
+        case .delivered: placesDraft ? "Placed in Terminal · press Return there" : "Sent"
         case .unknown: "Delivery uncertain"
         case .notAttempted: restoresDraft == false ? "Not sent" : "Not sent · draft preserved"
         case .drafted: "Placed in Terminal · press Return there"
         case .cancelled: "Cancelled before input"
         }
+    }
+    var placesDraft: Bool { (draftPlacement ?? Self.capturedDraftMode(command)) || phase == .drafted }
+    static func capturedDraftMode(_ command: [String]) -> Bool {
+        guard command.first == "send" else { return false }
+        var index = 2
+        while index < command.count {
+            switch command[index] {
+            case "--draft": return true
+            case "--queue": index += 1
+            case "--text", "--attach", "--attach-range", "--attachment", "--launch-id", "--conversation-revision": index += 2
+            default: return false
+            }
+        }
+        return false
     }
     var fenced: Bool { [.submitting, .accepted, .attempted, .unknown].contains(phase) }
     func blocksInput(to current: ConversationBinding) -> Bool { fenced && !binding.isEarlierConversation(than: current) }
@@ -46,12 +61,12 @@ struct ConversationInput: Codable, Identifiable {
     mutating func complete(_ result: Envelope) {
         operationID = result.data?["operation_id"]?.string ?? result.error?.details?["operation_id"]?.string ?? operationID
         messageID = result.data?["message_id"]?.string ?? result.error?.details?["message_id"]?.string ?? messageID
-        guard phase != .delivered && phase != .cancelled else { return }
+        guard ![.delivered, .drafted, .cancelled].contains(phase) else { return }
         if result.succeeded {
             switch result.data?["result"]?.string {
             case "queued": if ![.attempted, .unknown].contains(phase) { phase = .queued }
-            case "sent": phase = .delivered; attemptObserved = true
-            case "drafted": phase = .drafted; attemptObserved = true
+            case "sent": phase = placesDraft ? .drafted : .delivered; attemptObserved = true
+            case "drafted": draftPlacement = true; phase = .drafted; attemptObserved = true; nativeEventID = nil; transcriptEvent = nil
             case "cancelled": if !inputMayHaveBeenAttempted { phase = .cancelled }
             default: phase = .unknown
             }
@@ -71,13 +86,18 @@ struct ConversationInput: Codable, Identifiable {
         hostCreated = message.created ?? hostCreated
         session = message.session_id ?? session
         queuedText = message.text; queuedAttachments = message.attachments
-        nativeEventID = message.native_event_id ?? nativeEventID
-        guard phase != .delivered && phase != .cancelled else { return }
+        if message.draft == true { draftPlacement = true }
+        nativeEventID = placesDraft ? nil : message.native_event_id ?? nativeEventID
+        if placesDraft {
+            transcriptEvent = nil
+            if phase == .delivered { phase = .drafted; failure = nil }
+        }
+        guard ![.delivered, .drafted, .cancelled].contains(phase) else { return }
         switch message.status {
         case "pending":
             if ![.attempted, .unknown].contains(phase) || phase == .unknown && !inputMayHaveBeenAttempted && authoritative && revision != nil { phase = .queued }
         case "delivering": attemptObserved = true; if phase != .unknown { phase = .attempted }
-        case "delivered": attemptObserved = true; phase = .delivered
+        case "delivered": attemptObserved = true; phase = placesDraft ? .drafted : .delivered
         case "delivery_unknown": attemptObserved = true; phase = .unknown
         default: return
         }

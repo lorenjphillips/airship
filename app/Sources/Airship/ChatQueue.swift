@@ -16,7 +16,7 @@ struct ChatQueue: View {
                 HStack {
                     Text("Queue · \(pending.count)").textStyle(.captionMedium).foregroundStyle(P.text2).monospacedDigit().help("Messages are sent at the next ready point. Tab reaches Edit, Earlier, Later and Remove; Space activates a control.")
                     Spacer()
-                    Text(visible.count > 4 ? "Scroll for \(visible.count - 4) more" : visible.contains(where: { !chat.isCurrentConversation($0) }) ? "Previous input preserved" : "Sent when ready").textStyle(.caption).foregroundStyle(P.text3)
+                    Text(visible.count > 4 ? "Scroll for \(visible.count - 4) more" : visible.contains(where: { !chat.isCurrentConversation($0) }) ? "Previous input preserved" : visible.contains(where: { $0.draft == true && $0.status == "delivered" }) ? "Placed in Terminal" : "Sent when ready").textStyle(.caption).foregroundStyle(P.text3)
                 }.padding(.horizontal, 8).padding(.top, 6)
                 ScrollView {
                     VStack(spacing: 0) {
@@ -33,7 +33,7 @@ struct ChatQueue: View {
                                         chat.queueFailure = Envelope(ok: false, error: failure)
                                         chat.queueCommand = ["queue", "ls", chat.requestTarget(target, store: store)]
                                     }
-                                } else { Text(chat.isCurrentConversation(message) ? label(message.status) : "Previous conversation · " + (message.status == "pending" ? "Preserved" : label(message.status))).textStyle(.caption).foregroundStyle(P.text3) }
+                                } else { Text(chat.isCurrentConversation(message) ? message.deliveryLabel : "Previous conversation · " + (message.status == "pending" ? "Preserved" : message.deliveryLabel)).textStyle(.caption).foregroundStyle(P.text3) }
                                 if message.status == "pending" {
                                     AIconButton("pencil", size: .sm, help: "Edit queued message") {
                                         chat.editingMessage = message; chat.queueEditText = message.text; chat.queueEditRevision = snapshot.revision
@@ -70,9 +70,6 @@ struct ChatQueue: View {
                 }
             }.padding(.bottom, 4).background(P.surface, in: RoundedRectangle(cornerRadius: 8)).stroked(P.border, radius: 8)
         }
-    }
-    private func label(_ status: String) -> String {
-        switch status { case "delivered": return "Delivered"; case "delivering": return "Sending…"; case "delivery_unknown": return "Check Terminal"; case "pending": return "Pending"; default: return "Unavailable" }
     }
     private func move(_ message: QueuedMessage, by delta: Int) {
         var ids = pending.map(\.id)

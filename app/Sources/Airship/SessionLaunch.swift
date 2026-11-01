@@ -49,7 +49,6 @@ enum RecentFolders {
     }
 }
 
-/// A fresh session remains replaceable only until input may have reached its runtime.
 @MainActor @Observable final class SessionLaunch {
     var state: CreateState
     private(set) var timings: [(step: String, at: Date)] = [("new", Date())]
@@ -451,6 +450,10 @@ enum RecentFolders {
     }
 
     func newConfigurationDraft(_ original: SessionLaunch) {
+        guard pendingSession == nil || pendingSession === original else {
+            original.failure?.error?.hint = "A different new conversation draft is already open. Finish or save that draft before changing these settings."
+            return
+        }
         var next = original.retryState ?? original.state
         next.name = ""
         beginNew(next.kind, host: next.host, folder: next.cwd)

@@ -537,6 +537,7 @@ struct MoveRecord: Codable, Equatable, Identifiable {
     var updated: Double?
     var hint: String?
     var self_heal_at: Double?
+    var unit_id: String?
 
     var isTerminal: Bool { ["rolled_back", "frozen", "release_pending"].contains(state ?? "") }
 }
@@ -864,6 +865,7 @@ struct QueuedMessage: Codable, Equatable, Identifiable {
     var operation: String?
     var native_event_id: String?
     var conversation_revision: UInt64?
+    var draft: Bool?
 }
 struct MessageQueue: Codable, Equatable {
     var revision: Int? = 0
@@ -871,6 +873,15 @@ struct MessageQueue: Codable, Equatable {
 }
 
 extension QueuedMessage {
+    var deliveryLabel: String {
+        switch status {
+        case "delivered": draft == true ? "Placed in Terminal · press Return there" : "Delivered"
+        case "delivering": "Sending…"
+        case "delivery_unknown": "Check Terminal"
+        case "pending": "Pending"
+        default: "Unavailable"
+        }
+    }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? c.decodeIfPresent(String.self, forKey: .id)) ?? ""
@@ -882,6 +893,7 @@ extension QueuedMessage {
         operation = try? c.decodeIfPresent(String.self, forKey: .operation)
         native_event_id = try? c.decodeIfPresent(String.self, forKey: .native_event_id)
         conversation_revision = try? c.decodeIfPresent(UInt64.self, forKey: .conversation_revision)
+        draft = try? c.decodeIfPresent(Bool.self, forKey: .draft)
         attachments = try? c.decodeIfPresent([ChatAttachment].self, forKey: .attachments)
         error = try? c.decodeIfPresent(CLIError.self, forKey: .error)
     }
@@ -892,10 +904,10 @@ extension MessageQueue {
         let records = messages ?? []
         guard !records.isEmpty else { return known }
         let matched = records.filter { message in
-            guard message.status == "delivered", let event = message.native_event_id, message.session_id == session, session != nil else { return false }
+            guard message.status == "delivered", message.draft != true, let event = message.native_event_id, message.session_id == session, session != nil else { return false }
             return nativeEventIDs.contains(event)
         }.map(\.id)
-        return known.intersection(Set(records.map(\.id))).union(matched)
+        return known.intersection(Set(records.filter { $0.draft != true }.map(\.id))).union(matched)
     }
 }
 

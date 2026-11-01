@@ -79,6 +79,19 @@ struct MoveHarness {
         capturedState.pending.source.unitID = "immutable-replacement"
         capturedState.completeCheck(capturedID, request: capturedRequest, report: report)
         check(!capturedState.checked && capturedState.report == nil, "Same-label owner replacement rejects an old preflight")
+        let originalMove = try JSONDecoder().decode(MoveRecord.self, from: Data(#"{"id":"move-original","unit":"box-a:reused-name","unit_id":"original-immutable-unit","from":"box-a","to":"box-b","state":"rolled_back"}"#.utf8))
+        let recovered = PendingMove.recovery(originalMove)!
+        check(recovered.source.name == "reused-name" && recovered.source.unitID == "original-immutable-unit", "Historical recovery captures the public immutable source independently of the current name owner")
+        let recoveryRequest = MoveSheetState(pending: recovered).request
+        check(recoveryRequest.arguments(check: true)[2] == "box-a:original-immutable-unit" && recoveryRequest.arguments(check: false)[1] == "box-a:original-immutable-unit", "Historical preflight and dispatch keep the original immutable source")
+        check(PendingMove.recovery(originalMove, to: "box-c")?.source == recovered.source, "Another Host retains the same historical source")
+        check(PendingMove.recovery(originalMove, to: "box-a") == nil, "Historical retry refuses its own source host")
+        let legacyMove = try JSONDecoder().decode(MoveRecord.self, from: Data(#"{"id":"legacy-move","unit":"reused-name","from":"box-a","to":"box-b","state":"rolled_back"}"#.utf8))
+        check(legacyMove.unit_id == nil && MoveSource.recovery(legacyMove) == nil && PendingMove.recovery(legacyMove) == nil, "Legacy moves without immutable ownership remain inspectable without inferring a current name owner")
+        var invalidMove = originalMove; invalidMove.unit_id = ""
+        check(PendingMove.recovery(invalidMove) == nil, "Empty historical owner cannot become a name selector")
+        invalidMove = originalMove; invalidMove.state = "frozen"
+        check(PendingMove.recovery(invalidMove) == nil, "Frozen moves retain their existing move-resume recovery")
         print("Move checks passed: \(count)")
     }
 }

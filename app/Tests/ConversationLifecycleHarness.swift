@@ -17,6 +17,8 @@ import Foundation
     var holdOperation = false
     var showPending: CheckedContinuation<Envelope, Never>?
     var showCancelled = 0
+    var peekPending: CheckedContinuation<Envelope, Never>?
+    var peekCancelled = 0
     var configPending: CheckedContinuation<Envelope, Never>?
     var holdConfig = false
     var configCancelled = 0
@@ -58,6 +60,10 @@ import Foundation
         case "show":
             let result = await withCheckedContinuation { showPending = $0 }
             if Task.isCancelled { showCancelled += 1 }
+            return result
+        case "peek":
+            let result = await withCheckedContinuation { peekPending = $0 }
+            if Task.isCancelled { peekCancelled += 1 }
             return result
         case "move":
             let result = await withCheckedContinuation { movePending = $0 }
@@ -787,6 +793,83 @@ import Foundation
                 recoveredStore.shutdown()
             }
 
+            for detailPhase in ["show", "peek", "clear", "launch", "late-id", "feed", "offline", "unreachable", "feed-down", "hidden", "terminal", "shutdown", "wrong", "legacy"] {
+                let detailRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
+                let detailStore = AirshipStore(env: [:], runner: detailRunner, preferences: prefs)
+                detailStore.chat = ChatSession(draftPreferences: prefs)
+                let detailOwner = Unit(name: "same-lane", role: "lane", kind: "command", runtime: runtime, activity: "done", unit_id: "detail-" + detailPhase + "-" + runtime, launch_id: "original-launch", conversation_revision: 0)
+                let detailTarget = TermTarget(host: "box-a", target: detailOwner.displayName, title: detailOwner.displayName)
+                detailStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [detailOwner])
+                detailStore.openTerminal(detailTarget.host, detailTarget.target)
+                detailStore.chat.draft = "Original programmatic draft"
+                var detailFinished = false
+                let reading = Task { await detailStore.laneDetails.open(detailTarget, unit: detailOwner, store: detailStore); detailFinished = true }
+                try await until("Programmatic original show is suspended", { detailRunner.showPending != nil })
+                let ownerData = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(detailOwner))
+                let originalDetails: JSONValue = .object(["unit": ownerData, "spec": .object(["argv": .array([.string("original-command")])])])
+                if detailPhase == "peek" {
+                    detailRunner.showPending?.resume(returning: .success(originalDetails)); detailRunner.showPending = nil
+                    try await until("Programmatic original peek is suspended", { detailRunner.peekPending != nil })
+                }
+                let oldDetailIdentity = detailStore.laneDetails.identity(detailTarget, unit: detailOwner)
+                var nextDetailOwner = detailOwner
+                switch detailPhase {
+                case "show", "peek", "feed": nextDetailOwner.unit_id = "replacement-" + detailOwner.unit_id!; nextDetailOwner.launch_id = "replacement-launch"
+                case "clear": nextDetailOwner.conversation_revision = 1
+                case "launch": nextDetailOwner.launch_id = "new-launch"
+                case "late-id": nextDetailOwner.session_id = "late-authentic-session"
+                default: break
+                }
+                if detailPhase == "offline" { detailStore.apply(.hostError(id: "box-a", error: BriefError(code: "offline", message: "Synthetic read interruption", reachable: false), ts: nil)) }
+                else if detailPhase == "shutdown" { detailStore.shutdown() }
+                else if detailPhase == "unreachable" { detailStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: false, units: [detailOwner]), ts: nil)) }
+                else if detailPhase == "feed-down" { detailStore.feedState(false) }
+                else if detailPhase == "hidden" { detailStore.visibility(false) }
+                else if detailPhase == "terminal" { detailStore.terminalModes[detailTarget.id] = true }
+                else { detailStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [nextDetailOwner]), ts: nil)) }
+                if ["show", "peek"].contains(detailPhase) {
+                    detailStore.openTerminal(detailTarget.host, detailTarget.target)
+                    detailStore.chat.draft = "Replacement programmatic draft"
+                }
+                let invalidated = ["show", "peek", "clear", "launch", "offline", "unreachable", "feed-down", "hidden", "terminal", "shutdown"].contains(detailPhase)
+                if detailPhase == "peek" {
+                    detailRunner.peekPending?.resume(returning: .success(.object(["lines": .array([.string("original output")])]))); detailRunner.peekPending = nil
+                } else {
+                    var response = originalDetails
+                    if detailPhase == "wrong" {
+                        var wrongOwner = detailOwner; wrongOwner.conversation_revision = 2
+                        response = .object(["unit": try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(wrongOwner))])
+                    } else if detailPhase == "legacy" { response = .object(["spec": .object(["argv": .array([.string("original-command")])])]) }
+                    detailRunner.showPending?.resume(returning: .success(response)); detailRunner.showPending = nil
+                }
+                if !invalidated && detailPhase != "wrong" {
+                    try await until("Same-owner programmatic peek follows its captured show", { detailRunner.peekPending != nil })
+                    detailRunner.peekPending?.resume(returning: .success(.object(["lines": .array([.string("original output")])]))); detailRunner.peekPending = nil
+                }
+                if invalidated {
+                    try await until("Interrupted programmatic read finishes or reaches its old tail boundary", { detailFinished || detailRunner.peekPending != nil })
+                    detailRunner.peekPending?.resume(returning: .success(.object(["lines": .array([.string("late original output")])]))); detailRunner.peekPending = nil
+                }
+                await reading.value
+                if invalidated {
+                    check(detailStore.laneDetails.detail == nil && detailStore.laneDetails.lines.isEmpty, "Held old programmatic reply cannot publish before the replacement view task")
+                    check(detailPhase == "peek" ? detailRunner.peekCancelled == 1 : detailRunner.showCancelled == 1, "Selection launch revision disconnection and shutdown cancel the owned programmatic read")
+                    if ["show", "peek"].contains(detailPhase) {
+                        check(detailStore.chat.draft == "Replacement programmatic draft", "Late lane reads preserve the replacement draft")
+                        detailStore.openTerminal(detailTarget.host, detailTarget.target, unit: detailOwner)
+                        check(detailStore.chat.draft == "Original programmatic draft", "Reopening the original programmatic owner preserves its saved text")
+                    }
+                } else if detailPhase == "wrong" {
+                    check(detailStore.laneDetails.failure?.code == "conversation_changed" && detailStore.laneDetails.detail == nil && detailRunner.peekPending == nil, "Explicit wrong-generation lane response cannot publish or trigger a tail read")
+                } else {
+                    check(detailStore.laneDetails.detail?["spec"]?["argv"]?.array?.first?.string == "original-command" && detailStore.laneDetails.lines == ["original output"], "Pinned feed ownership late native IDs and optional response metadata preserve original lane details")
+                    check(oldDetailIdentity == detailStore.laneDetails.identity(detailTarget, unit: detailStore.unitForDisplay(detailTarget)), "Late feed replacement and first native ID never churn the mounted lane identity")
+                }
+                check(detailRunner.calls.first { $0.first == "show" } == ["show", detailOwner.unit_id!], "Programmatic show captures the immutable original selector")
+                if detailRunner.calls.contains(where: { $0.first == "peek" }) { check(detailRunner.calls.first { $0.first == "peek" } == ["peek", detailOwner.unit_id!, "--lines", "200"], "Programmatic peek shares the same immutable original selector") }
+                detailStore.shutdown()
+            }
+
             let configurationRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             configurationRunner.namespace = "configuration-"; configurationRunner.holdActions = true
             let configurationStore = AirshipStore(env: [:], runner: configurationRunner, preferences: prefs)
@@ -827,6 +910,10 @@ import Foundation
             await localConfiguration.resolution?.value
             check(localConfiguration !== configurationLaunch && localConfiguration.target == nil && localConfiguration.state.cwd == nextConfiguration.cwd && localConfiguration.text.isEmpty, "Configuration recovery creates only a separate empty local draft with requested settings")
             check(configurationRunner.calls.filter { ["start", "stop", "send"].contains($0.first ?? "") }.count == 1 && configurationLaunch.launchedUnit?.unit_id == configurationOwner.unit_id, "New configuration never stops sends or restarts the original launch")
+            localConfiguration.text = "Separate new draft edits"
+            configurationLaunch.retryState?.cwd = "/workspace/another-choice"
+            configurationStore.newConfigurationDraft(configurationLaunch)
+            check(configurationStore.pendingSession === localConfiguration && localConfiguration.state.cwd == nextConfiguration.cwd && localConfiguration.text == "Separate new draft edits", "Delayed configuration recovery cannot retarget a different local draft")
             configurationStore.openTerminal(configurationTarget.host, configurationTarget.target, unit: activeConfigurationOwner)
             check(configurationStore.chat.draft == configurationText && configurationStore.chat.draftAttachments == [configurationFile] && configurationStore.sessions[configurationTarget.id] === configurationLaunch, "Reopening the original preserves its exact draft and launch metadata after local recovery")
             configurationStore.shutdown()

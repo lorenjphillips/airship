@@ -16,8 +16,8 @@ import Observation
     private var boundSession: String?
     var awaitingFirstTranscript: Bool {
         ["session_unknown", "transcript_missing"].contains(unavailableReason ?? "") && boundSession == nil
-            && history.items.isEmpty && !inputs.contains { $0.phase == .delivered && $0.binding.sameConversation(as: draftBinding) }
-            && !(queue(nil).messages ?? []).contains { $0.status == "delivered" && isCurrentConversation($0) }
+            && history.items.isEmpty && !inputs.contains { $0.phase == .delivered && !$0.placesDraft && $0.binding.sameConversation(as: draftBinding) }
+            && !(queue(nil).messages ?? []).contains { $0.status == "delivered" && !isDraftPlacement($0) && isCurrentConversation($0) }
     }
     var ended = false
     var draft = "" { didSet { if !restoringDraft { composerCommands.selected = 0; composerCommands.dismissed = nil }; persistDraft() } }
@@ -475,18 +475,18 @@ import Observation
         guard command?.behavior != "unsupported" else { return }
         let args = ["send", draftBinding.unitID ?? target.target, "--text", ComposerMatch.nativeText(draft, command: command)] + draftBinding.sendArguments
             + draftAttachments.flatMap(\.arguments) + (command?.behavior == "terminal" ? ["--draft"] : ["--queue"])
-        let input = beginInput(target, text: draft, attachments: draftAttachments, command: args, store: store)
+        let input = beginInput(target, text: draft, attachments: draftAttachments, command: args, store: store, draftPlacement: command?.behavior == "terminal")
         if command?.behavior == "terminal" { store.terminalModes[target.id] = true }
         Task { await submit(input, target: target, store: store) }
     }
 
-    private func beginInput(_ target: TermTarget, text: String, attachments: [DraftAttachment], command: [String], store: AirshipStore, unit: Unit? = nil, consumesDraft: Bool = true, sourceScope: String? = nil) -> ConversationInput {
+    private func beginInput(_ target: TermTarget, text: String, attachments: [DraftAttachment], command: [String], store: AirshipStore, unit: Unit? = nil, consumesDraft: Bool = true, sourceScope: String? = nil, draftPlacement: Bool = false) -> ConversationInput {
         let owner = unit ?? store.unitForDisplay(target)
         let binding = unit?.conversationBinding ?? draftBinding
         let scope = unit.map { owner in owner.unit_id.map { target.host + "|unit:" + $0 } ?? target.id } ?? key(target)
         var saved = drafts.get(scope)
         saved.title = target.title
-        var input = ConversationInput(text: text, attachments: attachments, command: command, session: owner?.session_id, unitID: binding.unitID, launchID: binding.launchID, conversationRevision: binding.revision, draftKey: scope)
+        var input = ConversationInput(text: text, attachments: attachments, command: command, session: owner?.session_id, draftPlacement: draftPlacement, unitID: binding.unitID, launchID: binding.launchID, conversationRevision: binding.revision, draftKey: scope)
         if !consumesDraft { input.restoresDraft = false }
         if saved.binding == nil { saved.binding = binding }
         if let prior = saved.inputs?.last, prior.phase == .notAttempted, prior.operationID == nil, prior.messageID == nil,
@@ -630,7 +630,7 @@ import Observation
         let users = Set(history.items.filter { $0.event.kind == "user" }.map(\.id))
         let acknowledged = queue(nil).acknowledgedIDs(known: deliveredQueueIDs, nativeEventIDs: users, session: transcriptSession)
         if acknowledged != deliveredQueueIDs { deliveredQueueIDs = acknowledged; persistDraft() }
-        for index in inputs.indices where inputs[index].phase == .delivered && inputs[index].transcriptEvent == nil {
+        for index in inputs.indices where inputs[index].phase == .delivered && !inputs[index].placesDraft && inputs[index].transcriptEvent == nil {
             guard inputs[index].binding.sameConversation(as: draftBinding) else { continue }
             guard let session = transcriptSession, let nativeEvent = inputs[index].nativeEventID, inputs[index].session == session else { continue }
             if let event = history.items.first(where: { $0.event.kind == "user" && $0.id == nativeEvent }) {
@@ -653,11 +653,18 @@ import Observation
     func isCurrentConversation(_ message: QueuedMessage) -> Bool {
         message.conversation_revision == draftBinding.revision
     }
+    func isDraftPlacement(_ message: QueuedMessage) -> Bool {
+        message.draft == true || inputs.contains { $0.matches(message) && $0.placesDraft }
+    }
     func visibleQueueMessages(_ unit: Unit?) -> [QueuedMessage] {
-        (queue(unit).messages ?? []).filter { message in
+        (queue(unit).messages ?? []).map { message in
+            var projected = message
+            if isDraftPlacement(message) { projected.draft = true }
+            return projected
+        }.filter { message in
             guard !message.id.isEmpty else { return false }
             if message.status != "delivered" { return true }
-            if deliveredQueueIDs.contains(message.id) { return false }
+            if message.draft != true, deliveredQueueIDs.contains(message.id) { return false }
             if let session = message.session_id, let current = unit?.session_id, session != current { return false }
             return true
         }

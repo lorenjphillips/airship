@@ -5,10 +5,11 @@ struct LaneDetail: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
     let unit: Unit
-    @State private var detail: JSONValue?
-    @State private var lines: [String] = []
-    @State private var failure: Envelope?
-    @State private var failedCommand: [String] = []
+    private var reader: LaneDetailReader { store.laneDetails }
+    private var detail: JSONValue? { reader.detail }
+    private var lines: [String] { reader.lines }
+    private var failure: Envelope? { reader.failure }
+    private var failedCommand: [String] { reader.failedCommand }
     @State private var retry = 0
 
     private var result: JSONValue? { detail?["result"].flatMap { $0.isNull ? nil : $0 } ?? unit.result }
@@ -40,15 +41,8 @@ struct LaneDetail: View {
             if !unit.isCommand { Divider(); ChatPane(term: term, chat: store.chat) }
         }
         .background(P.canvas)
-        // ASSUMED(Refresh running command details every two seconds only while visible; finished details read once.)
-        .task(id: "\(term.id)|\(unit.activity ?? "")|\(unit.isFinished)|\(store.chatVisible)|\(retry)") {
-            guard store.chatVisible else { return }
-            detail = nil; lines = []; failure = nil
-            repeat {
-                await load()
-                if unit.isFinished || store.mock || !unit.isCommand { break }
-                do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            } while !Task.isCancelled && store.chatVisible && store.terminal?.id == term.id
+        .task(id: "\(reader.identity(term, unit: unit))|\(unit.activity ?? "")|\(unit.isFinished)|\(unit.isCommand)|\(store.chatVisible)|\(store.canMutate(term.host))|\(store.frames[term.host]?.reachable != false)|\(store.frames[term.host]?.error == nil)|\(retry)") {
+            await reader.open(term, unit: unit, store: store)
         }
     }
     private var commandInfo: some View {
@@ -86,19 +80,5 @@ struct LaneDetail: View {
             }
         }.padding(Space.x12).frame(maxWidth: .infinity, alignment: .leading)
             .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3)).stroked(P.borderStrong, radius: Radius.r3)
-    }
-    private func load() async {
-        let args = ["show", term.target]
-        let response = await store.cli.run(args, host: term.host)
-        guard !Task.isCancelled, store.terminal?.id == term.id else { return }
-        if response.succeeded { detail = response.data; failure = nil }
-        else { failure = response; failedCommand = args }
-        if unit.isCommand {
-            let args = ["peek", term.target, "--lines", "200"]
-            let response = await store.cli.run(args, host: term.host)
-            guard !Task.isCancelled, store.terminal?.id == term.id else { return }
-            if response.succeeded { lines = response.data?["lines"]?.array?.compactMap(\.string) ?? [] }
-            else { failure = response; failedCommand = args }
-        }
     }
 }

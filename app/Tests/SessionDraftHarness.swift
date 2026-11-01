@@ -181,6 +181,39 @@ import Foundation
         runner.failStart = false; store.retrySession(retryLane)
         for _ in 0..<1000 { if retryLane.submitted && !store.launchQueued { break }; await Task.yield() }
         check(retryLane.submitted && retryLane.target != nil && !retryLane.frameworkDispatch, "Lane Retry preserves the plain-session send path")
+        let placementText = "  Native draft\nwith exact spacing.  "
+        let placementRow = try JSONDecoder().decode(QueuedMessage.self, from: Data(#"{"id":"placed-message","operation":"placed-operation","text":"  Native draft\nwith exact spacing.  ","status":"delivered","draft":true,"session_id":"placed-session","conversation_revision":3}"#.utf8))
+        for completed in [false, true] {
+            var input = ConversationInput(text: placementText, command: ["send", "original", "--text", placementText, "--draft"], messageID: "placed-message", operationID: "placed-operation", unitID: "original", conversationRevision: 3, phase: .unknown)
+            if completed { input.complete(.success(.object(["result": .string("drafted")]))) }
+            input.observe(placementRow, revision: 1, authoritative: true)
+            check(input.phase == .drafted && !input.fenced && input.nativeEventID == nil && input.transcriptEvent == nil && input.text == placementText, "Confirmed placement and lost-response recovery stay drafted without a native user receipt")
+            input.complete(.success(.object(["result": .string("queued")])))
+            input.observe(QueuedMessage(id: "placed-message", status: "pending"), revision: 2)
+            check(input.phase == .drafted && input.label == "Placed in Terminal · press Return there", "Late completion and queue frames cannot regress settled placement")
+            let restored = try JSONDecoder().decode(ConversationInput.self, from: JSONEncoder().encode(input))
+            check(restored.placesDraft && restored.phase == .drafted && restored.text == placementText, "Placement mode and exact text survive persistence")
+        }
+        var discoveredPlacement = ConversationInput(text: placementText, command: [], messageID: "placed-message", phase: .unknown)
+        discoveredPlacement.observe(placementRow, revision: 1, authoritative: true)
+        check(discoveredPlacement.phase == .drafted && discoveredPlacement.draftPlacement == true, "Exact native queue draft discriminator recovers placement without local mode metadata")
+        var legacyPlacement = ConversationInput(text: placementText, command: ["send", "original", "--draft"], messageID: "legacy-placement", phase: .unknown)
+        legacyPlacement.observe(QueuedMessage(id: "legacy-placement", status: "delivered"), revision: 1)
+        check(legacyPlacement.phase == .drafted, "Captured draft mode remains compatible with an older queue without the optional discriminator")
+        var sentInput = ConversationInput(text: placementText, command: ["send", "original", "--queue"], messageID: "sent-message", phase: .unknown)
+        sentInput.observe(QueuedMessage(id: "sent-message", status: "delivered", session_id: "sent-session", native_event_id: "sent-event"), revision: 1)
+        check(sentInput.phase == .delivered && sentInput.nativeEventID == "sent-event", "Ordinary sent input keeps its authentic delivered receipt")
+        var invalidPlacementReceipt = placementRow; invalidPlacementReceipt.native_event_id = "unrelated-user"
+        discoveredPlacement.observe(invalidPlacementReceipt, revision: 2)
+        let placementQueue = MessageQueue(revision: 2, messages: [invalidPlacementReceipt])
+        check(discoveredPlacement.nativeEventID == nil && placementQueue.acknowledgedIDs(known: [], nativeEventIDs: ["unrelated-user"], session: "placed-session").isEmpty, "Placement never acknowledges a native user event")
+        check(placementRow.deliveryLabel == "Placed in Terminal · press Return there", "Queue projection labels placement without claiming native submission")
+        for valueFlag in ["--text", "--attach", "--attach-range", "--attachment", "--launch-id", "--conversation-revision"] {
+            var literalInput = ConversationInput(text: "--draft", command: ["send", "original", valueFlag, "--draft", "--queue"], messageID: "literal-message", phase: .unknown)
+            literalInput.complete(.success(.object(["result": .string("sent")])))
+            literalInput.observe(QueuedMessage(id: "literal-message", text: "--draft", status: "delivered", session_id: "literal-session", native_event_id: "literal-event"), revision: 1)
+            check(literalInput.nativeEventID == "literal-event" && !literalInput.placesDraft && literalInput.phase == .delivered && literalInput.text == "--draft", "Literal flag-shaped argument values cannot become native placement mode")
+        }
         let mockRunner = DraftRunner()
         store.closeTerminal(); store.beginNew("agent", host: "box-a", folder: "~")
         let uncertain = store.pendingSession!; uncertain.text = "Preserve uncertain launch"
