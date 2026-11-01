@@ -2257,6 +2257,7 @@ fn first_message_scenario(
         drop(daemon.take());
         stamp(launch)?;
         launch_recovery::run(root, tmux, &name, status)?;
+        launch_recovery::adopted_probe(root, &name)?;
         launch_recovery::service_probe(root, executable, tmux, &name, daemon)?;
         let (input, resumed_input) = std::io::pipe()?;
         follow_input = resumed_input;

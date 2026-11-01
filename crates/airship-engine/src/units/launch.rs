@@ -1186,6 +1186,16 @@ impl Launcher {
         Ok(true)
     }
     pub fn reconcile(&self) -> storage::Result<()> {
+        self.reconcile_with_process_check(ManagedServer::verify_process)
+    }
+    pub fn reconcile_with_process_check(
+        &self,
+        verify: impl Fn(
+            &ManagedServer,
+            &tmux::Pane,
+            &crate::host::process::ProcessIdentity,
+        ) -> tmux::Result<()>,
+    ) -> storage::Result<()> {
         let Reply::Snapshot(snapshot) = self.request(Request::Read)? else {
             return Err(storage::Error::Closed);
         };
@@ -1238,7 +1248,7 @@ impl Launcher {
                     self.mark(unit, "closed", Some("adopted pane is gone".into()))?;
                     continue;
                 }
-                match server.verify_process(pane, &adoption.runtime) {
+                match verify(&server, pane, &adoption.runtime) {
                     Ok(()) => {
                         if unit.phase != "live" || unit.diagnostic.is_some() {
                             self.recover(
@@ -1322,7 +1332,7 @@ impl Launcher {
                     self.stop(unit)?;
                     continue;
                 }
-                match self.server.verify_process(pane, &root.managed()?.process) {
+                match verify(&self.server, pane, &root.managed()?.process) {
                     Ok(()) => {
                         if unit.phase != "live" || unit.diagnostic.is_some() {
                             self.recover(unit, root)?;

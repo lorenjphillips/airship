@@ -365,3 +365,112 @@ pub(super) fn service_probe(
     );
     Ok(())
 }
+
+fn set_session_state(paths: &Paths, id: &str, payload: Option<&str>) -> io::Result<()> {
+    let _owner = paths.acquire_owner().map_err(io::Error::other)?;
+    let connection = rusqlite::Connection::open(paths.database()).map_err(io::Error::other)?;
+    if let Some(payload) = payload {
+        connection.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload", [id, payload]).map_err(io::Error::other)?;
+    } else {
+        connection
+            .execute("DELETE FROM unit_session_state WHERE unit=?1", [id])
+            .map_err(io::Error::other)?;
+    }
+    Ok(())
+}
+pub(super) fn adopted_probe(root: &Path, name: &str) -> io::Result<()> {
+    use rusqlite::OptionalExtension;
+    let launcher = open(root)?;
+    let original = unit(&launcher, name)?;
+    let original_queue = queue(&launcher, &original.id)?;
+    let native = snapshot(&launcher)?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == original.launch_id)
+        .and_then(|launch| launch.root)
+        .ok_or_else(|| io::Error::other("adopted native root"))?;
+    let saved: Option<String> = connection(&launcher)?
+        .query_row(
+            "SELECT payload FROM unit_session_state WHERE unit=?1",
+            [&original.id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(io::Error::other)?;
+    let mut state: airship_engine::units::session_ops::State = saved
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()?
+        .unwrap_or_default();
+    let process = native.managed().map_err(io::Error::other)?.process;
+    state.adoption = Some(airship_engine::host::tmux::Adoption {
+        socket: Socket::Path(root.join("run/tmux.sock")),
+        pane: original
+            .pane
+            .clone()
+            .ok_or_else(|| io::Error::other("adopted pane"))?,
+        pane_root: process.clone(),
+        runtime: process,
+    });
+    state.origin = Some("adopted".into());
+    let paths = launcher.paths.clone();
+    drop(launcher);
+    set_session_state(&paths, &original.id, Some(&serde_json::to_string(&state)?))?;
+    let launcher = open(root)?;
+    for kind in [io::ErrorKind::PermissionDenied, io::ErrorKind::WouldBlock] {
+        let before = events(&launcher, &original.id)?;
+        for _ in 0..3 {
+            launcher
+                .reconcile_with_process_check(|server, pane, identity| {
+                    if Some(&pane.id) == original.pane.as_ref() {
+                        Err(airship_engine::host::tmux::Error::Io(io::Error::new(
+                            kind,
+                            "fixture process inspection unavailable",
+                        )))
+                    } else {
+                        server.verify_process(pane, identity)
+                    }
+                })
+                .map_err(io::Error::other)?;
+            let current = unit(&launcher, name)?;
+            require(
+                current.phase == "live"
+                    && current.closed.is_none()
+                    && current
+                        .diagnostic
+                        .as_deref()
+                        .is_some_and(|text| text.contains("inspection unavailable")),
+                "unavailable adopted process inspection closed or unfenced the conversation",
+            )?;
+            require(
+                events(&launcher, &original.id)? == before + 1,
+                "repeated adopted failure churned events",
+            )?;
+            require(
+                queue(&launcher, &original.id)? == original_queue,
+                "adopted inspection failure changed queued work",
+            )?;
+        }
+        launcher.reconcile().map_err(io::Error::other)?;
+        let current = unit(&launcher, name)?;
+        require(
+            current.phase == "live"
+                && current.diagnostic.is_none()
+                && current.session_id == original.session_id
+                && current.launch_id == original.launch_id
+                && current.pane == original.pane,
+            "authentic adopted process did not recover original conversation",
+        )?;
+        require(
+            events(&launcher, &original.id)? == before + 2
+                && queue(&launcher, &original.id)? == original_queue,
+            "adopted recovery changed queued work or duplicated transition",
+        )?;
+    }
+    drop(launcher);
+    set_session_state(&paths, &original.id, saved.as_deref())?;
+    println!(
+        "adopted recovery {name}: 2 injected inspection failures, 4 repeated failures without events, 2 authentic recoveries, original conversation and queue preserved"
+    );
+    Ok(())
+}
