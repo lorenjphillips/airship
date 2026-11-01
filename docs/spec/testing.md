@@ -114,6 +114,15 @@ optionally names an older executable to launch and queue under the old schema be
 only the contained foreground service; the original pending row, pane, launch and ID must survive
 with one native input, one receipt and one reply. Neither executable uses the host service or homes.
 
+`AIRSHIP_DELIVERY_CASE=idle-trust` selects idle startup recovery for both adapters, with enabled
+and disabled hooks, absent source files, native headers appearing after trust Enter, service
+restart with an uncertain key, explicit closure reconciliation, rejected trust and synthetic
+out-of-band login completion. Each positive case retains the original accepted message and
+operation, joins its native user receipt to the same public conversation and ordered reply,
+then resumes that exact conversation and delivers one continued message. Raw paste, submit and
+trust-key counts reject duplicates; rejected or still-blocked recovery must preserve queued work
+without native input. `idle-trust-codex-header` selects the first-binding interleaving alone.
+
 ## 2. Unit tests
 
 Unit tests use the fakes. They never use real tmux, ssh or agent CLIs, with two exceptions: the substrate tests in `host/*` run against throwaway tmux sockets, and the move tests in `moves/*` use real git in temp dirs. Every module listed in `porting-map.md` §3 has a test file. Rows explicitly labeled legacy reference retain the temporary Python argparse/catalog.py,
