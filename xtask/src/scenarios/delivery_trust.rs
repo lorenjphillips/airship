@@ -31,10 +31,24 @@ fn delivered(executable: &Path, unit: &str, accepted: &Value, text: &str) -> io:
             })
             .cloned())
     })?;
-    let transcript = complete_transcript(executable, unit)?;
+    let transcript = wait(|| {
+        let page = complete_transcript(executable, unit)?;
+        Ok(page["events"]
+            .as_array()
+            .is_some_and(|events| {
+                joined(
+                    events,
+                    &row["native_event_id"],
+                    text,
+                    text.strip_prefix("@reply ").unwrap_or_default(),
+                )
+            })
+            .then_some(page))
+    })?;
     require(
         row["operation"] == accepted["operation_id"]
             && row["session_id"].is_string()
+            && transcript["session_id"] == row["session_id"]
             && row["native_event_id"].is_string()
             && transcript["events"].as_array().is_some_and(|events| {
                 joined(
@@ -70,6 +84,7 @@ pub(super) fn run(
             "header-disabled",
             "recover",
             "reject",
+            "login",
         ] {
             if only_header && (runtime != "codex" || mode != "header-disabled") {
                 continue;
@@ -93,7 +108,13 @@ pub(super) fn run(
                         "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR={} exec {} _stub-tui --emulate {runtime} --session-on-input {hooks} {} {} \"$@\"\n",
                         quote(&directory),
                         quote(&fake),
-                        if startup { "--startup-trust" } else { "" },
+                        if !startup {
+                            ""
+                        } else if mode == "login" {
+                            "--startup-login"
+                        } else {
+                            "--startup-trust"
+                        },
                         if startup && header {
                             "--header-on-trust"
                         } else {
@@ -104,6 +125,18 @@ pub(super) fn run(
                 fs::set_permissions(&shim, fs::Permissions::from_mode(0o700))
             };
             launch(true)?;
+            let rollouts = || -> io::Result<Vec<PathBuf>> {
+                let mut files = match fs::read_dir(root.join("home/.codex/sessions")) {
+                    Ok(entries) => entries
+                        .map(|entry| entry.map(|entry| entry.path()))
+                        .collect::<io::Result<Vec<_>>>()?,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => vec![],
+                    Err(error) => return Err(error),
+                };
+                files.sort();
+                Ok(files)
+            };
+            let before_files = rollouts()?;
             cli(
                 executable,
                 &[
@@ -120,7 +153,9 @@ pub(super) fn run(
             )?;
             let shown = wait(|| {
                 let shown = cli(executable, &["show", &name])?;
-                Ok((shown["unit"]["blocked"]["kind"] == "trust").then_some(shown))
+                Ok((shown["unit"]["blocked"]["kind"]
+                    == if mode == "login" { "login" } else { "trust" })
+                .then_some(shown))
             })?;
             let unit = shown["unit"]["unit_id"]
                 .as_str()
@@ -132,6 +167,39 @@ pub(super) fn run(
                 "idle trust fabricated readiness or conversation identity",
             )?;
             no_input(&directory)?;
+            let absent = || -> io::Result<()> {
+                if runtime == "claude" {
+                    let session = shown["unit"]["session_id"]
+                        .as_str()
+                        .ok_or_else(|| io::Error::other("assigned session"))?;
+                    let project =
+                        airship_engine::runtimes::claude::session::project_key(&workspace)
+                            .ok_or_else(|| io::Error::other("project key"))?;
+                    require(
+                        !root
+                            .join("home/.claude/projects")
+                            .join(project)
+                            .join(format!("{session}.jsonl"))
+                            .exists(),
+                        "assigned native transcript created before startup recovery",
+                    )?;
+                } else {
+                    require(
+                        rollouts()? == before_files,
+                        "native rollout created before startup recovery",
+                    )?;
+                }
+                let page = cli(executable, &["transcript", unit])?;
+                require(
+                    page["events"].as_array().is_some_and(Vec::is_empty)
+                        && matches!(
+                            page["reason"].as_str(),
+                            Some("session_unknown" | "transcript_missing")
+                        ),
+                    "startup recovery fabricated public transcript",
+                )
+            };
+            absent()?;
             let text = format!("@reply first {runtime} {mode} reply");
             let accepted = cli(executable, &["send", unit, "--text", &text, "--queue"])?;
             require(
@@ -141,6 +209,8 @@ pub(super) fn run(
                 "idle trust input not durably accepted",
             )?;
             restart_fixture_service(root, executable, daemon)?;
+            absent()?;
+            no_input(&directory)?;
             let queue = cli(executable, &["queue", "ls", unit])?;
             require(
                 queue["messages"][0]["id"] == accepted["message_id"]
@@ -165,7 +235,20 @@ pub(super) fn run(
                 fingerprint,
                 "--operator",
             ];
-            if header {
+            if mode == "login" {
+                require(
+                    envelope(
+                        executable,
+                        &["wait", unit, "--until", "ready", "--timeout", "0"],
+                    )?["ok"]
+                        == false,
+                    "login screen passed native readiness",
+                )?;
+                fs::write(
+                    directory.join("login-complete"),
+                    b"synthetic provider completed",
+                )?;
+            } else if header {
                 let output = directory.join("choice.stdout");
                 let mut command = Command::new(executable);
                 command
@@ -227,7 +310,15 @@ pub(super) fn run(
                     )?;
                 }
             } else if mode == "reject" {
-                let _ = envelope(executable, &args)?;
+                let refused = envelope(executable, &args)?;
+                require(
+                    refused["ok"] == false
+                        && matches!(
+                            refused["error"]["code"].as_str(),
+                            Some("not_running" | "dialog_unconfirmed")
+                        ),
+                    format!("native refusal reported successful trust choice: {refused}"),
+                )?;
                 for _ in 0..3 {
                     cli(executable, &["tick", "--fast"])?;
                 }
@@ -291,13 +382,15 @@ pub(super) fn run(
                     && rows[1]["text"] == continued
                     && counter(&directory, "stub-paste.jsonl")? == 2
                     && counter(&directory, "stub-enter.jsonl")? == 2
-                    && counter(&directory, "stub-trust-keys.jsonl")? == 1,
+                    && counter(&directory, "stub-trust-keys.jsonl")?
+                        == usize::from(mode != "login"),
                 "idle trust retry or resume duplicated native input/control",
             )?;
             cli(executable, &["close", unit])?;
             fs::write(shim, saved)?;
             println!(
-                "idle trust {runtime} {mode}: 1native trust Enter, 2exact native inputs/receipts/ordered public replies, original accepted IDs, exact resume/service restart, 0duplicates"
+                "idle startup {runtime} {mode}: {}native trust Enter, 2exact native inputs/receipts/ordered public replies, original accepted IDs, exact resume/service restart, 0duplicates",
+                usize::from(mode != "login")
             );
         }
     }

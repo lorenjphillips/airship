@@ -37,6 +37,7 @@ pub struct Tui {
     last_output: Option<PathBuf>,
     startup_trust: bool,
     header_on_trust: bool,
+    startup_login: bool,
     session_on_input: bool,
     delayed_start: bool,
     missing_start: bool,
@@ -182,6 +183,7 @@ impl Tui {
         let mut resume = false;
         let mut startup_trust = false;
         let mut header_on_trust = false;
+        let mut startup_login = false;
         let mut session_on_input = false;
         let mut hooks_disabled = false;
         let mut delayed_start = false;
@@ -230,6 +232,7 @@ impl Tui {
                 }
                 "--startup-trust" => startup_trust = true,
                 "--header-on-trust" => header_on_trust = true,
+                "--startup-login" => startup_login = true,
                 "--session-on-input" => session_on_input = true,
                 "--hooks-disabled" => hooks_disabled = true,
                 "--startup-hook-delayed" => delayed_start = true,
@@ -407,6 +410,7 @@ impl Tui {
             last_output,
             startup_trust,
             header_on_trust,
+            startup_login,
             session_on_input,
             delayed_start,
             missing_start,
@@ -1156,6 +1160,24 @@ impl Tui {
     }
 
     pub fn run(&mut self, input: &Receiver<u8>, output: &mut impl Write) -> io::Result<u8> {
+        if self.startup_login {
+            self.dialog = Some("login".into());
+            self.draw(output)?;
+            let until = Instant::now() + Duration::from_secs(30);
+            while !self.directory.join("login-complete").exists() {
+                if Instant::now() >= until {
+                    return Err(io::Error::other("synthetic login completion timed out"));
+                }
+                match input.recv_timeout(Duration::from_millis(20)) {
+                    Ok(_) => return Err(io::Error::other("input arrived before login completed")),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    Err(error) => return Err(io::Error::other(error)),
+                }
+            }
+            self.dialog = None;
+            self.state["login_complete"] = json!(true);
+            self.save()?;
+        }
         if self.startup_trust {
             self.dialog = Some("trust".into());
             self.draw(output)?;
