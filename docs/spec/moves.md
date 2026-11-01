@@ -587,6 +587,11 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
   config write. Otherwise an incomplete publication remains unknown, with its journal retained;
   only a durable receipt proving no replacement occurred permits retry. Legacy inferred skips
   are not such receipts. A later-phase recovery failure retains the same restriction.
+  Revocation durably closes trust preparation for that import. Cleanup also closes preparation
+  before inspecting or removing additions, independently of the later terminal Move commit.
+  A service restart between cleanup and abort cannot prepare the same import again. Older
+  removal markers also close preparation; they never prove permission to publish again.
+  Cleanup remains idempotent and retains the publication journal and prior-value evidence.
 - Codex records its own trust decision through its native dialog. Launch configuration overrides
   are not proof of folder trust and are not used by Move. During destination verification, the
   adapter must read the complete displayed path, including wrapped lines, canonicalize it and
@@ -596,6 +601,10 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
   the final key gate recheck ownership and directory identity. A different, incomplete or
   unreadable path, changed selection, login, picker or other dialog receives no key and fails
   verify. Native session verification runs strictly after the dialog closes.
+  An optimistic revision conflict rejecting the key-intent transaction has no effect. The
+  service rereads the observation, path and every authority fence within the original bounded
+  control deadline before retrying that transaction. Once any key intent is durable, it is
+  never retried as a new input, including when a later revision supersedes its authority.
 - The runtime-dialog intent is recorded in `created[]` as `kind: trust`, with its exact path,
   control receipt and unknown or confirmed outcome. Restart or retry never replays the key.
   Airship does not write Codex configuration. Airship has no supported safe runtime command to

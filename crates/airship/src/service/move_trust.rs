@@ -115,7 +115,7 @@ pub(super) async fn ensure(
 }
 
 pub(super) async fn cleanup(service: &Service, destination: &Record) -> Result<(), ErrorRecord> {
-    let journal = artifact(service, &destination.binding.id, "")?;
+    let journal = move_directory(service, &destination.binding.id, "")?;
     tokio::task::spawn_blocking(move || {
         airship_engine::runtimes::move_trust::cleanup(&journal).map_err(adapter_error)
     })

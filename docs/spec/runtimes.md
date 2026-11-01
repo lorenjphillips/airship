@@ -315,7 +315,10 @@ the flag was subsequently revoked; preparation then refuses the revocation witho
 An unchanged flag is not evidence of non-publication. An ambiguous interrupted publication fails
 closed with its journal retained, including an older `skipped` marker without independent proof.
 Only a durable `unpublished` receipt from a snapshot conflict before replacement permits another
-attempt. Explicit runtime config directories use their own `.claude.json`.
+attempt. Revocation and cleanup durably close preparation for the import before terminal Move
+state is committed. Removal markers, including older journals, never authorize another
+publication. Preparation and cleanup serialize on the import journal; cleanup remains
+idempotent and retains ownership evidence. Explicit runtime config directories use their own `.claude.json`.
 
 **Brief and skills.**
 - The brief goes in through `--append-system-prompt-file`.

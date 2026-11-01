@@ -169,6 +169,84 @@ async fn bound_unit(service: &Service, runtime: &str) -> TestResult<managed::Uni
 }
 
 #[test]
+fn trust_cleanup_before_abort_commit_stays_closed_after_service_restart() -> TestResult {
+    let home = PathBuf::from(std::env::var_os("AIRSHIP_HOME").ok_or("fixture home missing")?);
+    let root = home
+        .parent()
+        .and_then(Path::parent)
+        .ok_or("fixture root missing")?;
+    if std::env::var("AIRSHIP_TEST_NO_SERVICES").as_deref() != Ok("1")
+        || !root
+            .file_name()
+            .is_some_and(|name| name.to_string_lossy().starts_with("as-safe-"))
+    {
+        return Err("native containment required".into());
+    }
+    crate::client::runtime().map_err(|failure| failure.message)?.block_on(async {
+        let home = root.join("trust-recovery-service");
+        let runtime_home = root.join("trust-recovery-runtime");
+        fs::create_dir_all(&runtime_home)?;
+        let (owner, _) = service(&home, "box-a").await?;
+        let mut saved = bound_unit(&owner, "claude").await?;
+        saved.spec.launch.env.insert("HOME".into(), runtime_home.display().to_string());
+        let id = "mv-trust-recovery";
+        let mut create = moves::Create {
+            binding:moves::Binding {
+                id:id.into(),unit:saved.id.clone(),source:owner.host.clone(),destination:owner.host.clone(),
+                source_generation:owner.generation.clone(),destination_generation:owner.generation.clone(),
+                source_launch:saved.launch_id.clone(),
+            }, role:Role::Source,
+            driver:moves::Driver { host:owner.host.clone(),operation:"op-trust-recovery".into(),
+                service_generation:owner.generation.clone(),epoch:1,beat:0 },
+            spec:json!({"unit":saved,"session_id":saved.session_id,"destination_session_id":saved.session_id,
+                "session_runtime":"claude","strategy":"resume","request":{"arguments":{}}}),
+            report:json!({"verdict":"ok"}), expected_unit_revision:Some(saved.revision),
+            destination_name:"trust-destination".into(), weight:None, slots:4, heavy_slots:4,
+        };
+        moves::request(&owner.writer, Request::Create(Box::new(create.clone()))).await?;
+        let source = record(&owner, id, Role::Source).await.map_err(|failure| failure.message)?;
+        create.role = Role::Destination;
+        create.spec = source.spec.clone();
+        moves::request(&owner.writer, Request::Create(Box::new(create))).await?;
+        trust::prepare(&owner, &source).await.map_err(|failure| failure.message)?;
+        let workspace = destination_workspace(&owner, id, None).map_err(|failure| failure.message)?;
+        let config = runtime_home.join(".claude.json");
+        let mut value: Value = serde_json::from_slice(&fs::read(&config)?)?;
+        value["projects"][workspace.to_str().ok_or("workspace encoding")?]["hasTrustDialogAccepted"] = json!(false);
+        value["later"] = json!("preserved");
+        let revoked = serde_json::to_vec(&value)?;
+        fs::write(&config, &revoked)?;
+        assert!(trust::prepare(&owner, &source).await.is_err());
+        let destination = record(&owner, id, Role::Destination).await.map_err(|failure| failure.message)?;
+        trust::cleanup(&owner, &destination).await.map_err(|failure| failure.message)?;
+        assert_eq!(destination.state, State::Reserved);
+        assert_eq!(destination.report["trust_prepared"], true);
+        drop(owner);
+        let (restarted, _) = service(&home, "box-a").await?;
+        let source = record(&restarted, id, Role::Source).await.map_err(|failure| failure.message)?;
+        let destination = record(&restarted, id, Role::Destination).await.map_err(|failure| failure.message)?;
+        assert_eq!(source.state, State::Leased);
+        assert_eq!(destination.state, State::Reserved);
+        let failure = trust::prepare(&restarted, &source).await.err().ok_or("interrupted abort reopened trust")?;
+        assert_eq!(failure.code, "preflight_failed");
+        assert!(failure.message.contains("closed"), "{}", failure.message);
+        assert_eq!(fs::read(&config)?, revoked);
+        abort_local(&restarted, &destination).await.map_err(|failure| failure.message)?;
+        let terminal = record(&restarted, id, Role::Destination).await.map_err(|failure| failure.message)?;
+        assert_eq!(terminal.state, State::Aborted);
+        abort_local(&restarted, &terminal).await.map_err(|failure| failure.message)?;
+        assert_eq!(fs::read(config)?, revoked);
+        let current = super::unit(&restarted, &saved.id).await.map_err(|failure| failure.message)?;
+        assert_eq!(current.launch_id, saved.launch_id);
+        assert_eq!(current.session_id, saved.session_id);
+        assert_eq!(current.pane, saved.pane);
+        assert_eq!(current.phase, "live");
+        println!("cleanup crash point: Reserved survives service restart, preparation refused, Aborted durable, source unchanged");
+        Ok(())
+    })
+}
+
+#[test]
 #[ignore = "requires contained cargo xtask test-transport"]
 fn delegated_reservation_carries_writer_facts_with_offline_controller() -> TestResult {
     let home = PathBuf::from(std::env::var_os("AIRSHIP_HOME").ok_or("fixture home missing")?);

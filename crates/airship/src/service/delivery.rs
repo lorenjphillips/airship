@@ -8,6 +8,10 @@ use airship_engine::{
     units::Unit,
 };
 
+#[cfg(debug_assertions)]
+#[path = "delivery_move_fault.rs"]
+mod move_fault;
+
 pub(super) fn require_staged_remote_attachments(
     invocation: &Invocation,
 ) -> Result<(), ErrorRecord> {
@@ -2221,9 +2225,21 @@ async fn run_control_keys(
         .ok_or_else(|| error("not_running", "unit context unavailable"))?;
     let adapter = adapter(service, &unit)?;
     let mut guard = Some(guard);
-    for _ in 0..32 {
+    let mut keys = 0;
+    while keys < 32 {
         if guard.is_none() {
-            guard = Some(context.gate.lock().await);
+            guard = Some(if move_trust.is_some() && last.is_none() {
+                tokio::time::timeout_at(started + Duration::from_secs(10), context.gate.lock())
+                    .await
+                    .map_err(|_| {
+                        error(
+                            "dialog_unconfirmed",
+                            "destination trust reservation deadline expired before any key intent; no key was sent",
+                        )
+                    })?
+            } else {
+                context.gate.lock().await
+            });
         }
         let (root, frame, observation, projection) =
             Box::pin(control_frame_scoped(service, &unit, move_trust)).await?;
@@ -2340,14 +2356,42 @@ async fn run_control_keys(
             confirmed: false,
             created_at: now(),
         };
-        let Reply::Result(saved) = request(
-            service,
+        #[cfg(debug_assertions)]
+        move_fault::before_intent(service, &step).await?;
+        if move_trust.is_some()
+            && last.is_none()
+            && tokio::time::Instant::now() >= started + Duration::from_secs(10)
+        {
+            return Err(error(
+                "dialog_unconfirmed",
+                "destination trust reservation deadline expired before any key intent; no key was sent",
+            ));
+        }
+        let result = delivery::request(
+            &service.writer,
             Request::Control(controls::Request::Intent(Box::new(step))),
         )
-        .await?
-        else {
+        .await;
+        let result = match result {
+            Err(storage::Error::RevisionChanged) if move_trust.is_some() && last.is_none() => {
+                let remaining = (started + Duration::from_secs(10))
+                    .saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    return Err(error(
+                        "dialog_unconfirmed",
+                        "destination trust reservation deadline expired before any key intent; no key was sent",
+                    ));
+                }
+                drop(guard.take());
+                tokio::time::sleep(remaining.min(Duration::from_millis(100))).await;
+                continue;
+            }
+            result => result.map_err(storage_error)?,
+        };
+        let Reply::Result(saved) = result else {
             return Err(error("internal", "key intent reply"));
         };
+        keys += 1;
         let step: controls::Step =
             serde_json::from_value(saved).map_err(|_| error("internal", "invalid key intent"))?;
         if move_trust.is_some()

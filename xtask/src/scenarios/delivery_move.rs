@@ -32,6 +32,16 @@ pub(super) fn run(
         ),
     )?;
     let before = cli(executable, &["show", name])?;
+    if runtime == "codex" {
+        let applied = root.join("move-trust-race-applied.json");
+        if applied.exists() {
+            fs::remove_file(applied)?;
+        }
+        fs::write(
+            root.join("move-trust-race.json"),
+            json!({"unit":before["unit"]["unit_id"]}).to_string(),
+        )?;
+    }
     let accepted = cli(
         executable,
         &[
@@ -109,6 +119,16 @@ pub(super) fn run(
         "Move trust creation count differs from adapter semantics",
     )?;
     if runtime == "codex" {
+        let races: Vec<Value> =
+            serde_json::from_slice(&fs::read(root.join("move-trust-race-applied.json"))?)?;
+        require(
+            races.len() == 2
+                && races
+                    .iter()
+                    .all(|race| race["after"].as_u64() > race["before"].as_u64())
+                && races[1]["unit_after"].as_u64() > races[1]["unit_before"].as_u64(),
+            "trust races did not advance the captured observation and unit revisions",
+        )?;
         let keys: Vec<Value> =
             fs::read_to_string(root.join("first-message/stub-trust-keys.jsonl"))?
                 .lines()

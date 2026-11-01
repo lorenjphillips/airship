@@ -642,6 +642,9 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .managed(Hosting::Unregistered);
     let baseline = args.get(2).map(Path::new);
     let mut command = Command::new(baseline.unwrap_or(executable));
+    if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("move-")) {
+        command.env("AIRSHIP_TEST_MOVE_TRUST_RACE", "1");
+    }
     if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("observer-failure"))
     {
         command.env("AIRSHIP_TEST_OBSERVATION_FAULT", "1");
@@ -1728,6 +1731,9 @@ fn restart_fixture_service(
 ) -> io::Result<()> {
     drop(daemon.take());
     let mut command = Command::new(executable);
+    if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("move-")) {
+        command.env("AIRSHIP_TEST_MOVE_TRUST_RACE", "1");
+    }
     if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("observer-failure"))
     {
         command.env("AIRSHIP_TEST_OBSERVATION_FAULT", "1");

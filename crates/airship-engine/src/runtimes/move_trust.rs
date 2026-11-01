@@ -266,6 +266,39 @@ fn marked(journal: &Path, index: usize, suffix: &str) -> bool {
         .exists()
 }
 
+fn close(journal: &Path, reason: &str) -> Result<()> {
+    if !closure_present(&journal.join(reason))? {
+        crate::moves::session::put(journal, Path::new(reason), b"1")?;
+    }
+    Ok(())
+}
+
+fn closure_present(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err(error("trust closure evidence is unavailable")),
+    }
+}
+
+fn require_open(journal: &Path) -> Result<()> {
+    if closure_present(&journal.join("runtime-trust.refused"))? {
+        return Err(error(
+            "destination trust was revoked after preparation; import is closed; abort must finish",
+        ));
+    }
+    let mut closed = closure_present(&journal.join("runtime-trust.closed"))?;
+    for index in 0..4 {
+        closed |= closure_present(&journal.join(format!("runtime-trust-{index}.removed")))?;
+    }
+    if closed {
+        return Err(error(
+            "trust preparation is closed for this import; abort must finish",
+        ));
+    }
+    Ok(())
+}
+
 fn prior(value: &Value, key: &str) -> Option<Value> {
     value["projects"][key]
         .get("hasTrustDialogAccepted")
@@ -372,6 +405,8 @@ fn prepare_with(
     journal: &Path,
     mut before_publish: impl FnMut() -> Result<()>,
 ) -> Result<Vec<Value>> {
+    let _journal = lock(&journal.join("runtime-trust"))?;
+    require_open(journal)?;
     probe(adapter, env, cwd, created)?;
     if !created {
         return Ok(Vec::new());
@@ -396,6 +431,7 @@ fn prepare_with(
             return Err(error("trust creation journal differs from destination"));
         }
         if prior(&document(&read(&path)?)?, key) != Some(json!(true)) {
+            close(journal, "runtime-trust.refused")?;
             return Err(error("destination trust was revoked after preparation"));
         }
         return Ok(vec![
@@ -466,9 +502,14 @@ fn prepare_with(
 }
 
 pub fn cleanup(journal: &Path) -> Result<()> {
+    let _journal = lock(&journal.join("runtime-trust"))?;
+    close(journal, "runtime-trust.closed")?;
     let Some((index, entry)) = recover(journal)? else {
         return Ok(());
     };
+    if closure_present(&journal.join("runtime-trust.refused"))? {
+        return mark(journal, index, "removed");
+    }
     let _lock = lock(&entry.config)?;
     for attempt in 0..4 {
         let removal = format!("runtime-trust-{index}-remove-{attempt}.json");
@@ -759,13 +800,17 @@ mod tests {
             .is_err()
         );
         let intent = fs::read(journal.join("runtime-trust-0.json"))?;
-        for _ in 0..2 {
+        for attempt in 0..2 {
             let Err(failure) = prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)
             else {
                 return Err("an intent alone cannot establish non-publication".into());
             };
             assert_eq!(failure.code, "preflight_failed");
-            assert!(failure.message.contains("trust write outcome is unknown"));
+            assert!(failure.message.contains(if attempt == 0 {
+                "trust write outcome is unknown"
+            } else {
+                "closed"
+            }));
             assert!(cleanup(&journal).is_err());
             assert_eq!(fs::read(journal.join("runtime-trust-0.json"))?, intent);
             assert!(!marked(&journal, 0, "skipped"));
@@ -837,6 +882,15 @@ mod tests {
                 }
                 assert_eq!(cleanup(&journal).is_ok(), completion || !replacement);
                 assert_eq!(fs::read(&config)?, bytes);
+                for _ in 0..2 {
+                    assert!(
+                        prepare(ReadAdapter::Claude, &env, &workspace, true, &journal).is_err(),
+                        "cleanup must not reopen a revoked import"
+                    );
+                    assert_eq!(fs::read(&config)?, bytes);
+                    assert!(!journal.join("runtime-trust-1.json").exists());
+                    assert_eq!(cleanup(&journal).is_ok(), completion || !replacement);
+                }
             }
         }
         Ok(())
@@ -864,6 +918,86 @@ mod tests {
         fs::rename(temporary, &config)?;
         assert!(cleanup(&journal).is_err());
         assert_eq!(document(&read(&config)?)?, current);
+        Ok(())
+    }
+
+    #[test]
+    fn removed_import_never_reopens_even_with_legacy_marker_or_later_trust() -> TestResult {
+        for legacy in [false, true] {
+            for later in [false, true] {
+                let (_root, env, workspace, journal, config) = fixture()?;
+                prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?;
+                cleanup(&journal)?;
+                if legacy {
+                    fs::remove_file(journal.join("runtime-trust.closed"))?;
+                }
+                let value = json!({"later":"kept","projects":{workspace.to_str().ok_or("workspace encoding")?:{"hasTrustDialogAccepted":later}}});
+                write(&config, &value)?;
+                for _ in 0..2 {
+                    let failure = prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)
+                        .err()
+                        .ok_or("removed import reopened")?;
+                    assert!(failure.message.contains("closed"));
+                    cleanup(&journal)?;
+                    assert_eq!(document(&read(&config)?)?, value);
+                    assert!(!journal.join("runtime-trust-1.json").exists());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn cleanup_before_publication_closes_both_adapter_preparations() -> TestResult {
+        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+            let (_root, env, workspace, journal, config) = fixture()?;
+            cleanup(&journal)?;
+            for _ in 0..2 {
+                let failure = prepare(adapter, &env, &workspace, true, &journal)
+                    .err()
+                    .ok_or("closed import prepared")?;
+                assert!(failure.message.contains("closed"));
+                cleanup(&journal)?;
+                assert!(!config.exists());
+                assert!(!journal.join("runtime-trust-0.json").exists());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn interrupted_closure_marker_refuses_preparation_and_allows_cleanup() -> TestResult {
+        for marker in ["runtime-trust.closed", "runtime-trust.refused"] {
+            let (_root, env, workspace, journal, config) = fixture()?;
+            prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?;
+            fs::write(journal.join(marker), b"")?;
+            let before = fs::read(&config)?;
+            assert!(prepare(ReadAdapter::Claude, &env, &workspace, true, &journal).is_err());
+            assert_eq!(fs::read(&config)?, before);
+            cleanup(&journal)?;
+            cleanup(&journal)?;
+            assert!(marked(&journal, 0, "removed"));
+            assert!(prepare(ReadAdapter::Claude, &env, &workspace, true, &journal).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn revocation_closes_import_before_cleanup_even_if_later_restored() -> TestResult {
+        let (_root, env, workspace, journal, config) = fixture()?;
+        prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)?;
+        let key = workspace.to_str().ok_or("workspace encoding")?;
+        let value = json!({"projects":{key:{"hasTrustDialogAccepted":false}}});
+        write(&config, &value)?;
+        assert!(prepare(ReadAdapter::Claude, &env, &workspace, true, &journal).is_err());
+        let value = json!({"projects":{key:{"hasTrustDialogAccepted":true,"later":"kept"}}});
+        write(&config, &value)?;
+        let failure = prepare(ReadAdapter::Claude, &env, &workspace, true, &journal)
+            .err()
+            .ok_or("refused import reopened")?;
+        assert!(failure.message.contains("closed"));
+        cleanup(&journal)?;
+        assert_eq!(document(&read(&config)?)?, value);
         Ok(())
     }
 
