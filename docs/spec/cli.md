@@ -1659,7 +1659,9 @@ staging during remote Send is unavailable. An absolute path never establishes or
 from the retained source name, byte size, kind and SHA-256, substitute the returned destination host
 and corresponding path, and preserve any line range. The destination revalidates host, contents and
 range before accepting Send; a wrong host or changed digest refuses without queue acceptance.
-Upload archives contain only the bytes retained during inspection; packing never reopens selected paths. Inspection resolves supported selection symlinks once, opens the
+Explicit upload gathers source paths and copies files into a private archive, comparing each
+opened file's dev/inode/size/mtime/ctime before and after copying. Local attachment inspection
+resolves supported selection symlinks once, opens the
 resolved file without following a replacement final symlink, checks the open descriptor's regular
 type and dev/inode/size/mtime/ctime before and after reading, and hashes the same bytes it retains.
 Local pending descriptors retain the original absolute file path. `--attachment JSON`
