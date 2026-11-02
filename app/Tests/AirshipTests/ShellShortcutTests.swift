@@ -5,6 +5,45 @@ import XCTest
 /// scope, nothing macOS owns, text-editing keys only where the router gates them on the first responder, and
 /// every menu entry drawn from the table.
 final class ShellShortcutTests: XCTestCase {
+    @MainActor func testRapidUnitStepsUseTheDisplayedRow() {
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], feedsEnabled: false)
+        let shell = ShellState.shared
+        let selected = shell.panel.id, collapsed = shell.collapsedHosts, expanded = shell.expandedParents
+        let filter = shell.filterText, focused = shell.terminalFocused, autofocus = shell.terminalAutofocus
+        defer {
+            store.shutdown(); shell.panel.id = selected; shell.collapsedHosts = collapsed; shell.expandedParents = expanded
+            shell.filterText = filter; shell.terminalFocused = focused; shell.terminalAutofocus = autofocus
+        }
+        shell.collapsedHosts = []; shell.expandedParents = []; shell.filterText = ""
+        store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "first"), Unit(name: "middle"), Unit(name: "last")])
+        store.frames["box-b"] = HostStatus(id: "box-b", units: [Unit(name: "first")])
+        let rows = ShellActions.visualUnits(store).map { RowID.unit(host: $0.0, name: $0.1.displayName).key }
+        XCTAssertEqual(rows.count, 4)
+        for focus in [false, true] {
+            shell.terminalFocused = focus
+            shell.activate(rows[1], store, focusTerminal: focus)
+            for _ in 0..<4 {
+                ShellActions.perform(.nextUnit, store)
+                XCTAssertEqual(shell.shownKey(store), rows[2]); XCTAssertEqual(shell.panel.id, rows[2])
+                ShellActions.perform(.previousUnit, store)
+                XCTAssertEqual(shell.shownKey(store), rows[1]); XCTAssertEqual(shell.panel.id, rows[1])
+            }
+            ShellActions.perform(.nextUnit, store)
+            shell.panel.id = rows[0]
+            XCTAssertEqual(shell.shownKey(store), rows[2])
+            ShellActions.perform(.previousUnit, store)
+            XCTAssertEqual(shell.shownKey(store), rows[1]); XCTAssertEqual(shell.panel.id, rows[1])
+            XCTAssertEqual(shell.terminalAutofocus, focus)
+        }
+        shell.activate(rows[0], store, focusTerminal: false)
+        ShellActions.perform(.previousUnit, store)
+        XCTAssertEqual(shell.shownKey(store), rows[3])
+        ShellActions.perform(.nextUnit, store)
+        XCTAssertEqual(shell.shownKey(store), rows[0])
+        ShellActions.perform(.unitN, store, n: 2)
+        XCTAssertEqual(shell.shownKey(store), rows[1])
+    }
+
     private var bound: [Shortcut] { Shortcuts.all.filter { !$0.system && !$0.reference && $0.chord != nil } }
 
     func testEveryActionAppearsOnce() {

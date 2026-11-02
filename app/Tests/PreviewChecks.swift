@@ -175,8 +175,11 @@ extension NativeChecks {
     func conversationPreviews() throws {
         for (keys, opens) in [("cmd+2,cmd+opt+left,space", true), ("cmd+2,cmd+opt+left,cmd+i", true), ("cmd+2,cmd+f,cmd+i", false)] {
             let result = try preview("main-selected", keys)
-            let count = result.log.components(separatedBy: "\n").filter { $0.contains("Airship keys: details unit:studio:build-auth open") }.count
-            try equal(count, opens ? 1 : 0, "Details scope")
+            let selected = try matches(#"Airship keys: code .* row=(unit:\S+) responder="#, in: result.log).last
+            try require(selected != nil, "Details command has a selected unit")
+            try equal(result.value("shownKey"), selected ?? "", "Details retains the selected conversation")
+            let opened = try matches(#"Airship keys: details (\S+) open"#, in: result.log)
+            try equal(opened, opens ? [selected ?? ""] : [], "Details opens exactly once for the selected row")
             if !opens { try require(result.log.contains("field=1"), "Filter focus") }
         }
         for (screen, keys, command, flag, value) in [("main", "1", "answer", "--text", "Ship it on"), ("search", "1", "dialog", "--choose", "1"), ("search", "cmd+return", "dialog", "--choose", "1")] {

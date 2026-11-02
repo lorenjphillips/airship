@@ -278,7 +278,8 @@ import AppKit
     private static func step(_ s: AirshipStore, _ delta: Int) {
         let units = visualUnits(s); guard !units.isEmpty else { return }
         let st = ShellState.shared
-        let current = currentUnit(s).flatMap { c in units.firstIndex { $0.0 == c.0 && $0.1.displayName == c.1.displayName } }
+        let key = st.shownKey(s)
+        let current = units.firstIndex { RowID.unit(host: $0.0, name: $0.1.displayName).key == key }
         let next = current.map { ($0 + delta + units.count) % units.count } ?? (delta > 0 ? 0 : units.count - 1)
         let (h, u) = units[next]
         st.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: st.terminalFocused)

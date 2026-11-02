@@ -37,7 +37,61 @@ import Foundation
 }
 
 @main struct ReliabilityHarness {
+    @MainActor static func navigation() {
+        var checks = 0
+        func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
+        let shell = ShellState.shared
+        let selection = shell.panel.id, collapsed = shell.collapsedHosts, expanded = shell.expandedParents
+        let filter = shell.filterText, focus = shell.terminalFocused, autofocus = shell.terminalAutofocus
+        defer {
+            shell.panel.id = selection; shell.collapsedHosts = collapsed; shell.expandedParents = expanded
+            shell.filterText = filter; shell.terminalFocused = focus; shell.terminalAutofocus = autofocus
+        }
+        shell.collapsedHosts = []; shell.expandedParents = []; shell.filterText = ""
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], feedsEnabled: false)
+        defer { store.shutdown() }
+        store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "first"), Unit(name: "middle"), Unit(name: "last")])
+        store.frames["box-b"] = HostStatus(id: "box-b", units: [Unit(name: "first")])
+        let rows = ShellActions.visualUnits(store).map { RowID.unit(host: $0.0, name: $0.1.displayName).key }
+        check(rows.count == 4, "Navigation fixture has four visible units")
+        for terminalFocus in [false, true] {
+            shell.terminalFocused = terminalFocus
+            shell.activate(rows[1], store, focusTerminal: terminalFocus)
+            for _ in 0..<4 {
+                ShellActions.perform(.nextUnit, store)
+                check(shell.shownKey(store) == rows[2] && shell.panel.id == rows[2], "Next advances the displayed row synchronously")
+                ShellActions.perform(.previousUnit, store)
+                check(shell.shownKey(store) == rows[1] && shell.panel.id == rows[1], "Rapid previous returns to the displayed row")
+            }
+            ShellActions.perform(.nextUnit, store)
+            shell.panel.id = rows[0]
+            check(shell.shownKey(store) == rows[2], "Delayed panel state does not replace visible content")
+            ShellActions.perform(.previousUnit, store)
+            check(shell.shownKey(store) == rows[1] && shell.panel.id == rows[1], "Previous follows the visible row while panel state lags")
+            check(shell.terminalAutofocus == terminalFocus, "Stepping preserves terminal focus policy")
+        }
+        shell.activate(rows[0], store, focusTerminal: false)
+        ShellActions.perform(.previousUnit, store)
+        check(shell.shownKey(store) == rows[3], "Previous wraps across hosts")
+        ShellActions.perform(.nextUnit, store)
+        check(shell.shownKey(store) == rows[0], "Next wraps across hosts without confusing equal names")
+        ShellActions.perform(.unitN, store, n: 2)
+        check(shell.shownKey(store) == rows[1], "Numbered unit shortcuts follow visual position")
+        store.closeTerminal(); shell.panel.id = nil
+        ShellActions.perform(.previousUnit, store)
+        check(shell.shownKey(store) == rows[3], "Previous without a displayed unit starts at the last row")
+        store.closeTerminal(); shell.panel.id = nil
+        ShellActions.perform(.nextUnit, store)
+        check(shell.shownKey(store) == rows[0], "Next without a displayed unit starts at the first row")
+        store.frames = [:]
+        let previous = store.terminal
+        ShellActions.perform(.nextUnit, store)
+        check(store.terminal == previous, "No visible units leaves the current conversation mounted")
+        print("Unit navigation checks passed: \(checks)")
+    }
+
     @MainActor static func main() async throws {
+        navigation()
         await reservations()
         try await controlReceipts()
         await sheetRecovery()

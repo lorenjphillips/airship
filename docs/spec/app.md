@@ -590,6 +590,9 @@ runs and keeps the palette open. Up/Down select, Command Up/Down jump, Esc or Co
 The tool command acts on the header last clicked or keyboard-focused; before selection it targets the
 last loaded tool. Session-chip keys open the adjacent editable chooser and skip immutable choices.
 Return sends only after IME composition finishes; Shift Return remains native multiline editing.
+Unit-number shortcuts select by visible sidebar position. Previous and next unit step from the
+displayed row key synchronously, including while action metadata or panel callbacks lag, and wrap
+across visible hosts. Selection and detail move together before the next key is handled.
 
 The conflict audit expands digit ranges and checks each active scope and all menu equivalents.
 Chat shares Command Return with list Send Message and Explorer Insert Path through focus routing,
