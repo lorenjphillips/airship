@@ -1075,9 +1075,34 @@ impl Tui {
             self.hook("PreCompact", json!({"trigger":"manual"}))?;
             self.state["tokens"] = json!(0);
         }
+        let mut lost_end = false;
         for line in prompt.lines() {
             let (directive, arg) = line.split_once(' ').unwrap_or((line, ""));
             match directive {
+                "@lose-end" => lost_end = true,
+                "@await-end" => {
+                    if arg.is_empty()
+                        || !arg
+                            .bytes()
+                            .all(|byte| byte.is_ascii_lowercase() || byte == b'-')
+                    {
+                        return Err(io::Error::other("invalid turn release marker"));
+                    }
+                    self.state["await_end"] = json!(arg);
+                    self.render_busy = true;
+                    self.save()?;
+                    self.draw(output)?;
+                    let deadline = Instant::now() + Duration::from_secs(120);
+                    while !self.directory.join(arg).is_file() {
+                        if Instant::now() >= deadline {
+                            return Err(io::Error::other("turn release deadline"));
+                        }
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                    fs::remove_file(self.directory.join(arg))?;
+                    self.state["await_end"] = Value::Null;
+                    self.render_busy = false;
+                }
                 "@busy" => {
                     let duration = arg
                         .parse::<f64>()
@@ -1215,10 +1240,12 @@ impl Tui {
         if self.emulation == Emulation::Codex {
             self.event("token_usage_record", json!({"session_id":self.session,"turn_id":format!("fixture-turn-{}", self.state["received"]),"usage":{}}))?;
             self.event("event_msg",json!({"type":"token_count","info":{"last_token_usage":{"input_tokens":self.state["tokens"]},"total_token_usage":{"input_tokens":self.state["tokens"]}}}))?;
-            self.event(
-                "event_msg",
-                json!({"type":"task_complete","last_agent_message":last}),
-            )?;
+            if !lost_end {
+                self.event(
+                    "event_msg",
+                    json!({"type":"task_complete","last_agent_message":last}),
+                )?;
+            }
         }
         if self.dialog.is_none() {
             self.state["status"] = json!("idle");
@@ -1241,7 +1268,14 @@ impl Tui {
                 output.write_all(b"\n")?;
             }
         }
-        let response = self.hook("Stop", json!({"last_assistant_message":last}))?;
+        let response = if lost_end {
+            self.state["lost_turn_ends"] =
+                json!(self.state["lost_turn_ends"].as_u64().unwrap_or(0) + 1);
+            self.save()?;
+            None
+        } else {
+            self.hook("Stop", json!({"last_assistant_message":last}))?
+        };
         self.draw(output)?;
         if !continuation
             && self.exit.is_none()

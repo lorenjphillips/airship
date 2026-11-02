@@ -624,7 +624,7 @@ async fn native(
         }
         let frame = server
             .read()
-            .capture_with_escapes(&pane.id, 100, false, true)
+            .capture_screen(&pane.id, true)
             .map_err(|failure| error("preflight_failed", failure.to_string()))?;
         let adapter = runtime.read_adapter();
         let config = adapter.config_home(&unit.spec.launch.env);

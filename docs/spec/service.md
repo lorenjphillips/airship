@@ -1181,6 +1181,11 @@ Deferred adapter work, including context-tail reads, schedules a follow-up even 
 transcript has not changed. A rejected observation commit retries at the one-second attention
 cadence until publication succeeds; a second file notification is not required.
 Notifications never establish session ownership or replace native process/file evidence.
+Move leases suppress automatic input and framework actions, not native observation. Reconciliation
+of stale working uses the adapter proof in runtimes.md §6.1 and commits through the ordinary launch,
+session and revision fence, including after cancellation or service restart. No synthetic Stop or
+delivery receipt is emitted. Incomplete observations remain closed to input.
+
 Fallback observation sweeps share pane listings for at most five seconds on the same native
 socket, anchoring the next fallback deadline to the native snapshot time rather than its reuse.
 Screen captures may be reused only with identical native pane, launch, command,

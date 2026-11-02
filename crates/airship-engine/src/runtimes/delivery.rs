@@ -228,6 +228,21 @@ impl ReadAdapter {
         input: &super::ReadInput<'_>,
     ) -> Result<Option<bool>, super::AdapterError> {
         let state = input.state;
+        if state["complete"] == true
+            && input.expected_session.is_some()
+            && state["observation"]["turn_active"] == false
+            && matches!(
+                state["observation"]["activity"].as_str(),
+                Some("idle" | "asked")
+            )
+            && state["observation"]["blocked"].is_null()
+            && state["observation"]["session_id"].as_str() == input.expected_session
+            && self
+                .composer_input(input.frame)
+                .is_some_and(|composer| composer.text.trim().is_empty())
+        {
+            return Ok(Some(false));
+        }
         if matches!(self, Self::Claude) && state["hooks_disabled"] != true {
             match state["state"].as_str() {
                 Some("idle") => return Ok(Some(false)),

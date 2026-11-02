@@ -17,6 +17,12 @@ impl ReadAdapter {
                 message: "move waits for the runtime dialog to close".into(),
             });
         }
+        if match self {
+            Self::Claude => super::claude::screen::busy(input.frame),
+            Self::Codex => super::codex::screen::busy(input.frame),
+        } {
+            return Ok(false);
+        }
         if self
             .composer_input(input.frame)
             .is_some_and(|composer| !composer.text.trim().is_empty())
@@ -378,14 +384,14 @@ mod tests {
     }
 
     #[test]
-    fn recorded_turn_end_ignores_background_screen_activity_within_freeze_budget() -> Result<()> {
+    fn recorded_turn_end_still_respects_busy_screen() -> Result<()> {
         let start = std::time::Instant::now();
-        assert!(ready(
+        assert!(!ready(
             ReadAdapter::Claude,
             &json!({"state":"idle"}),
             "Working… esc to interrupt"
         )?);
-        assert!(ready(
+        assert!(!ready(
             ReadAdapter::Codex,
             &json!({"complete":true,"observation":{"turn_active":false}}),
             "Working… esc to interrupt"

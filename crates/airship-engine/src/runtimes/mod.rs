@@ -1,3 +1,6 @@
+mod activity;
+#[cfg(test)]
+mod activity_tests;
 pub mod adoption;
 pub mod claude;
 pub mod codex;
@@ -609,6 +612,7 @@ impl Reader {
             turn.diagnostic
                 .get_or_insert_with(|| "observation budget exhausted".into());
         }
+        self.reconcile_activity(input, &mut turn);
         turn
     }
     fn read_turn(&mut self, input: &ReadInput<'_>, budget: &mut ReadBudget) -> ReadTurn {

@@ -582,6 +582,18 @@ Core layers on the unit-level states (`stopped`, `done`, `failed`, `refreshing`,
 "N decisions waiting") as described in `00-architecture.md`. A hook `stopped` on a live pane falls back to
 the screen.
 
+Hook and turn-start facts are historical evidence, not a permanent working latch. The current
+adapter observation reconciles them only for the same verified launch and native session with a
+complete, stable transcript, a live owned process and an empty native composer. Dialogs, busy
+markers, compaction and unfinished tool calls remain barriers. An authenticated native turn end
+can clear working immediately; Claude's end must not precede the last activity hook. Without
+that end signal, a complete transcript whose latest conversational event is an assistant reply
+and an idle composer with no pane activity or activity hook for twenty seconds can clear stale
+working. Partial, unavailable, conflicting or budget-deferred sources cannot establish this proof.
+The raw hook remains recorded; readiness and Move use the reconciled observation. The same rule
+applies during a Move lease, after cancel and after service restart, without synthesizing a hook,
+native event, input receipt or transcript completeness.
+
 **Caches** are service-owned observation projections in SQLite:
 - Codex rollout per pane, keyed by `(pane_id, pid)` and re-checked after 10 min or if the file vanishes.
 - Question tails keyed by `(transcript, size)`.
@@ -642,7 +654,7 @@ delivery, tick messages, the refresh request, `/clear`, `/compact`, the resume p
 | 1 | `not running` | pane dead, or no runtime pid in the tree | same |
 | 2 | `moving` / `refreshing` | move lease (`@airship_move`), or `phase` set (checked by core before the adapter) | same |
 | 3 | `dialog open` | `blocked` is set | `blocked` is set |
-| 4 | `busy` | hook `state` is neither `idle` nor `waiting` with `notify_type == "idle_prompt"` (no hooks: session record `busy`) | turn active, or `busy_hint`, or pane activity < 20 s |
+| 4 | `busy` | working or compacting evidence not cleared by the complete native observation in §6.1 | turn active or busy screen, unless reconciled by §6.1 |
 | 5 | `draft in input` | `input_draft()` is non-empty | same |
 
 - `waiting` passes the gate only when `notify_type == "idle_prompt"`.

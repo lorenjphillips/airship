@@ -1,0 +1,199 @@
+use super::*;
+use serde_json::json;
+use std::{fs, os::unix::fs::MetadataExt};
+
+fn check(
+    adapter: ReadAdapter,
+    ended: bool,
+    recent: bool,
+    frame: &str,
+    tail: &str,
+) -> Result<ReadTurn, Box<dyn std::error::Error>> {
+    check_state(adapter, ended, recent, frame, tail, "working", 101)
+}
+
+fn check_state(
+    adapter: ReadAdapter,
+    ended: bool,
+    recent: bool,
+    frame: &str,
+    tail: &str,
+    hook: &str,
+    updated: i64,
+) -> Result<ReadTurn, Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!(
+        "airship-turn-{}",
+        crate::operations::random_hex(8)?
+    ));
+    fs::create_dir(&root)?;
+    let root = root.canonicalize()?;
+    let result = (|| {
+        let session = "12345678-1234-4234-8234-123456789abc";
+        fs::create_dir(root.join("sessions"))?;
+        let path = root.join("sessions").join(match adapter {
+            ReadAdapter::Claude => format!("{session}.jsonl"),
+            ReadAdapter::Codex => format!("rollout-{session}.jsonl"),
+        });
+        let records = match adapter {
+            ReadAdapter::Claude => vec![
+                json!({"type":"user","uuid":"input","sessionId":session,"timestamp":101,"message":{"content":"native input"}}),
+                json!({"type":"assistant","uuid":"reply","sessionId":session,"timestamp":102,"message":{"content":[{"type":"text","text":"native reply"}],"stop_reason":if ended {json!("end_turn")} else {Value::Null}}}),
+            ],
+            ReadAdapter::Codex => {
+                let mut rows = vec![
+                    json!({"type":"session_meta","payload":{"id":session,"cwd":root,"source":"cli"}}),
+                    json!({"type":"event_msg","timestamp":101,"payload":{"type":"task_started"}}),
+                    json!({"type":"response_item","timestamp":101,"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"native input"}]}}),
+                    json!({"type":"response_item","timestamp":102,"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"native reply"}]}}),
+                ];
+                if ended {
+                    rows.push(json!({"type":"event_msg","timestamp":102,"payload":{"type":"task_complete"}}));
+                }
+                rows
+            }
+        };
+        let body: String = records.iter().map(|row| format!("{row}\n")).collect();
+        fs::write(&path, format!("{body}{tail}"))?;
+        let process = crate::host::process::ProcessIdentity {
+            pid: 900001,
+            uid: 501,
+            boot_id: "fixture".into(),
+            start: crate::host::process::NativeStartIdentity::LinuxTicks(42),
+        };
+        let metadata = fs::metadata(&path)?;
+        let opened = [OpenFile {
+            process: process.clone(),
+            path: path.clone(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        }];
+        let state = json!({"state":hook,"updated":updated,"session_id":session,"transcript":path});
+        let input = ReadInput {
+            config: &root,
+            cwd: &root,
+            launch: "fixture",
+            pane: "%1",
+            pane_pid: 900001,
+            processes: &[process],
+            opened: &opened,
+            expected_session: Some(session),
+            frame,
+            running: true,
+            recent,
+            now: 150,
+            state: &state,
+        };
+        let turn = adapter.reader(Some(session)).poll(&input);
+        if adapter.ready(&turn.observation, &state) && turn.complete {
+            let state = json!({"state":"working","complete":true,"observation":turn.observation});
+            assert!(adapter.move_ready(&ReadInput {
+                state: &state,
+                ..input
+            })?);
+        }
+        Ok::<_, Box<dyn std::error::Error>>(turn)
+    })();
+    fs::remove_dir_all(root)?;
+    result
+}
+
+fn frame(adapter: ReadAdapter) -> &'static str {
+    match adapter {
+        ReadAdapter::Claude => {
+            "● native reply\n✻ Churned for 4s · done 2:45 PM\n❯ \u{1b}[2mTry a synthetic prompt\u{1b}[0m\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
+        }
+        ReadAdapter::Codex => {
+            "• native reply\n› \u{1b}[2mAsk Codex to do anything\u{1b}[0m\n  ? for shortcuts"
+        }
+    }
+}
+
+#[test]
+fn missing_turn_end_converges_after_quiet_complete_source() -> Result<(), Box<dyn std::error::Error>>
+{
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        let turn = check(adapter, false, false, frame(adapter), "")?;
+        assert!(turn.complete, "{:?}", turn.diagnostic);
+        assert_eq!(turn.observation.activity, "idle");
+        assert_eq!(turn.observation.turn_active, Some(false));
+        assert!(adapter.ready(&turn.observation, &json!({})));
+    }
+    Ok(())
+}
+
+#[test]
+fn native_turn_end_reconciles_working_without_hook() -> Result<(), Box<dyn std::error::Error>> {
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        let turn = check(adapter, true, true, frame(adapter), "")?;
+        assert!(turn.complete);
+        assert_eq!(turn.observation.activity, "idle");
+        assert_eq!(turn.observation.turn_active, Some(false));
+    }
+    Ok(())
+}
+
+#[test]
+fn reconciliation_keeps_live_turn_and_source_barriers() -> Result<(), Box<dyn std::error::Error>> {
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        for marker in ["Working (esc to interrupt)", "Compacting conversation…"] {
+            let frame = format!("{marker}\n{}", frame(adapter));
+            let turn = check(adapter, false, false, &frame, "")?;
+            assert_eq!(turn.observation.activity, "working", "{marker}");
+        }
+        let turn = check(adapter, false, true, frame(adapter), "")?;
+        assert_eq!(turn.observation.activity, "working");
+        let turn = check(adapter, false, false, frame(adapter), "{\"unfinished\":")?;
+        assert!(!turn.complete);
+        assert!(!adapter.ready(&turn.observation, &json!({})));
+    }
+    Ok(())
+}
+
+#[test]
+fn completed_old_turn_cannot_clear_new_input_or_compaction()
+-> Result<(), Box<dyn std::error::Error>> {
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        let tail = match adapter {
+            ReadAdapter::Claude => {
+                json!({"type":"user","sessionId":"12345678-1234-4234-8234-123456789abc","uuid":"next","message":{"content":"next input"}})
+            }
+            ReadAdapter::Codex => {
+                json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"next input"}]}})
+            }
+        };
+        let prefix = if matches!(adapter, ReadAdapter::Codex) {
+            "{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n"
+        } else {
+            ""
+        };
+        let turn = check(
+            adapter,
+            true,
+            false,
+            frame(adapter),
+            &format!("{prefix}{tail}\n"),
+        )?;
+        assert!(!adapter.ready(&turn.observation, &json!({})));
+        let marker = if matches!(adapter, ReadAdapter::Claude) {
+            "❯"
+        } else {
+            "›"
+        };
+        let draft = frame(adapter).replace(&format!("{marker} "), &format!("{marker} unsent "));
+        let turn = check(adapter, false, false, &draft, "")?;
+        assert!(!adapter.ready(&turn.observation, &json!({})));
+    }
+    for (hook, updated) in [("compacting", 101), ("ended", 101), ("working", 149)] {
+        let turn = check_state(
+            ReadAdapter::Claude,
+            true,
+            false,
+            frame(ReadAdapter::Claude),
+            "",
+            hook,
+            updated,
+        )?;
+        assert!(!ReadAdapter::Claude.ready(&turn.observation, &json!({})));
+    }
+    Ok(())
+}

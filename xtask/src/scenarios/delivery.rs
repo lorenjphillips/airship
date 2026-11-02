@@ -1,3 +1,5 @@
+#[path = "delivery_activity.rs"]
+mod activity_recovery;
 #[path = "delivery_executable.rs"]
 mod executable_replacement;
 #[path = "delivery_trust.rs"]
@@ -159,6 +161,9 @@ pub fn run_suite() -> io::Result<()> {
             matches!(
                 case,
                 "first"
+                    | "move-activity"
+                    | "move-activity-claude"
+                    | "move-activity-codex"
                     | "move-ready"
                     | "move-trust"
                     | "move-continuation"
@@ -721,7 +726,9 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         return Ok(());
     }
     if let Ok(mode) = std::env::var("AIRSHIP_DELIVERY_CASE")
-        && (mode.starts_with("move-continuation") || mode == "move-trust")
+        && (mode.starts_with("move-continuation")
+            || mode.starts_with("move-activity")
+            || mode == "move-trust")
     {
         for runtime in ["claude", "codex"] {
             if mode.ends_with("-claude") && runtime != "claude"
@@ -3103,7 +3110,9 @@ fn first_message_scenario(
     mode: &str,
     daemon: &mut Option<OwnedChild>,
 ) -> io::Result<()> {
-    let name = if mode.starts_with("move-continuation") || mode == "move-trust" {
+    let name = if mode.starts_with("move-activity") {
+        format!("activity-{runtime}")
+    } else if mode.starts_with("move-continuation") || mode == "move-trust" {
         format!("move-input-{runtime}-{}", mode.ends_with("unknown"))
     } else {
         format!("first-message-{runtime}-{mode}")
@@ -4764,6 +4773,12 @@ fn first_message_scenario(
         follower.wait(Duration::from_secs(5))?.success(),
         "first follower did not stop on EOF",
     )?;
+    if mode.starts_with("move-activity") {
+        activity_recovery::run(root, executable, runtime, &name, &shim, daemon)?;
+        fs::write(&shim, previous_shim)?;
+        fs::remove_dir_all(&directory)?;
+        return Ok(());
+    }
     if mode == "move-trust" {
         move_trust::run(root, executable, runtime, &name, &shim, daemon)?;
         fs::write(&shim, previous_shim)?;

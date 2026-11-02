@@ -47,6 +47,8 @@ pub struct Parser {
     session_mismatch: bool,
     pub usage: usage::TokenUsage,
     pub history_seen: bool,
+    pub turn_active: Option<bool>,
+    pub turn_completed: Option<i64>,
 }
 
 impl Parser {
@@ -63,6 +65,8 @@ impl Parser {
             session_mismatch: false,
             usage: usage::TokenUsage::default(),
             history_seen: false,
+            turn_active: None,
+            turn_completed: None,
         }
     }
     pub fn for_transcript(session_id: &str) -> Self {
@@ -194,6 +198,13 @@ impl Parser {
             return Vec::new();
         }
         let kind = string(&record["type"]);
+        if kind == "user" || kind == "assistant" {
+            let ended = kind == "assistant" && record["message"]["stop_reason"] == "end_turn";
+            self.turn_active = Some(!ended);
+            self.turn_completed = ended
+                .then(|| usage::epoch(&record["timestamp"]).map(|at| at as i64))
+                .flatten();
+        }
         self.history_seen |= !(kind == "system" && record["subtype"] == "session_start"
             || super::observer_metadata(record));
         let key = record["uuid"]

@@ -191,8 +191,9 @@ fn move_readiness_uses_bound_native_idle_and_retains_busy_draft_and_dialog_gates
     };
     let reference = ReadAdapter::Claude.session_ref(&input)?;
     assert_eq!(reference.id.as_deref(), Some(session));
+    assert!(!ReadAdapter::Claude.move_ready(&input)?);
     for frame in [
-        input.frame,
+        "❯ \x1b[2mTry a synthetic prompt\x1b[0m",
         "❯ \x1b[2mTry a synthetic prompt\x1b[0m\n────────────\n? for shortcuts",
         "❯ \x1b[2mTry a synthetic prompt\x1b[0m\n────────────\n  ● high · /effort",
         "❯ \x1b[2mTry a synthetic prompt\n❯ continued placeholder\x1b[0m\n────────────\n? for shortcuts",

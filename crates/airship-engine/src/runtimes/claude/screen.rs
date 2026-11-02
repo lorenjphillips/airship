@@ -340,7 +340,13 @@ pub fn busy(frame: &str) -> bool {
         .rev()
         .filter(|s| !s.trim().is_empty())
         .take(12)
-        .any(|s| s.to_lowercase().contains("esc to interrupt"))
+        .any(|s| {
+            let line = s.to_lowercase();
+            line.contains("esc to interrupt")
+                || line
+                    .trim_start_matches(|c: char| !c.is_alphanumeric())
+                    .starts_with("compacting conversation")
+        })
 }
 
 fn login_error(line: &str) -> bool {

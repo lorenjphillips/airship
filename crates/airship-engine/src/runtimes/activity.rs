@@ -1,0 +1,77 @@
+use super::{ReadAdapter, ReadInput, ReadTurn, Reader, claude, codex};
+
+impl Reader {
+    pub(super) fn reconcile_activity(&self, input: &ReadInput<'_>, turn: &mut ReadTurn) {
+        if !turn.complete
+            || turn.continuation
+            || turn.reconciliation
+            || turn.input_error.is_some()
+            || !turn.history_seen
+            || !input.running
+            || input.processes.is_empty()
+            || input.expected_session.is_none()
+            || turn.observation.session_id.as_deref() != input.expected_session
+            || turn.observation.blocked.is_some()
+        {
+            return;
+        }
+        let (adapter, ended) = match self {
+            Self::Claude { reader, .. } => {
+                if matches!(input.state["state"].as_str(), Some("compacting" | "ended"))
+                    || !claude::screen::first_input_ready(input.frame)
+                {
+                    return;
+                }
+                let ended = reader.parser.turn_active == Some(false)
+                    && reader.parser.turn_completed.is_some_and(|at| {
+                        input.state["updated"]
+                            .as_i64()
+                            .is_none_or(|updated| at >= updated)
+                    });
+                (ReadAdapter::Claude, ended)
+            }
+            Self::Codex { reader, .. } => {
+                if !codex::screen::empty_composer(input.frame) {
+                    return;
+                }
+                (
+                    ReadAdapter::Codex,
+                    reader.parser.state.turn_active == Some(false),
+                )
+            }
+        };
+        if !adapter
+            .composer_input(input.frame)
+            .is_some_and(|composer| composer.text.trim().is_empty())
+            || turn.events.iter().any(|event| {
+                event
+                    .tool
+                    .as_ref()
+                    .is_some_and(|tool| tool["status"] == "running")
+            })
+        {
+            return;
+        }
+        let quiet_reply = !input.recent
+            && input.state["updated"]
+                .as_i64()
+                .is_none_or(|at| input.now.saturating_sub(at) >= 20)
+            && turn
+                .events
+                .iter()
+                .rev()
+                .find(|event| matches!(event.kind.as_str(), "user" | "assistant"))
+                .is_some_and(|event| event.kind == "assistant");
+        if !ended && !quiet_reply {
+            return;
+        }
+        turn.observation.turn_active = Some(false);
+        turn.observation.activity = if turn.observation.last_message.trim_end().ends_with('?') {
+            "asked"
+        } else {
+            "idle"
+        }
+        .into();
+        turn.observation.reason.clear();
+    }
+}

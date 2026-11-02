@@ -699,6 +699,12 @@ Failures before the stop keep the original source process and state. Failures af
 
 A source reboot is harmless. The lease is on disk, and rollback recreates the unit from `spec` with `resume_id`, not from the dead pane.
 
+Observation continues while leased. A lost turn-end hook or native event does not permanently hold
+quiesce: the adapter reconciles stale working through the complete-source and idle-composer proof
+in runtimes.md §6.1. Move uses that current observation before historical hook state and rechecks the
+current screen for busy, compacting, dialog and unsent-draft barriers. Cancel releases the lease;
+ordinary queued delivery uses the same reconciled readiness and preserves the native launch.
+
 ### 12.4 Decisions
 
 This applies to orchestrators and any unit with the `inbox` capability.
@@ -727,7 +733,7 @@ A move is an everyday action and must feel like one. These targets are acceptanc
 | Freeze → D verified and live | 15 s |
 
 Rules that make the budget reachable:
-- **Turn end, not full idle.** `--when idle` freezes at the first recorded turn end (§12.3). Background children, subagents and watchers never hold a move merely by remaining alive; they are stopped/listed in the resume prompt (§12.1). Actual dialog/irreversible-child/git and other hard waits still hold, even under --when now.
+- **Turn end, not full idle.** `--when idle` freezes at the first verified turn end or reconciled idle observation (§12.3). Background children, subagents and watchers never hold a move merely by remaining alive; they are stopped/listed in the resume prompt (§12.1). Current busy, compacting, dialog, irreversible-child/git and other hard waits still hold, even under --when now.
 - **Pre-copy.** After successful preflight/reservation, while S waits for turn end, its durable export job stages workspace/session bytes provisionally on D over the bounded bulk channel. This content staging is not authoritative recv/prepare: it has no final manifest/stop proof, creates no live unit and grants no destination start/fence authority. At freeze, stop the verified unit runtime tree, establish both process-death and writer-only session-quiescence proofs, and publish the final manifest/digests; transfer only changed/new bytes, apply deletions and revalidate all retained pre-copied content against that manifest. Ordinary recv/prepare still refuse a final manifest without source_stopped_at. Interrupted pre-copy never releases source data or bypasses archive/path/hash checks.
 - **Say why.** Every waiting pass transactionally records wait_reason on the source record with its revision/event; ls/status expose optional move.wait_reason. Text ls shows `moving → D (waiting: <reason>)`. Do not infer a wait from a stale driver PID or leave an old reason after phase advance.
 - **Fail fast.** Persist the failed pre-freeze export job as terminal. Later host op calls, service restart, tick or recovery never respawn that job; the durable driver ends the move with its original error/remedy, leaves the still-running source untouched and retains the existing cancellation/attention record. A new deliberate move requires a new intent. --when now interrupts once under an attempt receipt; uncertainty cannot trigger another interrupt.
