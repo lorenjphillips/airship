@@ -16,7 +16,12 @@ import CryptoKit
             if suspend { return await withCheckedContinuation { pending = $0 } }
             return uploadReply
         }
-        if args.first == "send" { return sendReply }
+        if args.first == "send" {
+            if args.contains("--attach") || args.contains("--attach-range") {
+                return .local("attachment_upload_failed", "Remote send requires attachments staged on the destination host")
+            }
+            return sendReply
+        }
         return .success()
     }
     nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { preconditionFailure("No detached process") }
