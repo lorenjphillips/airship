@@ -653,10 +653,21 @@ enum ConnectionPhase: String {
                     return host
                 }
             } else { show(e, args: ["move", "check", source.target, "--to", "all"]) }
+            let unchecked = HostCheck(verdict: "fail", headline: e.succeeded ? "This machine did not answer the move check" : e.error?.message ?? "Move check failed")
+            for host in hosts where host != source.host && dropChecks[host] == nil { dropChecks[host] = unchecked }
+        }
+        Task {
+            while active, drag == source {
+                try? await Task.sleep(nanoseconds: 250_000_000)
+                guard NSEvent.pressedMouseButtons & 1 == 0 else { continue }
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if drag == source, NSEvent.pressedMouseButtons & 1 == 0 { endDrag() }
+            }
         }
     }
+    func endDrag() { dragRead?.cancel(); dragRead = nil; drag = nil; dropChecks = [:] }
     func drop(_ source: MoveSource, to host: String) {
-        guard source.host != host else { return }
+        guard source.host != host else { endDrag(); return }
         if drag == source, let check = dropChecks[host], check.verdict == "fail", !(check.checks ?? []).allSatisfy({ $0.grade != "fail" || $0.leavable == true }) {
             setToast(Toast(message: check.headline ?? "Destination failed preflight", error: true)); return
         }
