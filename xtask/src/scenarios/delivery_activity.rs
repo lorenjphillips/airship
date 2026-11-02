@@ -226,8 +226,9 @@ pub(super) fn run(
             "lost-end input or continuation replayed",
         )?;
         println!(
-            "activity {runtime}/{mode}: lost turn-end, same session, 2 inputs, 2 receipts, 2 public replies, 0 replay; release to usable {} ms; live busy turn stayed in quiesce",
-            released.elapsed().as_millis()
+            "activity {runtime}/{mode}: lost turn-end, same session, 2 inputs, 2 receipts, 2 public replies, 0 replay; release to usable {} ms; {}",
+            released.elapsed().as_millis(),
+            if mode == "restart" { "no Move; same launch and pane" } else { "live busy turn stayed in quiesce" }
         );
     }
     cli(executable, &["close", name])?;
