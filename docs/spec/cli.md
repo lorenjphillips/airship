@@ -1068,7 +1068,10 @@ Stale revisions exit 5 `queue_changed`; delivering/delivered or unconfirmed mess
 be edited/cancelled (5 `queue_delivering`). Reorder also refuses while any message is in flight.
 Missing ids exit 4 `queue_message_not_found`. Empty edits and forged answers refuse as for send.
 A submission with unknown outcome is retained as `delivery_unknown` and never retried automatically;
-check the conversation in Terminal. A crashed delivery retains `delivering` for the same reason.
+check the conversation in Terminal. Active native input stays `delivering` during the five-second
+receipt observation window after submit, then becomes `delivered` with an authentic receipt or
+`delivery_unknown` at expiry. A terminal attribution failure becomes unknown immediately. Restart
+recovers an attempted delivery as unknown without renewing the window or replaying input.
 Dry run checks without writes. Schema: `airship schema queue`.
 
 **`refresh <target>`** — request a context refresh now. Automatic handoff → clear → re-inject refuses with `busy` before native input because conversation replacement must preserve existing queue ownership and uncertain receipts. Existing handoff and input remain available. Compact-mode runtimes send `/compact` within the same conversation (`runtimes.md` §9). Requires the `refresh` capability (else 6 `no_refresh_cap`). For compact mode a closed ready gate exits 5 unless `--queue`. `data`: `{unit, mode:"compact", phase}`.

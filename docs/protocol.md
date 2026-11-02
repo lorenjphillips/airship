@@ -557,8 +557,10 @@ A queued `send --queue` returns `{unit,result:"queued",message_id,status:"pendin
 `queue ls TARGET` and `unit.queue` return `{revision,messages}` (the command also includes `unit`).
 Each message has `{id,text,status,created?,delivered_at?,session_id?}`. Status is `pending`,
 `delivering`, `delivered` or `delivery_unknown`; at most 20 pending and 20 recent delivered rows.
-A crashed submission can remain `delivering`; unconfirmed submission becomes `delivery_unknown`.
-Neither is submitted again automatically: inspect Terminal before taking further action.
+Active native input remains `delivering` through the five-second receipt observation window after
+submit. An authentic receipt changes it directly to `delivered`; expiry or a terminal attribution
+failure publishes `delivery_unknown`. A service restart recovers attempted input as unknown without
+renewing the window. Neither active nor unknown input is submitted again automatically.
 
 `queue cancel TARGET ID --revision N`, `queue edit TARGET ID --revision N --text T` and
 `queue reorder TARGET ID... --revision N` return the updated snapshot. Reorder requires every
