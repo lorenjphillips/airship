@@ -599,8 +599,11 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
   shared control path journals at most one Enter before input, with the destination Move step,
   driver, lease, revision, policy, conversation, process and pane fences. Every observation and
   the final key gate recheck ownership and directory identity. A different, incomplete or
-  unreadable path, changed selection, login, picker or other dialog receives no key and fails
-  verify. Native session verification runs strictly after the dialog closes.
+  unreadable path or changed selection receives no key. An incomplete trust frame is reread
+  for at most ten seconds with all ownership and exact-path checks; expiry fails verify.
+  A trust dialog appearing between acceptance inspection and native verification returns to
+  that same bounded inspection. Login, picker and other dialogs still fail immediately.
+  Native session verification runs strictly after the dialog closes.
   An optimistic revision conflict rejecting the key-intent transaction has no effect. The
   service rereads the observation, path and every authority fence within the original bounded
   control deadline before retrying that transaction. Once any key intent is durable, it is
@@ -631,6 +634,12 @@ The unit resumes under **D's** permission mode (`ask`, `auto` or `unattended`; d
 - The report and the resume prompt name the model actually used.
 
 ---
+
+Move admission retries a rejected source reservation revision conflict within thirty seconds.
+Each retry reruns preflight, caller verification and every reservation fence using the same
+request key. Only a rejected transaction can retry; once the source record exists, destination
+reservation and recovery retain their ordinary idempotency rules. Continued conflicts return
+`busy` before any Move is admitted.
 
 ## 12. Freeze safety and blockers
 

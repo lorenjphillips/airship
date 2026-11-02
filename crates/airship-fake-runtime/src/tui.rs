@@ -39,6 +39,7 @@ pub struct Tui {
     workspace_trust: bool,
     trust_path: Option<String>,
     trust_after_accept: bool,
+    trust_draw_delay: Duration,
     header_on_trust: bool,
     header_on_navigation: bool,
     startup_login: bool,
@@ -66,6 +67,7 @@ pub struct Tui {
     placeholder_version: u8,
     hold_receipt: bool,
     receipt_case: Option<String>,
+    resume_context: bool,
 }
 
 fn composer_rows(text: &str, columns: usize) -> Vec<String> {
@@ -209,6 +211,8 @@ impl Tui {
         let mut trust_path = None;
         let mut trust_after_accept = false;
         let mut header_on_trust = false;
+        let mut resume_context = false;
+        let mut trust_draw_delay = Duration::ZERO;
         let mut header_on_navigation = false;
         let mut startup_login = false;
         let mut startup_source = None;
@@ -261,8 +265,13 @@ impl Tui {
                 }
                 "--startup-trust" => startup_trust = true,
                 "--workspace-trust" => workspace_trust = true,
+                "--resume-context" => resume_context = true,
                 "--trust-path" => trust_path = Some(value()?.clone()),
                 "--trust-after-accept" => trust_after_accept = true,
+                "--trust-draw-delay-ms" => {
+                    trust_draw_delay =
+                        Duration::from_millis(value()?.parse().map_err(io::Error::other)?)
+                }
                 "-c" | "--config" => {
                     let _ = value()?;
                 }
@@ -482,7 +491,9 @@ impl Tui {
             workspace_trust,
             trust_path,
             trust_after_accept,
+            trust_draw_delay,
             header_on_trust,
+            resume_context,
             header_on_navigation,
             startup_login,
             startup_source: startup_source.filter(|_| !resume),
@@ -975,7 +986,13 @@ impl Tui {
         if self.emulation == Emulation::Codex {
             let turn = format!("fixture-turn-{}", self.state["received"]);
             self.event("event_msg", json!({"type":"task_started","turn_id":turn}))?;
-            if self.state["bootstrap_written"] != true {
+            if self.resume && self.resume_context {
+                append(
+                    &self.transcript,
+                    &json!({"type":"response_item","timestamp":timestamp(),"payload":{"type":"message","id":"fixture-resume-context","role":"user","content":[{"type":"input_text","text":"synthetic changed project instructions"}],"internal_chat_message_metadata_passthrough":{"turn_id":turn,"content_item_kinds":["agents_md.instructions"]}},"metadata":{"client_authored":false,"mcp_attribution":{"status":"none"}}}),
+                )?;
+                self.event("response_item", json!({"type":"message","id":"fixture-resume-environment","role":"user","content":[{"type":"input_text","text":"synthetic changed environment context"}],"internal_chat_message_metadata_passthrough":{"turn_id":turn,"content_item_kinds":["environments.environment_context"]}}))?;
+            } else if self.state["bootstrap_written"] != true {
                 self.event("response_item", json!({"type":"message","id":"fixture-bootstrap","role":"user","content":[{"type":"input_text","text":"synthetic project instructions"},{"type":"input_text","text":"synthetic environment context"}],"internal_chat_message_metadata_passthrough":{"turn_id":turn,"content_item_kinds":["agents_md.instructions","environments.environment_context"]}}))?;
                 self.state["bootstrap_written"] = json!(true);
             }
@@ -1416,6 +1433,24 @@ impl Tui {
         }
         if self.startup_trust {
             self.dialog = Some("trust".into());
+            if !self.trust_draw_delay.is_zero() && self.emulation == Emulation::Codex {
+                let original = self.trust_path.take();
+                self.trust_path = Some(format!("{}…", self.cwd.display()));
+                self.draw(output)?;
+                let until = Instant::now() + self.trust_draw_delay;
+                while Instant::now() < until {
+                    match input.recv_timeout(Duration::from_millis(20)) {
+                        Ok(_) => {
+                            return Err(io::Error::other(
+                                "input arrived before trust path was complete",
+                            ));
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => (),
+                        Err(error) => return Err(io::Error::other(error)),
+                    }
+                }
+                self.trust_path = original;
+            }
             self.draw(output)?;
             let mut escape = Vec::new();
             loop {

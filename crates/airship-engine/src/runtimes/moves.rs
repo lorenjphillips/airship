@@ -7,10 +7,7 @@ type Result<T> = std::result::Result<T, AdapterError>;
 
 impl ReadAdapter {
     pub fn move_ready(self, input: &ReadInput<'_>) -> Result<bool> {
-        let blocked = match self {
-            Self::Claude => super::claude::screen::detect(input.frame, input.now),
-            Self::Codex => super::codex::screen::detect(input.frame, input.now),
-        };
+        let blocked = self.move_blocked(input.frame, input.now);
         if blocked.is_some() {
             return Err(AdapterError {
                 code: "dialog_open".into(),
@@ -311,6 +308,13 @@ impl ReadAdapter {
             return Err(error("session adapter mismatch"));
         }
         session::verify(blob, config, |path| self.session_target(path, cwd))
+    }
+
+    pub fn move_blocked(self, frame: &str, now: i64) -> Option<super::Blocked> {
+        match self {
+            Self::Claude => super::claude::screen::detect(frame, now),
+            Self::Codex => super::codex::screen::detect(frame, now),
+        }
     }
 
     pub fn verify_resumed(self, input: &ReadInput<'_>, expected: &str) -> Result<()> {

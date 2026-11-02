@@ -76,6 +76,13 @@ The application boundary covers direct socket connections, cleared/forged enviro
 
 Framework callbacks use the explicit authority table below. Runners remain unit principals and never gain helper or operator identity from cleared environment. Runtime hooks require a verified descendant of the recorded launch plus matching runtime, launch ID and expected session or an explicit starting/clearing session-binding transition. Stale hooks are inert, never writers for a replacement launch. Lifecycle hook wire output remains native and exit 0, including unavailable-service failure; no file-write fallback. StatusLine always chains the configured user command with byte-identical stdin and forwards stdout/stderr/exit status, even on malformed input or collector failure. Add no timeout to that user command. Collection uses the recorded launch identity for sanitized observations.
 
+Launch-root snapshots are admitted only when their unit revision remains unchanged across the
+read. Reconciliation can recover a recorded launch while a client connects. Such a conflict
+retries the complete snapshot up to three times; continued changes return `service_unavailable`
+before caller admission. A stale snapshot never substitutes for current authority. Startup loads
+recorded roots and reconciles launches before accepting clients; process, ancestry, SSH and
+launch-generation verification remain mandatory after a stable snapshot is obtained.
+
 ### Callback and runner authority
 
 This table is an intentional compatibility change from treating cleared-environment callbacks

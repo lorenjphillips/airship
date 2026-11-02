@@ -10,7 +10,23 @@ pub(super) fn run(
     daemon: &mut Option<OwnedChild>,
 ) -> io::Result<()> {
     let original = fs::read_to_string(shim)?;
-    let restart_trust = runtime == "codex";
+    let original = if std::env::var("AIRSHIP_DELIVERY_CASE").as_deref() == Ok("move-receipt") {
+        original.replace("_stub-tui ", "_stub-tui --resume-context ")
+    } else {
+        original
+    };
+    let drawing = std::env::var("AIRSHIP_DELIVERY_CASE").as_deref() == Ok("move-trust-drawing");
+    let original = if drawing {
+        original.replace("_stub-tui ", "_stub-tui --trust-draw-delay-ms=5000 ")
+    } else {
+        original
+    };
+    let case = std::env::var("AIRSHIP_DELIVERY_CASE").unwrap_or_default();
+    let restart_trust = runtime == "codex"
+        && !matches!(
+            case.as_str(),
+            "move-admission" | "move-trust-drawing" | "move-receipt"
+        );
     let original = if restart_trust {
         original.replace("_stub-tui ", "_stub-tui --header-on-trust ")
     } else {
@@ -32,6 +48,17 @@ pub(super) fn run(
         ),
     )?;
     let before = cli(executable, &["show", name])?;
+    let admission_race = std::env::var("AIRSHIP_DELIVERY_CASE").as_deref() == Ok("move-admission");
+    if admission_race {
+        let applied = root.join("move-admission-race-applied.json");
+        if applied.exists() {
+            fs::remove_file(applied)?;
+        }
+        fs::write(
+            root.join("move-admission-race.json"),
+            json!({"unit":before["unit"]["unit_id"]}).to_string(),
+        )?;
+    }
     if runtime == "codex" {
         let applied = root.join("move-trust-race-applied.json");
         if applied.exists() {
@@ -95,6 +122,14 @@ pub(super) fn run(
         moved["outcome"] == "moved" && moved["session_id"] == before["unit"]["session_id"],
         format!("Move did not finish on the same conversation: {moved}"),
     )?;
+    if admission_race {
+        let race: Value =
+            serde_json::from_slice(&fs::read(root.join("move-admission-race-applied.json"))?)?;
+        require(
+            race["after"].as_u64() > race["before"].as_u64(),
+            "admission race did not advance unit revision",
+        )?;
+    }
     let inspected = cli(executable, &["move", "show", id])?;
     require(
         inspected["src_record"]["state"] == "released"

@@ -1219,36 +1219,54 @@ async fn finish(
 
 impl Service {
     async fn current_roots(&self) -> Result<Vec<ManagedRoot>, ErrorRecord> {
+        self.current_roots_checked(|| async { Ok(()) }).await
+    }
+    async fn current_roots_checked<F, Fut>(
+        &self,
+        mut after_read: F,
+    ) -> Result<Vec<ManagedRoot>, ErrorRecord>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
+    {
         if let Some(context) = &self.units {
             let mut authority = context.authority.lock().await;
-            let DbReply::UnitsRevision(revision) = self
-                .writer
-                .submit(DbRequest::UnitsRevision)
-                .await
-                .map_err(storage_error)?
-            else {
-                return Err(error("internal", "unexpected authority revision"));
-            };
-            if let Some((_, roots)) = authority.as_ref().filter(|(saved, _)| *saved == revision) {
-                return Ok(roots.clone());
+            for _ in 0..3 {
+                let DbReply::UnitsRevision(revision) = self
+                    .writer
+                    .submit(DbRequest::UnitsRevision)
+                    .await
+                    .map_err(storage_error)?
+                else {
+                    return Err(error("internal", "unexpected authority revision"));
+                };
+                if let Some((_, roots)) = authority.as_ref().filter(|(saved, _)| *saved == revision)
+                {
+                    return Ok(roots.clone());
+                }
+                let launcher = context.launcher.clone();
+                let roots = tokio::task::spawn_blocking(move || launcher.verification_roots())
+                    .await
+                    .map_err(|failure| error("internal", failure.to_string()))?
+                    .map_err(storage_error)?;
+                after_read().await?;
+                let DbReply::UnitsRevision(after) = self
+                    .writer
+                    .submit(DbRequest::UnitsRevision)
+                    .await
+                    .map_err(storage_error)?
+                else {
+                    return Err(error("internal", "unexpected authority revision"));
+                };
+                if revision == after {
+                    *authority = Some((revision, roots.clone()));
+                    return Ok(roots);
+                }
             }
-            let launcher = context.launcher.clone();
-            let roots = tokio::task::spawn_blocking(move || launcher.verification_roots())
-                .await
-                .map_err(|failure| error("internal", failure.to_string()))?
-                .map_err(storage_error)?;
-            let DbReply::UnitsRevision(after) = self
-                .writer
-                .submit(DbRequest::UnitsRevision)
-                .await
-                .map_err(storage_error)?
-            else {
-                return Err(error("internal", "unexpected authority revision"));
-            };
-            if revision == after {
-                *authority = Some((revision, roots.clone()));
-            }
-            Ok(roots)
+            Err(error(
+                "service_unavailable",
+                "Launch ownership is changing during service reconciliation; retry when the service has a stable snapshot.",
+            ))
         } else {
             self.roots
                 .read()

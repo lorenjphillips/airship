@@ -380,3 +380,114 @@ fn delegated_reservation_carries_writer_facts_with_offline_controller() -> TestR
         Ok(())
     })
 }
+
+#[tokio::test]
+async fn launch_root_recovery_never_publishes_a_stale_authority_snapshot() -> TestResult {
+    let home = std::env::temp_dir().join(format!(
+        "root-recovery-{}",
+        airship_engine::operations::random_hex(8)?
+    ));
+    fs::create_dir_all(&home)?;
+    let (service, _) = service(&home, "box-a").await?;
+    let unit = bound_unit(&service, "codex").await?;
+    managed::request(
+        &service.writer,
+        managed::Request::Transition {
+            unit: unit.id.clone(),
+            operation: unit.operation_id.clone(),
+            phase: "launch_unknown".into(),
+            diagnostic: Some("synthetic pending reconciliation".into()),
+        },
+    )
+    .await?;
+    let current = super::unit(&service, &unit.id)
+        .await
+        .map_err(|failure| failure.message)?;
+    let root = super::super::units::snapshot(&service)
+        .await
+        .map_err(|failure| failure.message)?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .and_then(|launch| launch.root)
+        .ok_or("launch root missing")?;
+    let mut once = true;
+    let roots = service
+        .current_roots_checked(|| {
+            let change = std::mem::take(&mut once);
+            let writer = service.writer.clone();
+            let unit = current.clone();
+            let root = root.clone();
+            async move {
+                if change {
+                    managed::request(
+                        &writer,
+                        managed::Request::Recover {
+                            unit: unit.id,
+                            operation: unit.operation_id,
+                            launch: unit.launch_id,
+                            revision: unit.revision,
+                            pane: unit.pane.ok_or_else(|| error("internal", "fixture pane"))?,
+                            root,
+                        },
+                    )
+                    .await
+                    .map_err(storage_error)?;
+                }
+                Ok(())
+            }
+        })
+        .await
+        .map_err(|failure| failure.message)?;
+    assert_eq!(
+        roots
+            .iter()
+            .find(|root| root.unit_id == unit.id)
+            .ok_or("root missing")?
+            .launch_id,
+        unit.launch_id
+    );
+    *service
+        .units
+        .as_ref()
+        .ok_or("context missing")?
+        .authority
+        .lock()
+        .await = None;
+    let mut changes = 0;
+    let failure = service
+        .current_roots_checked(|| {
+            changes += 1;
+            let revision = changes;
+            let writer = service.writer.clone();
+            let unit = unit.clone();
+            async move {
+                managed::request(
+                    &writer,
+                    managed::Request::Transition {
+                        unit: unit.id,
+                        operation: unit.operation_id,
+                        phase: "live".into(),
+                        diagnostic: Some(format!("synthetic reconciliation {revision}")),
+                    },
+                )
+                .await
+                .map_err(storage_error)?;
+                Ok(())
+            }
+        })
+        .await
+        .err()
+        .ok_or("unstable ownership was published")?;
+    assert_eq!(changes, 3);
+    assert_eq!(failure.code, "service_unavailable");
+    let current = super::unit(&service, &unit.id)
+        .await
+        .map_err(|failure| failure.message)?;
+    assert_eq!(current.launch_id, unit.launch_id);
+    assert_eq!(current.session_id, unit.session_id);
+    assert_eq!(current.pane, unit.pane);
+    drop(service);
+    fs::remove_dir_all(home)?;
+    Ok(())
+}

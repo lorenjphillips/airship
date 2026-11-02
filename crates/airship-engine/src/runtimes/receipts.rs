@@ -94,7 +94,15 @@ fn submitted_user(record: &Value) -> Result<bool, ReceiptIssue> {
                 Some("agents_md.instructions" | "environments.environment_context")
             )
         }) {
-            return if record["metadata"].is_null() {
+            let metadata = &record["metadata"];
+            let context_metadata = metadata.as_object().is_some_and(|fields| {
+                fields.iter().all(|(key, value)| match key.as_str() {
+                    "client_authored" => value == false,
+                    "mcp_attribution" => value == &serde_json::json!({"status":"none"}),
+                    _ => false,
+                })
+            });
+            return if metadata.is_null() || context_metadata {
                 Ok(false)
             } else {
                 Err(ReceiptIssue::UnsupportedRecord)
@@ -590,6 +598,38 @@ mod tests {
             read.events[0].event.text,
             "agents_md.instructions environments.environment_context"
         );
+        fs::remove_file(source.path)?;
+        Ok(())
+    }
+    #[test]
+    fn resumed_context_metadata_is_not_a_submitted_input() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let header = json!({"type":"session_meta","payload":{"id":"session"}});
+        let context = json!({"type":"response_item","payload":{"type":"message","id":"context","role":"user","content":[{"type":"input_text","text":"synthetic changed instructions"}],"internal_chat_message_metadata_passthrough":{"turn_id":"turn","content_item_kinds":["agents_md.instructions"]}},"metadata":{"client_authored":false,"mcp_attribution":{"status":"none"}}});
+        let input = json!({"type":"response_item","payload":{"type":"message","id":"native-input","role":"user","content":[{"type":"input_text","text":"actual destination input"}],"internal_chat_message_metadata_passthrough":{"turn_id":"turn","content_item_kinds":["user.text"]}},"metadata":{"user_input_order":2,"retained_source":{"complete":true,"id":{"message_id":"native-input","turn_id":"turn","role":"user"}}}});
+        let source = source(&format!("{header}\n{context}\n{input}\n"))?;
+        let read = ReadAdapter::Codex.receipt_events(&source, "session")?;
+        assert!(read.issue.is_none(), "{:?}", read.issue);
+        assert_eq!(read.events.len(), 1);
+        assert_eq!(read.events[0].event.text, "actual destination input");
+        for index in 0..6 {
+            let mut invalid = context.clone();
+            match index {
+                0 => invalid["metadata"]["user_input_order"] = json!(0),
+                1 => invalid["metadata"]["retained_source"] = json!({"complete":true}),
+                2 => invalid["metadata"]["client_authored"] = json!(true),
+                3 => invalid["metadata"]["mcp_attribution"]["status"] = json!("attributed"),
+                4 => invalid["metadata"]["unknown"] = json!(false),
+                _ => {
+                    invalid["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
+                        json!(["user.text"])
+                }
+            }
+            fs::write(&source.path, format!("{header}\n{invalid}\n{input}\n"))?;
+            let read = ReadAdapter::Codex.receipt_events(&source, "session")?;
+            assert!(read.events.is_empty());
+            assert_eq!(read.issue, Some(ReceiptIssue::UnsupportedRecord));
+        }
         fs::remove_file(source.path)?;
         Ok(())
     }

@@ -167,6 +167,9 @@ pub fn run_suite() -> io::Result<()> {
                     | "move-activity-restart-claude"
                     | "move-activity-restart-codex"
                     | "move-ready"
+                    | "move-receipt"
+                    | "move-trust-drawing"
+                    | "move-admission"
                     | "move-trust"
                     | "move-continuation"
                     | "move-continuation-claude"
@@ -651,6 +654,7 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     let mut command = Command::new(baseline.unwrap_or(executable));
     if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("move-")) {
         command.env("AIRSHIP_TEST_MOVE_TRUST_RACE", "1");
+        command.env("AIRSHIP_TEST_MOVE_ADMISSION_RACE", "1");
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("observer-failure"))
     {
@@ -730,7 +734,10 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
     if let Ok(mode) = std::env::var("AIRSHIP_DELIVERY_CASE")
         && (mode.starts_with("move-continuation")
             || mode.starts_with("move-activity")
-            || mode == "move-trust")
+            || mode == "move-trust"
+            || mode == "move-admission"
+            || mode == "move-trust-drawing"
+            || mode == "move-receipt")
     {
         for runtime in ["claude", "codex"] {
             if mode.ends_with("-claude") && runtime != "claude"
@@ -1742,6 +1749,7 @@ fn restart_fixture_service(
     let mut command = Command::new(executable);
     if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("move-")) {
         command.env("AIRSHIP_TEST_MOVE_TRUST_RACE", "1");
+        command.env("AIRSHIP_TEST_MOVE_ADMISSION_RACE", "1");
     }
     if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("observer-failure"))
     {
@@ -4795,14 +4803,18 @@ fn first_message_scenario(
         fs::remove_dir_all(&directory)?;
         return Ok(());
     }
-    if mode.starts_with("move-continuation") {
+    if mode.starts_with("move-continuation")
+        || mode == "move-admission"
+        || mode == "move-trust-drawing"
+        || mode == "move-receipt"
+    {
         move_continuation::run(
             root,
             executable,
             runtime,
             &name,
             &shim,
-            mode.ends_with("unknown"),
+            mode.ends_with("unknown") || mode == "move-receipt",
             daemon,
         )?;
         fs::write(&shim, previous_shim)?;

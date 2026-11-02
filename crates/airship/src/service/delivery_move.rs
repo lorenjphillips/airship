@@ -30,7 +30,13 @@ pub(in crate::service) async fn move_trust(
             .map_err(|_| error("internal", "move trust receipt invalid"))?;
         (prior.choice, prior.fingerprint)
     } else if let Some(blocked) = &observed.blocked {
-        let choice = adapter(service, unit)?.move_trust_choice(&frame, &trust.directory).ok_or_else(||error("preflight_failed", format!("resumed session is blocked by {}; destination trust path or selection is unverified", blocked.kind)))?;
+        if blocked.kind != "trust" {
+            return Err(error(
+                "preflight_failed",
+                format!("resumed session is blocked by {}", blocked.kind),
+            ));
+        }
+        let choice = adapter(service, unit)?.move_trust_choice(&frame, &trust.directory).ok_or_else(|| error("busy", "destination trust path or selection is unverified; waiting for a complete frame without sending a key"))?;
         (Some(choice), blocked.fingerprint.clone())
     } else {
         return Ok(());

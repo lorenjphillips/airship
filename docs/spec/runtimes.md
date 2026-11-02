@@ -865,6 +865,13 @@ record end separately from the public event's start offset.
 - This is the only transport for typed text: single- and multi-line text both go through
   `load-buffer` + `paste-buffer -p`. Hook channels carry answer text as JSON strings instead.
 
+Native receipt inspection distinguishes typed project/environment context from submitted user
+input on resumed turns as well as fresh launches. Context may carry the native non-client-authored
+flag and empty tool attribution, but cannot carry a retained user source, input order or unknown
+metadata. Submitted input still requires the native source, exact conversation and attempt
+window, whole-message comparison and exclusive receipt ownership. Context text alone never
+classifies a record or confirms a send.
+
 ## 11. Roster (service-owned cache, max age 10 min)
 
 **codex**

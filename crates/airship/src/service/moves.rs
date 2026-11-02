@@ -5,6 +5,10 @@ use std::collections::BTreeMap;
 #[path = "move_trust.rs"]
 mod trust;
 
+#[cfg(debug_assertions)]
+#[path = "move_admission_fault.rs"]
+mod admission_fault;
+
 fn failure(failure: storage::Error) -> ErrorRecord {
     if matches!(failure, storage::Error::NotFound) {
         error("move_not_found", "move does not exist on this host")
@@ -661,7 +665,13 @@ async fn native(
         if verify {
             runtime
                 .verify_resumed(&input, unit.session_id.as_deref().unwrap_or_default())
-                .map_err(adapter_error)?;
+                .map_err(|problem| {
+                    let mut failure = adapter_error(problem);
+                    if let Some(blocked) = adapter.move_blocked(&frame, input.now) {
+                        failure.details["native_blocked"] = json!(blocked.kind);
+                    }
+                    failure
+                })?;
         }
         let reference = runtime.session_ref(&input).map_err(adapter_error)?;
         let ready = if unit.spec.runner.is_some() {
@@ -1004,9 +1014,36 @@ async fn effect(
         Phase::Verify => {
             let saved = unit(service, &source.binding.unit).await?;
             if destination.report["trust_dialog"] == true {
-                Box::pin(super::delivery::move_trust(service, &saved, step)).await?;
+                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+                loop {
+                    let checked =
+                        match Box::pin(super::delivery::move_trust(service, &saved, step)).await {
+                            Ok(()) => native(service, &saved, true).await.map(|_| ()),
+                            Err(problem) => Err(problem),
+                        };
+                    match checked {
+                        Ok(()) => break,
+                        Err(problem)
+                            if problem.code == "busy"
+                                || problem.details["native_blocked"] == "trust" =>
+                        {
+                            if tokio::time::Instant::now() >= deadline {
+                                return Err(error(
+                                    "preflight_failed",
+                                    format!(
+                                        "resumed session is blocked by trust; {}",
+                                        problem.message
+                                    ),
+                                ));
+                            }
+                            tokio::time::sleep(Duration::from_millis(100)).await;
+                        }
+                        Err(problem) => return Err(problem),
+                    }
+                }
+            } else {
+                native(service, &saved, true).await?;
             }
-            native(service, &saved, true).await?;
             Ok(Evidence::Verified {
                 launch: saved.launch_id.clone(),
                 session_id: saved.session_id,
@@ -3831,143 +3868,171 @@ async fn admit_move(
         Principal::External { origin_host, .. } => format!("external:{origin_host}"),
         _ => return Err(error("operator_only", "this caller cannot drive moves")),
     };
-    match view(service, &id).await {
-        Ok(existing) => {
-            let source = existing
-                .source
-                .as_ref()
-                .ok_or_else(|| error("move_frozen", "source record missing"))?;
-            if source.spec["request"] != request
-                || source.spec["principal"] != principal
-                || source.spec["launch_id"] != key.random
-            {
-                return Err(error("idempotency_conflict", "move request key was reused"));
-            }
-        }
-        Err(missing) if missing.code == "move_not_found" => {
-            test_fault(service, &id, moves::Phase::Preflight, "before")?;
-            let mut planned = invocation.clone();
-            planned.options.insert("move_id".into(), json!(id));
-            let (saved, reference, identity, report) = if let Some(plan) = plan {
-                let source = Box::pin(inspect_preflight(service, caller, &planned)).await?;
-                if plan["schema"] != "airship/move-plan/v1"
-                    || plan["request"] != json!(invocation)
-                    || plan["unit"] != source.saved.id
-                    || plan["launch"] != source.saved.launch_id
-                    || plan["revision"] != source.saved.revision
-                    || plan["report"]["from"] != service.host
-                    || plan["report"]["to"] != text(invocation, "to")
-                    || plan["report"]["verdict"] == "fail"
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        match view(service, &id).await {
+            Ok(existing) => {
+                let source = existing
+                    .source
+                    .as_ref()
+                    .ok_or_else(|| error("move_frozen", "source record missing"))?;
+                if source.spec["request"] != request
+                    || source.spec["principal"] != principal
+                    || source.spec["launch_id"] != key.random
                 {
-                    return Err(error(
-                        "preflight_failed",
-                        "source changed since controller preflight; check the move again",
-                    ));
+                    return Err(error("idempotency_conflict", "move request key was reused"));
                 }
-                if let Some(failure) = source.native_failure {
-                    return Err(failure);
-                }
-                let mut local_checks = source.workspace.clone();
-                local_checks.extend(source.auxiliary.checks.clone());
-                local_checks.extend(framework_preflight_checks(&source.framework_checks));
-                if moves::options::finish_checks(&mut local_checks, &json!(invocation.arguments))
-                    == "fail"
-                {
-                    let mut failure = error(
-                        "preflight_failed",
-                        "source checks changed since controller preflight",
-                    );
-                    failure.details = json!({"checks":local_checks});
-                    return Err(failure);
-                }
-                (
-                    source.saved,
-                    source.reference,
-                    source.identity,
-                    plan["report"].clone(),
-                )
-            } else {
-                Box::pin(preflight(service, caller, &planned)).await?
-            };
-            test_fault(service, &id, moves::Phase::Preflight, "after")?;
-            if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
-                return Ok((report, None));
             }
-            let raw = airship_engine::config::document::Document::load(&service.home)?.resolved(
-                Some(&service.host),
-                &std::env::var("USER").unwrap_or_default(),
-                &service.home,
-            )?;
-            let host = &raw["hosts"][&service.host];
-            let driver = moves::Driver {
-                host: service.host.clone(),
-                operation: format!("op-{}", key.random),
-                service_generation: service.generation.clone(),
-                epoch: 1,
-                beat: SystemClock.now(),
-            };
-            let destination = selected_destination(service, invocation, &saved).await?;
-            let generation = destination_generation(service, &destination).await?;
-            let binding = moves::Binding {
-                id: id.clone(),
-                unit: saved.id.clone(),
-                source: service.host.clone(),
-                destination,
-                source_generation: service.generation.clone(),
-                destination_generation: generation,
-                source_launch: saved.launch_id.clone(),
-            };
-            let held_step = if saved.spec.runner.is_some() {
-                airship_engine::units::steps::request(
-                    &service.writer,
-                    airship_engine::units::steps::Request::Current {
-                        unit: saved.id.clone(),
-                    },
-                )
-                .await
-                .map_err(storage_error)?
-            } else {
-                None
-            };
-            let strategy = report["session"]["strategy"].as_str().unwrap_or("resume");
-            let destination_session = allocate_destination_session(&saved, strategy, || {
-                context
-                    .runtimes
-                    .get(&saved.spec.runtime)
-                    .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?
-                    .allocate_session()
-                    .map_err(adapter_error)
-            })?;
-            let handoff_path = service
-                .home
-                .join("units")
-                .join(&saved.name)
-                .join("handoff.md");
-            let (on_move, resume_note) = move_policy(service, &saved)?;
-            let spec = json!({"on_move":on_move,"resume_note":resume_note,"destination_session_id":destination_session,"strategy":strategy,"handoff_path":handoff_path,"handoff_before":handoff_stamp(&handoff_path),"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or_else(|| if context.runtimes.contains_key(&saved.spec.runtime) { &saved.spec.runtime } else { context.runtimes.keys().next().map(String::as_str).unwrap_or(&saved.spec.runtime) }),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some() && !airship_engine::units::plain::is_plain(&saved.spec),"command":airship_engine::units::plain::is_plain(&saved.spec) || saved.spec.runner.is_none() && saved.spec.oneshot});
-            let create = moves::Create {
-                binding,
-                role: Role::Source,
-                driver,
-                spec,
-                report,
-                expected_unit_revision: Some(saved.revision),
-                destination_name: invocation
-                    .arguments
-                    .get("rename")
-                    .and_then(Value::as_str)
-                    .filter(|name| !name.is_empty())
-                    .unwrap_or(&saved.name)
-                    .into(),
-                weight: saved.spec.weight.clone(),
-                slots: host["slots"].as_u64().unwrap_or(2),
-                heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
-            };
-            let _guard = context.gate.lock().await;
-            test_fault(service, &id, moves::Phase::Reserve, "before")?;
-            reserve(service, create).await?;
+            Err(missing) if missing.code == "move_not_found" => {
+                test_fault(service, &id, moves::Phase::Preflight, "before")?;
+                let mut planned = invocation.clone();
+                planned.options.insert("move_id".into(), json!(id));
+                let (saved, reference, identity, report) = if let Some(plan) = plan {
+                    let source = Box::pin(inspect_preflight(service, caller, &planned)).await?;
+                    if plan["schema"] != "airship/move-plan/v1"
+                        || plan["request"] != json!(invocation)
+                        || plan["unit"] != source.saved.id
+                        || plan["launch"] != source.saved.launch_id
+                        || plan["revision"] != source.saved.revision
+                        || plan["report"]["from"] != service.host
+                        || plan["report"]["to"] != text(invocation, "to")
+                        || plan["report"]["verdict"] == "fail"
+                    {
+                        return Err(error(
+                            "preflight_failed",
+                            "source changed since controller preflight; check the move again",
+                        ));
+                    }
+                    if let Some(failure) = source.native_failure {
+                        return Err(failure);
+                    }
+                    let mut local_checks = source.workspace.clone();
+                    local_checks.extend(source.auxiliary.checks.clone());
+                    local_checks.extend(framework_preflight_checks(&source.framework_checks));
+                    if moves::options::finish_checks(
+                        &mut local_checks,
+                        &json!(invocation.arguments),
+                    ) == "fail"
+                    {
+                        let mut failure = error(
+                            "preflight_failed",
+                            "source checks changed since controller preflight",
+                        );
+                        failure.details = json!({"checks":local_checks});
+                        return Err(failure);
+                    }
+                    (
+                        source.saved,
+                        source.reference,
+                        source.identity,
+                        plan["report"].clone(),
+                    )
+                } else {
+                    Box::pin(preflight(service, caller, &planned)).await?
+                };
+                test_fault(service, &id, moves::Phase::Preflight, "after")?;
+                if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+                    return Ok((report, None));
+                }
+                let raw = airship_engine::config::document::Document::load(&service.home)?
+                    .resolved(
+                        Some(&service.host),
+                        &std::env::var("USER").unwrap_or_default(),
+                        &service.home,
+                    )?;
+                let host = &raw["hosts"][&service.host];
+                let driver = moves::Driver {
+                    host: service.host.clone(),
+                    operation: format!("op-{}", key.random),
+                    service_generation: service.generation.clone(),
+                    epoch: 1,
+                    beat: SystemClock.now(),
+                };
+                let destination = selected_destination(service, invocation, &saved).await?;
+                let generation = destination_generation(service, &destination).await?;
+                let binding = moves::Binding {
+                    id: id.clone(),
+                    unit: saved.id.clone(),
+                    source: service.host.clone(),
+                    destination,
+                    source_generation: service.generation.clone(),
+                    destination_generation: generation,
+                    source_launch: saved.launch_id.clone(),
+                };
+                let held_step = if saved.spec.runner.is_some() {
+                    airship_engine::units::steps::request(
+                        &service.writer,
+                        airship_engine::units::steps::Request::Current {
+                            unit: saved.id.clone(),
+                        },
+                    )
+                    .await
+                    .map_err(storage_error)?
+                } else {
+                    None
+                };
+                let strategy = report["session"]["strategy"].as_str().unwrap_or("resume");
+                let destination_session = allocate_destination_session(&saved, strategy, || {
+                    context
+                        .runtimes
+                        .get(&saved.spec.runtime)
+                        .ok_or_else(|| {
+                            error("runtime_not_installed", "runtime adapter unavailable")
+                        })?
+                        .allocate_session()
+                        .map_err(adapter_error)
+                })?;
+                let handoff_path = service
+                    .home
+                    .join("units")
+                    .join(&saved.name)
+                    .join("handoff.md");
+                let (on_move, resume_note) = move_policy(service, &saved)?;
+                let spec = json!({"on_move":on_move,"resume_note":resume_note,"destination_session_id":destination_session,"strategy":strategy,"handoff_path":handoff_path,"handoff_before":handoff_stamp(&handoff_path),"unit":saved,"session_ref":reference,"process_identity":identity,"session_id":saved.session_id,"request":request,"principal":principal,"launch_id":key.random,"session_runtime":held_step.as_ref().map(|step|step.runtime.as_str()).unwrap_or_else(|| if context.runtimes.contains_key(&saved.spec.runtime) { &saved.spec.runtime } else { context.runtimes.keys().next().map(String::as_str).unwrap_or(&saved.spec.runtime) }),"held_step":held_step,"home":service.home,"user_home":std::env::var("HOME").unwrap_or_default(),"orchestrator":saved.spec.role=="orchestrator","runner":saved.spec.runner.is_some() && !airship_engine::units::plain::is_plain(&saved.spec),"command":airship_engine::units::plain::is_plain(&saved.spec) || saved.spec.runner.is_none() && saved.spec.oneshot});
+                let create = moves::Create {
+                    binding,
+                    role: Role::Source,
+                    driver,
+                    spec,
+                    report,
+                    expected_unit_revision: Some(saved.revision),
+                    destination_name: invocation
+                        .arguments
+                        .get("rename")
+                        .and_then(Value::as_str)
+                        .filter(|name| !name.is_empty())
+                        .unwrap_or(&saved.name)
+                        .into(),
+                    weight: saved.spec.weight.clone(),
+                    slots: host["slots"].as_u64().unwrap_or(2),
+                    heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
+                };
+                let _guard = context.gate.lock().await;
+                test_fault(service, &id, moves::Phase::Reserve, "before")?;
+                #[cfg(debug_assertions)]
+                admission_fault::before_reserve(service, &saved).await?;
+                caller
+                    .revalidate_with_helpers(
+                        &NativeProcessInspector,
+                        &scope(&service.host, service.uid, &service.current_roots().await?),
+                        &framework::roots(service).await?,
+                    )
+                    .map_err(|failure| error(failure.code(), failure.to_string()))?;
+                if !reserve(service, create).await? {
+                    drop(_guard);
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(error(
+                            "busy",
+                            "Move admission kept changing before reservation; no Move was admitted. Retry the Move.",
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    continue;
+                }
+            }
+            Err(failure) => return Err(failure),
         }
-        Err(failure) => return Err(failure),
+        break;
     }
     test_fault(service, &id, moves::Phase::Reserve, "after")?;
     if flag(invocation, "detach")
@@ -3978,10 +4043,12 @@ async fn admit_move(
     wait_move(service, &id, Duration::from_secs(120)).await
 }
 
-async fn reserve(service: &Service, mut create: moves::Create) -> Result<(), ErrorRecord> {
-    moves::request(&service.writer, Request::Create(Box::new(create.clone())))
-        .await
-        .map_err(failure)?;
+async fn reserve(service: &Service, mut create: moves::Create) -> Result<bool, ErrorRecord> {
+    match moves::request(&service.writer, Request::Create(Box::new(create.clone()))).await {
+        Err(storage::Error::RevisionChanged) => return Ok(false),
+        Err(problem) => return Err(failure(problem)),
+        Ok(_) => (),
+    }
     create.role = Role::Destination;
     let source = record(service, &create.binding.id, Role::Source).await?;
     create.driver = source.driver.clone();
@@ -4025,7 +4092,7 @@ async fn reserve(service: &Service, mut create: moves::Create) -> Result<(), Err
             return Err(problem);
         }
     }
-    Ok(())
+    Ok(true)
 }
 
 async fn mutate_planned(
