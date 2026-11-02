@@ -1179,7 +1179,9 @@ hosts, grouped by host/unit. Selecting a result reads `transcript --session SID 
 Chat in read-only context, with its match highlighted. No follower, composer, session creation or
 terminal attachment runs for this historical view. Return to latest reconnects the live conversation;
 closed units remain browsable through their search anchors. Historical context pages retain the session
-selector. Requests capture their generation and selection; stale completions cannot replace a new query.
+selector. A native sidebar selection callback reflecting the already displayed History page keeps
+the historical context and Find mounted; choosing another page closes that context.
+Requests capture their generation and selection; stale completions cannot replace a new query.
 Results retain at most 300 hits, and surface index continuation, coverage warnings, inline errors, hints,
 copyable commands and Retry. No modal alerts. All process calls use CLI.swift.
 

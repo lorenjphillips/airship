@@ -214,7 +214,7 @@ extension NativeChecks {
             ("chat-slash-filtered", "cmd+shift+l,return", ["chatDraft":"/review-changes "], [:], [:]),
             ("chat-slash-long", "cmd+shift+l,down,tab", ["chatDraft":"/model "], ["terminalMode":false], [:]),
             ("chat-slash-long", "cmd+shift+l,esc", ["chatDraft":"/","slashDismissed":"/"], [:], [:]),
-            ("chat-find-context", "ctrl+shift+cmd+.,cmd+return", ["chatDraft":"Keep the live conversation draft."], ["findOpen":true,"terminalMode":false], [:])]
+            ("chat-find-context", "ctrl+shift+cmd+.,cmd+return", ["chatDraft":"Keep the live conversation draft.","terminal":"build-auth","findQuery":"retry","contextSession":"synthetic-session","historyEvent":"event-115","contextAnchor":""], ["findOpen":true,"terminalMode":false], [:])]
         for (screen, keys, strings, flags, numbers) in scalarCases {
             let result = try preview(screen, keys)
             for (key, value) in strings { try equal(result.value(key), value, screen + " " + key) }
@@ -225,6 +225,10 @@ extension NativeChecks {
             if screen == "chat-long", keys.contains("t:retry") { try require(result.count("findCount") > 1, "Loaded find matches") }
             if screen == "chat-dialog" { try require(!result.calls.contains { $0.first == "dialog" && $0.contains("--choose") }, "Composer digits answered dialog") }
             if screen == "chat-terminal", keys.contains("cmd+ctrl+l") { try require(!result.calls.contains { $0.contains("--before") }, "Terminal history shortcut leaked") }
+            if screen == "chat-find-context" {
+                let reads = result.actions(["transcript"])
+                try require(!reads.isEmpty && reads.allSatisfy { option($0, "--session") == "synthetic-session" && option($0, "--around") == "event-115" && !$0.contains("--follow") }, "History retains its read-only anchored transcript")
+            }
         }
         let tool = try preview("chat-long", "cmd+ctrl+l")
         try require(!tool.value("selectedTool").isEmpty && tool.actions(["send", "stop", "start"]).isEmpty, "Loaded tool shortcut")

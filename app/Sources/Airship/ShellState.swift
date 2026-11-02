@@ -133,7 +133,8 @@ enum RowID: Hashable {
             }
         case .page(let p)?:
             page = p
-            if s.terminal != nil { s.closeTerminal() }
+            if let target = s.terminal,
+               p != .history || s.historyHit?.host != target.host || s.historyHit?.unit != target.target { s.closeTerminal() }
         case .decision?:
             page = .needsYou
             if s.terminal != nil { s.closeTerminal() }

@@ -870,6 +870,7 @@ import AppKit
                         "chatAttachments": store.chat.draftAttachments.map { ["id": $0.id, "path": $0.path, "name": $0.name, "size": String($0.size), "kind": $0.kind, "lines": $0.lines] },
                         "historySearchOpen": store.sheet?.id == "historySearch", "filterText": ShellState.shared.filterText, "findOpen": store.chat.find.open, "findQuery": store.chat.find.query, "findCount": store.chat.find.matches.count, "findSelected": store.chat.find.selected,
                         "chatDraft": store.chat.draft, "chatBrowsing": store.chat.history.browsing,
+                        "contextSession": store.chat.contextSession ?? "", "contextAnchor": store.chat.contextAnchor ?? "", "historyEvent": store.historyHit?.event_id ?? "",
                         "inputPhases": store.chat.inputs.map { $0.phase.rawValue }, "inputTexts": store.chat.inputs.map(\.text),
                         "awaitingFirstTranscript": store.chat.awaitingFirstTranscript,
                         "slashSelected": store.chat.composerCommands.selected,

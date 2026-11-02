@@ -37,6 +37,40 @@ import Foundation
 }
 
 @main struct ReliabilityHarness {
+    @MainActor static func historicalSelection() async {
+        var checks = 0
+        func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
+        let shell = ShellState.shared
+        let selected = shell.panel.id, page = shell.page, autofocus = shell.terminalAutofocus
+        defer { shell.panel.id = selected; shell.page = page; shell.terminalAutofocus = autofocus }
+        for live in [false, true] {
+            let runner = ReliabilityRunner()
+            runner.transcriptReply = .success(.object(["events": .array([])]))
+            let store = AirshipStore(env: [:], runner: runner)
+            defer { store.shutdown() }
+            if live { store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "worker", activity: "working")]) }
+            let hit = HistoryHit(host: "box-a", unit: "worker", session_id: "earlier-session", event_id: "anchor", snippet: "retry")
+            store.chat.find.query = "retry"
+            store.openHistoryHit(hit)
+            let target = store.terminal!
+            store.chat.draft = "  Keep the live draft.\n"
+            for _ in 0..<3 { shell.activate(shell.shownKey(store), store, focusTerminal: false) }
+            check(store.terminal == target && store.historyHit == hit, "Native History selection echoes retain the mounted anchor")
+            check(store.chat.find.open && store.chat.find.query == "retry", "History selection echoes retain Find")
+            await store.chat.showHit(hit, target: target, store: store)
+            shell.activate(shell.shownKey(store), store, focusTerminal: false)
+            check(store.chat.contextSession == hit.session_id && store.chat.contextAnchor == hit.event_id, "Loaded history retains its session and event")
+            check(!ShellActions.enabled(.interruptTurn, store) && !ShellActions.enabled(.chatSend, store), "Historical shortcuts cannot mutate the live unit")
+            ShellActions.perform(.interruptTurn, store); ShellActions.perform(.chatSend, store)
+            check(store.chat.find.open && store.chat.draft == "  Keep the live draft.\n", "Disabled history shortcuts retain Find and exact draft")
+            check(store.terminalModes[target.id] != true, "History stays in Chat")
+            check(runner.calls == [["transcript", hit.unit, "--session", hit.session_id, "--around", hit.event_id, "--tail", "40"]], "Historical context only reads the captured anchor")
+            shell.activate(RowID.page(.moves).key, store, focusTerminal: false)
+            check(store.terminal == nil && store.historyHit == nil && !store.chat.find.open, "Selecting a different page closes historical context")
+        }
+        print("Historical selection checks passed: \(checks)")
+    }
+
     @MainActor static func navigation() {
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ label: String) { precondition(value(), label); checks += 1 }
@@ -108,6 +142,7 @@ import Foundation
     }
 
     @MainActor static func main() async throws {
+        await historicalSelection()
         navigation()
         await reservations()
         try await controlReceipts()

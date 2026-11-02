@@ -3,6 +3,36 @@ import SwiftUI
 @testable import Airship
 
 @MainActor final class ConversationSearchTests: XCTestCase {
+    func testHistorySelectionEchoPreservesContextAndFind() async {
+        let shell = ShellState.shared
+        let selected = shell.panel.id, page = shell.page, autofocus = shell.terminalAutofocus
+        defer { shell.panel.id = selected; shell.page = page; shell.terminalAutofocus = autofocus }
+        for live in [false, true] {
+            let cli = MockCLI(fixtures: nil)
+            cli.useChatResponse("transcript", .success(.object(["events": .array([])])))
+            let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
+            defer { store.shutdown() }
+            if live { store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "worker", activity: "working")]) }
+            let hit = HistoryHit(host: "box-a", unit: "worker", session_id: "earlier", event_id: "anchor", snippet: "retry")
+            store.chat.find.query = "retry"
+            store.openHistoryHit(hit)
+            let target = store.terminal!
+            store.chat.draft = "  Keep the live draft.\n"
+            for _ in 0..<3 { shell.activate(shell.shownKey(store), store, focusTerminal: false) }
+            XCTAssertEqual(store.terminal, target); XCTAssertEqual(store.historyHit, hit)
+            XCTAssertTrue(store.chat.find.open); XCTAssertEqual(store.chat.find.query, "retry")
+            await store.chat.showHit(hit, target: target, store: store)
+            shell.activate(shell.shownKey(store), store, focusTerminal: false)
+            XCTAssertEqual(store.chat.contextSession, hit.session_id); XCTAssertEqual(store.chat.contextAnchor, hit.event_id)
+            XCTAssertFalse(ShellActions.enabled(.interruptTurn, store)); XCTAssertFalse(ShellActions.enabled(.chatSend, store))
+            ShellActions.perform(.interruptTurn, store); ShellActions.perform(.chatSend, store)
+            XCTAssertTrue(store.chat.find.open); XCTAssertEqual(store.chat.draft, "  Keep the live draft.\n")
+            XCTAssertFalse(cli.calls.contains { ["send", "interrupt", "start", "attach"].contains($0.first ?? "") || $0.contains("--follow") })
+            shell.activate(RowID.page(.moves).key, store, focusTerminal: false)
+            XCTAssertNil(store.terminal); XCTAssertNil(store.historyHit); XCTAssertFalse(store.chat.find.open)
+        }
+    }
+
     func testLocalFindCountsOccurrencesAndWraps() {
         let find = ConversationFind()
         let items = [ChatItem(TranscriptEvent(id: "first", kind: "assistant", text: "Retry then RETRY")),
