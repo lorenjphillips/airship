@@ -1,5 +1,26 @@
 import AppKit
 import Foundation
+import CryptoKit
+
+@MainActor private final class RemoteAttachmentRunner: CLIRunner {
+    nonisolated let path: String? = "/synthetic/airship"
+    var calls: [[String]] = []
+    var hosts: [String?] = []
+    var uploadReply: Envelope = .success()
+    var sendReply = Envelope.success(.object(["result": .string("queued"), "message_id": .string("message"), "operation_id": .string("send-operation")]))
+    var suspend = false
+    var pending: CheckedContinuation<Envelope, Never>?
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        calls.append(args); hosts.append(host)
+        if args.first == "upload" {
+            if suspend { return await withCheckedContinuation { pending = $0 } }
+            return uploadReply
+        }
+        if args.first == "send" { return sendReply }
+        return .success()
+    }
+    nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { preconditionFailure("No detached process") }
+}
 
 @MainActor private final class AttachmentRunner: CLIRunner {
     nonisolated let path: String? = "/synthetic/airship"
@@ -21,8 +42,10 @@ import Foundation
         let suite = "airship-attachments-" + UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
         defer { prefs.removePersistentDomain(forName: suite) }
+        try await remote(preferences: prefs)
         let runner = AttachmentRunner()
         let store = AirshipStore(env: [:], runner: runner, preferences: prefs)
+        store.inventory = [InventoryHost(id: "box-a", local: true)]
         store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "first", role: "agent", runtime: "stub", activity: "idle")])
         let chat = store.chat
         func finishSend(_ target: TermTarget) async {
@@ -79,6 +102,118 @@ import Foundation
         try await ownership(preferences: prefs)
         chat.close(); mock.chat.close()
         print("12 production attachment routing, async send, failure, attachment-only, isolated paste/drop and mock-isolation checks passed")
+    }
+    @MainActor static func remote(preferences: UserDefaults) async throws {
+        let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"]!).appendingPathComponent("remote-attachments-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("notes: exact.md")
+        let bytes = Data("First line\nSecond line\nThird line\n".utf8)
+        try bytes.write(to: url)
+        let text = "  Read this exactly\n\nincluding trailing spaces  "
+        var checks = 0, failures: [String] = []
+        func check(_ value: @autoclosure () -> Bool, _ label: String) { checks += 1; if !value() { failures.append(label) } }
+        for runtime in ["claude", "codex"] {
+            for range in [false, true] {
+                for outcome in ["queued", "upload-failed", "upload-unknown", "malformed", "wrong-host", "send-failed", "send-unknown"] {
+                    let runner = RemoteAttachmentRunner()
+                    let store = AirshipStore(env: [:], runner: runner, preferences: preferences)
+                    defer { store.shutdown() }
+                    let target = TermTarget(host: "box-b", target: "remote", title: "remote")
+                    var unit = Unit(name: target.target, role: "agent", runtime: runtime, activity: "idle")
+                    unit.unit_id = "original-unit"; unit.launch_id = "original-launch"; unit.conversation_revision = 3
+                    store.inventory = [InventoryHost(id: "box-b", local: false)]
+                    store.frames[target.host] = HostStatus(id: target.host, units: [unit])
+                    store.openTerminal(target.host, target.target)
+                    let chat = store.chat
+                    chat.draft = text
+                    let file = DraftAttachment(path: url.path, name: url.lastPathComponent, size: bytes.count, kind: "file", lineStart: range ? 2 : nil, lineEnd: range ? 3 : nil)
+                    chat.keepAttachment(file, target: target)
+                    runner.uploadReply = .success(.object(["host": .string("box-b"), "dir": .string("/uploads/batch"), "paths": .array([.string("/uploads/batch/notes: exact.md")])]))
+                    if outcome == "upload-failed" { runner.uploadReply = .local("unreachable", "Destination unavailable", hint: "Reconnect the destination.") }
+                    if outcome == "upload-unknown" {
+                        runner.uploadReply = .local("operation_outcome_unknown", "Upload outcome unknown")
+                        runner.uploadReply.error?.details = .object(["operation_id": .string("upload-operation")])
+                    }
+                    if outcome == "malformed" { runner.uploadReply = .success(.object(["host": .string("box-b"), "paths": .array([])])) }
+                    if outcome == "wrong-host" { runner.uploadReply = .success(.object(["host": .string("box-c"), "dir": .string("/uploads/batch"), "paths": .array([.string("/uploads/batch/notes.md")])])) }
+                    if outcome == "send-failed" { runner.sendReply = .local("attachment_changed", "Uploaded contents changed", hint: "Attach again.") }
+                    if outcome == "send-unknown" {
+                        runner.sendReply = .local("operation_outcome_unknown", "Message outcome unknown")
+                        runner.sendReply.error?.details = .object(["operation_id": .string("send-operation")])
+                    }
+                    check(runner.calls.isEmpty, "Draft edits never upload")
+                    chat.send(target, store: store)
+                    try await until { !chat.isSending(target) }
+                    let upload = runner.calls.filter { $0.first == "upload" }, send = runner.calls.filter { $0.first == "send" }
+                    check(upload == [["upload", url.path]], "Remote file and range must upload exactly once before Send: \(runtime)/\(range)/\(outcome)")
+                    check(runner.hosts.allSatisfy { $0 == target.host }, "Upload and Send retain destination")
+                    let uploadFailed = ["upload-failed", "upload-unknown", "malformed", "wrong-host"].contains(outcome)
+                    check(send.count == (uploadFailed ? 0 : 1), "Upload refusal or malformed ownership cannot send")
+                    if let args = send.first {
+                        check(args[1] == unit.unit_id && args[3] == text && args.contains("--queue") && args.contains("--conversation-revision"), "Send retains bytes and immutable writer fences")
+                        check(!args.contains("--attach") && !args.contains("--attach-range"), "Remote sends never forward local paths")
+                        let raw = args.firstIndex(of: "--attachment").flatMap { args.indices.contains($0 + 1) ? args[$0 + 1] : nil }
+                        let descriptor = raw.flatMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.utf8)) }
+                        check(descriptor?["host"]?.string == target.host && descriptor?["host_path"]?.string == "/uploads/batch/notes: exact.md", "Descriptor uses verified upload ownership")
+                        check(descriptor?["sha256"]?.string == SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined() && descriptor?["size"]?.number == Double(bytes.count) && descriptor?["name"]?.string == file.name, "Descriptor authenticates original bytes")
+                        check(descriptor?["line_start"]?.number == file.lineStart.map(Double.init) && descriptor?["line_end"]?.number == file.lineEnd.map(Double.init), "Range survives remote staging")
+                    }
+                    check(chat.inputs.last?.text == text && chat.inputs.last?.attachments == [file], "Input keeps original bytes and attachment identity")
+                    if uploadFailed || outcome == "send-failed" {
+                        check(chat.draft == text && chat.draftAttachments == [file] && chat.inputs.last?.phase == .notAttempted && chat.inputs.last?.operationID == nil, "Known unsent failures restore original draft without accepting upload as input")
+                        check(chat.sendFailure != nil && chat.canSubmit(target, store: store), "Unsent input has recovery and remains retryable")
+                        let identity = chat.inputs.last?.id
+                        runner.uploadReply = .success(.object(["host": .string("box-b"), "dir": .string("/uploads/retry"), "paths": .array([.string("/uploads/retry/notes.md")])]))
+                        runner.sendReply = .success(.object(["result": .string("queued"), "message_id": .string("retry-message"), "operation_id": .string("retry-send")]))
+                        chat.send(target, store: store)
+                        try await until { !chat.isSending(target) }
+                        check(chat.inputs.count == 1 && chat.inputs.last?.id == identity && chat.inputs.last?.messageID == "retry-message", "Explicit unsent retry retains local identity and accepts one message")
+                        check(runner.calls.filter { $0.first == "send" }.count == (uploadFailed ? 1 : 2), "Upload may repeat but never duplicates an accepted Send")
+                    } else if outcome == "send-unknown" {
+                        check(chat.inputs.last?.phase == .unknown && chat.inputs.last?.operationID == "send-operation", "Unknown send preserves inspection identity")
+                        chat.draft = "Next edit"
+                        chat.send(target, store: store)
+                        check(runner.calls.filter { $0.first == "send" }.count == 1 && !chat.canSubmit(target, store: store), "Unknown send never replays")
+                    } else {
+                        check(chat.inputs.last?.phase == .queued && chat.inputs.last?.messageID == "message" && chat.draft.isEmpty && chat.draftAttachments.isEmpty, "Only durable native acceptance settles composer")
+                        check(chat.history.items.isEmpty, "Uploads never fabricate transcript chips or receipts")
+                    }
+                }
+            }
+            for outcome in ["queued", "upload-failed", "send-failed", "send-unknown"] {
+                let runner = RemoteAttachmentRunner()
+                runner.suspend = true
+                let store = AirshipStore(env: [:], runner: runner, preferences: preferences)
+                defer { store.shutdown() }
+                let target = TermTarget(host: "box-b", target: "original", title: "original")
+                var unit = Unit(name: target.target, role: "agent", runtime: runtime, activity: "idle")
+                unit.unit_id = "held-unit"; unit.launch_id = "held-launch"; unit.conversation_revision = 7
+                store.frames[target.host] = HostStatus(id: target.host, units: [unit])
+                store.inventory = [InventoryHost(id: target.host, local: false)]
+                store.openTerminal(target.host, target.target)
+                let file = DraftAttachment(path: url.path, name: url.lastPathComponent, size: bytes.count, kind: "file")
+                store.chat.draft = text; store.chat.keepAttachment(file, target: target)
+                store.chat.send(target, store: store)
+                try await until { runner.pending != nil || !store.chat.isSending(target) }
+                check(runner.pending != nil && !runner.calls.contains { $0.first == "send" }, "Suspended upload cannot accept Send early")
+                store.chat.draft = "Next original edit"
+                store.openTerminal("box-c", "replacement"); store.chat.draft = "Replacement edit"
+                if outcome == "send-failed" { runner.sendReply = .local("attachment_changed", "Changed attachment") }
+                if outcome == "send-unknown" { runner.sendReply = .local("operation_outcome_unknown", "Send unknown") }
+                let upload = outcome == "upload-failed" ? Envelope.local("unreachable", "Host unavailable") : .success(.object(["host": .string(target.host), "dir": .string("/uploads/held"), "paths": .array([.string("/uploads/held/notes.md")])]))
+                runner.pending?.resume(returning: upload); runner.pending = nil
+                try await until { !store.chat.isSending(target) }
+                check(store.chat.draft == "Replacement edit" && store.chat.inputs.isEmpty && store.chat.draftAttachments.isEmpty, "Upload completion cannot alter replacement composer")
+                store.openTerminal(target.host, target.target)
+                check(store.chat.draft == "Next original edit" && store.chat.inputs.last?.text == text && store.chat.inputs.last?.attachments == [file], "Next edits and original attachment recovery survive all upload outcomes")
+                let send = runner.calls.first { $0.first == "send" }
+                check(outcome == "upload-failed" ? send == nil : send?[1] == "held-unit", "Only original immutable unit receives completed upload")
+                check(runner.hosts.allSatisfy { $0 == "box-b" }, "Selection changes never retarget upload or Send")
+            }
+        }
+        precondition(failures.isEmpty, failures.joined(separator: "\n"))
+        print("\(checks) production remote attachment file/range, upload/send failure and non-replay checks passed")
     }
     @MainActor static func ownership(preferences: UserDefaults) async throws {
         let directory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"]!).appendingPathComponent("attachment-ownership-" + UUID().uuidString)

@@ -1,5 +1,6 @@
 import XCTest
 import AppKit
+import CryptoKit
 @testable import Airship
 
 private final class FileDropCLI: CLIRunner, @unchecked Sendable {
@@ -8,12 +9,13 @@ private final class FileDropCLI: CLIRunner, @unchecked Sendable {
     var calls: [[String]] = []
     var timeouts: [TimeInterval?] = []
     var reply: Envelope = .success()
+    var replies: [String: Envelope] = [:]
     var duringRun: (@MainActor () async -> Void)?
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
         calls.append(CLIArgs.full(args, host: host))
         timeouts.append(timeout)
         await duringRun?()
-        return reply
+        return replies[args.first ?? ""] ?? reply
     }
     func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { .success() }
 }
@@ -105,9 +107,10 @@ final class FileDropTests: XCTestCase {
             s.openTerminal("studio", "other"); s.chat.draft = "Other unit"
         }
         s.chat.send(target, store: s)
-        for _ in 0..<1000 where s.chat.isSending(target) { await Task.yield() }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while s.chat.isSending(target) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
         XCTAssertFalse(s.chat.isSending(target))
-        let args = ["send", target.target, "--text", "Review"] + fixture.files.flatMap { ["--attach", $0.path] } + ["--queue"]
+        let args = ["upload"] + fixture.files.map(\.path)
         XCTAssertEqual(runner.calls, [CLIArgs.full(args, host: target.host)])
         XCTAssertEqual(runner.timeouts, [660])
         XCTAssertEqual(s.chat.draft, "Other unit")
@@ -117,7 +120,7 @@ final class FileDropTests: XCTestCase {
         XCTAssertEqual(s.chat.draft, "Review")
         XCTAssertEqual(s.chat.draftAttachments, originalAttachments)
         XCTAssertEqual(s.chat.sendFailure?.error?.message, "Host unavailable")
-        XCTAssertEqual(s.chat.sendFailure?.error?.hint, "Reconnect the host.")
+        XCTAssertEqual(s.chat.sendFailure?.error?.hint, "Reconnect the host. No message was sent. Retry Send to upload again.")
         XCTAssertEqual(s.chat.failedSendCommand, args)
     }
     @MainActor func testRemoteBatchUploadsBeforePastingReturnedTerminalPaths() async {
@@ -138,6 +141,86 @@ final class FileDropTests: XCTestCase {
         XCTAssertEqual(pasted, "/uploads/notes\\ with\\ spaces /uploads/source ")
         XCTAssertEqual(s.chat.draft, "Review")
         XCTAssertFalse(s.fileTransfers[target.id]?.busy == true)
+    }
+    @MainActor func testRemoteChatSendUploadsFilesAndRangesWithVerifiedDescriptors() async throws {
+        let fixture = try files()
+        for range in [false, true] {
+            let (s, runner, target) = store(local: false)
+            defer { s.shutdown() }
+            let text = "  Exact text\nwith whitespace  "
+            s.chat.draft = text
+            await s.insertFiles(fixture.files, target: target, destination: .chat)
+            if range { s.chat.draftAttachments[0].lineStart = 1; s.chat.draftAttachments[0].lineEnd = 1 }
+            let attachments = s.chat.draftAttachments
+            XCTAssertTrue(runner.calls.isEmpty)
+            runner.replies["upload"] = .success(.object(["host": .string(target.host), "dir": .string("/uploads/batch"), "paths": .array([.string("/uploads/batch/first.txt"), .string("/uploads/batch/second.swift")])]))
+            runner.replies["send"] = .success(.object(["result": .string("queued"), "message_id": .string("message"), "operation_id": .string("operation")]))
+            s.chat.send(target, store: s)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while s.chat.isSending(target) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(s.chat.isSending(target))
+            XCTAssertEqual(runner.calls.count, 2)
+            XCTAssertEqual(runner.calls.first, CLIArgs.full(["upload"] + fixture.files.map(\.path), host: target.host))
+            let send = try XCTUnwrap(runner.calls.last)
+            XCTAssertEqual(send.first, "send")
+            XCTAssertTrue(send.contains(text)); XCTAssertTrue(send.contains("--queue"))
+            XCTAssertFalse(send.contains("--attach")); XCTAssertFalse(send.contains("--attach-range"))
+            let descriptors = try send.indices.filter { send[$0] == "--attachment" }.map { try JSONDecoder().decode(JSONValue.self, from: Data(send[$0 + 1].utf8)) }
+            XCTAssertEqual(descriptors.count, 2)
+            for (index, descriptor) in descriptors.enumerated() {
+                XCTAssertEqual(descriptor["host"]?.string, target.host)
+                XCTAssertEqual(descriptor["name"]?.string, attachments[index].name)
+                XCTAssertEqual(descriptor["size"]?.number, 21)
+                XCTAssertEqual(descriptor["sha256"]?.string, SHA256.hash(data: try Data(contentsOf: fixture.files[index])).map { String(format: "%02x", $0) }.joined())
+                XCTAssertEqual(descriptor["delivery"]?.string, "host_reference")
+                XCTAssertEqual(descriptor["line_start"]?.number, attachments[index].lineStart.map(Double.init))
+                XCTAssertEqual(descriptor["line_end"]?.number, attachments[index].lineEnd.map(Double.init))
+            }
+            XCTAssertEqual(s.chat.inputs.last?.phase, .queued)
+            XCTAssertEqual(s.chat.inputs.last?.attachments, attachments)
+            XCTAssertTrue(s.chat.draft.isEmpty); XCTAssertTrue(s.chat.draftAttachments.isEmpty)
+            XCTAssertTrue(s.chat.history.items.isEmpty)
+        }
+    }
+    @MainActor func testRemoteChatSendFailureAfterUploadPreservesOriginalInput() async throws {
+        let fixture = try files()
+        for uncertain in [false, true] {
+            let (s, runner, target) = store(local: false)
+            defer { s.shutdown() }
+            s.chat.draft = "Exact original"
+            await s.insertFiles([fixture.files[0]], target: target, destination: .chat)
+            let original = s.chat.draftAttachments
+            runner.replies["upload"] = .success(.object(["host": .string(target.host), "dir": .string("/uploads/batch"), "paths": .array([.string("/uploads/batch/file.txt")])]))
+            runner.replies["send"] = .local(uncertain ? "operation_outcome_unknown" : "attachment_changed", "Send failed")
+            s.chat.send(target, store: s)
+            let deadline = ContinuousClock.now + .seconds(5)
+            while s.chat.isSending(target) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+            XCTAssertFalse(s.chat.isSending(target)); XCTAssertEqual(runner.calls.count, 2)
+            XCTAssertEqual(s.chat.inputs.last?.text, "Exact original"); XCTAssertEqual(s.chat.inputs.last?.attachments, original)
+            XCTAssertEqual(s.chat.inputs.last?.phase, uncertain ? .unknown : .notAttempted)
+            XCTAssertEqual(s.chat.draft, uncertain ? "" : "Exact original")
+            XCTAssertEqual(s.chat.draftAttachments, uncertain ? [] : original)
+            XCTAssertTrue(s.chat.failedSendCommand.contains("--attachment"))
+            if uncertain {
+                s.chat.draft = "Next edit"; s.chat.send(target, store: s)
+                XCTAssertFalse(s.chat.canSubmit(target, store: s)); XCTAssertEqual(runner.calls.count, 2)
+            }
+        }
+    }
+    @MainActor func testLocalChatAttachmentsKeepNativePathArguments() async throws {
+        let fixture = try files()
+        let (s, runner, target) = store(local: true)
+        defer { s.shutdown() }
+        s.chat.draft = "Local exact text"
+        await s.insertFiles(fixture.files, target: target, destination: .chat)
+        s.chat.draftAttachments[0].lineStart = 1; s.chat.draftAttachments[0].lineEnd = 1
+        runner.reply = .success(.object(["result": .string("queued"), "message_id": .string("local-message")]))
+        s.chat.send(target, store: s)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while s.chat.isSending(target) && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertFalse(s.chat.isSending(target))
+        XCTAssertEqual(runner.calls, [CLIArgs.full(["send", target.target, "--text", "Local exact text", "--attach-range", fixture.files[0].path + ":1:1", "--attach", fixture.files[1].path, "--queue"], host: target.host)])
+        XCTAssertEqual(s.chat.inputs.last?.phase, .queued)
     }
     @MainActor func testUnknownHostUsesUploadRatherThanLocalTerminalPaths() async {
         let (s, runner, target) = store(local: true)

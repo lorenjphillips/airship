@@ -544,7 +544,7 @@ import Observation
         let session = store.sessionForInput(input, target: target)
         let scoped = input.attachments.map { URL(fileURLWithPath: $0.path) }.filter { $0.startAccessingSecurityScopedResource() }
         defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-        let result = await store.cli.run(input.command, host: target.host, timeout: input.attachments.isEmpty ? 30 : 660)
+        let (result, submittedCommand) = await submitAttachments(input, target: target, store: store)
         inFlight.remove(target.id)
         var completed = drafts.get(input.draftKey ?? key(target)).inputs?.first(where: { $0.id == input.id }) ?? input
         completed.complete(result)
@@ -552,12 +552,12 @@ import Observation
         let snapshots = [queueSnapshots[input.draftKey ?? key(target)], unit?.unit_id == input.unitID ? unit?.queue : nil].compactMap { $0 }
         if let snapshot = snapshots.max(by: { ($0.revision ?? 0) < ($1.revision ?? 0) }),
            let message = snapshot.messages?.first(where: { completed.matches($0) }) { completed.observe(message, revision: snapshot.revision) }
-        finishInput(completed, target: target)
+        finishInput(completed, target: target, failureCommand: submittedCommand)
         if completed.phase == .notAttempted, completed.restoresDraft != false, !completed.placesDraft,
            completed.failure?.code == "not_ready", draftTarget == target.id, draftKey == completed.draftKey {
             let failed = completed
             store.setToast(Toast(message: result.error?.message ?? "Message was not sent", hint: result.error?.hint,
-                                 command: "airship " + Shell.join(CLIArgs.full(input.command, host: target.host)), error: true, retry: { [weak self, weak store] in
+                                 command: "airship " + Shell.join(CLIArgs.full(submittedCommand, host: target.host)), error: true, retry: { [weak self, weak store] in
                 guard let self, let store, let current = inputs.last,
                       current.id == failed.id, current.phase == .notAttempted,
                       current.operationID == nil, current.messageID == nil,
@@ -573,7 +573,7 @@ import Observation
         return completed
     }
 
-    private func finishInput(_ input: ConversationInput, target: TermTarget) {
+    private func finishInput(_ input: ConversationInput, target: TermTarget, failureCommand: [String]? = nil) {
         let scope = input.draftKey ?? key(target)
         var saved = drafts.get(scope)
         var values = saved.inputs ?? []
@@ -581,7 +581,8 @@ import Observation
         else { values.append(input) }
         saved.inputs = values
         let latest = values.last
-        saved.failure = latest?.failure; saved.command = latest?.failure == nil ? [] : latest?.command ?? []
+        saved.failure = latest?.failure
+        saved.command = latest?.failure == nil ? [] : (latest?.id == input.id ? failureCommand : nil) ?? latest?.command ?? []
         if input.restoresDraft != false && input.phase == .notAttempted && saved.text.isEmpty && (saved.attachments ?? []).isEmpty && latest?.id == input.id && input.binding.sameConversation(as: saved.binding ?? ConversationBinding()) {
             saved.text = input.text; saved.attachments = input.attachments
         }
