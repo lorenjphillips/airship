@@ -116,6 +116,9 @@ async fn connect_with_timeout(
             let mut failure = envelope
                 .error
                 .ok_or_else(|| connection_failure("hello_receive", "invalid_reply", false))?;
+            if failure.code == "service_unavailable" && failure.details["retryable"] == true {
+                return Err(failure);
+            }
             failure.details =
                 json!({"stage":"authentication","reason":failure.code,"retryable":false});
             failure.hint = Some("Run airship doctor --json from the local signed-in session to inspect service access".into());

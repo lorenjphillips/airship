@@ -400,3 +400,35 @@ fn read_recovery_is_bounded_and_refuses_a_changed_host() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn reconciliation_hello_is_retryable_without_reclassifying_authority_refusals() -> TestResult {
+    let fixture = Fixture::new()?;
+    runtime()
+        .map_err(|failure| io::Error::other(failure.message))?
+        .block_on(async {
+            let listener = UnixListener::bind(fixture.0.join("run/service.sock"))?;
+            for code in ["service_unavailable", "caller_unverified", "delegation_invalid"] {
+                let mut failure = error(code, "synthetic service reconciliation");
+                failure.details = json!({"stage":"reconciliation","reason":"launch_ownership_changing","retryable":true});
+                let message = Message::Reply {
+                    id: "hello".into(),
+                    exit: failure.kind.code(),
+                    envelope: airship_protocol::public::Envelope::failure("hello", "fixture-host", failure),
+                    operation_id: None,
+                };
+                let server = async {
+                    let (mut stream, _) = listener.accept().await?;
+                    let _ = wire::receive(&mut stream).await?;
+                    wire::send(&mut stream, message).await
+                };
+                let (served, connected) = tokio::join!(server, connect(&fixture.0));
+                served?;
+                let failure = connected.err().ok_or("unready service accepted")?;
+                assert_eq!(failure.code, code);
+                assert_eq!(failure.details["retryable"], code == "service_unavailable");
+                assert_eq!(failure.details["stage"], if code == "service_unavailable" { "reconciliation" } else { "authentication" });
+            }
+            Ok::<_, Box<dyn std::error::Error>>(())
+        })
+}

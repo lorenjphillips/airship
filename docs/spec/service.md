@@ -82,6 +82,8 @@ retries the complete snapshot up to three times; continued changes return `servi
 before caller admission. A stale snapshot never substitutes for current authority. Startup loads
 recorded roots and reconciles launches before accepting clients; process, ancestry, SSH and
 launch-generation verification remain mandatory after a stable snapshot is obtained.
+The CLI preserves this failed hello's `reconciliation` stage and `retryable:true`. Authority
+refusals remain nonretryable authentication failures regardless of supplied retry details.
 
 ### Callback and runner authority
 

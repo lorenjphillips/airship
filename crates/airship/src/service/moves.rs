@@ -691,6 +691,49 @@ async fn native(
     .map_err(|failure| error("internal", failure.to_string()))?
 }
 
+async fn verify_destination(
+    service: &Service,
+    source: &Record,
+    destination: &Record,
+    step: &moves::Step,
+) -> Result<moves::Evidence, ErrorRecord> {
+    if source.spec["runner"] == true || source.spec["command"] == true {
+        return runner_verified(service, source, destination).await;
+    }
+    let saved = unit(service, &source.binding.unit).await?;
+    if destination.report["trust_dialog"] == true {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let checked = match Box::pin(super::delivery::move_trust(service, &saved, step)).await {
+                Ok(()) => native(service, &saved, true).await.map(|_| ()),
+                Err(problem) => Err(problem),
+            };
+            match checked {
+                Ok(()) => break,
+                Err(problem)
+                    if problem.code == "busy" || problem.details["native_blocked"] == "trust" =>
+                {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(error(
+                            "preflight_failed",
+                            format!("resumed session is blocked by trust; {}", problem.message),
+                        ));
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+                Err(problem) => return Err(problem),
+            }
+        }
+    } else {
+        native(service, &saved, true).await?;
+    }
+    Ok(moves::Evidence::Verified {
+        launch: saved.launch_id.clone(),
+        session_id: saved.session_id,
+        receipt: format!("native-{}", saved.launch_id),
+    })
+}
+
 async fn effect(
     service: &Service,
     source: &Record,
@@ -1007,48 +1050,6 @@ async fn effect(
             )
             .await?;
             Ok(step.evidence.clone())
-        }
-        Phase::Verify if source.spec["runner"] == true || source.spec["command"] == true => {
-            runner_verified(service, source, destination).await
-        }
-        Phase::Verify => {
-            let saved = unit(service, &source.binding.unit).await?;
-            if destination.report["trust_dialog"] == true {
-                let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-                loop {
-                    let checked =
-                        match Box::pin(super::delivery::move_trust(service, &saved, step)).await {
-                            Ok(()) => native(service, &saved, true).await.map(|_| ()),
-                            Err(problem) => Err(problem),
-                        };
-                    match checked {
-                        Ok(()) => break,
-                        Err(problem)
-                            if problem.code == "busy"
-                                || problem.details["native_blocked"] == "trust" =>
-                        {
-                            if tokio::time::Instant::now() >= deadline {
-                                return Err(error(
-                                    "preflight_failed",
-                                    format!(
-                                        "resumed session is blocked by trust; {}",
-                                        problem.message
-                                    ),
-                                ));
-                            }
-                            tokio::time::sleep(Duration::from_millis(100)).await;
-                        }
-                        Err(problem) => return Err(problem),
-                    }
-                }
-            } else {
-                native(service, &saved, true).await?;
-            }
-            Ok(Evidence::Verified {
-                launch: saved.launch_id.clone(),
-                session_id: saved.session_id,
-                receipt: format!("native-{}", saved.launch_id),
-            })
         }
         Phase::Go if matches!(step.evidence, Evidence::RunnerGoPrepared { .. }) => {
             if source.spec["command"] == true {
@@ -1782,14 +1783,24 @@ async fn resolve_effect(
     }
     let source = record(service, &attempt.step.key.move_id, Role::Source).await?;
     let destination = record(service, &attempt.step.key.move_id, Role::Destination).await?;
-    let result = Box::pin(effect(
-        service,
-        &source,
-        &destination,
-        &attempt.step,
-        replay,
-    ))
-    .await;
+    let result = if attempt.step.key.phase == moves::Phase::Verify {
+        Box::pin(verify_destination(
+            service,
+            &source,
+            &destination,
+            &attempt.step,
+        ))
+        .await
+    } else {
+        Box::pin(effect(
+            service,
+            &source,
+            &destination,
+            &attempt.step,
+            replay,
+        ))
+        .await
+    };
     let (outcome, evidence, message) = match &result {
         Ok(evidence) => (moves::Outcome::Completed, evidence.clone(), None),
         Err(failure) => (
@@ -6464,6 +6475,10 @@ mod tests {
             (
                 "effect",
                 effect_size(|s, r, step| effect(s, r, r, step, false)),
+            ),
+            (
+                "verify",
+                effect_size(|s, r, step| verify_destination(s, r, r, step)),
             ),
             ("advance", record_size(|s, r| advance(s, &r.binding.id))),
             (

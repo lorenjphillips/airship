@@ -277,22 +277,28 @@ pub(super) fn run(
             "--queue",
         ],
     )?;
-    wait(|| {
+    let delivered = wait(|| {
         let queue = cli(executable, &["queue", "ls", name])?;
         Ok(queue["messages"]
             .as_array()
-            .is_some_and(|rows| {
+            .and_then(|rows| {
                 rows.iter()
-                    .any(|row| row["id"] == sent["message_id"] && row["status"] == "delivered")
+                    .find(|row| row["id"] == sent["message_id"] && row["status"] == "delivered")
             })
-            .then_some(()))
+            .cloned())
     })?;
+    require(
+        delivered["session_id"] == session && delivered["native_event_id"].is_string(),
+        "destination send lacks an authentic native receipt",
+    )?;
     wait(|| {
         let transcript = complete_transcript(executable, name)?;
         Ok(transcript["events"]
             .as_array()
             .is_some_and(|events| {
                 events.iter().any(|event| {
+                    event["kind"] == "user" && event["id"] == delivered["native_event_id"]
+                }) && events.iter().any(|event| {
                     event["kind"] == "assistant" && event["text"] == "usable moved conversation"
                 })
             })
@@ -302,6 +308,8 @@ pub(super) fn run(
         paste_recovery::received(&directory)?.len() == 3,
         "destination input was replayed",
     )?;
+    let ordinary_receipts: i64 = connection.query_row("SELECT count(*) FROM delivery_native_receipts r JOIN delivery_attempts a ON a.id=r.attempt WHERE r.session=?1 AND json_extract(a.payload,'$.message')=?2 AND a.confirmed=1", [session, sent["message_id"].as_str().unwrap_or_default()], |row| row.get(0)).map_err(io::Error::other)?;
+    require(ordinary_receipts == 1, "destination receipt count differs")?;
     println!(
         "Move continuation {runtime} unknown={unknown}: terminal source/destination, same native ID, 1 continuation, {receipts} continuation receipts, 2 concurrent resumes, service restart and 2 terminal resumes with 0 replay, usable destination and visible replies"
     );

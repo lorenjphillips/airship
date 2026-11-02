@@ -481,6 +481,8 @@ async fn launch_root_recovery_never_publishes_a_stale_authority_snapshot() -> Te
         .ok_or("unstable ownership was published")?;
     assert_eq!(changes, 3);
     assert_eq!(failure.code, "service_unavailable");
+    assert_eq!(failure.details["retryable"], true);
+    assert_eq!(failure.details["stage"], "reconciliation");
     let current = super::unit(&service, &unit.id)
         .await
         .map_err(|failure| failure.message)?;

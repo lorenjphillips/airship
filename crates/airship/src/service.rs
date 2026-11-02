@@ -1263,10 +1263,13 @@ impl Service {
                     return Ok(roots);
                 }
             }
-            Err(error(
+            let mut failure = error(
                 "service_unavailable",
                 "Launch ownership is changing during service reconciliation; retry when the service has a stable snapshot.",
-            ))
+            );
+            failure.details = json!({"stage":"reconciliation","reason":"launch_ownership_changing","retryable":true});
+            failure.hint = Some("Retry after service reconciliation completes.".into());
+            Err(failure)
         } else {
             self.roots
                 .read()
