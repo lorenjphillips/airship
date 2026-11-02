@@ -164,6 +164,8 @@ pub fn run_suite() -> io::Result<()> {
                     | "move-activity"
                     | "move-activity-claude"
                     | "move-activity-codex"
+                    | "move-activity-restart-claude"
+                    | "move-activity-restart-codex"
                     | "move-ready"
                     | "move-trust"
                     | "move-continuation"
@@ -4774,7 +4776,15 @@ fn first_message_scenario(
         "first follower did not stop on EOF",
     )?;
     if mode.starts_with("move-activity") {
-        activity_recovery::run(root, executable, runtime, &name, &shim, daemon)?;
+        activity_recovery::run(
+            root,
+            executable,
+            runtime,
+            &name,
+            &shim,
+            mode.contains("-restart-"),
+            daemon,
+        )?;
         fs::write(&shim, previous_shim)?;
         fs::remove_dir_all(&directory)?;
         return Ok(());

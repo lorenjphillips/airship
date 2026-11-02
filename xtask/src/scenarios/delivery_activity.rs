@@ -52,12 +52,18 @@ pub(super) fn run(
     runtime: &str,
     name: &str,
     shim: &Path,
+    restart_only: bool,
     daemon: &mut Option<OwnedChild>,
 ) -> io::Result<()> {
     let directory = root.join("first-message");
     let original = fs::read_to_string(shim)?;
     fs::write(shim, original.replacen("AIRSHIP_STUB_UNIT_DIR=", &format!("if [ \"$PWD\" != {} ]; then set -- --workspace-trust \"$@\"; fi\nAIRSHIP_STUB_UNIT_DIR=", quote(&root.join("first-workspace"))), 1))?;
-    for mode in ["move", "cancel", "restart"] {
+    let flows: &[&str] = if restart_only {
+        &["restart"]
+    } else {
+        &["move", "cancel", "restart"]
+    };
+    for &mode in flows {
         cli(
             executable,
             &["wait", name, "--until", "ready", "--timeout", "30"],
