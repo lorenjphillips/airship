@@ -593,6 +593,8 @@ Return sends only after IME composition finishes; Shift Return remains native mu
 Unit-number shortcuts select by visible sidebar position. Previous and next unit step from the
 displayed row key synchronously, including while action metadata or panel callbacks lag, and wrap
 across visible hosts. Selection and detail move together before the next key is handled.
+When the displayed unit is inside a collapsed host or parent, unit navigation first reveals that
+host and the unit's ancestors so the current row participates in the same visible order.
 
 The conflict audit expands digit ranges and checks each active scope and all menu equivalents.
 Chat shares Command Return with list Send Message and Explorer Insert Path through focus routing,

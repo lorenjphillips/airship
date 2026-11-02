@@ -50,6 +50,23 @@ import Foundation
         shell.collapsedHosts = []; shell.expandedParents = []; shell.filterText = ""
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], feedsEnabled: false)
         defer { store.shutdown() }
+        store.frames["box-a"] = HostStatus(id: "box-a", units: [
+            Unit(name: "planner", role: "orchestrator"), Unit(name: "build-auth", role: "lane", parent: "planner"),
+            Unit(name: "review", role: "lane", parent: "planner"), Unit(name: "docs", role: "agent")])
+        store.frames["box-b"] = HostStatus(id: "box-b", units: [Unit(name: "cache", role: "agent")])
+        shell.activate(RowID.unit(host: "box-a", name: "build-auth").key, store, focusTerminal: false)
+        check(ShellActions.visualUnits(store).allSatisfy { $0.1.displayName != "build-auth" }, "Displayed child begins under a collapsed parent")
+        for _ in 0..<4 {
+            ShellActions.perform(.nextUnit, store)
+            check(store.terminal?.target == "review", "Next reveals the displayed child and advances to its sibling")
+            ShellActions.perform(.previousUnit, store)
+            check(store.terminal?.target == "build-auth", "Rapid previous returns to the original child")
+        }
+        check(shell.expandedParents == ["box-a:planner"], "Only the displayed unit ancestors expand")
+        shell.collapsedHosts.insert("box-a")
+        ShellActions.perform(.nextUnit, store)
+        check(store.terminal?.target == "review" && !shell.collapsedHosts.contains("box-a"), "Navigation reveals the displayed host before stepping")
+        shell.expandedParents = []
         store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "first"), Unit(name: "middle"), Unit(name: "last")])
         store.frames["box-b"] = HostStatus(id: "box-b", units: [Unit(name: "first")])
         let rows = ShellActions.visualUnits(store).map { RowID.unit(host: $0.0, name: $0.1.displayName).key }

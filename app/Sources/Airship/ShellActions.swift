@@ -276,9 +276,20 @@ import AppKit
     static func rows(_ s: AirshipStore) -> [RowID] { ShellState.shared.panel.order.compactMap(RowID.init(key:)) }
     /// ⌥⌘↑↓: previous / next unit, and its terminal.
     private static func step(_ s: AirshipStore, _ delta: Int) {
-        let units = visualUnits(s); guard !units.isEmpty else { return }
         let st = ShellState.shared
         let key = st.shownKey(s)
+        if case .unit(let host, let name)? = RowID(key: key) {
+            let tree = SidebarTree.tree(host, s)
+            if tree.units.contains(where: { $0.displayName == name }) {
+                st.collapsedHosts.remove(host)
+                var parent = tree.parent(of: name)
+                while let name = parent {
+                    st.expandedParents.insert(host + ":" + name)
+                    parent = tree.parent(of: name)
+                }
+            }
+        }
+        let units = visualUnits(s); guard !units.isEmpty else { return }
         let current = units.firstIndex { RowID.unit(host: $0.0, name: $0.1.displayName).key == key }
         let next = current.map { ($0 + delta + units.count) % units.count } ?? (delta > 0 ? 0 : units.count - 1)
         let (h, u) = units[next]
