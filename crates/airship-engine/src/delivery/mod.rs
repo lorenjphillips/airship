@@ -420,6 +420,10 @@ pub enum Request {
         reason: String,
     },
     SubmitIntent(String),
+    InputUncertain {
+        attempt: String,
+        reason: String,
+    },
     SealClear {
         attempt: String,
         session: String,

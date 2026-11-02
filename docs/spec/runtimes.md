@@ -817,7 +817,11 @@ uncertain conversation never silently becomes fresh.
    is unique across attempts. Hook text, idle state, a vanished draft and process liveness are
    insufficient. Existing attempts without a rule and hook-context attempts retain exact native-byte
    matching. Wrapper grammar changes require a new receipt rule version.
-5. Without a receipt retain delivery uncertainty; synchronous input returns `not_submitted`.
+5. A submitted queue row remains `delivering` during the existing five-second receipt observation
+   deadline. Authentic receipt changes it directly to `delivered`; expiry or terminal attribution
+   failure publishes `delivery_unknown`. Durable intent prevents replay throughout the wait, and
+   service restart recovers attempted input as unknown without renewing this deadline.
+   Without a receipt retain delivery uncertainty; synchronous input returns `not_submitted`.
    Never retry Enter: the first submission may already have opened a dialog or a new composer.
    Leave any remaining text in the box; the caller must inspect the uncertain submission.
 

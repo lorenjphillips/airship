@@ -19,9 +19,13 @@ pub(super) fn paste(db: &mut Connection, id: &str, now: u64) -> Result<Reply> {
         }) else {
             return Ok(Reply::Updated(false));
         };
-        message.status = "delivery_unknown".into();
         message.error = None;
-        tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
+        if attempt.channel == "draft" {
+            message.status = "delivery_unknown".into();
+            tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
+        } else {
+            tx.execute("UPDATE operations SET phase='running',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
+        }
         save_queue(&tx, &mut queue, now)?;
     }
     for id in &attempt.decisions {
@@ -117,7 +121,7 @@ pub(crate) fn recover(db: &mut Connection, now: u64) -> Result<()> {
     let mut after = 0_i64;
     loop {
         let ids = {
-            let mut statement = db.prepare("SELECT rowid,id FROM delivery_attempts WHERE rowid>?1 AND confirmed=0 AND json_extract(payload,'$.input_stage')='reserved' ORDER BY rowid LIMIT 200")?;
+            let mut statement = db.prepare("SELECT rowid,id FROM delivery_attempts WHERE rowid>?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' ORDER BY rowid LIMIT 200")?;
             statement
                 .query_map([after], |row| {
                     Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?))
@@ -134,8 +138,61 @@ pub(crate) fn recover(db: &mut Connection, now: u64) -> Result<()> {
                 "Service stopped before any native paste request",
                 now,
             )?;
+            uncertain(
+                db,
+                &id,
+                "Service stopped before native receipt confirmation",
+                now,
+            )?;
             after = row;
         }
     }
     Ok(())
+}
+
+pub(super) fn uncertain(db: &mut Connection, id: &str, reason: &str, now: u64) -> Result<Reply> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let payload: Option<String> = tx.query_row(
+        "SELECT payload FROM delivery_attempts WHERE id=?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'') NOT IN ('reserved','not_attempted')",
+        [id], |row| row.get(0),
+    ).optional()?;
+    let Some(payload) = payload else {
+        return Ok(Reply::Updated(false));
+    };
+    let attempt: Attempt = serde_json::from_str(&payload)?;
+    let changed = publish_unknown(&tx, &attempt, reason, now)?;
+    tx.commit()?;
+    Ok(Reply::Updated(changed))
+}
+
+pub(super) fn publish_unknown(
+    tx: &Transaction<'_>,
+    attempt: &Attempt,
+    reason: &str,
+    now: u64,
+) -> Result<bool> {
+    if matches!(
+        attempt.input_stage,
+        Some(InputStage::Reserved | InputStage::NotAttempted)
+    ) {
+        return Ok(false);
+    }
+    let Some(id) = &attempt.message else {
+        return Ok(false);
+    };
+    let mut queue = queue(tx, &attempt.fence.unit)?;
+    let Some(message) = queue.messages.iter_mut().find(|message| {
+        &message.id == id
+            && message.status == "delivering"
+            && Some(&message.operation) == attempt.operation.as_ref()
+    }) else {
+        return Ok(false);
+    };
+    message.status = "delivery_unknown".into();
+    message.error = Some(
+        json!({"kind":"not_ready","code":"not_submitted","message":attempt.receipt_diagnostic.as_deref().unwrap_or(reason),"hint":"Input will not be replayed. Inspect the native conversation before taking further action.","details":{"attempt_id":attempt.id,"receipt_closed":attempt.receipt_closed}}),
+    );
+    tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
+    save_queue(tx, &mut queue, now)?;
+    Ok(true)
 }

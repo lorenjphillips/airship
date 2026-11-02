@@ -119,6 +119,12 @@ optionally names an older executable to launch and queue under the old schema be
 only the contained foreground service; the original pending row, pane, launch and ID must survive
 with one native input, one receipt and one reply. Neither executable uses the host service or homes.
 
+`AIRSHIP_DELIVERY_CASE=receipt-grace` withholds each adapter's native record for three seconds and
+audits every queue write as well as public reads: ordinary delivery must never publish unknown.
+Absent records become unknown after the five-second observation window. Restart inside that window
+immediately recovers uncertainty without replay. Released records retain one input, one receipt,
+one public reply and the authentic session; missing records retain one attempted input and no receipt.
+
 `AIRSHIP_DELIVERY_CASE=observer-failure` injects a contained inspection failure between paste and
 submit for both adapters. Each recovered send joins exactly one native input, receipt and public
 reply, retains the authentic session across service restart and never replays. Sustained inspection

@@ -866,7 +866,7 @@ pub(crate) fn confirm_clear(
     let mut queue = queue(tx, boundary.unit)?;
     let Some(message) = queue.messages.iter_mut().find(|message| {
         message.id == *id
-            && message.status == "delivery_unknown"
+            && matches!(message.status.as_str(), "delivering" | "delivery_unknown")
             && message.conversation_revision == Some(boundary.revision)
             && !message.draft
     }) else {
@@ -1003,17 +1003,20 @@ fn receipt_diagnostic(
     }
     attempt.receipt_diagnostic = Some(reason.into());
     attempt.receipt_closed = terminal;
-    if terminal {
+    let published_unknown = if terminal {
         tx.execute(
             "DELETE FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2",
             params![attempt.fence.unit, attempt.id],
         )?;
-    }
+        reservation::publish_unknown(tx, attempt, reason, now)?
+    } else {
+        false
+    };
     tx.execute(
         "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
         params![serde_json::to_string(attempt)?, attempt.id],
     )?;
-    if let Some(id) = &attempt.message {
+    if !published_unknown && let Some(id) = &attempt.message {
         let mut queue = queue(tx, &attempt.fence.unit)?;
         if let Some(message) = queue
             .messages
@@ -1162,11 +1165,10 @@ fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
     }
     if let Some(id) = &attempt.message {
         let mut queue = queue(&tx, &attempt.fence.unit)?;
-        if let Some(message) = queue
-            .messages
-            .iter_mut()
-            .find(|message| message.id == *id && message.status == "delivery_unknown")
-        {
+        if let Some(message) = queue.messages.iter_mut().find(|message| {
+            message.id == *id
+                && matches!(message.status.as_str(), "delivering" | "delivery_unknown")
+        }) {
             message.status = "delivered".into();
             message.error = None;
             message.delivered_at = Some(now);
@@ -1305,6 +1307,9 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         )),
         Request::InputAttempt(id) => input_attempt(db, &id),
         Request::PasteIntent(id) => reservation::paste(db, &id, now),
+        Request::InputUncertain { attempt, reason } => {
+            reservation::uncertain(db, &attempt, &reason, now)
+        }
         Request::NoInputEffect { attempt, reason } => {
             reservation::release(db, &attempt, &reason, now)
         }
@@ -1656,6 +1661,7 @@ mod tests {
             );
             assert!(!confirm_clear(&tx, &boundary, 1003)?, "{invalid}");
             tx.commit()?;
+            expire_receipt(&mut db, &attempt)?;
             let saved = queue(&db, "unit")?;
             let row = &saved.messages[0];
             assert_eq!(row.id, id);
@@ -1936,6 +1942,17 @@ mod tests {
         ));
         Ok(())
     }
+    fn expire_receipt(db: &mut Connection, attempt: &Attempt) -> Result<()> {
+        apply(
+            db,
+            Request::InputUncertain {
+                attempt: attempt.id.clone(),
+                reason: "Native receipt observation deadline expired".into(),
+            },
+            1005,
+        )?;
+        Ok(())
+    }
     fn evidence(attempt: &Attempt) -> Evidence {
         Evidence {
             attempt: attempt.id.clone(),
@@ -1949,7 +1966,7 @@ mod tests {
                 offset: 100,
             }),
             native_id: format!("native-{}", attempt.id),
-            ts: 1000.0,
+            ts: attempt.created_at as f64,
             text: attempt.text.clone(),
             native_body: None,
             user: true,
@@ -2037,6 +2054,7 @@ mod tests {
             return Err(Error::NotFound);
         };
         paste(&mut db, &original)?;
+        expire_receipt(&mut db, &original)?;
         db.execute(
             "INSERT INTO unit_conversation_generations VALUES('unit',1)",
             [],
@@ -2067,6 +2085,7 @@ mod tests {
         let mut db = database()?;
         let unknown = enqueue(&mut db, "previous unknown")?;
         let original = begin(&mut db, Some(unknown.clone()), "terminal")?.ok_or(Error::NotFound)?;
+        expire_receipt(&mut db, &original)?;
         let pending = enqueue(&mut db, "previous pending")?;
         let before = queue(&db, "unit")?;
         db.execute(
@@ -2084,7 +2103,7 @@ mod tests {
         assert_eq!(after.messages[0].id, unknown);
         assert_eq!(after.messages[1].id, pending);
         assert_eq!(after.messages[2].id, current);
-        assert_eq!(after.messages[2].status, "delivery_unknown");
+        assert_eq!(after.messages[2].status, "delivering");
         submit(&mut db, &attempt)?;
         assert!(!confirmed(&mut db, evidence(&original))?);
         assert!(confirmed(&mut db, evidence(&attempt))?);
@@ -2224,6 +2243,7 @@ mod tests {
         )?;
         assert!(active(&db)?.is_none());
         assert_eq!(queue(&db, "unit")?.messages[0].id, message);
+        expire_receipt(&mut db, &attempt)?;
         assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
         Ok(())
     }
@@ -2233,6 +2253,7 @@ mod tests {
         let mut db = database()?;
         let message = enqueue(&mut db, "same text")?;
         let attempt = begin(&mut db, Some(message), "terminal")?.ok_or(Error::NotFound)?;
+        expire_receipt(&mut db, &attempt)?;
         db.execute(
             "INSERT INTO unit_conversation_generations VALUES('unit',2)",
             [],
@@ -2272,6 +2293,142 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn active_receipt_grace_confirms_without_unknown_and_stays_unsettled() -> Result<()> {
+        for channel in ["terminal", "tick"] {
+            let mut db = database()?;
+            own_input(&db)?;
+            let id = enqueue(&mut db, "input awaiting native receipt")?;
+            let Reply::Attempt(Some(attempt)) =
+                super::intent(&mut db, intent_request(Some(id.clone()), channel), 1000)?
+            else {
+                return Err(Error::NotFound);
+            };
+            paste(&mut db, &attempt)?;
+            submit(&mut db, &attempt)?;
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivering");
+            assert!(crate::units::move_hooks::unsettled_delivery(&db, "unit")?);
+            assert!(begin(&mut db, Some(id), channel)?.is_none());
+            assert!(matches!(
+                apply(
+                    &mut db,
+                    Request::NoInputEffect {
+                        attempt: attempt.id.clone(),
+                        reason: "not proof".into()
+                    },
+                    1001
+                )?,
+                Reply::Updated(false)
+            ));
+            apply(
+                &mut db,
+                Request::ReceiptIssue {
+                    attempt: attempt.id.clone(),
+                    reason: "partial native record".into(),
+                    terminal: false,
+                },
+                1002,
+            )?;
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivering");
+            assert!(confirmed(&mut db, evidence(&attempt))?);
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
+            assert!(!crate::units::move_hooks::unsettled_delivery(&db, "unit")?);
+            assert!(matches!(
+                apply(
+                    &mut db,
+                    Request::InputUncertain {
+                        attempt: attempt.id.clone(),
+                        reason: "deadline".into()
+                    },
+                    1005
+                )?,
+                Reply::Updated(false)
+            ));
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn receipt_grace_expiry_and_restart_never_release_attempted_input() -> Result<()> {
+        for end in ["deadline", "restart", "paste_restart"] {
+            let mut db = database()?;
+            own_input(&db)?;
+            let id = enqueue(&mut db, "input awaiting native receipt")?;
+            let Reply::Attempt(Some(attempt)) =
+                super::intent(&mut db, intent_request(Some(id.clone()), "terminal"), 1000)?
+            else {
+                return Err(Error::NotFound);
+            };
+            paste(&mut db, &attempt)?;
+            if end != "paste_restart" {
+                submit(&mut db, &attempt)?;
+            }
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivering");
+            if end == "deadline" {
+                apply(
+                    &mut db,
+                    Request::InputUncertain {
+                        attempt: attempt.id.clone(),
+                        reason: "deadline".into(),
+                    },
+                    1005,
+                )?;
+            } else {
+                reservation::recover(&mut db, 1001)?;
+            }
+            let saved = queue(&db, "unit")?;
+            assert_eq!(saved.messages[0].status, "delivery_unknown");
+            assert!(saved.messages[0].error.is_some());
+            reservation::recover(&mut db, 1006)?;
+            assert_eq!(
+                serde_json::to_value(queue(&db, "unit")?)?,
+                serde_json::to_value(saved)?
+            );
+            assert!(begin(&mut db, Some(id), "terminal")?.is_none());
+            assert_eq!(attempts(&db, "unit")?.len(), 1);
+            assert_eq!(
+                confirmed(&mut db, evidence(&attempt))?,
+                end != "paste_restart"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn terminal_receipt_failure_ends_grace_immediately() -> Result<()> {
+        let mut db = database()?;
+        own_input(&db)?;
+        let id = enqueue(&mut db, "input awaiting native receipt")?;
+        let Reply::Attempt(Some(attempt)) =
+            super::intent(&mut db, intent_request(Some(id), "terminal"), 1000)?
+        else {
+            return Err(Error::NotFound);
+        };
+        paste(&mut db, &attempt)?;
+        submit(&mut db, &attempt)?;
+        apply(
+            &mut db,
+            Request::ReceiptIssue {
+                attempt: attempt.id.clone(),
+                reason: "unrelated native input".into(),
+                terminal: true,
+            },
+            1001,
+        )?;
+        let saved = queue(&db, "unit")?;
+        assert_eq!(saved.messages[0].status, "delivery_unknown");
+        assert_eq!(
+            saved.messages[0]
+                .error
+                .as_ref()
+                .map(|value| &value["message"]),
+            Some(&json!("unrelated native input"))
+        );
+        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        Ok(())
+    }
+
+    #[test]
     fn unversioned_pending_input_reserves_and_pastes_in_the_original_conversation() -> Result<()> {
         for expected in [None, Some("session")] {
             let mut db = database()?;
@@ -2300,7 +2457,7 @@ mod tests {
             assert_eq!(row.operation, original.operation);
             assert_eq!(row.text, original.text);
             assert_eq!(row.conversation_revision, Some(0));
-            assert_eq!(row.status, "delivery_unknown");
+            assert_eq!(row.status, "delivering");
             assert!(matches!(
                 apply(&mut db, Request::PasteIntent(attempt.id), 1002)?,
                 Reply::Updated(false)
@@ -2635,7 +2792,7 @@ mod tests {
                 Reply::Attempt(None)
             ));
             submit(&mut db, &attempt)?;
-            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivering");
             assert!(!confirmed(&mut db, evidence(&attempt))?);
             let binding = crate::units::SessionEvidence::StartingTranscript {
                 path: "/fixture/transcript".into(),
@@ -2941,6 +3098,8 @@ mod tests {
             )?;
             assert!(matches!(reply, Reply::Updated(changed) if changed == (index == 0)));
         }
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivering");
+        expire_receipt(&mut db, &attempt)?;
         let saved = queue(&db, "unit")?;
         assert_eq!(saved.messages[0].status, "delivery_unknown");
         assert_eq!(saved.messages[0].text, "original input");
@@ -3636,7 +3795,7 @@ mod tests {
         delayed_hook.native_id.clear();
         delayed_hook.token = Some(next.id.clone());
         assert!(!confirmed(&mut db, delayed_hook)?);
-        assert_eq!(queue(&db, "unit")?.messages[1].status, "delivery_unknown");
+        assert_eq!(queue(&db, "unit")?.messages[1].status, "delivering");
         assert!(confirmed(&mut db, evidence(&next))?);
         Ok(())
     }

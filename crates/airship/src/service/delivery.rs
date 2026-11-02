@@ -1098,7 +1098,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                         flush(service, &unit).await?;
                         continue;
                     }
-                    if message.status != "delivery_unknown"
+                    if message.status != "delivering"
                         || message.draft
                         || tokio::time::Instant::now() >= until
                     {
@@ -1946,7 +1946,59 @@ pub(super) async fn input(
         )
         .await?;
     }
+    if !draft && attempt.message.is_some() && !no_effect {
+        let reason = if failed {
+            match &result {
+                Ok(Err(failure)) => failure.message.clone(),
+                _ => "Input worker stopped before native receipt confirmation".into(),
+            }
+        } else {
+            match await_receipt(service, unit, attempt).await {
+                Ok(()) => "Native receipt observation deadline expired".into(),
+                Err(failure) => failure.message,
+            }
+        };
+        request(
+            service,
+            Request::InputUncertain {
+                attempt: attempt.id.clone(),
+                reason,
+            },
+        )
+        .await?;
+    }
     Ok(())
+}
+
+async fn await_receipt(
+    service: &Service,
+    unit: &Unit,
+    attempt: &Attempt,
+) -> Result<(), ErrorRecord> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let current = find_unit(service, &unit.id).await?;
+        if current.closed.is_some()
+            || current.launch_id != unit.launch_id
+            || current.conversation_revision != unit.conversation_revision
+        {
+            return Err(error(
+                "not_submitted",
+                "Input conversation changed before receipt confirmation",
+            ));
+        }
+        observations::request_input_observation(service, &current)?;
+        reconcile(service, &current).await?;
+        if attempts(service, &unit.id)
+            .await?
+            .iter()
+            .all(|active| active.id != attempt.id || active.receipt_closed)
+            || tokio::time::Instant::now() >= until
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
 }
 
 async fn control_frame(

@@ -14,6 +14,8 @@ mod move_trust;
 mod observation_failure;
 #[path = "delivery_paste.rs"]
 mod paste_recovery;
+#[path = "delivery_grace.rs"]
+mod receipt_grace;
 #[path = "delivery_retained.rs"]
 mod retained;
 #[path = "delivery_source.rs"]
@@ -163,6 +165,7 @@ pub fn run_suite() -> io::Result<()> {
             matches!(
                 case,
                 "first"
+                    | "receipt-grace"
                     | "retained"
                     | "move-activity"
                     | "move-activity-claude"
@@ -670,6 +673,9 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .stderr(fs::File::create(root.join("service.stderr"))?);
     let mut daemon = Some(OwnedChild::spawn(&mut command)?);
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
+    if std::env::var("AIRSHIP_DELIVERY_CASE").as_deref() == Ok("receipt-grace") {
+        return receipt_grace::run(root, executable, &mut daemon);
+    }
     if std::env::var("AIRSHIP_DELIVERY_CASE").as_deref() == Ok("retained") {
         return retained::run(root, executable, &server, &mut daemon);
     }
@@ -3923,7 +3929,7 @@ fn first_message_scenario(
         require(
             queue["messages"][0]["id"] == message
                 && queue["messages"][0]["operation"] == sent["data"]["operation_id"]
-                && queue["messages"][0]["status"] == "delivery_unknown"
+                && queue["messages"][0]["status"] == "delivering"
                 && queue["messages"][0]["text"] == text,
             "withheld receipt lost original armed acceptance",
         )?;
