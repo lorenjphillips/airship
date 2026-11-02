@@ -120,6 +120,7 @@ import Foundation
             try FileManager.default.createDirectory(at: runner.directory, withIntermediateDirectories: true)
             if runtime == "claude" { try runner.session.write(to: runner.directory.appendingPathComponent("expected"), atomically: false, encoding: .utf8) }
             let store = AirshipStore(env: [:], runner: runner, preferences: prefs)
+            store.inventory = [InventoryHost(id: "box-a", local: true)]
             store.chat = ChatSession(draftPreferences: prefs)
             store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [])
             store.beginNew(host: "box-a", folder: "/workspace/project")
@@ -418,6 +419,7 @@ import Foundation
             generationRunner.namespace = "generation-"
             try FileManager.default.createDirectory(at: generationRunner.directory, withIntermediateDirectories: true)
             let generationStore = AirshipStore(env: [:], runner: generationRunner, preferences: prefs)
+            generationStore.inventory = [InventoryHost(id: "box-a", local: true)]
             generationStore.chat = ChatSession(draftPreferences: prefs)
             var generationUnit = Unit(name: generationRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: generationRunner.unitID, launch_id: generationRunner.launchID, conversation_revision: 0)
             if runtime == "claude" { generationUnit.session_id = generationRunner.session }
@@ -568,6 +570,7 @@ import Foundation
             check(refusalRunner.calls.filter { $0.first == "send" }.count == 2 && refusalStore.chat.inputs.first?.id == refusedID && refusalStore.chat.inputs.last?.phase == .queued, "Clear and failed acceptance never issue an automatic retry")
             refusalStore.shutdown()
             var recoveryStore = AirshipStore(env: [:], runner: runner, preferences: prefs)
+            recoveryStore.inventory = [InventoryHost(id: "box-a", local: true), InventoryHost(id: "box-b", local: false)]
             recoveryStore.chat = ChatSession(draftPreferences: prefs)
             let recoverySource = TermTarget(host: "box-a", target: "draft-source-" + runtime, title: "Draft source")
             let recoveryDestination = TermTarget(host: "box-b", target: "draft-destination-" + runtime, title: "Draft destination")
@@ -585,6 +588,7 @@ import Foundation
             recoveryStore.apply(.host(id: recoverySource.host, status: HostStatus(id: recoverySource.host, reachable: true, units: []), ts: nil))
             recoveryStore.shutdown()
             recoveryStore = AirshipStore(env: [:], runner: runner, preferences: prefs)
+            recoveryStore.inventory = [InventoryHost(id: "box-a", local: true), InventoryHost(id: "box-b", local: false)]
             recoveryStore.chat = ChatSession(draftPreferences: prefs)
             recoveryStore.frames[recoveryDestination.host] = HostStatus(id: recoveryDestination.host, reachable: true, units: [destinationUnit])
             recoveryStore.openTerminal(recoveryDestination.host, recoveryDestination.target)

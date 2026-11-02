@@ -242,6 +242,7 @@ import Foundation
             let runner = ReliabilityRunner()
             runner.suspendSend = true
             let store = AirshipStore(env: [:], runner: runner)
+            store.inventory = [InventoryHost(id: "box-a", local: true)]
             defer { store.shutdown() }
             var unit = Unit(name: "worker", runtime: runtime, activity: "idle")
             unit.unit_id = "unit"; unit.launch_id = "launch"; unit.conversation_revision = 0
