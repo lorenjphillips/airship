@@ -14,6 +14,8 @@ mod move_trust;
 mod observation_failure;
 #[path = "delivery_paste.rs"]
 mod paste_recovery;
+#[path = "delivery_retained.rs"]
+mod retained;
 #[path = "delivery_source.rs"]
 mod startup_source;
 #[cfg(target_os = "macos")]
@@ -161,6 +163,7 @@ pub fn run_suite() -> io::Result<()> {
             matches!(
                 case,
                 "first"
+                    | "retained"
                     | "move-activity"
                     | "move-activity-claude"
                     | "move-activity-codex"
@@ -667,6 +670,9 @@ pub fn scenario(args: &[String]) -> io::Result<()> {
         .stderr(fs::File::create(root.join("service.stderr"))?);
     let mut daemon = Some(OwnedChild::spawn(&mut command)?);
     wait(|| Ok(cli(executable, &["ls"]).ok().map(|_| ())))?;
+    if std::env::var("AIRSHIP_DELIVERY_CASE").as_deref() == Ok("retained") {
+        return retained::run(root, executable, &server, &mut daemon);
+    }
     if let Some(baseline) = baseline {
         upgrade_first_message(root, executable, baseline, tmux, &mut daemon)?;
         if std::env::var("AIRSHIP_DELIVERY_CASE").is_ok_and(|case| case.starts_with("upgrade")) {

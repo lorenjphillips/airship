@@ -190,6 +190,13 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn dead_pane_without_exit_status_does_not_invent_success() -> Result<()> {
+        let rows = panes("%1|42|fixture|1||unit|fixture|unit|launch|1000|80|24\n")?;
+        assert!(rows[0].dead);
+        assert_eq!(rows[0].exit_status, None);
+        Ok(())
+    }
+    #[test]
     fn malformed_rows_refuse() {
         for value in [
             "%1|4|sh|2||x|y|||1000|80|24\n",

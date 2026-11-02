@@ -758,6 +758,14 @@ move crash matrix remains required alongside the three latency budgets.
 
 ### Benchmark profile
 
+The contained delivery `retained` selection holds 100,000 retained events constant and compares
+both adapters before and after adding seventeen signal-killed panes with unavailable exit status.
+It records ten pane-snapshot timings per group and requires each accepted send to reach its
+authentic receipt within five seconds. Each send has exactly one native input, Enter, paste,
+receipt and ordered public reply with the same persisted session after service restart. Queue
+sampling records the durable paste-intent unknown state without suppressing it; a missing exit
+status remains null. All state, runtime homes, processes and sockets belong to the contained fixture.
+
 The single command spelling is:
 `cargo xtask bench --profile gate0 --case <offline|status-100|observation|remote|idle|idle-one|slow-subscriber|soak>`.
 Offline may specify --binary <release-airship>; soak uses --seconds 28800. No alternate benchmark

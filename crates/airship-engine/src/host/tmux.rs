@@ -324,16 +324,6 @@ impl ForeignServer {
     }
     pub fn panes(&self) -> Result<Vec<Pane>> {
         let mut panes = self.pane_snapshot()?;
-        for _ in 0..10 {
-            if !panes
-                .iter()
-                .any(|pane| pane.dead && pane.exit_status.is_none())
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(30));
-            panes = self.pane_snapshot()?;
-        }
         if let Some(registry) = &self.0.supervisors {
             panes.extend(registry.panes()?);
         }
