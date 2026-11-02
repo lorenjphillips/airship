@@ -521,6 +521,7 @@ import Observation
         saved.title = target.title
         var input = ConversationInput(text: text, attachments: attachments, command: command, session: owner?.session_id, draftPlacement: draftPlacement, unitID: binding.unitID, launchID: binding.launchID, conversationRevision: binding.revision, draftKey: scope)
         if !consumesDraft { input.restoresDraft = false }
+        input.inChat = !draftPlacement && !["working", "running"].contains(owner?.activity ?? "")
         if saved.binding == nil { saved.binding = binding }
         if let prior = saved.inputs?.last, prior.phase == .notAttempted, prior.operationID == nil, prior.messageID == nil,
            prior.text == text, prior.attachments == attachments, prior.command == command, prior.restoresDraft == input.restoresDraft {
@@ -690,7 +691,14 @@ import Observation
         if inputs.count > 100 { inputs = ConversationInput.retained(inputs) }
     }
     func visibleInputs(_ unit: Unit?) -> [ConversationInput] {
-        inputs.filter { input in !input.settled && !(queue(unit).messages ?? []).contains(where: { input.matches($0) }) }
+        let messages = queue(unit).messages ?? []
+        return inputs.filter { input in
+            guard !input.settled else { return false }
+            if let id = input.messageID, deliveredQueueIDs.contains(id) { return false }
+            guard let message = messages.first(where: { input.matches($0) }) else { return true }
+            guard message.draft != true, message.error == nil, !input.placesDraft else { return false }
+            return input.inChat == true || message.status != "pending"
+        }
     }
     func inputLabel(_ input: ConversationInput) -> String {
         input.binding.sameConversation(as: draftBinding) ? input.label : input.label + " · Previous conversation"
@@ -707,12 +715,14 @@ import Observation
         message.draft == true || inputs.contains { $0.matches(message) && $0.placesDraft }
     }
     func visibleQueueMessages(_ unit: Unit?) -> [QueuedMessage] {
-        (queue(unit).messages ?? []).map { message in
+        let shown = visibleInputs(unit)
+        return (queue(unit).messages ?? []).map { message in
             var projected = message
             if isDraftPlacement(message) { projected.draft = true }
             return projected
         }.filter { message in
             guard !message.id.isEmpty else { return false }
+            if shown.contains(where: { $0.matches(message) }) { return false }
             if message.status != "delivered" { return true }
             if message.draft != true, deliveredQueueIDs.contains(message.id) { return false }
             if let session = message.session_id, let current = unit?.session_id, session != current { return false }

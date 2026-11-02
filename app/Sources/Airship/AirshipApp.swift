@@ -326,7 +326,7 @@ struct RootView: View {
                         // The native inspector consumes detail width too. A fixed 440 pt
                         // minimum over-constrains narrow three-column windows.
                         .frame(minWidth: 0, maxWidth: .infinity)
-                        .navigationTitle(title)
+                        .navigationTitle(titleBinding)
                         .toolbar { ShellToolbar() }
                         .safeAreaInset(edge: .top, spacing: 0) {
                             ConnectionStatus(host: store.feedUp ? store.terminal?.host : nil)
@@ -375,6 +375,16 @@ struct RootView: View {
         if let session = store.pendingSession { return "New " + session.state.kind }
         if let t = store.terminal { return t.title }
         return shell.page.title
+    }
+    private var titleBinding: Binding<String> {
+        Binding(get: { title }, set: { renameShownUnit($0) })
+    }
+    private func renameShownUnit(_ proposed: String) {
+        let name = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !store.mock, store.pendingSession == nil, let target = store.terminal, let unit = store.unitForDisplay(target),
+              store.canMutate(target.host), !name.isEmpty, name != unit.displayName else { return }
+        let host = target.host
+        Task { await store.action(["rename", unit.commandTarget, name], host: host, silent: true) }
     }
 
     /// The sidebar's outline view (the first table view down the leading edge).

@@ -14,7 +14,7 @@ struct ChatQueue: View {
         if !visible.isEmpty {
             VStack(alignment: .leading, spacing: 2) {
                 HStack {
-                    Text("Queue · \(pending.count)").textStyle(.captionMedium).foregroundStyle(P.text2).monospacedDigit().help("Messages are sent at the next ready point. Tab reaches Edit, Earlier, Later and Remove; Space activates a control.")
+                    Text("Queue · \(visible.filter { $0.status != "delivered" }.count)").textStyle(.captionMedium).foregroundStyle(P.text2).monospacedDigit().help("Messages are sent at the next ready point. Tab reaches Edit, Earlier, Later and Remove; Space activates a control.")
                     Spacer()
                     Text(visible.count > 4 ? "Scroll for \(visible.count - 4) more" : visible.contains(where: { !chat.isCurrentConversation($0) }) ? "Previous input preserved" : visible.contains(where: { $0.draft == true && $0.status == "delivered" }) ? "Placed in Terminal" : "Sent when ready").textStyle(.caption).foregroundStyle(P.text3)
                 }.padding(.horizontal, 8).padding(.top, 6)

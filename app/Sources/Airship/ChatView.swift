@@ -97,7 +97,7 @@ struct ChatPane: View {
                                     Text(input.text).textStyle(.body).foregroundStyle(P.text2).textSelection(.enabled)
                                     if !input.attachments.isEmpty { Text(input.attachments.map(\.name).joined(separator: ", ")).textStyle(.caption).foregroundStyle(P.text3) }
                                     Text(chat.inputLabel(input)).textStyle(.caption).foregroundStyle(P.text3)
-                                    if input.phase != .submitting && input.phase != .notAttempted {
+                                    if input.fenced && input.phase != .submitting {
                                         AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {
                                             Task { await chat.inspectInput(input, target: term, store: store) }
                                         }.disabled(chat.inspecting)

@@ -227,7 +227,7 @@ A confirm sheet ("Stops showing box-a. Units on box-a keep running.") runs `airs
 | Send | `send <unit> --text T`. On `not_ready` the toast offers "Send when ready", which runs `send … --queue`. `answer_forgery` is shown as is. |
 | Refresh | `refresh <unit>` |
 | Restart | `restart <unit>` |
-| Rename | `rename <unit> <new>` (one path for every unit; no app-only labels) |
+| Rename | `rename <unit> <new>` (one path for every unit; no app-only labels). The window title of a shown unit is also editable in place: click it, Return or clicking away saves a changed non-empty name, Escape restores it. |
 | Auto | `auto <unit> on\|off` |
 | Stop / Close | `stop <unit>` / `close <unit>` |
 
@@ -1090,7 +1090,10 @@ drives `ChatQueue.swift`: 28 pt single-line rows above the composer, at most fou
 scrolling, pending → sending → delivered. Edit uses an inline text area and explicit Save/Cancel;
 remove and earlier/later controls use snapshot revisions. Conflicts retain edits, show message,
 hint and copyable command, and reload the queue. Delivered messages appear through the native
-transcript once; no optimistic duplicate feed events are inserted. Unknown delivery outcomes
+transcript once; no optimistic duplicate feed events are inserted. Each sent message shows in one
+place: sent while the unit is idle, it stays in the conversation as the composer's input until its
+native event replaces it; sent while the unit is working, it waits as a queue row and moves to the
+conversation when delivery starts. The queue lists only messages not shown in the conversation. Unknown delivery outcomes
 stay visible with Check Terminal. Interactive slash commands still use `send --draft` in Terminal.
 
 Interrupt sits beside Send while working; ⌃⇧⌘. uses the Conversation scope and never captures

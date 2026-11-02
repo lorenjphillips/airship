@@ -19,6 +19,7 @@ struct ConversationInput: Codable, Identifiable {
     var attemptObserved: Bool?
     var releasedAttemptID: String?
     var draftPlacement: Bool?
+    var inChat: Bool?
     var nativeEventID: String?
     var controlReceipt: ConversationControlReceipt?
     var unitID: String?
