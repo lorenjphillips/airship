@@ -336,6 +336,9 @@ import Observation
             }
         }
         guard active == token else { return }
+        if !events.isEmpty, ["session_unknown", "transcript_missing"].contains(unavailableReason ?? "") {
+            unavailable = nil; unavailableReason = nil
+        }
         let existing = Set(history.items.map(\.id))
         let incoming = Set(events.map(\.id)).subtracting(existing).count
         let wouldOverflow = !history.browsing && history.items.count + incoming > ChatHistory.limit
