@@ -510,6 +510,7 @@ pub fn capture(
         session::put(&temp, Path::new("history.bundle"), &bundle)?;
         session::put(&temp, Path::new("index.patch"), &index)?;
         let mut manifest = workspace::Manifest {
+            delta: None,
             entries: vec![],
             head: Some(head.clone()),
             bundle_sha256: Some(operations::hash(&bundle)),

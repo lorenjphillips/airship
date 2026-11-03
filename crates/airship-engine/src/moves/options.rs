@@ -596,7 +596,7 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
             "git.stash",
             if stash.is_some() { "info" } else { "pass" },
             if stash.is_some() {
-                "Stash references travel in the full history bundle"
+                "Stash references stay on the source"
             } else {
                 "No stash reference"
             },
@@ -605,7 +605,7 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
         checks.push(check(
             "ws.history",
             "info",
-            "All git refs and HEAD travel in the history bundle",
+            "HEAD and the current branch travel directly, including unpushed commits",
             "",
         ));
         checks.push(check(
@@ -633,7 +633,6 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
             ));
         }
     }
-    let mut pending = vec![PathBuf::new()];
     let mut paths = std::collections::BTreeMap::new();
     let mut bytes = 0u64;
     let mut count = 0usize;
@@ -641,68 +640,155 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
     let mut collisions = Vec::new();
     let mut failure = None;
     let until = std::time::Instant::now() + Duration::from_secs(2);
-    while let Some(relative) = pending.pop() {
-        if count > 10000 || std::time::Instant::now() >= until {
-            failure = Some("Workspace inspection bound reached".to_owned());
-            break;
-        }
-        let entries = match std::fs::read_dir(root.join(&relative)) {
-            Ok(entries) => entries,
-            Err(error) => {
-                failure = Some(error.to_string());
-                break;
-            }
-        };
-        for entry in entries {
-            let entry = match entry {
-                Ok(entry) => entry,
-                Err(error) => {
-                    failure = Some(error.to_string());
-                    break;
+    if git_dir.is_some() {
+        match super::workspace::changed_paths(root) {
+            Err(error) => failure = Some(error.message),
+            Ok(changed) => {
+                for path in changed {
+                    let metadata = match std::fs::symlink_metadata(root.join(&path)) {
+                        Ok(metadata) => metadata,
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(error) => {
+                            failure = Some(error.to_string());
+                            break;
+                        }
+                    };
+                    count += 1;
+                    if metadata.is_dir() {
+                        if root.join(&path).join(".git").exists() {
+                            nested.push(path.to_string_lossy().into_owned());
+                        }
+                    } else if metadata.is_file() {
+                        bytes = bytes.saturating_add(metadata.len());
+                        if metadata.len() > 10 * 1024 * 1024 {
+                            failure = Some(
+                                "A changed workspace file exceeds the 10 MiB carry bound".into(),
+                            );
+                        }
+                    } else if !metadata.file_type().is_symlink() {
+                        failure = Some("Workspace contains a special changed file".into());
+                    }
+                    if count > 10000 {
+                        failure = Some("Workspace delta file count exceeds transfer bound".into());
+                        break;
+                    }
                 }
-            };
-            let path = relative.join(entry.file_name());
-            if entry.file_name() == ".git" {
-                continue;
             }
-            count += 1;
-            if count > 10000 {
-                break;
-            }
-            if let Some(previous) =
-                paths.insert(path.to_string_lossy().to_lowercase(), path.clone())
+        }
+        if let Some(names) = git(&[
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+        ]) {
+            for name in names
+                .split(|byte| *byte == 0)
+                .filter(|name| !name.is_empty())
             {
-                collisions.push(format!("{} and {}", previous.display(), path.display()));
+                let path = String::from_utf8_lossy(name).into_owned();
+                if let Some(previous) = paths.insert(path.to_lowercase(), PathBuf::from(&path))
+                    && previous != PathBuf::from(&path)
+                {
+                    collisions.push(format!("{} and {}", previous.display(), path));
+                }
             }
-            let metadata = match std::fs::symlink_metadata(entry.path()) {
-                Ok(metadata) => metadata,
+        } else {
+            failure = Some("Could not inspect tracked workspace paths".into());
+        }
+    } else {
+        let mut pending = vec![PathBuf::new()];
+        while let Some(relative) = pending.pop() {
+            if count > 10000 || std::time::Instant::now() >= until {
+                failure = Some("Workspace inspection bound reached".to_owned());
+                break;
+            }
+            let entries = match std::fs::read_dir(root.join(&relative)) {
+                Ok(entries) => entries,
                 Err(error) => {
                     failure = Some(error.to_string());
                     break;
                 }
             };
-            if metadata.is_dir() {
-                if entry.path().join(".git").exists() {
-                    nested.push(path.to_string_lossy().into_owned());
-                } else if !matches!(
-                    entry.file_name().to_str(),
-                    Some("node_modules" | "target" | ".venv")
-                ) && !entry.path().join("CACHEDIR.TAG").exists()
+            for entry in entries {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        break;
+                    }
+                };
+                let path = relative.join(entry.file_name());
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                count += 1;
+                if count > 10000 {
+                    break;
+                }
+                if let Some(previous) =
+                    paths.insert(path.to_string_lossy().to_lowercase(), path.clone())
                 {
-                    pending.push(path);
+                    collisions.push(format!("{} and {}", previous.display(), path.display()));
                 }
-            } else if metadata.is_file() {
-                bytes = bytes.saturating_add(metadata.len());
-                if metadata.len() > 10 * 1024 * 1024 {
-                    failure = Some("A workspace file exceeds the 10 MiB carry bound".into());
+                let metadata = match std::fs::symlink_metadata(entry.path()) {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        failure = Some(error.to_string());
+                        break;
+                    }
+                };
+                if metadata.is_dir() {
+                    if entry.path().join(".git").exists() {
+                        nested.push(path.to_string_lossy().into_owned());
+                    } else if !matches!(
+                        entry.file_name().to_str(),
+                        Some("node_modules" | "target" | ".venv")
+                    ) && !entry.path().join("CACHEDIR.TAG").exists()
+                    {
+                        pending.push(path);
+                    }
+                } else if metadata.is_file() {
+                    bytes = bytes.saturating_add(metadata.len());
+                    if metadata.len() > 10 * 1024 * 1024 {
+                        failure = Some("A workspace file exceeds the 10 MiB carry bound".into());
+                    }
+                } else if !metadata.file_type().is_symlink() {
+                    failure = Some("Workspace contains a special file".into());
                 }
-            } else if !metadata.file_type().is_symlink() {
-                failure = Some("Workspace contains a special file".into());
+            }
+            if failure.is_some() {
+                break;
             }
         }
-        if failure.is_some() {
-            break;
-        }
+    }
+    if git_dir.is_none() {
+        let repositories = super::workspace::repository_count(root);
+        checks.push(match repositories {
+            Ok(count) => check(
+                "ws.multiple_repos",
+                if count > 1 { "fail" } else { "pass" },
+                if count > 1 {
+                    super::workspace::multiple_repositories(count)
+                } else {
+                    "Folder holds at most one repository".into()
+                },
+                "Start the unit in one repository, or move a single project",
+            ),
+            Err(error) => check(
+                "ws.multiple_repos",
+                "fail",
+                error.message,
+                "Start the unit in one repository",
+            ),
+        });
     }
     checks.push(check(
         "ws.carry_size",
@@ -737,32 +823,19 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
         ),
         "Rename case-colliding paths before moving to a case-insensitive filesystem",
     ));
-    let ignored = git_dir.as_ref().and_then(|_| {
-        git(&[
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "-z",
-        ])
+    let secrets = if git_dir.is_some() {
+        super::workspace::ignored_secrets(root)
+    } else {
+        Ok(Vec::new())
+    };
+    checks.push(match secrets {
+        Ok(paths) => check("ws.ignored", "info", if paths.is_empty() {
+            "Ignored files are never carried".into()
+        } else {
+            format!("Ignored secret files left behind: {}", paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(", "))
+        }, "Bring required secrets separately; the destination agent rebuilds dependencies and build outputs"),
+        Err(error) => check("ws.ignored", "fail", error.message, "Resolve ignored-path inspection before moving"),
     });
-    checks.push(check(
-        "ws.ignored",
-        "info",
-        ignored.map_or_else(
-            || "Ignored files use the normal workspace carry policy".into(),
-            |bytes| {
-                format!(
-                    "{} ignored paths are subject to workspace carry rules",
-                    bytes
-                        .split(|byte| *byte == 0)
-                        .filter(|path| !path.is_empty())
-                        .count()
-                )
-            },
-        ),
-        "Dependency caches are rebuilt; ordinary ignored files are carried",
-    ));
     checks
 }
 
@@ -801,6 +874,7 @@ pub const CHECKS: &[&str] = &[
     "ws.ignored",
     "ws.left_behind",
     "ws.nested_repo",
+    "ws.multiple_repos",
     "ws.case_collision",
     "ws.history",
     "ws.repo_config",

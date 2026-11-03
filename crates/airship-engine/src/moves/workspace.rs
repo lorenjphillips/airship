@@ -6,8 +6,9 @@ use crate::runtimes::AdapterError;
 use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     fs,
+    os::unix::ffi::OsStrExt,
     os::unix::fs::{MetadataExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     time::Duration,
@@ -26,6 +27,8 @@ pub struct Entry {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Manifest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delta: Option<Delta>,
     pub entries: Vec<Entry>,
     pub head: Option<String>,
     pub bundle_sha256: Option<String>,
@@ -33,9 +36,157 @@ pub struct Manifest {
     pub bytes: u64,
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Delta {
+    pub deleted: Vec<PathBuf>,
+    pub ignored_secrets: Vec<PathBuf>,
+    pub worktree_sha256: String,
+    pub branch: Option<String>,
+}
+
+fn paths(bytes: &[u8]) -> impl Iterator<Item = PathBuf> + '_ {
+    bytes
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| PathBuf::from(OsStr::from_bytes(path)))
+}
+
+pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
+    let status = git(
+        source,
+        &words(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
+    )?;
+    let mut records = status
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty());
+    let mut changed = BTreeSet::new();
+    while let Some(record) = records.next() {
+        if record.len() < 4 || record[2] != b' ' {
+            return Err(error("invalid workspace status record"));
+        }
+        let path = PathBuf::from(OsStr::from_bytes(&record[3..]));
+        session::relative(&path)?;
+        changed.insert(path);
+        if record[..2].iter().any(|byte| matches!(byte, b'R' | b'C')) {
+            let original = records
+                .next()
+                .ok_or_else(|| error("missing rename source"))?;
+            let path = PathBuf::from(OsStr::from_bytes(original));
+            session::relative(&path)?;
+            changed.insert(path);
+        }
+    }
+    Ok(changed)
+}
+
+pub(crate) fn ignored_secrets(source: &Path) -> Result<Vec<PathBuf>> {
+    let ignored = git(
+        source,
+        &words(&[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "-z",
+        ]),
+    )?;
+    Ok(paths(&ignored)
+        .filter(|path| {
+            path.file_name().is_some_and(|name| {
+                let name = name.as_bytes();
+                matches!(name, b".env" | b".npmrc" | b".netrc")
+                    || name.starts_with(b".env.")
+                    || name.ends_with(b".pem")
+                    || name.ends_with(b".key")
+            })
+        })
+        .collect())
+}
+
+pub(crate) fn repository_count(source: &Path) -> Result<usize> {
+    let mut pending = vec![source.to_path_buf()];
+    let mut count = 0;
+    let mut inspected = 0;
+    let until = std::time::Instant::now() + Duration::from_secs(5);
+    while let Some(directory) = pending.pop() {
+        for entry in fs::read_dir(directory).map_err(error)? {
+            inspected += 1;
+            if inspected > 100000 || std::time::Instant::now() >= until {
+                return Err(error("repository inspection bound reached"));
+            }
+            let entry = entry.map_err(error)?;
+            if entry.file_type().map_err(error)?.is_dir() {
+                if entry.file_name() == ".git" {
+                    count += 1;
+                } else {
+                    pending.push(entry.path());
+                }
+            }
+        }
+    }
+    Ok(count)
+}
+
+pub(crate) fn multiple_repositories(count: usize) -> String {
+    format!(
+        "This folder holds {count} repositories. Start the unit in one of them, or move a single project."
+    )
+}
+
+fn validate_tracked_links(source: &Path, leave: &BTreeSet<String>) -> Result<()> {
+    let tracked = git(source, &words(&["ls-files", "--stage", "-z"]))?;
+    for record in tracked
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+    {
+        let tab = record
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| error("invalid tracked workspace record"))?;
+        let path = Path::new(OsStr::from_bytes(&record[tab + 1..]));
+        if record.starts_with(b"120000 ") {
+            if let Ok(link) = fs::read_link(source.join(path)) {
+                contained_link(path, &link)?;
+            }
+        } else if record.starts_with(b"160000 ")
+            && source.join(path).join(".git").exists()
+            && !leave.contains("ws.nested_repo")
+            && !leave.contains("git.submodule_dirty")
+        {
+            return Err(error(
+                "nested repositories require explicit leave selection",
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn worktree_digest(source: &Path) -> Result<String> {
+    Ok(crate::operations::hash(&git(
+        source,
+        &words(&[
+            "diff",
+            "--binary",
+            "--full-index",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            "HEAD",
+            "--",
+        ]),
+    )?))
+}
+
 fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
     let mut arguments = words(&[
         "--no-pager",
+        "--no-optional-locks",
+        "-c",
+        "diff.noprefix=false",
+        "-c",
+        "diff.mnemonicPrefix=false",
+        "-c",
+        "color.ui=false",
         "-c",
         "core.fsmonitor=false",
         "-c",
@@ -202,13 +353,24 @@ pub fn snapshot_with_leaves(
     }
     let git_workspace = source.join(".git").try_exists().map_err(error)?;
     let mut manifest = Manifest {
+        delta: None,
         entries: vec![],
         head: None,
         bundle_sha256: None,
         index_sha256: None,
         bytes: 0,
     };
+    if !git_workspace {
+        let count = repository_count(&source)?;
+        if count > 1 {
+            return Err(AdapterError {
+                code: "preflight_failed".into(),
+                message: multiple_repositories(count),
+            });
+        }
+    }
     if git_workspace {
+        validate_tracked_links(&source, leave)?;
         let top = git(&source, &words(&["rev-parse", "--show-toplevel"]))?;
         if Path::new(String::from_utf8(top).map_err(error)?.trim())
             .canonicalize()
@@ -239,13 +401,23 @@ pub fn snapshot_with_leaves(
             return Err(error("workspace HEAD is invalid"));
         }
         let archive = bundle.join("history.bundle");
-        let args = vec![
+        let mut args = vec![
             "bundle".into(),
             "create".into(),
             archive.as_os_str().into(),
-            "--all".into(),
             "HEAD".into(),
         ];
+        let branch = String::from_utf8(git(
+            &source,
+            &words(&["rev-parse", "--symbolic-full-name", "HEAD"]),
+        )?)
+        .map_err(error)?
+        .trim()
+        .to_owned();
+        let branch = branch.starts_with("refs/heads/").then_some(branch);
+        if let Some(branch) = &branch {
+            args.push(branch.into());
+        }
         if !archive.exists() {
             git(&source, &args)?;
         }
@@ -267,42 +439,59 @@ pub fn snapshot_with_leaves(
         session::put(&bundle, Path::new("index.patch"), &index)?;
         manifest.index_sha256 = Some(crate::operations::hash(&index));
         manifest.head = Some(head);
-    }
-    let mut children: Vec<_> = fs::read_dir(&source)
-        .map_err(error)?
-        .map(|entry| entry.map(|entry| entry.file_name()))
-        .collect::<std::io::Result<_>>()
-        .map_err(error)?;
-    children.sort();
-    for child in children {
-        if child != ".git" {
-            walk(
-                &source,
-                Path::new(&child),
-                &mut manifest.entries,
-                &mut manifest.bytes,
-                &bundle,
-                leave,
-            )?;
-        }
+        manifest.delta = Some(Delta {
+            deleted: Vec::new(),
+            ignored_secrets: ignored_secrets(&source)?,
+            worktree_sha256: worktree_digest(&source)?,
+            branch,
+        });
     }
     if git_workspace {
-        let tracked = git(&source, &words(&["ls-files", "-z"]))?;
-        for path in tracked
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let path = Path::new(std::ffi::OsStr::from_bytes(path));
-            if source.join(path).join(".git").exists()
-                && (leave.contains("git.submodule_dirty") || leave.contains("ws.nested_repo"))
-            {
-                continue;
+        for path in changed_paths(&source)? {
+            match fs::symlink_metadata(source.join(&path)) {
+                Err(failure)
+                    if matches!(
+                        failure.kind(),
+                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    if let Some(delta) = &mut manifest.delta {
+                        delta.deleted.push(path);
+                    }
+                }
+                Err(failure) => return Err(error(failure)),
+                Ok(metadata) if metadata.is_dir() && !source.join(&path).join(".git").exists() => {
+                    if let Some(delta) = &mut manifest.delta {
+                        delta.deleted.push(path);
+                    }
+                }
+                Ok(_) => walk(
+                    &source,
+                    &path,
+                    &mut manifest.entries,
+                    &mut manifest.bytes,
+                    &bundle,
+                    leave,
+                )?,
             }
-            if source.join(path).try_exists().map_err(error)?
-                && !manifest.entries.iter().any(|entry| entry.path == path)
-            {
-                return Err(error("tracked workspace file was excluded from carry"));
+        }
+    } else {
+        let mut children: Vec<_> = fs::read_dir(&source)
+            .map_err(error)?
+            .map(|entry| entry.map(|entry| entry.file_name()))
+            .collect::<std::io::Result<_>>()
+            .map_err(error)?;
+        children.sort();
+        for child in children {
+            if child != ".git" {
+                walk(
+                    &source,
+                    Path::new(&child),
+                    &mut manifest.entries,
+                    &mut manifest.bytes,
+                    &bundle,
+                    leave,
+                )?;
             }
         }
     }
@@ -327,6 +516,17 @@ pub fn load(bundle: &Path) -> Result<Manifest> {
     }
     if manifest.entries.len() > 10000 || manifest.bytes > 500 * 1024 * 1024 {
         return Err(error("workspace manifest exceeds transfer bound"));
+    }
+    if let Some(delta) = &manifest.delta {
+        if manifest.head.is_none() || delta.deleted.len() > 10000 {
+            return Err(error("invalid workspace delta"));
+        }
+        for path in delta.deleted.iter().chain(&delta.ignored_secrets) {
+            session::relative(path)?;
+            if path.components().any(|part| part.as_os_str() == ".git") {
+                return Err(error("invalid workspace delta path"));
+            }
+        }
     }
     let mut seen = BTreeSet::new();
     let mut total = 0u64;
@@ -434,23 +634,34 @@ pub fn prepare(bundle: &Path, destination: &Path, manifest_digest: &str) -> Resu
                 ],
             )?;
         }
-        let tracked = git(
-            destination,
-            &words(&["ls-tree", "-r", "--name-only", "-z", "HEAD"]),
-        )?;
-        for path in tracked
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let path = Path::new(std::ffi::OsStr::from_bytes(path));
-            if !manifest.entries.iter().any(|entry| entry.path == path)
-                && destination.join(path).symlink_metadata().is_ok()
-            {
-                fs::remove_file(destination.join(path)).map_err(error)?;
+        let deleted = if let Some(delta) = &manifest.delta {
+            delta.deleted.clone()
+        } else {
+            paths(&git(
+                destination,
+                &words(&["ls-tree", "-r", "--name-only", "-z", "HEAD"]),
+            )?)
+            .filter(|path| !manifest.entries.iter().any(|entry| entry.path == *path))
+            .collect()
+        };
+        for path in deleted {
+            let target = destination.join(&path);
+            if target.symlink_metadata().is_ok() {
+                if let Some(parent) = path.parent().filter(|path| !path.as_os_str().is_empty()) {
+                    session::directory(destination, parent)?;
+                }
+                fs::remove_file(&target).map_err(error)?;
+                let mut parent = target.parent();
+                while let Some(path) = parent.filter(|path| *path != destination) {
+                    if fs::remove_dir(path).is_err() {
+                        break;
+                    }
+                    parent = path.parent();
+                }
             }
         }
     }
+
     for entry in &manifest.entries {
         if let Some(parent) = entry
             .path
@@ -492,6 +703,12 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
             let bytes = session::read(workspace, &entry.path)?;
             if Some(crate::operations::hash(&bytes)).as_ref() != entry.sha256.as_ref()
                 || bytes.len() as u64 != entry.bytes
+                || (fs::symlink_metadata(workspace.join(&entry.path))
+                    .map_err(error)?
+                    .mode()
+                    & 0o111
+                    != 0)
+                    != entry.executable
             {
                 return Err(error("prepared workspace digest mismatch"));
             }
@@ -519,17 +736,27 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
         if Some(crate::operations::hash(&staged)).as_ref() != manifest.index_sha256.as_ref() {
             return Err(error("prepared workspace index differs"));
         }
-        let tracked = git(workspace, &words(&["ls-files", "-z"]))?;
-        for path in tracked
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-        {
-            use std::os::unix::ffi::OsStrExt;
-            let path = Path::new(std::ffi::OsStr::from_bytes(path));
-            if !manifest.entries.iter().any(|entry| entry.path == path)
-                && workspace.join(path).symlink_metadata().is_ok()
-            {
-                return Err(error("prepared workspace retained a deleted tracked file"));
+        if let Some(delta) = &manifest.delta {
+            if worktree_digest(workspace)? != delta.worktree_sha256 {
+                return Err(error("prepared workspace tracked tree differs"));
+            }
+            for path in &delta.deleted {
+                if workspace
+                    .join(path)
+                    .symlink_metadata()
+                    .is_ok_and(|metadata| !metadata.is_dir())
+                    && !manifest.entries.iter().any(|entry| entry.path == *path)
+                {
+                    return Err(error("prepared workspace retained a deleted file"));
+                }
+            }
+        } else {
+            for path in paths(&git(workspace, &words(&["ls-files", "-z"]))?) {
+                if !manifest.entries.iter().any(|entry| entry.path == path)
+                    && workspace.join(path).symlink_metadata().is_ok()
+                {
+                    return Err(error("prepared workspace retained a deleted tracked file"));
+                }
             }
         }
     }
@@ -603,6 +830,25 @@ pub fn precopy(source: &Path, cache: &Path) -> Result<u64> {
         Ok(())
     }
     let mut bytes = 0;
+    if source.join(".git").try_exists().map_err(error)? {
+        for path in changed_paths(source)? {
+            if std::time::Instant::now() >= until || bytes >= 32 * 1024 * 1024 {
+                break;
+            }
+            let Ok(metadata) = fs::symlink_metadata(source.join(&path)) else {
+                continue;
+            };
+            if metadata.is_file()
+                && metadata.len() <= 10 * 1024 * 1024
+                && bytes + metadata.len() <= 32 * 1024 * 1024
+            {
+                let data = session::read(source, &path)?;
+                session::put(cache, Path::new(&crate::operations::hash(&data)), &data)?;
+                bytes += data.len() as u64;
+            }
+        }
+        return Ok(bytes);
+    }
     copy(source, Path::new(""), cache, until, &mut bytes, &mut 0)?;
     Ok(bytes)
 }
@@ -637,6 +883,283 @@ mod tests {
             b"exact bytes\n"
         );
         fs::remove_dir_all(root).map_err(error)?;
+        Ok(())
+    }
+
+    struct Fixture {
+        root: PathBuf,
+        source: PathBuf,
+        bundle: PathBuf,
+        destination: PathBuf,
+    }
+
+    impl Fixture {
+        fn new() -> Result<Self> {
+            let root = std::env::temp_dir()
+                .canonicalize()
+                .map_err(error)?
+                .join(format!(
+                    "airship-portable-{}",
+                    crate::operations::random_hex(8).map_err(error)?
+                ));
+            fs::create_dir(&root).map_err(error)?;
+            Ok(Self {
+                source: session::directory(&root, Path::new("source"))?,
+                bundle: session::directory(&root, Path::new("bundle"))?,
+                destination: session::directory(&root, Path::new("destination"))?,
+                root,
+            })
+        }
+
+        fn init(&self) -> Result<()> {
+            git(&self.source, &words(&["init", "--quiet", "-b", "work"]))?;
+            git(&self.source, &words(&["config", "user.name", "Fixture"]))?;
+            git(
+                &self.source,
+                &words(&["config", "user.email", "fixture@example.invalid"]),
+            )?;
+            Ok(())
+        }
+
+        fn put(&self, path: &str, bytes: &[u8]) -> Result<()> {
+            if let Some(parent) = Path::new(path)
+                .parent()
+                .filter(|path| !path.as_os_str().is_empty())
+            {
+                session::directory(&self.source, parent)?;
+            }
+            fs::write(self.source.join(path), bytes).map_err(error)
+        }
+
+        fn commit(&self) -> Result<()> {
+            git(&self.source, &words(&["add", "--all"]))?;
+            git(
+                &self.source,
+                &words(&["commit", "--quiet", "-m", "Fixture work"]),
+            )?;
+            Ok(())
+        }
+
+        fn land(&self) -> Result<Manifest> {
+            let manifest = snapshot(&self.source, &self.bundle)?;
+            verify(&self.source, &manifest)?;
+            prepare(&self.bundle, &self.destination, &digest(&manifest)?)?;
+            Ok(manifest)
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.root);
+        }
+    }
+
+    #[test]
+    fn portable_git_delta_round_trip_preserves_index_worktree_and_unpushed_history() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        for name in [
+            "clean",
+            "staged",
+            "unstaged",
+            "both",
+            "deleted",
+            "staged-delete",
+            "rename\nold",
+            "executable",
+        ] {
+            f.put(name, b"committed\n")?;
+        }
+        f.commit()?;
+        git(&f.source, &words(&["branch", "unrelated"]))?;
+        git(&f.source, &words(&["tag", "unrelated-tag"]))?;
+        f.put("unpushed", b"local commit\n")?;
+        f.commit()?;
+        f.put("staged", b"staged\n")?;
+        f.put("both", b"index\n")?;
+        git(&f.source, &words(&["add", "staged", "both"]))?;
+        f.put("both", b"working\n")?;
+        f.put("unstaged", b"unstaged\n")?;
+        f.put("new file\nname", b"untracked\n")?;
+        fs::remove_file(f.source.join("deleted")).map_err(error)?;
+        git(&f.source, &words(&["rm", "staged-delete"]))?;
+        git(&f.source, &words(&["mv", "rename\nold", "rename\nnew"]))?;
+        fs::set_permissions(
+            f.source.join("executable"),
+            fs::Permissions::from_mode(0o700),
+        )
+        .map_err(error)?;
+        let manifest = f.land()?;
+        assert!(!f.bundle.join("files/clean").exists());
+        assert!(!f.bundle.join("files/unpushed").exists());
+        assert_eq!(
+            fs::read(f.destination.join("clean")).map_err(error)?,
+            b"committed\n"
+        );
+        assert_eq!(
+            fs::read(f.destination.join("unpushed")).map_err(error)?,
+            b"local commit\n"
+        );
+        assert_eq!(
+            git(
+                &f.source,
+                &words(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+            )?,
+            git(
+                &f.destination,
+                &words(&["status", "--porcelain=v1", "-z", "--untracked-files=all"])
+            )?
+        );
+        let refs = git(
+            &f.source,
+            &[
+                "bundle".into(),
+                "list-heads".into(),
+                f.bundle.join("history.bundle").into_os_string(),
+            ],
+        )?;
+        let refs = String::from_utf8(refs).map_err(error)?;
+        assert!(refs.contains("refs/heads/work"));
+        assert!(!refs.contains("unrelated"));
+        assert!(git(&f.source, &words(&["remote"]))?.is_empty());
+        fs::write(f.destination.join("clean"), b"changed after landing\n").map_err(error)?;
+        assert!(verify(&f.destination, &manifest).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn portable_large_tracked_tree_carries_only_tiny_delta() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put("large", &vec![b'x'; 11 * 1024 * 1024])?;
+        for index in 0..10010 {
+            f.put(&format!("tree/{index}"), b"unchanged\n")?;
+        }
+        f.put("edit", b"before\n")?;
+        f.commit()?;
+        f.put("edit", b"after\n")?;
+        let checks = super::super::options::workspace_checks(&f.source, &f.root);
+        assert_eq!(
+            checks
+                .iter()
+                .find(|check| check["id"] == "ws.carry_size")
+                .map(|check| check["level"].as_str()),
+            Some(Some("pass"))
+        );
+        let manifest = f.land()?;
+        assert_eq!(manifest.entries.len(), 1);
+        assert_eq!(manifest.bytes, 6);
+        assert!(!f.bundle.join("files/large").exists());
+        assert_eq!(
+            fs::metadata(f.destination.join("large"))
+                .map_err(error)?
+                .len(),
+            11 * 1024 * 1024
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn portable_ignored_secrets_are_names_only_and_precopy_excludes_them() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put(
+            ".gitignore",
+            b".env*\n*.pem\n*.key\n.npmrc\n.netrc\nignored/\noutput/\n",
+        )?;
+        f.commit()?;
+        let names = [
+            ".env",
+            ".env.local",
+            "private.pem",
+            "private.key",
+            ".npmrc",
+            ".netrc",
+            "ignored/nested/.env",
+        ];
+        for name in names {
+            let path = f.source.join(name);
+            if let Some(parent) = path.parent() {
+                fs::create_dir_all(parent).map_err(error)?;
+            }
+            symlink("/unreadable-secret-fixture", &path).map_err(error)?;
+        }
+        f.put("output/large", &vec![b'x'; 11 * 1024 * 1024])?;
+        f.put("work", b"tiny\n")?;
+        let cache = session::directory(&f.root, Path::new("cache"))?;
+        assert_eq!(precopy(&f.source, &cache)?, 5);
+        let checks = super::super::options::workspace_checks(&f.source, &f.root);
+        let report = checks
+            .iter()
+            .find(|check| check["id"] == "ws.ignored")
+            .ok_or_else(|| error("missing ignored check"))?
+            .to_string();
+        let manifest = f.land()?;
+        let serialized = serde_json::to_value(&manifest).map_err(error)?;
+        for name in names {
+            assert!(report.contains(name));
+            assert!(
+                serialized["delta"]["ignored_secrets"]
+                    .as_array()
+                    .is_some_and(|paths| paths.contains(&serde_json::json!(name)))
+            );
+            assert!(f.destination.join(name).symlink_metadata().is_err());
+        }
+        assert!(
+            !serde_json::to_string(&manifest)
+                .map_err(error)?
+                .contains("unreadable-secret-fixture")
+        );
+        assert_eq!(manifest.entries.len(), 1);
+        assert_eq!(manifest.bytes, 5);
+        Ok(())
+    }
+
+    #[test]
+    fn portable_multiple_repositories_refuse_even_with_leave() -> Result<()> {
+        let f = Fixture::new()?;
+        for path in ["one/.git", "group/two/.git"] {
+            fs::create_dir_all(f.source.join(path)).map_err(error)?;
+        }
+        let checks = super::super::options::workspace_checks(&f.source, &f.root);
+        let check = checks
+            .iter()
+            .find(|check| check["id"] == "ws.multiple_repos")
+            .ok_or_else(|| error("missing multi-repo check"))?;
+        assert_eq!(check["level"], "fail");
+        assert_eq!(check["leavable"], false);
+        let failure = snapshot_with_leaves(
+            &f.source,
+            &f.bundle,
+            &BTreeSet::from(["ws.nested_repo".into()]),
+        )
+        .expect_err("multi repo must refuse");
+        assert_eq!(failure.code, "preflight_failed");
+        assert_eq!(
+            failure.message,
+            "This folder holds 2 repositories. Start the unit in one of them, or move a single project."
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn portable_file_directory_and_symlink_transitions_round_trip() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put("to-dir", b"old\n")?;
+        f.put("to-file/child", b"old\n")?;
+        f.put("to-link", b"old\n")?;
+        symlink("to-link", f.source.join("from-link")).map_err(error)?;
+        f.commit()?;
+        fs::remove_file(f.source.join("to-dir")).map_err(error)?;
+        f.put("to-dir/child", b"new\n")?;
+        fs::remove_dir_all(f.source.join("to-file")).map_err(error)?;
+        f.put("to-file", b"new\n")?;
+        fs::remove_file(f.source.join("to-link")).map_err(error)?;
+        symlink("to-file", f.source.join("to-link")).map_err(error)?;
+        fs::remove_file(f.source.join("from-link")).map_err(error)?;
+        f.put("from-link", b"new\n")?;
+        f.land()?;
         Ok(())
     }
 }

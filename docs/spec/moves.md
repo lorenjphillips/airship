@@ -286,31 +286,48 @@ S classifies the workspace at preflight and again at freeze.
 
 ### 7.2 What is carried (git modes)
 
+Native moves bundle `HEAD` and the current branch, never `--all`. The complete ancestry
+of those tips travels directly between hosts, including unpushed commits. No remote or
+push is required. Other branches, tags and stash refs stay on the source.
+
 | Item | Carrier | Verified by |
 |---|---|---|
-| Commits D lacks | `commits.bundle` (thin, §8.3) | `git bundle verify`; HEAD == `manifest.head` |
-| Staged changes | `staged.patch` = `git diff --cached --binary --full-index --no-renames HEAD` | `git apply --index`; `write-tree` == `manifest.index_tree` |
-| Unstaged changes | `unstaged.patch` = `git diff --binary --full-index --no-renames` | `git apply`; per-file digest |
-| Deletions | Inside the patches; digest `null` | The path is absent on D |
-| Untracked, not ignored | `files.tar` | Per-file digest |
-| Ignored, ≤ `moves.max_file_mb` each, outside the skip set | `files.tar` | Per-file digest |
-| Intent-to-add, skip-worktree and assume-unchanged bits | Lists in the manifest, re-applied with `git update-index` | `git ls-files -v` matches |
-| Sparse checkout | Patterns recorded and re-applied before checkout | `sparse-checkout list` matches |
-| Upstream tracking ref | `refs/airship/upstream`, restored as `refs/remotes/<r>/<b>` when D couldn't fetch it | Ahead/behind matches |
+| HEAD and current branch ancestry | `history.bundle` | Bundle SHA-256 and checked-out HEAD |
+| Staged changes | `index.patch`, a binary full-index diff from HEAD | Recomputed staged diff SHA-256 |
+| Modified, staged and nonignored untracked working files | `files/`, selected by `git status --porcelain=v1 -z --untracked-files=all` | Per-file SHA-256, symlink target and executable mode |
+| Deleted working paths | Explicit relative paths in `workspace.json` | Absence of the file and tracked-tree verification |
+| Clean tracked files | Bundle only; never duplicated in `files/` | Recomputed binary working-tree diff from HEAD |
 
-- **Digests.** Files use `sha256:<hex>:<mode>`. Symlinks use `link:<sha256(target)>`. A symlink pointing under S's home is re-pointed at D's home (INFO).
-- **Export only reads.** It runs with `GIT_OPTIONAL_LOCKS=0`, and `write-tree` adds only loose objects. A stale `index.lock` left by a process the freeze killed is removed and logged. A lock counts as stale when its mtime is before the freeze and it has no live holder (lsof on macOS, `/proc` on Linux).
+Landing checks out the bundled commit in a fresh repository, applies the staged patch to
+the index, removes deleted paths, then overlays the changed working files. It verifies HEAD,
+the index, the working-tree diff and each carried file against the frozen source. This retains
+separate staged and unstaged versions. The native first slice lands detached; shared project
+stores, linked worktrees and branch reconciliation are later slices. Existing full-workspace
+manifests remain readable, including recovery checkpoints.
 
-### 7.3 Ignored files
+Git helpers disable optional index locking, hooks and filesystem monitors. Pre-copy follows
+the same changed-path selection and never reads ignored file contents. Working-file count
+and byte caps apply to the delta, not the clean tracked tree. History still uses the bounded
+bundle transport; a large history is not a thin bundle in this slice.
 
-- They are listed with `git ls-files --others --ignored --exclude-standard --directory -z`, so each ignored dir costs one line.
-- An ignored dir is skipped when any of these holds:
-  - its name is in SKIP;
-  - it contains `CACHEDIR.TAG`, `pyvenv.cfg`, `.package-lock.json` or `.yarn-state.yml`;
-  - a bounded walk finds more than 2000 files ("looks generated").
-- **SKIP**: `node_modules .venv venv __pycache__ .pytest_cache .mypy_cache .ruff_cache .tox .nox .turbo .next .nuxt .svelte-kit .parcel-cache .cache dist build out coverage .gradle .build DerivedData Pods .terraform .dart_tool .DS_Store`. `target`, `vendor`, `deps` and `_build` are skipped only when their project manifest sits next to them (`Cargo.toml`, `composer.json`/`go.mod`, `mix.exs`).
-- Every carried ignored file is named in the report, e.g. "Carrying 4 ignored files incl. .env, .env.local".
-- `moves.carry_ignored: false` turns this off. `docs/security.md` documents the default.
+### 7.3 Ignored files and generated content
+
+Ignored files are never carried. Build outputs and dependency directories stay behind; the
+destination agent rebuilds them. Files deliberately tracked by Git remain part of the bundled
+project tree. The old `moves.carry_ignored` setting does not enable ignored-file transport.
+
+Ignored paths are listed with `git ls-files --others --ignored --exclude-standard -z`.
+Names matching `.env`, `.env.*`, `*.pem`, `*.key`, `.npmrc` or `.netrc` appear as relative
+paths only in the `ws.ignored` move report and `workspace.json` delta. Their contents and
+symlink targets are never read or copied. The report tells the user to bring required secrets
+separately. An ignored-path inspection failure refuses the move rather than silently dropping
+the warning.
+
+Non-Git folders retain the bounded copy and generated-directory exclusions. A folder containing
+more than one nested `.git` directory fails nonleavable `ws.multiple_repos` at preflight and
+again at snapshot: "This folder holds N repositories. Start the unit in one of them, or move a
+single project." Repository discovery does not follow symlinks and refuses when its inspection
+bound is reached. A single nested repository still follows `ws.nested_repo` handling.
 
 ### 7.4 Caps
 
@@ -318,7 +335,7 @@ S classifies the workspace at preflight and again at freeze.
 |---|---|---|
 | Total carried > `moves.warn_carry_mb` (100) | WARN `ws.carry_size` | Lists the five largest paths. |
 | Total carried > `moves.max_carry_mb` (500) | FAIL `ws.carry_size` | Same list. Remedy: "add them to `skip` in `.airship/move.json`, or raise moves.max_carry_mb". |
-| One ignored file > `moves.max_file_mb` (10) | WARN `ws.left_behind` | Listed in `left_behind`. |
+| One changed working file > 10 MiB | FAIL `ws.carry_size` | Reduce the changed file; clean tracked files come from the bundle. |
 
 ### 7.5 Refusals and notes
 
@@ -328,6 +345,7 @@ S classifies the workspace at preflight and again at freeze.
 | `git.conflicts` | FAIL, never leavable | Unmerged paths. |
 | `git.index_lock` | WAIT | Held by a live git. |
 | `git.submodule_dirty` | FAIL, leavable | Changes or local commits in a submodule. Clean submodules are re-initialized on D. |
+| `ws.multiple_repos` | FAIL, never leavable | A non-Git folder contains multiple repositories; start the unit in a single project. |
 | `ws.nested_repo` | FAIL, leavable | An untracked nested git repo: "<dir>/ is not carried". |
 | `git.lfs` | FAIL / WARN | FAIL when D lacks git-lfs. WARN for objects that exist only locally, remedy `git lfs push`. D runs `git lfs pull`. |
 | `git.stash` | INFO | "N stash entries stay on box-a". The stash belongs to the repo, not the unit. |
@@ -336,6 +354,10 @@ S classifies the workspace at preflight and again at freeze.
 ---
 
 ## 8. Repo resolution and history
+
+The native portable-workspace slice uses the self-contained HEAD/current-branch bundle in
+§7.2. Store reuse and thin negotiation below describe the subsequent slices; native moves
+do not fetch a remote or require one to carry unpushed work.
 
 ### 8.1 Identity
 
@@ -348,7 +370,7 @@ The remote used is the branch's upstream remote. The default branch comes from `
 
 **Host repo index.** `$AIRSHIP_HOME/repos.json` maps identity to local paths. `start`, `adopt` and `prepare` write it automatically, and nobody edits it by hand.
 
-### 8.2 D's object store
+### 8.2 D's object store (later slice)
 
 D takes the first match. The result is reported in the check `dest.repo`.
 
@@ -362,7 +384,7 @@ D takes the first match. The result is reported in the check `dest.repo`.
 
 D only adds a linked worktree under `$AIRSHIP_HOME/worktrees` to a user's clone. An explicit `--workspace` imports into a new or empty separate destination folder. D never checks anything out in a user's nonempty working tree.
 
-### 8.3 "Have" negotiation (thin bundle)
+### 8.3 "Have" negotiation (later slice)
 
 1. `check-dest` runs a bounded `git fetch` on the resolved store (120 s; skipped when the remote is unreachable). It returns `have`: up to 200 tips taken from HEAD, local branches and remote-tracking refs.
 2. S builds `git bundle create commits.bundle HEAD --not <have ∩ objects S has>`. If HEAD is already in `have`, no bundle is needed.
@@ -924,8 +946,8 @@ All fields are optional. `docs/protocol.md` and the app's model must tolerate th
                       "lands_at":"/data/home/you/.airship/worktrees/app/fix-login",
                       "path_map":{"/home/you/":"/data/home/you/"},
                       "repo":"mirror clone from github.com/you/app","history":"thin","history_mb":0.3,
-                      "carry":{"commits":3,"staged":2,"unstaged":5,"untracked":12,"ignored":4,"mb":1.8,
-                               "ignored_examples":[".env",".env.local"]},
+                      "carry":{"commits":3,"staged":2,"unstaged":5,"untracked":12,"ignored":0,"mb":1.8,
+                               "ignored_examples":[]},
                       "not_carried":[{"path":"web/node_modules","why":"rebuilt"}],"left_behind":[]},
          "stops":["pnpm dev (port 3000)"],"waits_for":["idle (up to 4h)"],
          "model":{"value":"<model>","source":"tier:best","changed":false},
@@ -955,7 +977,7 @@ The ids are stable. The catalogue is the registry `checks.CHECKS`, and `docs/mov
 | **unit** | `exists`, `alive` ("finished; nothing to move"), `not_moving` (names the id and state), `on_move` (refuse), `runtime_movable`, `adopted` (info when safe; fail when the runtime tree or exact resume is unavailable), `self` (info: "forces --detach") |
 | **session** | `id` (fail if it can't be determined exactly), `strategy` (info for resume, warn for handoff, info for fresh), `exclusive` (fail: not quiescent at preflight), `dest_cli` (fail if missing, below the minimum, or logged out; warn if older than S), `model`, `ctx_limit`, `trust` (info), `mcp` (warn: user-scope MCP server names on S that are missing on D) |
 | **shared** | `idle` (wait or info), `hard_wait` (wait), `blockers`, `stack` (fail or wait), `strays`, `containers`, `children` (warn: "will be stopped") |
-| **git / ws** | `git.op_in_progress`, `git.conflicts`, `git.index_lock`, `git.submodule_dirty`, `git.lfs`, `git.stash`, `ws.mode`, `ws.source_kept`, `ws.carry_size`, `ws.ignored`, `ws.left_behind`, `ws.nested_repo`, `ws.case_collision`, `ws.history`, `ws.repo_config` |
+| **git / ws** | `git.op_in_progress`, `git.conflicts`, `git.index_lock`, `git.submodule_dirty`, `git.lfs`, `git.stash`, `ws.mode`, `ws.source_kept`, `ws.carry_size`, `ws.ignored`, `ws.left_behind`, `ws.nested_repo`, `ws.multiple_repos`, `ws.case_collision`, `ws.history`, `ws.repo_config` |
 | **dest** | `reachable` (fail → exit 7), `version` (fail on a move API major mismatch, remedy `airship host deploy <id>`; warn on minor skew), `same_host`, `accepts`, `capacity` (fail → exit 3, with counts that include reservations), `memory`, `disk`, `name` (remedy `--rename NEW`), `path`, `branch` (warn), `repo`, `permissions`, `tools` (fail for framework `requires.commands`), `toolchain`, `ports`, `case_insensitive` (info) |
 | **framework** | `framework.<id>`: anything the framework `move.preflight` hook returns, in the same shape. Framework fails are leavable as `--leave framework.<id>`. If the hook crashes, the result is `framework.preflight` fail, with the stderr tail and leavable. |
 
@@ -968,7 +990,7 @@ Move fix-login  box-a → box-b   (at next idle)
   FAIL dest.capacity     box-b has no heavy slot (1/1)   fix: airship lane ls --host box-b, or --to auto
   WARN dest.permissions  box-b asks before tools — prompts will show in Needs you
                          fix (operator): airship host set box-b --permissions unattended --confirm "unattended box-b"
-  INFO ws.ignored        carrying .env, .env.local (4 files, 12 KB)
+  INFO ws.ignored        ignored secrets left behind: .env, .env.local
   PASS 17 checks (-v to list)
   Carry  3 commits · 2 staged · 5 unstaged · 12 untracked · 1.8 MB · history thin 0.3 MB
   Lands  ~/.airship/worktrees/app/fix-login · rebuilds: pnpm install --frozen-lockfile (web/)
@@ -983,7 +1005,7 @@ Every block is replaceable. Precedence is repo > framework > built-in. Framework
 
 | Block | Repo `.airship/move.json` (read at base, §8.4) | Framework `move` block ([frameworks.md](frameworks.md)) | Built-in |
 |---|---|---|---|
-| carry / skip | `carry[]`, `skip[]` (globs; lists concatenate across layers) | same | SKIP set; ignored files ≤ 10 MB carried |
+| carry / skip | `carry[]`, `skip[]` (globs; lists concatenate across layers) | same | Generated directories skipped; ignored files never carried |
 | caps | `max_carry_mb` | same | 500 |
 | blockers | `blockers[]` | `blockers` (declarative) + `preflight` hook (JSON facts in, checks out) | §12.1 generic classes |
 | busy probe | — | `refresh.busy_probe` (shared with refresh) | dialog, refresh phase, git, IRREVERSIBLE |
@@ -1038,7 +1060,7 @@ The app is a thin client over the CLI. [app.md](app.md) owns layout and styling;
   - A line names D's mode in the same words as the host badge: "box-b: Asks first", "box-b: Auto-review", or "box-b: Full Access — runs tools without asking" (amber).
   - When it differs from the source, an amber line adds the `dest.permissions` detail, e.g. "This agent ran with Full Access on box-a. On box-b it will pause at permission prompts and show in Needs you."
   - A "Change box-b permissions…" button opens the host Permissions sheet ([app.md](app.md) §7). That sheet explains each mode and how to undo it, and needs the host id typed before switching to Full Access. When it closes, the drop sheet re-runs the check.
-- **Will carry:** the counts line plus the names of ignored files.
+- **Will carry:** the changed-file counts. Ignored secret names appear separately as left behind.
 - **Won't carry:** rebuilt dirs, and files left behind with the reason for each. Each leavable fail gets a checkbox ("Leave the dirty submodule vendor/x behind") that adds `--leave`.
 - **Plan:** session resume, handoff or fresh; where the repo comes from and the history size; services that will stop; the model that will be used.
 - **Checks:** fails first (red), each with its remedy and a "Copy fix" button; then waits and warnings (amber); then "17 checks passed", collapsed.
@@ -1093,7 +1115,7 @@ All keys are optional and live under `moves` in `config.json` ([config.md](confi
 | `max_carry_mb` | 500 |
 | `warn_carry_mb` | 100 |
 | `max_file_mb` | 10 |
-| `carry_ignored` | true |
+| `carry_ignored` | false; ignored files are never carried |
 | `max_history_mb` | 2000 |
 | `disk_floor_gb` | 5 |
 | `retain_days` | 7 |
@@ -1154,7 +1176,7 @@ These are part of the gate before the repo goes public (see [testing.md](testing
 |---|---|
 | **Pure checks** | A table test from facts to level for every catalogue id; `--strict`; `--leave` on leavable vs non-leavable checks; verdict ordering; framework hook crash → leavable fail. |
 | **State machines** | Every illegal edge raises, notably `verified→aborted`, `rolled_back→committing`, and `committing→rolling_back` without confirmation or `--dest-down`. The abort-vs-start CAS race. The tick self-heal vs fence CAS race. |
-| **Workspace round trip** (real git, 3 clones) | Local commits; staged and unstaged changes to the same file; deletion; binary; exec bit; symlink (and home remap); unicode, space and newline in names; ignored `.env` carried; `node_modules`, `CACHEDIR.TAG` and >2000-file dirs skipped; per-file and total caps; intent-to-add, skip-worktree, sparse; case collision vs a case-insensitive D; nested repo; dirty submodule refused and left; LFS; stale `index.lock`; idempotent re-prepare; a corrupted file caught; a different `$HOME` on D; release keeps a worktree changed after freeze; abort salvages a diverged workspace. |
+| **Workspace round trip** (real git, 3 clones) | Local commits; staged and unstaged changes to the same file; deletion; binary; exec bit; symlink (and home remap); unicode, space and newline in names; ignored `.env` reported by name without reading its content; ignored build outputs and dependency directories skipped; a large clean tracked tree carries only its tiny delta; per-file and total caps; intent-to-add, skip-worktree, sparse; case collision vs a case-insensitive D; multi-repository folder refused; nested repo; dirty submodule refused and left; LFS; stale `index.lock`; idempotent re-prepare; a corrupted file caught; a different `$HOME` on D; release keeps a worktree changed after freeze; abort salvages a diverged workspace. |
 | **Classification** | git-owned, git-sole, git-shared (mtime rule), dir, none; the source checkout is never modified. |
 | **Repo resolution** | Config, index, same path, existing mirror, new mirror (reachable), init + full bundle (unreachable or no remote); URL normalization (scp, https, ssh alias); a fork matched by root commit; a remote named `upstream`, default branch `trunk`; a minimal thin bundle, and none when D has HEAD; moving back with nothing pushed. |
 | **Branches** | Absent; fast-forward; diverged → `airship/<unit>/<b>`; checked out elsewhere → rename; default or detached → `airship/<unit>`; never reset; release deletes only owned, unchanged branches. |
