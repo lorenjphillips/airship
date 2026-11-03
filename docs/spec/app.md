@@ -1093,9 +1093,9 @@ scrolling, pending → sending → delivered. Edit uses an inline text area and 
 remove and earlier/later controls use snapshot revisions. Conflicts retain edits, show message,
 hint and copyable command, and reload the queue. Delivered messages appear through the native
 transcript once; no optimistic duplicate feed events are inserted. Each sent message shows in one
-place: sent while the unit is idle, it stays in the conversation as the composer's input until its
-native event replaces it; sent while the unit is working, it waits as a queue row and moves to the
-conversation when delivery starts. The queue lists only messages not shown in the conversation. Unknown delivery outcomes
+place: a pending queue record stays a queue row with its edit, reorder and remove controls; once
+delivery starts, the queue row leaves and the input appears at the conversation tail, showing the
+latest edited text, until its native event replaces it. Unknown delivery outcomes
 stay visible with Check Terminal. Interactive slash commands still use `send --draft` in Terminal.
 
 Interrupt sits beside Send while working; ⌃⇧⌘. uses the Conversation scope and never captures

@@ -94,18 +94,6 @@ struct ChatPane: View {
                                     .frame(maxWidth: .infinity)
 
                             }
-                            ForEach(chat.visibleInputs(unit)) { input in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(input.text).textStyle(.body).foregroundStyle(P.text2).textSelection(.enabled)
-                                    if !input.attachments.isEmpty { Text(input.attachments.map(\.name).joined(separator: ", ")).textStyle(.caption).foregroundStyle(P.text3) }
-                                    Text(chat.inputLabel(input)).textStyle(.caption).foregroundStyle(P.text3)
-                                    if input.fenced && input.phase != .submitting {
-                                        AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {
-                                            Task { await chat.inspectInput(input, target: term, store: store) }
-                                        }.disabled(chat.inspecting)
-                                    }
-                                }.padding(.bottom, Space.x16)
-                            }
                             if chat.loading {
                                 Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
                             } else if store.canCompose(term) && chat.inputs.isEmpty && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
@@ -121,6 +109,18 @@ struct ChatPane: View {
                             }
                             if let notice = chat.interruptNotice {
                                 ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12)
+                            }
+                            ForEach(chat.visibleInputs(unit)) { input in
+                                VStack(alignment: .leading, spacing: 6) {
+                                    Text(input.queuedText ?? input.text).textStyle(.body).foregroundStyle(P.text2).textSelection(.enabled)
+                                    if !input.attachments.isEmpty { Text(input.attachments.map(\.name).joined(separator: ", ")).textStyle(.caption).foregroundStyle(P.text3) }
+                                    Text(chat.inputLabel(input)).textStyle(.caption).foregroundStyle(P.text3)
+                                    if input.fenced && input.phase != .submitting {
+                                        AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {
+                                            Task { await chat.inspectInput(input, target: term, store: store) }
+                                        }.disabled(chat.inspecting)
+                                    }
+                                }.padding(.bottom, Space.x16)
                             }
                             Color.clear.frame(height: 1).id("chat-bottom")
                         }

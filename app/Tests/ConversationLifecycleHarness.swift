@@ -1128,7 +1128,7 @@ import Foundation
             check(moveRunner.calls.last?.prefix(2) == ["move", "box-a:" + moveOriginal.unit_id!], "Final Move dispatch retains the same original immutable source")
             moveRunner.movePending?.resume(returning: .success()); moveRunner.movePending = nil
             _ = await finalMove.value
-            moveStore.beginDrag(draggedSource)
+            moveStore.startDrag(draggedSource)
             try await until("Dragged original Move source checks destinations", { moveRunner.movePending != nil })
             check(moveRunner.calls.last == ["move", "check", "box-a:" + moveOriginal.unit_id!, "--to", "all"], "Host drag preflight also preserves immutable source ownership")
             moveStore.shutdown()

@@ -258,7 +258,6 @@ import Observation
     }
     private func apply(_ page: TranscriptPage, target: TermTarget, store: AirshipStore) {
         guard accepts(page, target: target, store: store) else { return }
-        TimingLog.write("chat page \(target.id) events=\(page.events?.count ?? 0) reason=\(page.reason ?? "-")")
         loading = false
         unavailable = page.unavailableMessage
         unavailableReason = page.reason
@@ -522,7 +521,6 @@ import Observation
         saved.title = target.title
         var input = ConversationInput(text: text, attachments: attachments, command: command, session: owner?.session_id, draftPlacement: draftPlacement, unitID: binding.unitID, launchID: binding.launchID, conversationRevision: binding.revision, draftKey: scope)
         if !consumesDraft { input.restoresDraft = false }
-        input.inChat = !draftPlacement && !["working", "running"].contains(owner?.activity ?? "")
         if saved.binding == nil { saved.binding = binding }
         if let prior = saved.inputs?.last, prior.phase == .notAttempted, prior.operationID == nil, prior.messageID == nil,
            prior.text == text, prior.attachments == attachments, prior.command == command, prior.restoresDraft == input.restoresDraft {
@@ -697,8 +695,7 @@ import Observation
             guard !input.settled else { return false }
             if let id = input.messageID, deliveredQueueIDs.contains(id) { return false }
             guard let message = messages.first(where: { input.matches($0) }) else { return true }
-            guard message.draft != true, message.error == nil, !input.placesDraft else { return false }
-            return input.inChat == true || message.status != "pending"
+            return message.draft != true && message.error == nil && !input.placesDraft && message.status != "pending"
         }
     }
     func inputLabel(_ input: ConversationInput) -> String {

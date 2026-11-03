@@ -550,7 +550,6 @@ enum ConnectionPhase: String {
         }
     }
     func openTerminal(_ host: String, _ target: String, title: String? = nil, unit: Unit? = nil) {
-        TimingLog.write("select \(host):\(target)")
         let id = host + "|" + target
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         let previous = terminal.flatMap { unitForDisplay($0) }

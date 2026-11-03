@@ -116,9 +116,6 @@ enum RowID: Hashable {
     /// Selects `key` and shows it: a unit or pane opens its terminal, a page or decision shows that page.
     func activate(_ key: String?, _ s: AirshipStore, focusTerminal: Bool? = nil) {
         guard let key else { return }
-        if TimingLog.enabled, let event = (NSApp as NSApplication?)?.currentEvent {
-            TimingLog.write(String(format: "activate %@ event=%lu age=%.2fs", key, event.type.rawValue, ProcessInfo.processInfo.systemUptime - event.timestamp))
-        }
         terminalAutofocus = focusTerminal ?? ((NSApp as NSApplication?)?.currentEvent?.type != .keyDown)
         panel.select(key)
         show(s)

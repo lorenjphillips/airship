@@ -316,13 +316,10 @@ final class CLI: CLIRunner, @unchecked Sendable {
         guard let path else {
             return .local("cli_missing", "airship CLI not found", hint: "install it, then Check again", command: CLIArgs.command(args))
         }
-        let queued = Date()
         guard await gate.enter() else { return .local("cancelled", "Read cancelled") }
         guard !Task.isCancelled else { await gate.leave(); return .local("cancelled", "Read cancelled") }
-        let started = Date()
         let r = await Shell.run(path, argv, env: CLIArgs.environment(), timeout: timeout ?? CLIArgs.timeout(for: args))
         await gate.leave()
-        TimingLog.write(String(format: "cli wait=%.2fs run=%.2fs %@", started.timeIntervalSince(queued), Date().timeIntervalSince(started), argv.prefix(4).joined(separator: " ")))
         if let env = CLIArgs.envelope(from: r.out) { return env }
         return CLIArgs.missingResult(r, args: argv)
     }
@@ -467,18 +464,3 @@ enum Fixtures {
     }
 }
 
-enum TimingLog {
-    private static let queue = DispatchQueue(label: "airship.timing")
-    private static let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Airship/timing.log")
-    static let enabled = UserDefaults.standard.bool(forKey: "timingLog")
-    static func write(_ line: String) {
-        guard enabled else { return }
-        let stamp = String(format: "%.3f ", Date().timeIntervalSince1970)
-        queue.async {
-            try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            if !FileManager.default.fileExists(atPath: url.path) { FileManager.default.createFile(atPath: url.path, contents: nil) }
-            guard let handle = try? FileHandle(forWritingTo: url) else { return }
-            handle.seekToEndOfFile(); handle.write(Data((stamp + line + "\n").utf8)); try? handle.close()
-        }
-    }
-}
