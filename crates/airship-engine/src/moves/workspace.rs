@@ -88,7 +88,22 @@ pub(crate) fn generated_directory(path: &Path) -> bool {
     ) || path.join("CACHEDIR.TAG").exists()
 }
 
+fn visible_index(source: &Path) -> Result<()> {
+    let flags = git(source, &words(&["ls-files", "-v", "-z"]))?;
+    if flags.split(|byte| *byte == 0).any(|record| {
+        record
+            .first()
+            .is_some_and(|flag| *flag == b'S' || flag.is_ascii_lowercase())
+    }) {
+        return Err(error(
+            "Workspace uses assume-unchanged or skip-worktree index flags. Clear these flags and materialize the working tree before moving.",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
+    visible_index(source)?;
     let status = git(
         source,
         &words(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
@@ -215,6 +230,7 @@ fn validate_tracked_links(source: &Path, leave: &BTreeSet<String>) -> Result<()>
 }
 
 fn worktree_digest(source: &Path) -> Result<String> {
+    visible_index(source)?;
     Ok(crate::operations::hash(&git(
         source,
         &words(&[
@@ -1215,6 +1231,33 @@ mod tests {
         fs::remove_file(f.source.join("from-link")).map_err(error)?;
         f.put("from-link", b"new\n")?;
         f.land()?;
+        Ok(())
+    }
+    #[test]
+    fn portable_hidden_index_changes_refuse_before_carry() -> Result<()> {
+        for flag in ["--assume-unchanged", "--skip-worktree"] {
+            let f = Fixture::new()?;
+            f.init()?;
+            f.put("work", b"committed\n")?;
+            f.commit()?;
+            git(&f.source, &words(&["update-index", flag, "work"]))?;
+            f.put("work", b"hidden edit\n")?;
+            assert!(git(&f.source, &words(&["status", "--porcelain=v1", "-z"]))?.is_empty());
+            let checks = super::super::options::workspace_checks(&f.source, &f.root);
+            assert_eq!(
+                checks
+                    .iter()
+                    .find(|check| check["id"] == "ws.carry_size")
+                    .map(|check| check["level"].as_str()),
+                Some(Some("fail"))
+            );
+            let failure = snapshot(&f.source, &f.bundle).expect_err("hidden changes must refuse");
+            assert!(failure.message.contains("index flags"));
+            assert_eq!(
+                fs::read(f.source.join("work")).map_err(error)?,
+                b"hidden edit\n"
+            );
+        }
         Ok(())
     }
 }

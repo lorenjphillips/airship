@@ -310,7 +310,9 @@ without expanding deleted file contents or depending on Git index stat-cache fre
 Changed working bytes and executable modes are verified through their individual entries. Git helpers disable
 optional index locking, hooks and filesystem monitors. Pre-copy follows
 the same changed-path selection and never reads ignored file contents. Working-file count
-and byte caps apply to the delta, not the clean tracked tree. History still uses the bounded
+and byte caps apply to the delta, not the clean tracked tree. Assume-unchanged and
+skip-worktree index flags refuse `ws.carry_size` before carry; clear those flags and
+materialize sparse paths first so Git status cannot hide working edits. History still uses the bounded
 bundle transport; a large history is not a thin bundle in this slice.
 
 ### 7.3 Ignored files and generated content
