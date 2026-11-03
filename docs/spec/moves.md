@@ -296,23 +296,34 @@ push is required. Other branches, tags and stash refs stay on the source.
 | Staged changes | `index.patch`, a binary full-index diff from HEAD | Recomputed staged diff SHA-256 |
 | Modified, staged and nonignored untracked working files | `files/`, selected by `git status --porcelain=v1 -z --untracked-files=all` | Per-file SHA-256, symlink target and executable mode |
 | Deleted working paths | Explicit relative paths in `workspace.json` | Absence of the file and tracked-tree verification |
-| Clean tracked files | Bundle only; never duplicated in `files/` | Recomputed tracked change set from HEAD and carried-file hashes |
+| Clean tracked files | Bundle only; never duplicated in `files/` | Streaming SHA-256 of actual tracked working bytes, types, executable modes and symlink targets |
 
 Landing checks out the bundled commit in a fresh repository, applies the staged patch to
 the index, removes deleted paths, then overlays the changed working files. It verifies HEAD,
-the index, the tracked change set and each carried file against the frozen source. This retains
+the index, the tracked change set, the actual tracked working tree and each carried file against the frozen source. This retains
 separate staged and unstaged versions. The native first slice lands detached; shared project
 stores, linked worktrees and branch reconciliation are later slices. Existing full-workspace
 manifests remain readable, including recovery checkpoints.
 
 The tracked change set uses NUL-delimited `git diff --name-status --no-renames HEAD`
 without expanding deleted file contents or depending on Git index stat-cache freshness.
-Changed working bytes and executable modes are verified through their individual entries. Git helpers disable
+The tracked working fingerprint is independent of Git filters, line-ending normalization and
+index stat-cache decisions. It streams at most 10 GiB across 100,000 tracked paths within
+30 seconds, checking file identity and metadata around each read. Gitlinks retain their
+index identity without reading explicitly left submodule contents. Older manifests without
+this fingerprint remain readable. Git helpers enforce executable-mode detection even when
+source `core.filemode` is false, so mode-only changes enter the carried delta. They disable
 optional index locking, hooks and filesystem monitors. Pre-copy follows
 the same changed-path selection and never reads ignored file contents. Working-file count
 and byte caps apply to the delta, not the clean tracked tree. Assume-unchanged and
 skip-worktree index flags refuse `ws.carry_size` before carry; clear those flags and
-materialize sparse paths first so Git status cannot hide working edits. History still uses the bounded
+materialize sparse paths first so Git status cannot hide working edits. Intent-to-add entries
+also refuse before freeze; stage them with `git add` or remove their intent with `git reset`.
+Checkout transformations refuse nonleavable `ws.carry_size` before freeze: enabled
+`core.autocrlf`, disabled `core.symlinks`, or effective filter, text, eol,
+working-tree-encoding or ident attributes, including Git LFS. Normalize the working tree
+and disable those transformations before moving. Snapshot repeats these checks before
+creating history or payload artifacts. History still uses the bounded
 bundle transport; a large history is not a thin bundle in this slice.
 
 ### 7.3 Ignored files and generated content
@@ -328,11 +339,15 @@ restricted to the secret-name path patterns to keep generated trees out of the r
 Names matching `.env`, `.env.*`, `*.pem`, `*.key`, `.npmrc` or `.netrc` appear as relative
 paths only in the `ws.ignored` move report and `workspace.json` delta. Their contents and
 symlink targets are never read or copied. The report tells the user to bring required secrets
-separately. An ignored-path inspection failure refuses the move rather than silently dropping
+separately. Staged removals and rename sources are recorded independently as deletions;
+their ignored replacements are excluded before any working-content read, including pre-copy.
+Landing removes the old tracked path without recreating the ignored replacement.
+An ignored-path inspection failure refuses the move rather than silently dropping
 the warning.
 
 Non-Git folders retain the bounded copy and generated-directory exclusions. A folder containing
-more than one nested `.git` directory fails nonleavable `ws.multiple_repos` at preflight and
+more than one nested `.git` directory or regular `.git` pointer file fails nonleavable
+`ws.multiple_repos` at preflight and
 again at snapshot: "This folder holds N repositories. Start the unit in one of them, or move a
 single project." Repository discovery does not follow symlinks and refuses when its inspection
 bound is reached. A single nested repository still follows `ws.nested_repo` handling.

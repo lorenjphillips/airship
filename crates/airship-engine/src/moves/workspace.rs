@@ -4,12 +4,14 @@ use super::{
 };
 use crate::runtimes::AdapterError;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::{
     collections::BTreeSet,
     ffi::{OsStr, OsString},
     fs,
+    io::Read,
     os::unix::ffi::OsStrExt,
-    os::unix::fs::{MetadataExt, PermissionsExt, symlink},
+    os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, symlink},
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -41,6 +43,8 @@ pub struct Delta {
     pub deleted: Vec<PathBuf>,
     pub ignored_secrets: Vec<PathBuf>,
     pub worktree_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tracked_sha256: Option<String>,
     pub branch: Option<String>,
 }
 
@@ -99,11 +103,25 @@ fn visible_index(source: &Path) -> Result<()> {
             "Workspace uses assume-unchanged or skip-worktree index flags. Clear these flags and materialize the working tree before moving.",
         ));
     }
+    let intent = |flag| {
+        git(
+            source,
+            &words(&["diff", "--cached", flag, "--name-only", "-z", "--"]),
+        )
+    };
+    if intent("--ita-visible-in-index")? != intent("--ita-invisible-in-index")? {
+        return Err(error(
+            "Workspace has intent-to-add index entries. Stage them with git add or remove their intent with git reset before moving.",
+        ));
+    }
     Ok(())
 }
 
 pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
     visible_index(source)?;
+    portable_checkout(source)?;
+    tracked_digest(source)?;
+    let ignored = ignored_paths(source)?;
     let status = git(
         source,
         &words(&["status", "--porcelain=v1", "-z", "--untracked-files=all"]),
@@ -137,7 +155,185 @@ pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
             changed.insert(path);
         }
     }
+    changed.retain(|path| !ignored.iter().any(|ignored| path.starts_with(ignored)));
     Ok(changed)
+}
+
+fn ignored_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
+    Ok(paths(&git(
+        source,
+        &words(&[
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ]),
+    )?)
+    .collect())
+}
+
+fn portable_checkout(source: &Path) -> Result<()> {
+    for (key, default) in [("core.autocrlf", "false"), ("core.symlinks", "true")] {
+        let value = git(
+            source,
+            &words(&["config", "--default", default, "--get", key]),
+        )?;
+        if String::from_utf8_lossy(&value).trim() != default {
+            return Err(error(format!(
+                "Workspace checkout transformation {key} is unsupported. Normalize the working tree and disable the transformation before moving."
+            )));
+        }
+    }
+    let tracked: Vec<_> = paths(&git(source, &words(&["ls-files", "-z"]))?).collect();
+    if tracked.len() > 100000 {
+        return Err(error("tracked workspace inspection bound reached"));
+    }
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    for batch in tracked.chunks(128) {
+        if std::time::Instant::now() >= until {
+            return Err(error("tracked attribute inspection deadline reached"));
+        }
+        let mut args = words(&["check-attr", "--all", "-z", "--"]);
+        args.extend(batch.iter().map(|path| path.as_os_str().to_owned()));
+        let attributes = git(source, &args)?;
+        let fields: Vec<_> = attributes.split(|byte| *byte == 0).collect();
+        for record in fields.chunks_exact(3) {
+            if matches!(
+                record[1],
+                b"filter" | b"text" | b"eol" | b"working-tree-encoding" | b"ident"
+            ) && !matches!(record[2], b"unset" | b"unspecified")
+            {
+                return Err(error(
+                    "Workspace checkout transformation attributes are unsupported, including Git LFS. Normalize the working tree and remove filter, text, eol, working-tree-encoding and ident transformations before moving.",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn tracked_digest(source: &Path) -> Result<String> {
+    let tracked = git(source, &words(&["ls-files", "--stage", "-z"]))?;
+    let until = std::time::Instant::now() + Duration::from_secs(30);
+    let mut digest = Sha256::new();
+    let mut total = 0u64;
+    let mut buffer = [0u8; 64 * 1024];
+    for (count, record) in tracked
+        .split(|byte| *byte == 0)
+        .filter(|record| !record.is_empty())
+        .enumerate()
+    {
+        if count >= 100000 || std::time::Instant::now() >= until {
+            return Err(error("tracked workspace inspection bound reached"));
+        }
+        let tab = record
+            .iter()
+            .position(|byte| *byte == b'\t')
+            .ok_or_else(|| error("invalid tracked workspace record"))?;
+        let path = Path::new(OsStr::from_bytes(&record[tab + 1..]));
+        session::relative(path)?;
+        digest.update((path.as_os_str().len() as u64).to_le_bytes());
+        digest.update(path.as_os_str().as_bytes());
+        if record.starts_with(b"160000 ") {
+            digest.update(b"gitlink");
+            continue;
+        }
+        let absolute = source.join(path);
+        let metadata = match fs::symlink_metadata(&absolute) {
+            Ok(metadata) => metadata,
+            Err(failure)
+                if matches!(
+                    failure.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                digest.update(b"missing");
+                continue;
+            }
+            Err(failure) => return Err(error(failure)),
+        };
+        if absolute
+            .parent()
+            .ok_or_else(|| error("missing tracked parent"))?
+            .canonicalize()
+            .map_err(error)?
+            != absolute
+                .parent()
+                .ok_or_else(|| error("missing tracked parent"))?
+        {
+            return Err(error("tracked path follows a parent symlink"));
+        }
+        if metadata.file_type().is_symlink() {
+            let link = fs::read_link(&absolute).map_err(error)?;
+            digest.update(b"link");
+            digest.update((link.as_os_str().len() as u64).to_le_bytes());
+            digest.update(link.as_os_str().as_bytes());
+        } else if metadata.is_file() {
+            digest.update(b"file");
+            digest.update([u8::from(metadata.mode() & 0o111 != 0)]);
+            digest.update(metadata.len().to_le_bytes());
+            total = total
+                .checked_add(metadata.len())
+                .ok_or_else(|| error("tracked byte count overflow"))?;
+            if total > 10 * 1024 * 1024 * 1024 {
+                return Err(error("tracked workspace byte inspection bound reached"));
+            }
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(nix::libc::O_NOFOLLOW)
+                .open(&absolute)
+                .map_err(error)?;
+            let opened = file.metadata().map_err(error)?;
+            if opened.dev() != metadata.dev() || opened.ino() != metadata.ino() {
+                return Err(error("tracked file changed identity"));
+            }
+            let mut bytes = 0u64;
+            loop {
+                if std::time::Instant::now() >= until {
+                    return Err(error("tracked workspace inspection deadline reached"));
+                }
+                let count = file.read(&mut buffer).map_err(error)?;
+                if count == 0 {
+                    break;
+                }
+                bytes += count as u64;
+                if bytes > metadata.len() {
+                    return Err(error("tracked file changed while reading"));
+                }
+                digest.update(&buffer[..count]);
+            }
+            if bytes != metadata.len() {
+                return Err(error("tracked file changed while reading"));
+            }
+        } else if metadata.is_dir() {
+            digest.update(b"directory");
+        } else {
+            return Err(error("special tracked workspace file cannot be carried"));
+        }
+        let after = fs::symlink_metadata(&absolute).map_err(error)?;
+        let stamp = |value: &fs::Metadata| {
+            (
+                value.dev(),
+                value.ino(),
+                value.mode(),
+                value.len(),
+                value.mtime(),
+                value.mtime_nsec(),
+                value.ctime(),
+                value.ctime_nsec(),
+            )
+        };
+        if stamp(&metadata) != stamp(&after) {
+            return Err(error("tracked file changed while reading"));
+        }
+    }
+    Ok(digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
 }
 
 pub(crate) fn ignored_secrets(source: &Path) -> Result<Vec<PathBuf>> {
@@ -183,12 +379,11 @@ pub(crate) fn repository_count(source: &Path) -> Result<usize> {
                 return Err(error("repository inspection bound reached"));
             }
             let entry = entry.map_err(error)?;
-            if entry.file_type().map_err(error)?.is_dir() {
-                if entry.file_name() == ".git" {
-                    count += 1;
-                } else {
-                    pending.push(entry.path());
-                }
+            let kind = entry.file_type().map_err(error)?;
+            if entry.file_name() == ".git" && (kind.is_dir() || kind.is_file()) {
+                count += 1;
+            } else if kind.is_dir() {
+                pending.push(entry.path());
             }
         }
     }
@@ -260,6 +455,8 @@ fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
         "core.fsmonitor=false",
         "-c",
         "core.hooksPath=/dev/null",
+        "-c",
+        "core.filemode=true",
     ]);
     arguments.extend_from_slice(args);
     let output = command::run(
@@ -420,6 +617,11 @@ pub fn snapshot_with_leaves(
         return Err(error("move bundle must be outside the source workspace"));
     }
     let git_workspace = source.join(".git").try_exists().map_err(error)?;
+    let changed = if git_workspace {
+        changed_paths(&source)?
+    } else {
+        BTreeSet::new()
+    };
     let mut manifest = Manifest {
         delta: None,
         entries: vec![],
@@ -508,14 +710,28 @@ pub fn snapshot_with_leaves(
         manifest.index_sha256 = Some(crate::operations::hash(&index));
         manifest.head = Some(head);
         manifest.delta = Some(Delta {
-            deleted: Vec::new(),
+            deleted: paths(&git(
+                &source,
+                &words(&[
+                    "diff",
+                    "--cached",
+                    "--diff-filter=D",
+                    "--no-renames",
+                    "--name-only",
+                    "-z",
+                    "HEAD",
+                    "--",
+                ]),
+            )?)
+            .collect(),
             ignored_secrets: ignored_secrets(&source)?,
             worktree_sha256: worktree_digest(&source)?,
+            tracked_sha256: Some(tracked_digest(&source)?),
             branch,
         });
     }
     if git_workspace {
-        for path in changed_paths(&source)? {
+        for path in changed {
             match fs::symlink_metadata(source.join(&path)) {
                 Err(failure)
                     if matches!(
@@ -805,15 +1021,22 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
             return Err(error("prepared workspace index differs"));
         }
         if let Some(delta) = &manifest.delta {
+            if let Some(expected) = &delta.tracked_sha256
+                && tracked_digest(workspace)? != *expected
+            {
+                return Err(error("prepared workspace tracked bytes or modes differ"));
+            }
             if worktree_digest(workspace)? != delta.worktree_sha256 {
                 return Err(error("prepared workspace tracked tree differs"));
             }
+            let ignored = ignored_paths(workspace)?;
             for path in &delta.deleted {
                 if workspace
                     .join(path)
                     .symlink_metadata()
                     .is_ok_and(|metadata| !metadata.is_dir())
                     && !manifest.entries.iter().any(|entry| entry.path == *path)
+                    && !ignored.iter().any(|ignored| path.starts_with(ignored))
                 {
                     return Err(error("prepared workspace retained a deleted file"));
                 }
@@ -1233,6 +1456,210 @@ mod tests {
         f.land()?;
         Ok(())
     }
+    #[test]
+    fn portable_review_ignored_index_removals_never_read_replacements() -> Result<()> {
+        for rename in [false, true] {
+            let f = Fixture::new()?;
+            f.init()?;
+            f.put(".env", b"placeholder\n")?;
+            f.commit()?;
+            if rename {
+                git(&f.source, &words(&["mv", ".env", "placeholder"]))?;
+            } else {
+                git(&f.source, &words(&["rm", "--cached", ".env"]))?;
+            }
+            f.put(".gitignore", b".env\n")?;
+            f.put(".env", b"private replacement\n")?;
+            fs::set_permissions(f.source.join(".env"), fs::Permissions::from_mode(0))
+                .map_err(error)?;
+            let cache = session::directory(&f.root, Path::new("cache"))?;
+            precopy(&f.source, &cache)?;
+            assert!(
+                !cache
+                    .join(crate::operations::hash(b"private replacement\n"))
+                    .exists()
+            );
+            let checks = super::super::options::workspace_checks(&f.source, &f.root);
+            assert!(
+                checks
+                    .iter()
+                    .any(|check| check["id"] == "ws.ignored" && check.to_string().contains(".env"))
+            );
+            let manifest = f.land()?;
+            let delta = manifest.delta.ok_or_else(|| error("missing delta"))?;
+            assert!(delta.deleted.contains(&PathBuf::from(".env")));
+            assert!(delta.ignored_secrets.contains(&PathBuf::from(".env")));
+            assert!(!f.bundle.join("files/.env").exists());
+            assert!(!f.destination.join(".env").exists());
+            assert!(
+                manifest
+                    .entries
+                    .iter()
+                    .all(|entry| entry.path != Path::new(".env"))
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn portable_review_crlf_and_filters_refuse_before_freeze() -> Result<()> {
+        for filter in [false, true] {
+            let f = Fixture::new()?;
+            f.init()?;
+            f.put("clean", b"committed\n")?;
+            if filter {
+                f.put(".gitattributes", b"clean filter=fixture\n")?;
+                git(
+                    &f.source,
+                    &words(&["config", "filter.fixture.clean", "cat"]),
+                )?;
+                git(
+                    &f.source,
+                    &words(&["config", "filter.fixture.smudge", "cat"]),
+                )?;
+            }
+            f.commit()?;
+            if !filter {
+                git(&f.source, &words(&["config", "core.autocrlf", "true"]))?;
+                fs::remove_file(f.source.join("clean")).map_err(error)?;
+                git(&f.source, &words(&["checkout", "--", "clean"]))?;
+                assert_eq!(
+                    fs::read(f.source.join("clean")).map_err(error)?,
+                    b"committed\r\n"
+                );
+            }
+            assert!(git(&f.source, &words(&["status", "--porcelain=v1", "-z"]))?.is_empty());
+            let checks = super::super::options::workspace_checks(&f.source, &f.root);
+            assert!(
+                checks
+                    .iter()
+                    .any(|check| check["id"] == "ws.carry_size" && check["level"] == "fail")
+            );
+            let failure =
+                snapshot(&f.source, &f.bundle).expect_err("transformation must refuse early");
+            assert!(failure.message.contains("transformation"));
+            assert!(!f.bundle.join("history.bundle").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn portable_review_filemode_false_preserves_and_verifies_actual_tree() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put("clean", b"committed\n")?;
+        f.commit()?;
+        git(&f.source, &words(&["config", "core.filemode", "false"]))?;
+        fs::set_permissions(f.source.join("clean"), fs::Permissions::from_mode(0o700))
+            .map_err(error)?;
+        let manifest = f.land()?;
+        assert_ne!(
+            fs::metadata(f.destination.join("clean"))
+                .map_err(error)?
+                .mode()
+                & 0o111,
+            0
+        );
+        git(
+            &f.destination,
+            &words(&["config", "core.filemode", "false"]),
+        )?;
+        fs::set_permissions(
+            f.destination.join("clean"),
+            fs::Permissions::from_mode(0o600),
+        )
+        .map_err(error)?;
+        assert!(verify(&f.destination, &manifest).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn portable_review_clean_tree_verification_ignores_git_normalization() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put("clean", b"committed\n")?;
+        f.commit()?;
+        let manifest = f.land()?;
+        git(&f.destination, &words(&["config", "core.autocrlf", "true"]))?;
+        fs::remove_file(f.destination.join("clean")).map_err(error)?;
+        git(&f.destination, &words(&["checkout", "--", "clean"]))?;
+        assert!(git(&f.destination, &words(&["status", "--porcelain=v1", "-z"]))?.is_empty());
+        assert!(verify(&f.destination, &manifest).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn portable_review_linked_worktree_groups_refuse_even_with_leave() -> Result<()> {
+        for mixed in [false, true] {
+            let f = Fixture::new()?;
+            let repo = session::directory(&f.root, Path::new("repository"))?;
+            git(&repo, &words(&["init", "--quiet"]))?;
+            git(
+                &repo,
+                &words(&[
+                    "-c",
+                    "user.name=Fixture",
+                    "-c",
+                    "user.email=fixture@example.invalid",
+                    "commit",
+                    "--allow-empty",
+                    "--quiet",
+                    "-m",
+                    "Fixture work",
+                ]),
+            )?;
+            for name in ["one", "two"] {
+                let path = f.source.join(name);
+                if mixed && name == "two" {
+                    fs::create_dir(&path).map_err(error)?;
+                    git(&path, &words(&["init", "--quiet"]))?;
+                } else {
+                    git(
+                        &repo,
+                        &[
+                            "worktree".into(),
+                            "add".into(),
+                            "--detach".into(),
+                            path.into_os_string(),
+                        ],
+                    )?;
+                }
+            }
+            assert_eq!(repository_count(&f.source)?, 2);
+            let checks = super::super::options::workspace_checks(&f.source, &f.root);
+            assert!(checks.iter().any(|check| check["id"] == "ws.multiple_repos"
+                && check["level"] == "fail"
+                && check["leavable"] == false));
+            for leave in [BTreeSet::new(), BTreeSet::from(["ws.nested_repo".into()])] {
+                let failure = snapshot_with_leaves(&f.source, &f.bundle, &leave)
+                    .expect_err("linked worktrees must refuse");
+                assert_eq!(failure.code, "preflight_failed");
+                assert_eq!(failure.message, multiple_repositories(2));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn portable_review_intent_to_add_refuses_before_freeze() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put("clean", b"committed\n")?;
+        f.commit()?;
+        f.put("new", b"pending\n")?;
+        git(&f.source, &words(&["add", "-N", "new"]))?;
+        let checks = super::super::options::workspace_checks(&f.source, &f.root);
+        assert!(
+            checks
+                .iter()
+                .any(|check| check["id"] == "ws.carry_size" && check["level"] == "fail")
+        );
+        let failure = snapshot(&f.source, &f.bundle).expect_err("intent-to-add must refuse early");
+        assert!(failure.message.contains("intent-to-add"));
+        assert!(!f.bundle.join("history.bundle").exists());
+        Ok(())
+    }
+
     #[test]
     fn portable_hidden_index_changes_refuse_before_carry() -> Result<()> {
         for flag in ["--assume-unchanged", "--skip-worktree"] {
