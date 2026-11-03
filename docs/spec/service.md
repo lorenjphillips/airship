@@ -123,6 +123,13 @@ Revalidation never promotes a former Helper to External. Public `whoami` retains
 `caller.kind: external` shape with helper-specific `may` values and additive `callback` containing
 its job ID and recorded scope. This public representation grants no external operator defaults.
 
+Delegated helper reads authenticate the helper's host against the channel origin. The served
+unit retains its original host as attribution, including when a destination resolver serves a
+remote unit. That attribution grants no unit or operator authority on either host. Forwarding
+retains only the helper's permitted read callbacks; ask, send and all other mutations remain
+refused. Delegated Unit authority still requires its served identity to match the authenticated
+origin, unit and launch exactly.
+
 `operations::authorize_callback(verified_caller, invocation, target_unit_id)` returns the recorded
 callback scope after enforcing the exhaustive table. Delivery resolves an ordinary target to its
 immutable local unit ID before calling this API and still applies its normal forgery, capability,

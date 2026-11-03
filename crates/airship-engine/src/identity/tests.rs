@@ -1398,6 +1398,180 @@ fn fan_out_copy_refuses_onward_forwarding_for_delegated_callers()
 }
 
 #[test]
+fn delegated_helper_reads_keep_remote_served_attribution() -> Result<(), Box<dyn std::error::Error>>
+{
+    use crate::{
+        operations::authorize_callback,
+        paths::Paths,
+        transport::{DelegatedCaller, Enrollment, ServiceIdentity, TrustStore},
+    };
+    use airship_protocol::{
+        CommandId,
+        ipc::{
+            ChannelBinding, DelegatedPrincipal, DelegatedRequest, Invocation, RequestKey,
+            TargetScope,
+        },
+    };
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "delegated-helper-{}",
+        crate::operations::random_hex(12)?
+    )));
+    std::fs::DirBuilder::new().mode(0o700).create(&fixture.0)?;
+    let uid = std::fs::metadata(&fixture.0)?.uid();
+    let helper_host = ServiceIdentity::generate(
+        &Paths::resolve(&fixture.0.join("helper"), uid)?,
+        "test-host",
+        "generation-helper",
+    )?;
+    let mut root = helper_root();
+    root.scope.served.as_mut().ok_or("served unit")?.origin_host = Some("served-host".into());
+    root.restrictions.read_only = true;
+    root.restrictions.oneshot = true;
+    let local = verify_local_with_helpers(
+        peer(),
+        &FakeInspector::normal(),
+        &managed(&[]),
+        std::slice::from_ref(&root),
+    )?;
+    let reads = [
+        CommandId::Status,
+        CommandId::Ls,
+        CommandId::Show,
+        CommandId::Whoami,
+        CommandId::Guide,
+        CommandId::Transcript,
+        CommandId::DecisionsLs,
+        CommandId::DecisionsGet,
+    ];
+    for host in ["served-host", "third-host"] {
+        let destination = ServiceIdentity::generate(
+            &Paths::resolve(&fixture.0.join(host), uid)?,
+            host,
+            "generation-destination",
+        )?;
+        let trust = TrustStore::new(&destination);
+        trust.enroll(Enrollment {
+            endpoint: helper_host.endpoint().clone(),
+            certificate: helper_host.certificate(),
+        })?;
+        let authority = trust.lease(&destination, &helper_host.endpoint().identity)?;
+        let mut request = DelegatedRequest {
+            binding: ChannelBinding {
+                origin: helper_host.endpoint().clone(),
+                destination: destination.endpoint().clone(),
+                connection_id: "a".repeat(32),
+                minor: 0,
+            },
+            sequence: 1,
+            scope: TargetScope {
+                host: host.into(),
+                unit: None,
+            },
+            remaining_ms: 5000,
+            hop_count: 1,
+            caller: local.delegation_binding("test-host", 4)?,
+            request_key: RequestKey {
+                random: "c".repeat(32),
+                issued_at: 1,
+            },
+            invocation: Invocation {
+                command: CommandId::Status,
+                arguments: Default::default(),
+                options: Default::default(),
+            },
+            body: None,
+            request_hash: String::new(),
+        };
+        let verify = |request| {
+            verify_delegate(
+                &DelegatedCaller::for_test(
+                    request,
+                    authority.clone(),
+                    std::time::Instant::now() + std::time::Duration::from_secs(5),
+                ),
+                &Restrictions::default(),
+            )
+        };
+        let mut caller = verify(request.clone())?;
+        assert_eq!(caller.origin_host, "test-host");
+        assert!(matches!(caller.principal(), Principal::Helper { .. }));
+        assert_eq!(caller.callback_scope(), Some(&root.scope));
+        assert!(caller.restrictions().read_only && caller.restrictions().oneshot);
+        assert!(caller.delegated_served_unit().is_err());
+        assert!(caller.delegation_binding(host, 4).is_err());
+        for command in CommandId::ALL {
+            let mut invocation = Invocation {
+                command: *command,
+                arguments: Default::default(),
+                options: Default::default(),
+            };
+            invocation
+                .arguments
+                .insert("queue".into(), serde_json::json!(true));
+            assert_eq!(
+                authorize_callback(&caller, &invocation, Some("unit-a")).is_ok(),
+                reads.contains(command),
+                "{}",
+                command.wire()
+            );
+            invocation
+                .arguments
+                .insert("operator".into(), serde_json::json!(true));
+            assert!(authorize_callback(&caller, &invocation, Some("unit-a")).is_err());
+        }
+        for field in [
+            "helper_origin",
+            "served_origin",
+            "unit",
+            "launch",
+            "allowed",
+        ] {
+            let mut forged = request.clone();
+            let DelegatedPrincipal::Helper {
+                origin_host,
+                served_unit: Some(served),
+                allowed,
+                ..
+            } = &mut forged.caller.principal
+            else {
+                return Err("helper binding missing".into());
+            };
+            match field {
+                "helper_origin" => *origin_host = "served-host".into(),
+                "served_origin" => served.origin_host.clear(),
+                "unit" => served.unit_id.clear(),
+                "launch" => served.launch_id.clear(),
+                _ => {
+                    allowed.insert(CommandId::Send.wire().into());
+                }
+            }
+            assert!(verify(forged).is_err(), "{field}");
+        }
+        let DelegatedPrincipal::Helper { allowed, .. } = &mut request.caller.principal else {
+            return Err("helper binding missing".into());
+        };
+        allowed.remove(CommandId::Status.wire());
+        let narrowed = verify(request.clone())?;
+        assert!(authorize_callback(&narrowed, &request.invocation, None).is_err());
+        trust.revoke(&helper_host.endpoint().identity)?;
+        assert!(
+            caller
+                .revalidate(&FakeInspector::normal(), &managed(&[]))
+                .is_err()
+        );
+        assert!(authorize_callback(&caller, &request.invocation, None).is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn delegated_unit_metadata_requires_current_origin_launch_and_preserves_restrictions()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{

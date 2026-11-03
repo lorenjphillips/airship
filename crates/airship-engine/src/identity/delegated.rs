@@ -121,7 +121,7 @@ pub fn verify_delegate(
         {
             let served = match served_unit {
                 Some(unit)
-                    if &unit.origin_host == origin
+                    if !unit.origin_host.is_empty()
                         && !unit.unit_id.is_empty()
                         && !unit.launch_id.is_empty() =>
                 {
