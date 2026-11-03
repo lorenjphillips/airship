@@ -1,5 +1,5 @@
 use super::{
-    command,
+    command, landing,
     session::{self, error},
 };
 use crate::runtimes::AdapterError;
@@ -117,7 +117,135 @@ fn visible_index(source: &Path) -> Result<()> {
     Ok(())
 }
 
+fn repository_marker(path: &Path) -> Result<bool> {
+    match fs::symlink_metadata(path.join(".git")) {
+        Ok(metadata) if metadata.is_dir() || metadata.is_file() => Ok(true),
+        Ok(_) => Err(error("workspace repository marker is unsafe")),
+        Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => Ok(path
+            .join("HEAD")
+            .symlink_metadata()
+            .is_ok_and(|metadata| metadata.is_file())
+            && path
+                .join("objects")
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_dir())
+            && path
+                .join("refs")
+                .symlink_metadata()
+                .is_ok_and(|metadata| metadata.is_dir())),
+        Err(failure) => Err(error(failure)),
+    }
+}
+
+fn repository_root(source: &Path) -> Result<Option<PathBuf>> {
+    let probe = git_output(source, &words(&["rev-parse", "--absolute-git-dir"]))?;
+    if probe.status.success() {
+        let top = git(source, &words(&["rev-parse", "--show-toplevel"]))?;
+        let top = PathBuf::from(OsStr::from_bytes(top.strip_suffix(b"\n").unwrap_or(&top)));
+        let top = top.canonicalize().map_err(error)?;
+        if top != source {
+            return Err(error("move requires the repository workspace root"));
+        }
+        return Ok(Some(top));
+    }
+    if !probe.stderr.starts_with(b"fatal: not a git repository") {
+        return Err(error("workspace repository discovery failed"));
+    }
+    for ancestor in source.ancestors() {
+        if repository_marker(ancestor)? {
+            return Err(error("workspace repository boundary could not be verified"));
+        }
+    }
+    Ok(None)
+}
+
+fn nested_boundary(root: &Path, path: &Path) -> Result<bool> {
+    session::relative(path)?;
+    let mut current = root.to_path_buf();
+    for part in path.components() {
+        if part.as_os_str() == ".git" {
+            return Ok(true);
+        }
+        current.push(part);
+        match fs::symlink_metadata(&current) {
+            Ok(metadata) if metadata.is_dir() => {
+                if repository_marker(&current)? {
+                    return Ok(true);
+                }
+            }
+            Ok(_) => break,
+            Err(failure) if failure.kind() == std::io::ErrorKind::NotFound => break,
+            Err(failure) => return Err(error(failure)),
+        }
+    }
+    Ok(false)
+}
+
+fn carried_paths(source: &Path, leave: &BTreeSet<String>) -> Result<(bool, BTreeSet<PathBuf>)> {
+    let git_workspace = repository_root(source)?.is_some();
+    let leave_nested = leave.contains("ws.nested_repo") || leave.contains("git.submodule_dirty");
+    let mut selected = BTreeSet::new();
+    if git_workspace {
+        for path in changed_paths(source)? {
+            if nested_boundary(source, &path)? {
+                if !leave_nested {
+                    return Err(error(
+                        "nested repositories require explicit leave selection",
+                    ));
+                }
+            } else {
+                selected.insert(path);
+            }
+        }
+    } else {
+        let count = repository_count(source)?;
+        if count > 1 {
+            return Err(AdapterError {
+                code: "preflight_failed".into(),
+                message: multiple_repositories(count),
+            });
+        }
+        let mut pending = vec![PathBuf::new()];
+        let until = std::time::Instant::now() + Duration::from_secs(5);
+        let mut inspected = 0;
+        while let Some(path) = pending.pop() {
+            let directory = source.join(&path);
+            if !path.as_os_str().is_empty() {
+                if repository_marker(&directory)? {
+                    if !leave_nested {
+                        return Err(error(
+                            "nested repositories require explicit leave selection",
+                        ));
+                    }
+                    continue;
+                }
+                if generated_directory(&directory) {
+                    continue;
+                }
+            }
+            for entry in fs::read_dir(directory).map_err(error)? {
+                inspected += 1;
+                if inspected > 100000 || std::time::Instant::now() >= until {
+                    return Err(error("workspace path inspection bound reached"));
+                }
+                let entry = entry.map_err(error)?;
+                if entry.file_name() == ".git" {
+                    continue;
+                }
+                let relative = path.join(entry.file_name());
+                if entry.file_type().map_err(error)?.is_dir() {
+                    pending.push(relative);
+                } else {
+                    selected.insert(relative);
+                }
+            }
+        }
+    }
+    Ok((git_workspace, selected))
+}
+
 pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
+    repository_root(source)?;
     visible_index(source)?;
     portable_checkout(source)?;
     tracked_digest(source)?;
@@ -202,11 +330,11 @@ fn portable_checkout(source: &Path) -> Result<()> {
         for record in fields.chunks_exact(3) {
             if matches!(
                 record[1],
-                b"filter" | b"text" | b"eol" | b"working-tree-encoding" | b"ident"
+                b"filter" | b"text" | b"eol" | b"working-tree-encoding" | b"ident" | b"crlf"
             ) && !matches!(record[2], b"unset" | b"unspecified")
             {
                 return Err(error(
-                    "Workspace checkout transformation attributes are unsupported, including Git LFS. Normalize the working tree and remove filter, text, eol, working-tree-encoding and ident transformations before moving.",
+                    "Workspace checkout transformation attributes are unsupported, including Git LFS. Normalize the working tree and remove filter, text, eol, crlf, working-tree-encoding and ident transformations before moving.",
                 ));
             }
         }
@@ -240,7 +368,11 @@ fn tracked_digest(source: &Path) -> Result<String> {
             digest.update(b"gitlink");
             continue;
         }
+        if nested_boundary(source, path)? {
+            return Err(error("tracked path crosses a nested repository boundary"));
+        }
         let absolute = source.join(path);
+
         let metadata = match fs::symlink_metadata(&absolute) {
             Ok(metadata) => metadata,
             Err(failure)
@@ -373,16 +505,17 @@ pub(crate) fn repository_count(source: &Path) -> Result<usize> {
     let mut inspected = 0;
     let until = std::time::Instant::now() + Duration::from_secs(5);
     while let Some(directory) = pending.pop() {
+        if repository_marker(&directory)? {
+            count += 1;
+            continue;
+        }
         for entry in fs::read_dir(directory).map_err(error)? {
             inspected += 1;
             if inspected > 100000 || std::time::Instant::now() >= until {
                 return Err(error("repository inspection bound reached"));
             }
             let entry = entry.map_err(error)?;
-            let kind = entry.file_type().map_err(error)?;
-            if entry.file_name() == ".git" && (kind.is_dir() || kind.is_file()) {
-                count += 1;
-            } else if kind.is_dir() {
+            if entry.file_type().map_err(error)?.is_dir() {
                 pending.push(entry.path());
             }
         }
@@ -407,9 +540,10 @@ fn validate_tracked_links(source: &Path, leave: &BTreeSet<String>) -> Result<()>
             .position(|byte| *byte == b'\t')
             .ok_or_else(|| error("invalid tracked workspace record"))?;
         let path = Path::new(OsStr::from_bytes(&record[tab + 1..]));
-        if record.starts_with(b"120000 ") {
+        if !record.starts_with(b"160000 ") {
             if let Ok(link) = fs::read_link(source.join(path)) {
                 contained_link(path, &link)?;
+                landing::contained(source, path)?;
             }
         } else if record.starts_with(b"160000 ")
             && source.join(path).join(".git").exists()
@@ -442,6 +576,17 @@ fn worktree_digest(source: &Path) -> Result<String> {
 }
 
 fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
+    let output = git_output(cwd, args)?;
+    if !output.status.success() {
+        return Err(error(format!(
+            "workspace git helper failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        )));
+    }
+    Ok(output.stdout)
+}
+
+fn git_output(cwd: &Path, args: &[OsString]) -> Result<std::process::Output> {
     let mut arguments = words(&[
         "--no-pager",
         "--no-optional-locks",
@@ -459,21 +604,14 @@ fn git(cwd: &Path, args: &[OsString]) -> Result<Vec<u8>> {
         "core.filemode=true",
     ]);
     arguments.extend_from_slice(args);
-    let output = command::run(
+    command::run(
         Path::new("/usr/bin/git"),
         &arguments,
         Some(cwd),
         Duration::from_secs(30),
         32 * 1024 * 1024,
     )
-    .map_err(error)?;
-    if !output.status.success() {
-        return Err(error(format!(
-            "workspace git helper failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        )));
-    }
-    Ok(output.stdout)
+    .map_err(error)
 }
 
 fn words(values: &[&str]) -> Vec<OsString> {
@@ -496,13 +634,12 @@ fn contained_link(path: &Path, link: &Path) -> Result<()> {
     Ok(())
 }
 
-fn walk(
+fn snapshot_entry(
     root: &Path,
     path: &Path,
     entries: &mut Vec<Entry>,
     bytes: &mut u64,
     bundle: &Path,
-    leave: &BTreeSet<String>,
 ) -> Result<()> {
     if entries.len() >= 10000 {
         return Err(error("workspace file count exceeds transfer bound"));
@@ -510,19 +647,8 @@ fn walk(
     let metadata = fs::symlink_metadata(root.join(path)).map_err(error)?;
     if metadata.file_type().is_symlink() {
         let link = fs::read_link(root.join(path)).map_err(error)?;
-        if link.is_absolute() {
-            return Err(error("absolute workspace symlinks require home remapping"));
-        }
-        let parent = path.parent().unwrap_or(Path::new(""));
-        let mut depth = parent.components().count();
-        for component in link.components() {
-            match component {
-                std::path::Component::Normal(_) => depth += 1,
-                std::path::Component::CurDir => {}
-                std::path::Component::ParentDir if depth > 0 => depth -= 1,
-                _ => return Err(error("workspace symlink escapes its root")),
-            }
-        }
+        contained_link(path, &link)?;
+        landing::contained(root, path)?;
         entries.push(Entry {
             path: path.into(),
             sha256: None,
@@ -531,28 +657,7 @@ fn walk(
             link: Some(link),
         });
     } else if metadata.is_dir() {
-        if root.join(path).join(".git").exists() {
-            if leave.contains("ws.nested_repo") || leave.contains("git.submodule_dirty") {
-                return Ok(());
-            }
-            return Err(error(
-                "nested repositories require explicit leave selection",
-            ));
-        }
-        if path.file_name().is_some_and(|name| name == ".git")
-            || generated_directory(&root.join(path))
-        {
-            return Ok(());
-        }
-        let mut children: Vec<_> = fs::read_dir(root.join(path))
-            .map_err(error)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<std::io::Result<_>>()
-            .map_err(error)?;
-        children.sort();
-        for child in children {
-            walk(root, &path.join(child), entries, bytes, bundle, leave)?;
-        }
+        return Err(error("workspace payload path became a directory"));
     } else if metadata.is_file() {
         if metadata.len() > 10 * 1024 * 1024 {
             return Err(error("workspace file exceeds transfer bound"));
@@ -616,12 +721,14 @@ pub fn snapshot_with_leaves(
     if bundle.starts_with(&source) {
         return Err(error("move bundle must be outside the source workspace"));
     }
-    let git_workspace = source.join(".git").try_exists().map_err(error)?;
-    let changed = if git_workspace {
-        changed_paths(&source)?
-    } else {
-        BTreeSet::new()
-    };
+    let (git_workspace, changed) = carried_paths(&source, leave)?;
+    for path in &changed {
+        if fs::symlink_metadata(source.join(path))
+            .is_ok_and(|metadata| metadata.file_type().is_symlink())
+        {
+            landing::contained(&source, path)?;
+        }
+    }
     let mut manifest = Manifest {
         delta: None,
         entries: vec![],
@@ -630,25 +737,8 @@ pub fn snapshot_with_leaves(
         index_sha256: None,
         bytes: 0,
     };
-    if !git_workspace {
-        let count = repository_count(&source)?;
-        if count > 1 {
-            return Err(AdapterError {
-                code: "preflight_failed".into(),
-                message: multiple_repositories(count),
-            });
-        }
-    }
     if git_workspace {
         validate_tracked_links(&source, leave)?;
-        let top = git(&source, &words(&["rev-parse", "--show-toplevel"]))?;
-        if Path::new(String::from_utf8(top).map_err(error)?.trim())
-            .canonicalize()
-            .map_err(error)?
-            != source
-        {
-            return Err(error("move requires the repository workspace root"));
-        }
         let directory = git(&source, &words(&["rev-parse", "--absolute-git-dir"]))?;
         let directory = PathBuf::from(String::from_utf8(directory).map_err(error)?.trim());
         for marker in [
@@ -730,53 +820,31 @@ pub fn snapshot_with_leaves(
             branch,
         });
     }
-    if git_workspace {
-        for path in changed {
-            match fs::symlink_metadata(source.join(&path)) {
-                Err(failure)
-                    if matches!(
-                        failure.kind(),
-                        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-                    ) =>
-                {
-                    if let Some(delta) = &mut manifest.delta {
-                        delta.deleted.push(path);
-                    }
+    for path in changed {
+        match fs::symlink_metadata(source.join(&path)) {
+            Err(failure)
+                if matches!(
+                    failure.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+                ) =>
+            {
+                if let Some(delta) = &mut manifest.delta {
+                    delta.deleted.push(path);
                 }
-                Err(failure) => return Err(error(failure)),
-                Ok(metadata) if metadata.is_dir() && !source.join(&path).join(".git").exists() => {
-                    if let Some(delta) = &mut manifest.delta {
-                        delta.deleted.push(path);
-                    }
+            }
+            Err(failure) => return Err(error(failure)),
+            Ok(metadata) if metadata.is_dir() => {
+                if let Some(delta) = &mut manifest.delta {
+                    delta.deleted.push(path);
                 }
-                Ok(_) => walk(
-                    &source,
-                    &path,
-                    &mut manifest.entries,
-                    &mut manifest.bytes,
-                    &bundle,
-                    leave,
-                )?,
             }
-        }
-    } else {
-        let mut children: Vec<_> = fs::read_dir(&source)
-            .map_err(error)?
-            .map(|entry| entry.map(|entry| entry.file_name()))
-            .collect::<std::io::Result<_>>()
-            .map_err(error)?;
-        children.sort();
-        for child in children {
-            if child != ".git" {
-                walk(
-                    &source,
-                    Path::new(&child),
-                    &mut manifest.entries,
-                    &mut manifest.bytes,
-                    &bundle,
-                    leave,
-                )?;
-            }
+            Ok(_) => snapshot_entry(
+                &source,
+                &path,
+                &mut manifest.entries,
+                &mut manifest.bytes,
+                &bundle,
+            )?,
         }
     }
     session::put(
@@ -791,6 +859,7 @@ pub fn load(bundle: &Path) -> Result<Manifest> {
     let manifest: Manifest =
         serde_json::from_slice(&session::read(bundle, Path::new("workspace.json"))?)
             .map_err(error)?;
+    require_tracked_fingerprint(&manifest)?;
     if manifest.head.as_ref().is_some_and(|head| {
         !matches!(head.len(), 40 | 64) || !head.bytes().all(|byte| byte.is_ascii_hexdigit())
     }) || manifest.head.is_some() != manifest.bundle_sha256.is_some()
@@ -874,11 +943,33 @@ pub fn digest(manifest: &Manifest) -> Result<String> {
     ))
 }
 
+fn require_tracked_fingerprint(manifest: &Manifest) -> Result<()> {
+    if manifest.delta.as_ref().is_some_and(|delta| {
+        delta.tracked_sha256.as_ref().is_none_or(|value| {
+            value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        })
+    }) {
+        return Err(AdapterError {
+            code: "preflight_failed".into(),
+            message: "ws.tracked_fingerprint: This delta has no valid tracked-byte fingerprint. Re-run the move from the source to create a verified snapshot.".into(),
+        });
+    }
+    Ok(())
+}
+
 pub fn prepare(bundle: &Path, destination: &Path, manifest_digest: &str) -> Result<Manifest> {
     let manifest = load(bundle)?;
     if digest(&manifest)? != manifest_digest {
         return Err(error("workspace manifest identity mismatch"));
     }
+    landing::populate(destination, |staging| {
+        prepare_contents(bundle, staging, &manifest)
+    })?;
+    verify(destination, &manifest)?;
+    Ok(manifest)
+}
+
+fn prepare_contents(bundle: &Path, destination: &Path, manifest: &Manifest) -> Result<()> {
     if !destination.exists() {
         return Err(error(
             "destination provenance must be persisted before creation",
@@ -973,12 +1064,17 @@ pub fn prepare(bundle: &Path, destination: &Path, manifest_digest: &str) -> Resu
             .map_err(error)?;
         }
     }
-    verify(destination, &manifest)?;
-    Ok(manifest)
+    verify(destination, manifest)
 }
 
 pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
+    require_tracked_fingerprint(manifest)?;
+    landing::directory_handle(workspace)?;
     for entry in &manifest.entries {
+        let resolved = landing::contained(workspace, &entry.path)?;
+        if entry.link.is_none() && resolved != workspace.join(&entry.path) {
+            return Err(error("workspace file resolves through a symlink"));
+        }
         if let Some(link) = &entry.link {
             if &fs::read_link(workspace.join(&entry.path)).map_err(error)? != link {
                 return Err(error("workspace symlink mismatch"));
@@ -999,6 +1095,7 @@ pub fn verify(workspace: &Path, manifest: &Manifest) -> Result<()> {
         }
     }
     if let Some(head) = &manifest.head {
+        validate_tracked_links(workspace, &BTreeSet::from(["ws.nested_repo".into()]))?;
         let actual =
             String::from_utf8(git(workspace, &words(&["rev-parse", "HEAD"]))?).map_err(error)?;
         if actual.trim() != head {
@@ -1078,66 +1175,26 @@ pub fn bundle_digest(bundle: &Path) -> Result<String> {
 }
 
 pub fn precopy(source: &Path, cache: &Path) -> Result<u64> {
+    let source = source.canonicalize().map_err(error)?;
     let until = std::time::Instant::now() + Duration::from_secs(3);
-    fn copy(
-        root: &Path,
-        path: &Path,
-        cache: &Path,
-        until: std::time::Instant,
-        bytes: &mut u64,
-        count: &mut usize,
-    ) -> Result<()> {
-        if *bytes >= 32 * 1024 * 1024 || *count >= 2000 || std::time::Instant::now() >= until {
-            return Ok(());
-        }
-        for entry in fs::read_dir(root.join(path)).map_err(error)? {
-            let entry = entry.map_err(error)?;
-            *count += 1;
-            if *count > 2000 || std::time::Instant::now() >= until {
-                break;
-            }
-            let relative = path.join(entry.file_name());
-            let metadata = fs::symlink_metadata(entry.path()).map_err(error)?;
-            if metadata.file_type().is_symlink() {
-                continue;
-            }
-            if metadata.is_dir() {
-                if entry.file_name() != ".git" && !generated_directory(&entry.path()) {
-                    copy(root, &relative, cache, until, bytes, count)?;
-                }
-            } else if metadata.is_file()
-                && metadata.len() <= 10 * 1024 * 1024
-                && bytes.saturating_add(metadata.len()) <= 32 * 1024 * 1024
-            {
-                let data = session::read(root, &relative)?;
-                let digest = crate::operations::hash(&data);
-                session::put(cache, Path::new(&digest), &data)?;
-                *bytes += data.len() as u64;
-            }
-        }
-        Ok(())
-    }
+    let (_, selected) = carried_paths(&source, &BTreeSet::from(["ws.nested_repo".into()]))?;
     let mut bytes = 0;
-    if source.join(".git").try_exists().map_err(error)? {
-        for path in changed_paths(source)? {
-            if std::time::Instant::now() >= until || bytes >= 32 * 1024 * 1024 {
-                break;
-            }
-            let Ok(metadata) = fs::symlink_metadata(source.join(&path)) else {
-                continue;
-            };
-            if metadata.is_file()
-                && metadata.len() <= 10 * 1024 * 1024
-                && bytes + metadata.len() <= 32 * 1024 * 1024
-            {
-                let data = session::read(source, &path)?;
-                session::put(cache, Path::new(&crate::operations::hash(&data)), &data)?;
-                bytes += data.len() as u64;
-            }
+    for (count, path) in selected.into_iter().enumerate() {
+        if count >= 2000 || std::time::Instant::now() >= until || bytes >= 32 * 1024 * 1024 {
+            break;
         }
-        return Ok(bytes);
+        let Ok(metadata) = fs::symlink_metadata(source.join(&path)) else {
+            continue;
+        };
+        if metadata.is_file()
+            && metadata.len() <= 10 * 1024 * 1024
+            && bytes + metadata.len() <= 32 * 1024 * 1024
+        {
+            let data = session::read(&source, &path)?;
+            session::put(cache, Path::new(&crate::operations::hash(&data)), &data)?;
+            bytes += data.len() as u64;
+        }
     }
-    copy(source, Path::new(""), cache, until, &mut bytes, &mut 0)?;
     Ok(bytes)
 }
 
@@ -1456,6 +1513,341 @@ mod tests {
         f.land()?;
         Ok(())
     }
+    #[test]
+    fn portable_second_review_repository_subdirectory_never_uses_directory_carry() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put("subdir/work", b"committed\n")?;
+        f.put(".gitignore", b"subdir/.env\n")?;
+        f.commit()?;
+        f.put("subdir/.env", b"ignored secret\n")?;
+        fs::set_permissions(f.source.join("subdir/.env"), fs::Permissions::from_mode(0))
+            .map_err(error)?;
+        let cache = session::directory(&f.root, Path::new("cache"))?;
+        for failure in [
+            precopy(&f.source.join("subdir"), &cache).expect_err("subdirectory must refuse"),
+            snapshot(&f.source.join("subdir"), &f.bundle).expect_err("subdirectory must refuse"),
+        ] {
+            assert!(
+                failure.message.contains("repository workspace root"),
+                "{failure:?}"
+            );
+        }
+        assert!(fs::read_dir(cache).map_err(error)?.next().is_none());
+        assert!(fs::read_dir(&f.bundle).map_err(error)?.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn portable_second_review_nested_repositories_never_enter_precopy() -> Result<()> {
+        for outer_git in [false, true] {
+            for linked in [false, true] {
+                let f = Fixture::new()?;
+                f.put("work", b"outer work\n")?;
+                if outer_git {
+                    f.init()?;
+                    f.commit()?;
+                    f.put("work", b"outer edit\n")?;
+                }
+                let project = f.source.join("project");
+                if linked {
+                    let repo = session::directory(&f.root, Path::new("repository"))?;
+                    git(&repo, &words(&["init", "--quiet"]))?;
+                    git(
+                        &repo,
+                        &words(&[
+                            "-c",
+                            "user.name=Fixture",
+                            "-c",
+                            "user.email=fixture@example.invalid",
+                            "commit",
+                            "--allow-empty",
+                            "--quiet",
+                            "-m",
+                            "Fixture work",
+                        ]),
+                    )?;
+                    git(
+                        &repo,
+                        &[
+                            "worktree".into(),
+                            "add".into(),
+                            "--detach".into(),
+                            project.as_os_str().into(),
+                        ],
+                    )?;
+                } else {
+                    fs::create_dir(&project).map_err(error)?;
+                    git(&project, &words(&["init", "--quiet"]))?;
+                }
+                fs::write(project.join(".gitignore"), b".env\n").map_err(error)?;
+                fs::write(project.join(".env"), b"nested secret\n").map_err(error)?;
+                fs::set_permissions(project.join(".env"), fs::Permissions::from_mode(0))
+                    .map_err(error)?;
+                let cache = session::directory(&f.root, Path::new("cache"))?;
+                precopy(&f.source, &cache)?;
+                let cached = fs::read_dir(&cache)
+                    .map_err(error)?
+                    .collect::<std::io::Result<Vec<_>>>()
+                    .map_err(error)?;
+                assert_eq!(cached.len(), 1);
+                let expected = if outer_git {
+                    b"outer edit\n"
+                } else {
+                    b"outer work\n"
+                };
+                assert!(cache.join(crate::operations::hash(expected)).is_file());
+                let manifest = snapshot_with_leaves(
+                    &f.source,
+                    &f.bundle,
+                    &BTreeSet::from(["ws.nested_repo".into()]),
+                )?;
+                assert_eq!(manifest.entries.len(), 1);
+                assert_eq!(manifest.entries[0].path, Path::new("work"));
+                assert!(!f.bundle.join("files/project").exists());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn portable_second_review_composed_links_refuse_at_source() -> Result<()> {
+        for tracked in [false, true] {
+            for outside_exists in [false, true] {
+                let f = Fixture::new()?;
+                if tracked {
+                    f.init()?;
+                }
+                symlink(".", f.source.join("inward")).map_err(error)?;
+                symlink("inward/../outside", f.source.join("escape")).map_err(error)?;
+                if outside_exists {
+                    fs::write(f.root.join("outside"), b"outside secret\n").map_err(error)?;
+                    fs::set_permissions(f.root.join("outside"), fs::Permissions::from_mode(0))
+                        .map_err(error)?;
+                }
+                if tracked {
+                    f.commit()?;
+                }
+                assert!(snapshot(&f.source, &f.bundle).is_err());
+                assert!(!f.bundle.join("history.bundle").exists());
+            }
+        }
+        Ok(())
+    }
+
+    fn historic_link_manifest(f: &Fixture, tracked: bool) -> Result<Manifest> {
+        let mut manifest = Manifest {
+            delta: None,
+            entries: vec![],
+            head: None,
+            bundle_sha256: None,
+            index_sha256: None,
+            bytes: 0,
+        };
+        if tracked {
+            let head = String::from_utf8(git(&f.source, &words(&["rev-parse", "HEAD"]))?)
+                .map_err(error)?
+                .trim()
+                .to_owned();
+            git(
+                &f.source,
+                &[
+                    "bundle".into(),
+                    "create".into(),
+                    f.bundle.join("history.bundle").into_os_string(),
+                    "HEAD".into(),
+                ],
+            )?;
+            manifest.head = Some(head);
+            manifest.bundle_sha256 = Some(crate::operations::hash(&session::read(
+                &f.bundle,
+                Path::new("history.bundle"),
+            )?));
+            session::put(&f.bundle, Path::new("index.patch"), b"")?;
+            manifest.index_sha256 = Some(crate::operations::hash(b""));
+            manifest.delta = Some(Delta {
+                deleted: vec![],
+                ignored_secrets: vec![],
+                worktree_sha256: worktree_digest(&f.source)?,
+                tracked_sha256: Some(tracked_digest(&f.source)?),
+                branch: None,
+            });
+        } else {
+            for name in ["inward", "escape"] {
+                manifest.entries.push(Entry {
+                    path: name.into(),
+                    sha256: None,
+                    bytes: 0,
+                    executable: false,
+                    link: Some(fs::read_link(f.source.join(name)).map_err(error)?),
+                });
+            }
+        }
+        fs::write(
+            f.bundle.join("workspace.json"),
+            serde_json::to_vec(&manifest).map_err(error)?,
+        )
+        .map_err(error)?;
+        Ok(manifest)
+    }
+
+    #[test]
+    fn portable_second_review_landing_resolves_clean_and_carried_link_graphs() -> Result<()> {
+        for tracked in [false, true] {
+            for outside_exists in [false, true] {
+                let f = Fixture::new()?;
+                if tracked {
+                    f.init()?;
+                }
+                symlink(".", f.source.join("inward")).map_err(error)?;
+                symlink("inward/../outside", f.source.join("escape")).map_err(error)?;
+                if outside_exists {
+                    fs::write(f.root.join("outside"), b"outside secret\n").map_err(error)?;
+                    fs::set_permissions(f.root.join("outside"), fs::Permissions::from_mode(0))
+                        .map_err(error)?;
+                }
+                if tracked {
+                    f.commit()?;
+                }
+                let manifest = historic_link_manifest(&f, tracked)?;
+                assert!(verify(&f.source, &manifest).is_err());
+                assert!(prepare(&f.bundle, &f.destination, &digest(&manifest)?).is_err());
+                assert!(
+                    fs::read_dir(&f.destination)
+                        .map_err(error)?
+                        .next()
+                        .is_none()
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn portable_second_review_old_delta_requires_new_source_snapshot() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put("clean", b"committed\n")?;
+        f.commit()?;
+        let mut manifest = snapshot(&f.source, &f.bundle)?;
+        git(&f.source, &words(&["config", "core.autocrlf", "true"]))?;
+        fs::remove_file(f.source.join("clean")).map_err(error)?;
+        git(&f.source, &words(&["checkout", "--", "clean"]))?;
+        assert_eq!(
+            fs::read(f.source.join("clean")).map_err(error)?,
+            b"committed\r\n"
+        );
+        manifest
+            .delta
+            .as_mut()
+            .ok_or_else(|| error("missing delta"))?
+            .tracked_sha256 = None;
+        let bytes = serde_json::to_vec(&manifest).map_err(error)?;
+        assert!(!String::from_utf8_lossy(&bytes).contains("tracked_sha256"));
+        fs::write(f.bundle.join("workspace.json"), &bytes).map_err(error)?;
+        let failure = prepare(&f.bundle, &f.destination, &digest(&manifest)?)
+            .expect_err("legacy delta must refuse");
+        assert!(failure.message.contains("ws.tracked_fingerprint"));
+        assert!(failure.message.contains("source"));
+        assert!(verify(&f.source, &manifest).is_err());
+        assert!(
+            fs::read_dir(&f.destination)
+                .map_err(error)?
+                .next()
+                .is_none()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn portable_second_review_legacy_crlf_refuses_before_artifacts() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put(".gitattributes", b"clean crlf\n")?;
+        f.put("clean", b"committed\n")?;
+        f.commit()?;
+        git(&f.source, &words(&["config", "core.eol", "crlf"]))?;
+        git(&f.source, &words(&["config", "core.autocrlf", "false"]))?;
+        fs::remove_file(f.source.join("clean")).map_err(error)?;
+        git(&f.source, &words(&["checkout", "--", "clean"]))?;
+        assert_eq!(
+            fs::read(f.source.join("clean")).map_err(error)?,
+            b"committed\r\n"
+        );
+        assert!(git(&f.source, &words(&["status", "--porcelain=v1", "-z"]))?.is_empty());
+        let checks = super::super::options::workspace_checks(&f.source, &f.root);
+        assert!(
+            checks
+                .iter()
+                .any(|check| check["id"] == "ws.carry_size" && check["level"] == "fail")
+        );
+        assert!(snapshot(&f.source, &f.bundle).is_err());
+        assert!(fs::read_dir(&f.bundle).map_err(error)?.next().is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn portable_second_review_failed_verification_never_populates_destination() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put("clean", b"committed\n")?;
+        f.commit()?;
+        let original = snapshot(&f.source, &f.bundle)?;
+        let mut manifest = original.clone();
+        manifest
+            .delta
+            .as_mut()
+            .ok_or_else(|| error("missing delta"))?
+            .tracked_sha256 = Some("0".repeat(64));
+        fs::write(
+            f.bundle.join("workspace.json"),
+            serde_json::to_vec(&manifest).map_err(error)?,
+        )
+        .map_err(error)?;
+        assert!(prepare(&f.bundle, &f.destination, &digest(&manifest)?).is_err());
+        assert!(
+            fs::read_dir(&f.destination)
+                .map_err(error)?
+                .next()
+                .is_none()
+        );
+        fs::write(
+            f.bundle.join("workspace.json"),
+            serde_json::to_vec(&original).map_err(error)?,
+        )
+        .map_err(error)?;
+        prepare(&f.bundle, &f.destination, &digest(&original)?)?;
+        verify(&f.destination, &original)?;
+        Ok(())
+    }
+
+    #[test]
+    fn portable_second_review_full_legacy_snapshot_remains_verified() -> Result<()> {
+        let f = Fixture::new()?;
+        f.init()?;
+        f.put("clean", b"committed\n")?;
+        f.commit()?;
+        let mut manifest = snapshot(&f.source, &f.bundle)?;
+        manifest.delta = None;
+        snapshot_entry(
+            &f.source,
+            Path::new("clean"),
+            &mut manifest.entries,
+            &mut manifest.bytes,
+            &f.bundle,
+        )?;
+        fs::write(
+            f.bundle.join("workspace.json"),
+            serde_json::to_vec(&manifest).map_err(error)?,
+        )
+        .map_err(error)?;
+        prepare(&f.bundle, &f.destination, &digest(&manifest)?)?;
+        verify(&f.destination, &manifest)?;
+        fs::write(f.destination.join("clean"), b"changed\n").map_err(error)?;
+        assert!(verify(&f.destination, &manifest).is_err());
+        Ok(())
+    }
+
     #[test]
     fn portable_review_ignored_index_removals_never_read_replacements() -> Result<()> {
         for rename in [false, true] {

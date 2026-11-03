@@ -310,8 +310,11 @@ without expanding deleted file contents or depending on Git index stat-cache fre
 The tracked working fingerprint is independent of Git filters, line-ending normalization and
 index stat-cache decisions. It streams at most 10 GiB across 100,000 tracked paths within
 30 seconds, checking file identity and metadata around each read. Gitlinks retain their
-index identity without reading explicitly left submodule contents. Older manifests without
-this fingerprint remain readable. Git helpers enforce executable-mode detection even when
+index identity without reading explicitly left submodule contents. Full manifests without a delta
+remain readable. Delta manifests require a valid tracked fingerprint at load and verification;
+missing legacy evidence refuses with `ws.tracked_fingerprint` and the remedy to re-run the move
+from the source. Destination checkout bytes cannot supply missing source evidence.
+Git helpers enforce executable-mode detection even when
 source `core.filemode` is false, so mode-only changes enter the carried delta. They disable
 optional index locking, hooks and filesystem monitors. Pre-copy follows
 the same changed-path selection and never reads ignored file contents. Working-file count
@@ -320,7 +323,7 @@ skip-worktree index flags refuse `ws.carry_size` before carry; clear those flags
 materialize sparse paths first so Git status cannot hide working edits. Intent-to-add entries
 also refuse before freeze; stage them with `git add` or remove their intent with `git reset`.
 Checkout transformations refuse nonleavable `ws.carry_size` before freeze: enabled
-`core.autocrlf`, disabled `core.symlinks`, or effective filter, text, eol,
+`core.autocrlf`, disabled `core.symlinks`, or effective filter, text, eol, legacy crlf,
 working-tree-encoding or ident attributes, including Git LFS. Normalize the working tree
 and disable those transformations before moving. Snapshot repeats these checks before
 creating history or payload artifacts. History still uses the bounded
@@ -351,6 +354,12 @@ more than one nested `.git` directory or regular `.git` pointer file fails nonle
 again at snapshot: "This folder holds N repositories. Start the unit in one of them, or move a
 single project." Repository discovery does not follow symlinks and refuses when its inspection
 bound is reached. A single nested repository still follows `ws.nested_repo` handling.
+Snapshot and pre-copy share one payload classifier. Git workspace subdirectories refuse
+before content inspection; the native snapshot requires the repository workspace root.
+Within a repository only Git-selected changed, staged or nonignored untracked paths are
+eligible. Nested repository boundaries, including linked worktrees, are never recursively
+walked. Explicitly left repositories contribute no payload, and pre-copy conservatively
+skips every nested repository. An outer tracked path crossing a new nested boundary refuses.
 
 ### 7.4 Caps
 
@@ -370,6 +379,7 @@ bound is reached. A single nested repository still follows `ws.nested_repo` hand
 | `git.submodule_dirty` | FAIL, leavable | Changes or local commits in a submodule. Clean submodules are re-initialized on D. |
 | `ws.multiple_repos` | FAIL, never leavable | A non-Git folder contains multiple repositories; start the unit in a single project. |
 | `ws.nested_repo` | FAIL, leavable | An untracked nested git repo: "<dir>/ is not carried". |
+| `ws.tracked_fingerprint` | FAIL, never leavable | Landing or recovery received a delta without valid tracked-byte evidence; re-run the move from the source. |
 | `git.lfs` | FAIL / WARN | FAIL when D lacks git-lfs. WARN for objects that exist only locally, remedy `git lfs push`. D runs `git lfs pull`. |
 | `git.stash` | INFO | "N stash entries stay on box-a". The stash belongs to the repo, not the unit. |
 | `ws.case_collision` | FAIL | D's filesystem is case-insensitive (probed) and two carried paths differ only in case. The check names both paths. |
@@ -443,6 +453,18 @@ owned artifacts before import. A repeated prepare accepts a populated folder onl
 ownership and verified carried contents; replacement or changed contents refuse. Launch uses the
 same immutable request path. Existing working trees and the exact native session ID are preserved.
 The native managed fallback remains the move-owned workspace when this option is omitted.
+
+Import checks out and overlays into a private temporary sibling, verifies the complete result,
+then renames verified top-level entries into the owned empty destination without replacement.
+The destination inode stays stable for its ownership and trust receipts. A preparation or
+verification refusal removes the private staging tree and leaves the destination empty.
+Late destination occupancy is preserved and refuses publication. Publication errors roll back
+only entries already renamed by that attempt and retain staging evidence; a process interruption
+during publication requires recovery verification and never establishes successful preparation.
+Every carried or bundle-derived working symlink is resolved component by component using
+directory descriptors without following directory symlinks implicitly. Resolution expands at
+most 40 links and 4096 components, rejects absolute targets, escapes and cycles, and checks
+the resolved result during verification. Dangling targets must also stay within the workspace.
 
 
 - **Git modes** land at `$AIRSHIP_HOME/worktrees/<repo-name>/<unit>`. Under the same username this is the same absolute path on every host, so usually no path map is needed.
