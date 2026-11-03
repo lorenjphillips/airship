@@ -423,7 +423,7 @@ D only adds a linked worktree under `$AIRSHIP_HOME/worktrees` to a user's clone.
 `.airship/move.json` (§19) is read with `git show <base>:.airship/move.json`. Base is the merge-base with the upstream, or failing that the default branch. It is never read from the working tree, so an agent cannot change what runs on D.
 
 - With no remote, it is read from `HEAD:`, with WARN `ws.repo_config`.
-- Executables (`.airship/rehydrate`, blocker `command` entries) also need the repo to be trusted on the host that runs them (`airship repo trust`; see [frameworks.md](frameworks.md) §3.4). An untrusted repo's executables are skipped, with WARN `ws.repo_config` and the trust command as the remedy. Trust is the only switch; there is no per-host config key for it.
+- Blocker `command` entries also need the repo to be trusted on the host that runs them (`airship repo trust`; see [frameworks.md](frameworks.md) §3.4). An untrusted repo's executables are skipped, with WARN `ws.repo_config` and the trust command as the remedy. Trust is the only switch; there is no per-host config key for it. Moves never execute `.airship/rehydrate`; that file belongs to the separate runner `_rehydrate` contract.
 
 ---
 
@@ -470,8 +470,11 @@ The rule: never reset, never fail.
 Moves do not detect or install dependencies; the destination agent handles missing dependencies.
 Preflight does not scan the workspace for lockfiles, the snapshot records no dependency plan and
 D runs no install jobs before go. Dependency directories that the carry rules skip stay behind.
-`plan.deps` and `manifest.deps` stay in the `airship/v1` schemas for compatibility and are
-omitted. `airship _rehydrate <dir>` for framework runners is unaffected.
+`plan.deps` and `manifest.deps` stay in the `airship/v1` schemas as compatibility-only fields
+and are omitted. Retained `rehydrate` configuration and `moves.install_timeout_s` have no
+move-time effect. Moves invoke neither the `move.rehydrate` hook nor `.airship/rehydrate`.
+An explicit `airship _rehydrate <dir>` call by a framework runner remains a separate dependency
+setup operation, with its own runner authority, configuration and receipts (frameworks.md).
 
 ### 10.1 Toolchains
 
@@ -1134,7 +1137,7 @@ All keys are optional and live under `moves` in `config.json` ([config.md](confi
 | `idle_wait_s` | 14400 |
 | `verify_s` | 90 |
 | `transport_window_s` | 600 |
-| `install_timeout_s` | 900 |
+| `install_timeout_s` | 900; compatibility-only, ignored by moves |
 | `max_carry_mb` | 500 |
 | `warn_carry_mb` | 100 |
 | `max_file_mb` | 10 |
@@ -1153,7 +1156,7 @@ Per-host keys under `hosts.<id>`: `accepts`, `evacuate_target`, `repos`, and a `
 
 ## 22. Module and recovery ownership
 
-Engine moves owns transition legality/checks/facts/workspace/carry/dependency/freeze/host jobs,
+Engine moves owns transition legality/checks/facts/workspace/carry/freeze/host jobs,
 controller driver, stream, prompts, evacuation and retention. It reuses unit launch/delivery,
 placement, decision parking, repo and host adapters. Storage owns move SQL; transport owns
 verified channels. Unit core does not import moves; it checks shared lease fields. See service.md

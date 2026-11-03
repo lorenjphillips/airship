@@ -44,7 +44,7 @@ These core primitives are part of the contract.
 | **Unit dir** `$AIRSHIP_HOME/units/<unit>/` | `spec.json` (launch spec, §7.1), `exec.json` (agent sessions core recorded for `airship exec`), `runner.json` (runner checkpoints, opaque to core), `result.json` (runner outcome), `handoff.md`, `prompts/` (rendered templates), `logs/`. A move carries the whole directory. |
 | **cwd strategies** (prepared by core before the runner or agent starts) | `caller` (invoking cwd; local placement only), `repo` (the host's checkout of the repo), `worktree` (new linked worktree at `$AIRSHIP_HOME/worktrees/<repo-name>/<unit>`; options `base`, `branch`, `fetch` refspecs, `detach`, `reuse: "branch"`), `none` (`$AIRSHIP_HOME/units/<unit>/`). `@default` means the remote's default branch (`refs/remotes/<remote>/HEAD`). Repo resolution and identity are defined in `moves.md` §8 (implemented in `airship/repo/`), so worktrees core creates are understood by moves. |
 | **`airship exec`** | The only supported way for a runner to run an agent turn: headless, never prompts, resumable by key, applies the host's permission mode (§7.2). |
-| **`airship _rehydrate <dir> [--json]`** | Core's dependency install (the move mirror rule, `moves.md`). Runners may call it; the default `gate` does. |
+| **`airship _rehydrate <dir> [--json]`** | Explicit dependency setup for a runner's own workspace. The default `gate` calls it. Moves never invoke it or install dependencies. |
 | **`$AIRSHIP_BIN`** | Absolute path of the `airship` wrapper. Hooks and runners call back into the CLI with `--json` through it, so a non-login PATH never matters. |
 | **Permission mode** | `ask`, `auto` or `unattended`, computed on the host that runs the unit (destination host on a move). Exposed as `spec.mode` and `AIRSHIP_MODE`. |
 | **Template rendering** | §8. Core renders every brief section, prompt and name template. |
@@ -103,13 +103,14 @@ refused (exit 2, `reserved_name`).
 
 ### 3.4 Repo overlay (optional; zero config by default)
 
-A repository may carry `<repo>/.airship/`. This spec owns two files there; `moves.md` owns
-`move.json` and `rehydrate`.
+A repository may carry `<repo>/.airship/`. This spec owns the files below; `moves.md` owns
+`move.json`. Its retained `rehydrate` entries apply only to explicit runner dependency setup.
 
 | File | Kind | Content |
 |---|---|---|
 | `.airship/framework.json` | data | An overlay layer limited to `settings`, `brief.sections` (files resolve inside `.airship/`), and `roles.<r>.vars`. `extends`, new roles, executables and permissions are refused (`validate` error; ignored at runtime with a warning). |
 | `.airship/gate` | executable | The gate command used by the default framework (§13.4). |
+| `.airship/rehydrate` | executable | Dependency setup used only by the runner `_rehydrate` command. It requires repo trust and is read from the committed base, never executed by a move. |
 
 Rules for every `.airship/` file core reads, here and in `moves.md`:
 
@@ -324,12 +325,14 @@ repo-side `.airship/move.json` are in `moves.md`; precedence is repo > framework
 | `blockers[]` | Entries of shape `{label, pidfile \| argv \| command, status: wait\|fail, remedy}` (format in `moves.md`). |
 | `preflight` | `move.preflight` hook: extra checks on source and destination (§6.3). |
 | `carry`, `skip`, `max_carry_mb` | Concatenated with built-ins and repo values. |
-| `rehydrate.mode` | `extend` (framework jobs run after core's lockfile jobs), `replace` (only framework jobs), `off`. |
-| `rehydrate.jobs` | `[{"id", "dir", "argv"}]` run by core like its own jobs. `exec` may return more (§6.3). |
+| `rehydrate.mode` | Retained configuration for explicit runner `_rehydrate`: `extend` adds framework jobs to detected jobs, `replace` uses framework jobs only, `off` disables framework/default jobs. Ignored by moves. |
+| `rehydrate.jobs`, `rehydrate.exec`, `rehydrate.timeout_s` | Runner-only dependency jobs `[{"id", "dir", "argv"}]`, optional hook (§6.3), and hook deadline. These fields remain under `move` for compatibility; moves neither plan nor run them. |
 | `resume_note` | Template appended to core's resume prompt. |
 
 The busy probe used before freeze is `refresh.busy_probe` (one probe for both). Destination
 requirements come from `requires.commands` and `roles.<r>.permissions.requires_unattended`.
+Dependency directories skipped during carry stay behind. Destination agents handle missing
+dependencies; a move does not promise workspace setup before resuming the unit.
 
 ### 4.9 `skills`
 
@@ -349,7 +352,7 @@ requirements come from `requires.commands` and `roles.<r>.permissions.requires_u
 
 ### 5.1 Layers (lowest to highest)
 
-1. Core built-ins (refresh values, generic move checks, lockfile rehydrate, lane preamble).
+1. Core built-ins (refresh values, generic move checks, runner dependency setup, lane preamble).
 2. The framework chain, root ancestor first (`default`, then `mine` extends default, …).
 3. `framework_overrides` in config: an inline layer with child syntax. Data only; any `exec`,
    `run` or `resolve` must be an absolute path.
@@ -396,7 +399,7 @@ Every resolved entry carries provenance (`"$from": "default@1.0.0"`), shown by
 ### 6.1 Invocation
 
 - Executable hooks of any language run as `[exe, hook]`. A non-executable `.py` hook resolves optional host-scoped config `frameworks.python` (an absolute interpreter path), else python3 on the hook environment PATH. Airship bundles no interpreter. An invalid explicit path or absent PATH interpreter records hook_interpreter_missing with an actionable hint to configure the path/install python3 or use an executable entrypoint. It is a hook-failure classification in result/log; §6.5 determines the outer command behavior, not an unconditional outer exit 6. This intentionally replaces the legacy bundled-interpreter guarantee. Other non-executable files are refused.
-- cwd is the declaring framework's directory, except `move.rehydrate` (workspace root).
+- cwd is the declaring framework's directory, except the runner's `move.rehydrate` hook (workspace root).
 - stdin: one JSON request, then EOF. No TTY. Started with `start_new_session=True`; on timeout core
   kills the process group.
 - Environment: `AIRSHIP_API=1`, `AIRSHIP_HOME`, `AIRSHIP_BIN`, `AIRSHIP_HOST`,
@@ -457,8 +460,8 @@ The native service runs external and builtin hooks through the same recorded Hel
 boundary in service.md §3. It loads saved state before execution and commits completion through
 the writer after execution without retaining lifecycle or input claims. Failure returns the
 typed outer policy below; refresh retains busy, ticks skip with durable notification dedupe,
-status retains stale cache, preflight produces a leavable fail and rehydrate returns warning
-notes. These outcomes are consumed by their owning lifecycle schedulers, never by granting a
+status retains stale cache, preflight produces a leavable fail and explicit runner rehydrate returns warning
+notes. These outcomes are consumed by their owning lifecycle schedulers or runner, never by granting a
 hook authority to invoke those lifecycle commands itself.
 
 `state` (≤ 64 KB) is persisted per hook and id in
@@ -475,14 +478,14 @@ next call. Ticks and status use it for "last nudged at" and similar.
 | `tick.check` | unit's host, in the tick | `{units: [unit], all: {hosts: [{id, units: [..]}]}, last_sent: {unit: ts}}` | `{actions: [{unit, kind: "send"\|"notify", text}]}` |
 | `status.collect` | each host | `{units: [unit + tags + result]}` | `{units: {<unit>: {chips: [chip], data: {…}}}, host: {chips: [], data: {}}}` |
 | `move.preflight` | source and destination | `{side: "src"\|"dst", unit, spec, process_tree, cwd, repo, mode}` | `{checks: [check]}` |
-| `move.rehydrate` | destination, workspace root | `{root, unit, builtin: [{id, dir, argv}]}` | `{jobs: [{id, dir, argv}], replace: bool, notes: [text]}` |
+| `move.rehydrate` | runner's host and workspace, only during explicit `_rehydrate`; retained hook name, never called by moves | `{root, unit: name}` | `{jobs: [{id, dir, argv}], replace: bool, notes: [text]}` |
 
 Launch `parent` comes from the calling unit for every caller role, or is null for an
 external launch. Resolver output cannot override it. The same caller identity survives
 remote placement.
 
 `unit` objects in inputs are the unit JSON from `status` (`cli.md`), including `tags`, `parent`
-and `result`.
+and `result`. The runner's `move.rehydrate` input carries its unit name instead.
 
 `affinity.worktree_branch`: core prefers the host whose repo index already has a worktree on that
 branch (placement rules in `00-architecture.md`).
@@ -510,12 +513,12 @@ core if the hook did not.
 | `tick.check` | Skipped this tick; added to `status.framework.errors[]`; one notification per check per 24 h. Core tick duties are unaffected. |
 | `status.collect` | Last cache kept and marked `stale_s`. A status read never blocks on a framework. |
 | `move.preflight` | Becomes check `framework.preflight`, level `fail`, `leavable: true`, title "framework preflight crashed: <tail>". |
-| `move.rehydrate` | Becomes a `warn` plus a note in the resume prompt. Never fatal. |
+| `move.rehydrate` | Returns warning notes to the runner's `_rehydrate` operation. No move check or resume-prompt side effect. |
 
 A missing interpreter is recorded as hook_interpreter_missing in hook error/result/log and maps
 through this same table: role.resolve is framework_hook_failed (exit 14); refresh.busy remains
 busy/gives up safely; tick.check skips/reports; status.collect retains stale cache; move.preflight
-is a leavable fail; move.rehydrate warns. Preserve the interpreter remedy through those paths.
+is a leavable fail; the runner's move.rehydrate hook returns warning notes. Preserve the interpreter remedy through those paths.
 It is registered in the refused error class for direct hook failure representation, not a global
 exit-6 override of the outer command. Install hook callers preserve their existing per-hook
 isolation and refuse only when their contract makes that hook fatal.
@@ -975,7 +978,7 @@ Kickoff: "Goal: {{goal}}. Read {{unit.handoff_path}} if it exists. Check `airshi
 - `blockers`: `gh pr merge` in the unit's tree → `wait` ("merge in progress").
 - `preflight` (`bin/move`): src → `info` when the lane's PR has checks running ("checks
   continue on the forge; unaffected"); dst → covered by `requires.commands.gh` (`dest.tools`).
-- `rehydrate`: `extend`, no jobs.
+- `rehydrate`: `extend`, no jobs; used only by explicit runner `_rehydrate`.
 - `moved-note.md`: "Your branch, pushed commits and PR are unaffected. Don't relaunch lanes shown
   as moving."
 
