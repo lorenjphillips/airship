@@ -296,16 +296,19 @@ push is required. Other branches, tags and stash refs stay on the source.
 | Staged changes | `index.patch`, a binary full-index diff from HEAD | Recomputed staged diff SHA-256 |
 | Modified, staged and nonignored untracked working files | `files/`, selected by `git status --porcelain=v1 -z --untracked-files=all` | Per-file SHA-256, symlink target and executable mode |
 | Deleted working paths | Explicit relative paths in `workspace.json` | Absence of the file and tracked-tree verification |
-| Clean tracked files | Bundle only; never duplicated in `files/` | Recomputed binary working-tree diff from HEAD |
+| Clean tracked files | Bundle only; never duplicated in `files/` | Recomputed tracked change set from HEAD and carried-file hashes |
 
 Landing checks out the bundled commit in a fresh repository, applies the staged patch to
 the index, removes deleted paths, then overlays the changed working files. It verifies HEAD,
-the index, the working-tree diff and each carried file against the frozen source. This retains
+the index, the tracked change set and each carried file against the frozen source. This retains
 separate staged and unstaged versions. The native first slice lands detached; shared project
 stores, linked worktrees and branch reconciliation are later slices. Existing full-workspace
 manifests remain readable, including recovery checkpoints.
 
-Git helpers disable optional index locking, hooks and filesystem monitors. Pre-copy follows
+The tracked change set uses NUL-delimited `git diff --name-status --no-renames HEAD`
+without expanding deleted file contents or depending on Git index stat-cache freshness.
+Changed working bytes and executable modes are verified through their individual entries. Git helpers disable
+optional index locking, hooks and filesystem monitors. Pre-copy follows
 the same changed-path selection and never reads ignored file contents. Working-file count
 and byte caps apply to the delta, not the clean tracked tree. History still uses the bounded
 bundle transport; a large history is not a thin bundle in this slice.
@@ -313,10 +316,13 @@ bundle transport; a large history is not a thin bundle in this slice.
 ### 7.3 Ignored files and generated content
 
 Ignored files are never carried. Build outputs and dependency directories stay behind; the
-destination agent rebuilds them. Files deliberately tracked by Git remain part of the bundled
+destination agent rebuilds them. Recognized generated directories (including `node_modules`,
+`target`, `.venv`, `build`, `dist`, `vendor` and directories marked by `CACHEDIR.TAG`) are also
+excluded from untracked carry even without ignore rules. Files deliberately tracked by Git remain part of the bundled
 project tree. The old `moves.carry_ignored` setting does not enable ignored-file transport.
 
-Ignored paths are listed with `git ls-files --others --ignored --exclude-standard -z`.
+Ignored paths are listed with `git ls-files --others --ignored --exclude-standard -z`,
+restricted to the secret-name path patterns to keep generated trees out of the report scan.
 Names matching `.env`, `.env.*`, `*.pem`, `*.key`, `.npmrc` or `.netrc` appear as relative
 paths only in the `ws.ignored` move report and `workspace.json` delta. Their contents and
 symlink targets are never read or copied. The report tells the user to bring required secrets

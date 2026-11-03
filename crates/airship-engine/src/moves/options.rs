@@ -641,6 +641,7 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
     let mut failure = None;
     let until = std::time::Instant::now() + Duration::from_secs(2);
     if git_dir.is_some() {
+        let mut carried_paths = std::collections::BTreeSet::new();
         match super::workspace::changed_paths(root) {
             Err(error) => failure = Some(error.message),
             Ok(changed) => {
@@ -660,6 +661,7 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
                             break;
                         }
                     };
+                    carried_paths.insert(path.clone());
                     count += 1;
                     if metadata.is_dir() {
                         if root.join(&path).join(".git").exists() {
@@ -682,22 +684,22 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
                 }
             }
         }
-        if let Some(names) = git(&[
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-        ]) {
-            for name in names
-                .split(|byte| *byte == 0)
-                .filter(|name| !name.is_empty())
-            {
-                let path = String::from_utf8_lossy(name).into_owned();
-                if let Some(previous) = paths.insert(path.to_lowercase(), PathBuf::from(&path))
-                    && previous != PathBuf::from(&path)
-                {
-                    collisions.push(format!("{} and {}", previous.display(), path));
+        if let Some(names) = git(&["ls-files", "--cached", "-z"]) {
+            use std::os::unix::ffi::OsStrExt;
+            carried_paths.extend(
+                names
+                    .split(|byte| *byte == 0)
+                    .filter(|name| !name.is_empty())
+                    .map(|name| PathBuf::from(std::ffi::OsStr::from_bytes(name))),
+            );
+            for path in carried_paths {
+                for path in path.ancestors().filter(|path| !path.as_os_str().is_empty()) {
+                    if let Some(previous) =
+                        paths.insert(path.to_string_lossy().to_lowercase(), path.to_path_buf())
+                        && previous != path
+                    {
+                        collisions.push(format!("{} and {}", previous.display(), path.display()));
+                    }
                 }
             }
         } else {
@@ -748,11 +750,7 @@ pub fn workspace_checks(root: &std::path::Path, managed_home: &std::path::Path) 
                 if metadata.is_dir() {
                     if entry.path().join(".git").exists() {
                         nested.push(path.to_string_lossy().into_owned());
-                    } else if !matches!(
-                        entry.file_name().to_str(),
-                        Some("node_modules" | "target" | ".venv")
-                    ) && !entry.path().join("CACHEDIR.TAG").exists()
-                    {
+                    } else if !super::workspace::generated_directory(&entry.path()) {
                         pending.push(path);
                     }
                 } else if metadata.is_file() {

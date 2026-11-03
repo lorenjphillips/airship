@@ -51,6 +51,43 @@ fn paths(bytes: &[u8]) -> impl Iterator<Item = PathBuf> + '_ {
         .map(|path| PathBuf::from(OsStr::from_bytes(path)))
 }
 
+pub(crate) fn generated_directory(path: &Path) -> bool {
+    matches!(
+        path.file_name().and_then(|name| name.to_str()),
+        Some(
+            "node_modules"
+                | ".venv"
+                | "venv"
+                | "__pycache__"
+                | ".pytest_cache"
+                | ".mypy_cache"
+                | ".ruff_cache"
+                | ".tox"
+                | ".nox"
+                | ".turbo"
+                | ".next"
+                | ".nuxt"
+                | ".svelte-kit"
+                | ".parcel-cache"
+                | ".cache"
+                | "dist"
+                | "build"
+                | "out"
+                | "coverage"
+                | ".gradle"
+                | ".build"
+                | "DerivedData"
+                | "Pods"
+                | ".terraform"
+                | ".dart_tool"
+                | "target"
+                | "vendor"
+                | "deps"
+                | "_build"
+        )
+    ) || path.join("CACHEDIR.TAG").exists()
+}
+
 pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
     let status = git(
         source,
@@ -66,6 +103,15 @@ pub(crate) fn changed_paths(source: &Path) -> Result<BTreeSet<PathBuf>> {
         }
         let path = PathBuf::from(OsStr::from_bytes(&record[3..]));
         session::relative(&path)?;
+        if &record[..2] == b"??"
+            && path
+                .ancestors()
+                .skip(1)
+                .filter(|path| !path.as_os_str().is_empty())
+                .any(|path| generated_directory(&source.join(path)))
+        {
+            continue;
+        }
         changed.insert(path);
         if record[..2].iter().any(|byte| matches!(byte, b'R' | b'C')) {
             let original = records
@@ -88,6 +134,13 @@ pub(crate) fn ignored_secrets(source: &Path) -> Result<Vec<PathBuf>> {
             "--ignored",
             "--exclude-standard",
             "-z",
+            "--",
+            ":(glob)**/.env",
+            ":(glob)**/.env.*",
+            ":(glob)**/*.pem",
+            ":(glob)**/*.key",
+            ":(glob)**/.npmrc",
+            ":(glob)**/.netrc",
         ]),
     )?;
     Ok(paths(&ignored)
@@ -166,8 +219,8 @@ fn worktree_digest(source: &Path) -> Result<String> {
         source,
         &words(&[
             "diff",
-            "--binary",
-            "--full-index",
+            "--name-status",
+            "-z",
             "--no-renames",
             "--no-ext-diff",
             "--no-textconv",
@@ -273,9 +326,8 @@ fn walk(
                 "nested repositories require explicit leave selection",
             ));
         }
-        if path.file_name().is_some_and(|name| {
-            name == ".git" || name == "node_modules" || name == "target" || name == ".venv"
-        }) || root.join(path).join("CACHEDIR.TAG").exists()
+        if path.file_name().is_some_and(|name| name == ".git")
+            || generated_directory(&root.join(path))
         {
             return Ok(());
         }
@@ -811,10 +863,7 @@ pub fn precopy(source: &Path, cache: &Path) -> Result<u64> {
                 continue;
             }
             if metadata.is_dir() {
-                if !matches!(
-                    entry.file_name().to_str(),
-                    Some(".git" | "node_modules" | ".venv" | "target" | "vendor" | "deps")
-                ) {
+                if entry.file_name() != ".git" && !generated_directory(&entry.path()) {
                     copy(root, &relative, cache, until, bytes, count)?;
                 }
             } else if metadata.is_file()
@@ -1032,12 +1081,14 @@ mod tests {
         let f = Fixture::new()?;
         f.init()?;
         f.put("large", &vec![b'x'; 11 * 1024 * 1024])?;
+        f.put("large-deleted", &vec![b'x'; 40 * 1024 * 1024])?;
         for index in 0..10010 {
             f.put(&format!("tree/{index}"), b"unchanged\n")?;
         }
         f.put("edit", b"before\n")?;
         f.commit()?;
         f.put("edit", b"after\n")?;
+        fs::remove_file(f.source.join("large-deleted")).map_err(error)?;
         let checks = super::super::options::workspace_checks(&f.source, &f.root);
         assert_eq!(
             checks
@@ -1086,6 +1137,8 @@ mod tests {
         }
         f.put("output/large", &vec![b'x'; 11 * 1024 * 1024])?;
         f.put("work", b"tiny\n")?;
+        f.put("node_modules/dependency", b"rebuild dependency\n")?;
+        f.put("build/generated", b"rebuild output\n")?;
         let cache = session::directory(&f.root, Path::new("cache"))?;
         assert_eq!(precopy(&f.source, &cache)?, 5);
         let checks = super::super::options::workspace_checks(&f.source, &f.root);
@@ -1112,6 +1165,8 @@ mod tests {
         );
         assert_eq!(manifest.entries.len(), 1);
         assert_eq!(manifest.bytes, 5);
+        assert!(!f.destination.join("node_modules").exists());
+        assert!(!f.destination.join("build").exists());
         Ok(())
     }
 
