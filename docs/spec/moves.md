@@ -332,6 +332,7 @@ S classifies the workspace at preflight and again at freeze.
 | `git.lfs` | FAIL / WARN | FAIL when D lacks git-lfs. WARN for objects that exist only locally, remedy `git lfs push`. D runs `git lfs pull`. |
 | `git.stash` | INFO | "N stash entries stay on box-a". The stash belongs to the repo, not the unit. |
 | `ws.case_collision` | FAIL | D's filesystem is case-insensitive (probed) and two carried paths differ only in case. The check names both paths. |
+| `ws.dependency_scan` | FAIL, never leavable | The dependency detector walk exceeded its 20,000-entry bound: "Folder too large to scan for dependencies (over 20000 entries)". Preflight still reports every other check; the move itself would fail at snapshot because the dependency plan cannot be computed. Remedy: move a smaller project folder or start the unit in the repository it works on. |
 
 ---
 
@@ -990,7 +991,7 @@ The ids are stable. The catalogue is the registry `checks.CHECKS`, and `docs/mov
 | **unit** | `exists`, `alive` ("finished; nothing to move"), `not_moving` (names the id and state), `on_move` (refuse), `runtime_movable`, `adopted` (info when safe; fail when the runtime tree or exact resume is unavailable), `self` (info: "forces --detach") |
 | **session** | `id` (fail if it can't be determined exactly), `strategy` (info for resume, warn for handoff, info for fresh), `exclusive` (fail: not quiescent at preflight), `dest_cli` (fail if missing, below the minimum, or logged out; warn if older than S), `model`, `ctx_limit`, `trust` (info), `mcp` (warn: user-scope MCP server names on S that are missing on D) |
 | **shared** | `idle` (wait or info), `hard_wait` (wait), `blockers`, `stack` (fail or wait), `strays`, `containers`, `children` (warn: "will be stopped") |
-| **git / ws** | `git.op_in_progress`, `git.conflicts`, `git.index_lock`, `git.submodule_dirty`, `git.lfs`, `git.stash`, `ws.mode`, `ws.source_kept`, `ws.carry_size`, `ws.ignored`, `ws.left_behind`, `ws.nested_repo`, `ws.case_collision`, `ws.history`, `ws.repo_config` |
+| **git / ws** | `git.op_in_progress`, `git.conflicts`, `git.index_lock`, `git.submodule_dirty`, `git.lfs`, `git.stash`, `ws.mode`, `ws.source_kept`, `ws.carry_size`, `ws.ignored`, `ws.left_behind`, `ws.nested_repo`, `ws.case_collision`, `ws.dependency_scan`, `ws.history`, `ws.repo_config` |
 | **dest** | `reachable` (fail → exit 7), `version` (fail on a move API major mismatch, remedy `airship host deploy <id>`; warn on minor skew), `same_host`, `accepts`, `capacity` (fail → exit 3, with counts that include reservations), `memory`, `disk`, `name` (remedy `--rename NEW`), `path`, `branch` (warn), `repo`, `permissions`, `tools` (warn if a rehydrate tool is missing; fail for framework `requires.commands`), `toolchain`, `ports`, `case_insensitive` (info) |
 | **framework** | `framework.<id>`: anything the framework `move.preflight` hook returns, in the same shape. Framework fails are leavable as `--leave framework.<id>`. If the hook crashes, the result is `framework.preflight` fail, with the stderr tail and leavable. |
 

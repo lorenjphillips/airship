@@ -287,7 +287,7 @@ import AppKit
             Screen(name: "main-stale", kind: .window, note: "status feed down: Reconnecting… in the sidebar, rows keep their last state", prepare: { $0.feedUp = false }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-evacuate", kind: .window, note: "the evacuate offer above the inbox", prepare: { $0.evacuateOffer = "Battery at 15% or less" }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-drag", kind: .window, note: "a unit being dragged; the other hosts show what dropping would do", prepare: { s in
-                if let (h, u) = unit(s, "build-auth") { s.beginDrag(MoveSource(host: h, name: u.displayName)) }
+                if let (h, u) = unit(s, "build-auth") { s.startDrag(MoveSource(host: h, name: u.displayName)) }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "search", kind: .window, note: "the sidebar search (⌘F) narrowing rows, items and moves", prepare: { _ in ShellState.shared.filterText = "build" }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-selected", kind: .window, note: "↓ ↓ through the router: the second unit selected and its terminal showing", settle: 3.5, keys: "down,down") { s in AnyView(RootView().environment(s)) },
@@ -768,7 +768,7 @@ import AppKit
     private static func applyLegacy(env: [String: String], store: AirshipStore) {
         if let query = env["AIRSHIP_PALETTE"] { store.paletteQuery = query }
         if let reason = env["AIRSHIP_EVACUATE_OFFER"] { store.evacuateOffer = reason }
-        if let source = env["AIRSHIP_DRAG"], let colon = source.firstIndex(of: ":") { store.beginDrag(MoveSource(host: String(source[..<colon]), name: String(source[source.index(after: colon)...]))) }
+        if let source = env["AIRSHIP_DRAG"], let colon = source.firstIndex(of: ":") { store.startDrag(MoveSource(host: String(source[..<colon]), name: String(source[source.index(after: colon)...]))) }
     }
 
     private static func render(_ screen: Screen, store: AirshipStore, env: [String: String]) {

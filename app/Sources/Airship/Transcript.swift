@@ -292,7 +292,8 @@ final class Transcript: @unchecked Sendable {
             }
             let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
             if let parsed = TranscriptParser.parse(line) {
-                if case .page = parsed { receivedPage = true }
+                if case .page(let page) = parsed { receivedPage = true; ChatPreparation.shared.prepare(page.events ?? []) }
+                if case .event(let event) = parsed { ChatPreparation.shared.prepare([event]) }
                 if case .failure = parsed {
                     reportedFailure = true; stopped = true; self.generation += 1; teardown()
                     deliver(lines + [parsed, .ended], generation: generation, bytes: bytes + line.count)

@@ -44,9 +44,34 @@ struct ChatItem: Equatable, Identifiable {
     init(_ event: TranscriptEvent, reusing prior: ChatItem? = nil) {
         self.event = event
         if let prior, prior.event.text == event.text { blocks = prior.blocks }
-        else { blocks = ChatBlock.parse(event.text ?? "") }
+        else { blocks = ChatPreparation.shared.take(event.text ?? "") ?? ChatBlock.parse(event.text ?? "") }
         if let prior, prior.event.tool?.result?.diff == event.tool?.result?.diff { diff = prior.diff }
         else { diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? [] }
+    }
+}
+
+final class ChatPreparation: @unchecked Sendable {
+    static let shared = ChatPreparation()
+    private let lock = NSLock()
+    private var blocks: [String: [ChatBlock]] = [:]
+    private var order: [String] = []
+    func prepare(_ events: [TranscriptEvent]) {
+        for event in events.suffix(ChatHistory.limit) {
+            guard let text = event.text, !text.isEmpty, lock.withLock({ blocks[text] == nil }) else { continue }
+            let parsed = ChatBlock.parse(text)
+            lock.withLock {
+                guard blocks[text] == nil else { return }
+                blocks[text] = parsed; order.append(text)
+                if order.count > ChatHistory.limit { blocks.removeValue(forKey: order.removeFirst()) }
+            }
+        }
+    }
+    func take(_ text: String) -> [ChatBlock]? {
+        lock.withLock {
+            guard let parsed = blocks.removeValue(forKey: text) else { return nil }
+            order.removeAll { $0 == text }
+            return parsed
+        }
     }
 }
 

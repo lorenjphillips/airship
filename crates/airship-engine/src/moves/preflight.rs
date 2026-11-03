@@ -137,10 +137,23 @@ pub fn inspect(
             "Repair the user-scope MCP configuration",
         )),
     }
-    for job in deps::plan(root)? {
-        if let Some(tool) = job.argv.first().filter(|tool| !tool.contains('/')) {
-            source.tools.insert(tool.clone());
+    match deps::scan(root)? {
+        Some(jobs) => {
+            for job in jobs {
+                if let Some(tool) = job.argv.first().filter(|tool| !tool.contains('/')) {
+                    source.tools.insert(tool.clone());
+                }
+            }
         }
+        None => source.checks.push(check(
+            "ws.dependency_scan",
+            "fail",
+            format!(
+                "Folder too large to scan for dependencies (over {} entries)",
+                deps::SCAN_BOUND
+            ),
+            "Move a smaller project folder, or start the unit in the repository it works on",
+        )),
     }
     for (file, tool) in [
         (".nvmrc", "node"),

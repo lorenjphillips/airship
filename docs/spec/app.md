@@ -400,7 +400,7 @@ new Move from their old display name. Select the original current unit explicitl
     failures are info (`power.battery` / `power.settings` for shared probes).
     Conditions, levels and operator remedies are specified in
     [Always-on Mac doctor rows](cli.md#always-on-mac-doctor-rows).
-- **Toast:** one line, auto-dismiss after 6 s, or sticky for errors with "Copy command".
+- **Toast:** one line, auto-dismiss after 6 s; errors stay 12 s with "Copy command" and close sooner with ✕ or Escape. Persistent failures belong inline, not in toasts.
 - **Confirmation:** permanent Forget and bulk Accept All keep a four-second confirmation toast. Stop and Close to History act immediately and offer 30-second toast recovery.
 
 ---
@@ -861,6 +861,8 @@ with `--before`; paging evicts the far end. Jump reloads the tail. No archive of
 
 The native multiline composer sends on Return, inserts a newline on Shift Return and preserves IME
 composition. It uses the existing `send <unit> --text T` ready gate and preserves drafts on failure.
+The composer grows with its lines up to 144 pt or 30% of the detail height, then scrolls internally;
+the transcript keeps a minimum height and resolves its tail or reading position when its viewport resizes.
 Input captures the current launch and conversation binding synchronously before sending.
 SessionBar’s kind/runtime/host/folder/model chips live in the footer: local choices before launch,
 separate New conversation recovery for launched placement changes, and model/effort/context through

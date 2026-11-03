@@ -17,18 +17,24 @@ pub struct Job {
     pub argv: Vec<String>,
 }
 
+pub const SCAN_BOUND: usize = 20000;
+
 pub fn plan(root: &Path) -> Result<Vec<Job>> {
+    scan(root)?.ok_or_else(|| session::error("dependency detector bound reached"))
+}
+
+pub fn scan(root: &Path) -> Result<Option<Vec<Job>>> {
     fn walk(
         root: &Path,
         relative: &Path,
         jobs: &mut BTreeMap<(PathBuf, String), Job>,
         count: &mut usize,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         for entry in fs::read_dir(root.join(relative)).map_err(session::error)? {
             let entry = entry.map_err(session::error)?;
             *count += 1;
-            if *count > 20000 {
-                return Err(session::error("dependency detector bound reached"));
+            if *count > SCAN_BOUND {
+                return Ok(false);
             }
             let metadata = fs::symlink_metadata(entry.path()).map_err(session::error)?;
             let name = entry.file_name();
@@ -46,8 +52,9 @@ pub fn plan(root: &Path) -> Result<Vec<Job>> {
                         | ".dart_tool"
                         | ".yarn"
                         | "__pycache__"
-                ) {
-                    walk(root, &relative.join(entry.file_name()), jobs, count)?;
+                ) && !walk(root, &relative.join(entry.file_name()), jobs, count)?
+                {
+                    return Ok(false);
                 }
                 continue;
             }
@@ -142,11 +149,10 @@ pub fn plan(root: &Path) -> Result<Vec<Job>> {
                 jobs.insert(key, candidate);
             }
         }
-        Ok(())
+        Ok(true)
     }
     let mut jobs = BTreeMap::new();
-    walk(root, Path::new(""), &mut jobs, &mut 0)?;
-    Ok(jobs.into_values().collect())
+    Ok(walk(root, Path::new(""), &mut jobs, &mut 0)?.then(|| jobs.into_values().collect()))
 }
 
 fn execute(
@@ -259,6 +265,23 @@ mod tests {
             plan(&root)?[0].argv,
             vec!["pnpm", "install", "--frozen-lockfile"]
         );
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn scan_reports_the_entry_bound_instead_of_failing()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-move-deps-bound-{}",
+            crate::operations::random_hex(8)?
+        ));
+        fs::create_dir(&root)?;
+        for index in 0..=SCAN_BOUND {
+            fs::write(root.join(format!("f{index}")), b"")?;
+        }
+        assert!(scan(&root)?.is_none());
+        assert!(plan(&root).is_err());
         fs::remove_dir_all(root)?;
         Ok(())
     }

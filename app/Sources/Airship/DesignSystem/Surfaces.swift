@@ -82,6 +82,7 @@ struct AListChrome: NSViewRepresentable {
         var passes = 0
         var widths: [ObjectIdentifier: CGFloat] = [:]
         var observers: [NSObjectProtocol] = []
+        let tables = NSHashTable<NSTableView>.weakObjects()
         deinit { for o in observers { NotificationCenter.default.removeObserver(o) } }
         func start() {
             // SwiftUI installs search and table views after the first hosting-view layout.
@@ -99,40 +100,48 @@ struct AListChrome: NSViewRepresentable {
         func polish() {
             guard let anchor, let window = anchor.window, colors.count == 6 else { return }
             let area = anchor.convert(anchor.bounds, to: nil)
-            func walk(_ view: NSView) {
-                let frame = view.convert(view.bounds, to: nil)
-                if let table = view as? NSTableView, abs(frame.minX - area.minX) < 40 || area.intersects(frame) {
-                    table.backgroundColor = sidebar && AWindowChrome.usesNativeSurfaces ? .clear : colors[sidebar ? 0 : 1]
-                    if table.usesAlternatingRowBackgroundColors { table.usesAlternatingRowBackgroundColors = false }
-                    if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
-                    if sidebar {
-                        if table.selectionHighlightStyle != .none { table.selectionHighlightStyle = .none }
-                        if table.intercellSpacing != .zero { table.intercellSpacing = .zero }
-                        if let outline = table as? NSOutlineView, outline.indentationPerLevel != 0 { outline.indentationPerLevel = 0 }
-                        table.focusRingType = .none
+            func style(_ table: NSTableView, _ frame: NSRect) {
+                tables.add(table)
+                let background = sidebar && AWindowChrome.usesNativeSurfaces ? NSColor.clear : colors[sidebar ? 0 : 1]
+                if table.backgroundColor != background { table.backgroundColor = background }
+                if table.usesAlternatingRowBackgroundColors { table.usesAlternatingRowBackgroundColors = false }
+                if table.rowHeight != rowHeight { table.rowHeight = rowHeight }
+                if sidebar {
+                    if table.selectionHighlightStyle != .none { table.selectionHighlightStyle = .none }
+                    if table.intercellSpacing != .zero { table.intercellSpacing = .zero }
+                    if let outline = table as? NSOutlineView, outline.indentationPerLevel != 0 { outline.indentationPerLevel = 0 }
+                    if table.focusRingType != .none { table.focusRingType = .none }
+                }
+                else {
+                    for column in table.tableColumns {
+                        column.headerCell.font = .systemFont(ofSize: headerFontSize, weight: .medium)
+                        column.headerCell.textColor = colors[5]
                     }
-                    else {
-                        for column in table.tableColumns {
-                            column.headerCell.font = .systemFont(ofSize: headerFontSize, weight: .medium)
-                            column.headerCell.textColor = colors[5]
-                        }
-                        for row in 0..<table.numberOfRows { table.rowView(atRow: row, makeIfNecessary: false)?.isEmphasized = false }
-                        let width = tableWidth ?? table.enclosingScrollView?.contentSize.width ?? frame.width
-                        let id = ObjectIdentifier(table)
-                        if width > 0, widths[id] != width || passes < 8 {
-                            widths[id] = width
-                            let fractions: [CGFloat] = table.tableColumns.count == 5 ? [0.23, 0.19, 0.26, 0.12, 0.20] : [0.30, 0.17, 0.17, 0.36]
-                            if table.tableColumns.count == fractions.count {
-                                table.columnAutoresizingStyle = .noColumnAutoresizing
-                                // The inset table adds 16 pt between content columns and 16 pt at each edge.
-                                let contentWidth = max(240, width - 32 - CGFloat(fractions.count - 1) * 16)
-                                for (column, fraction) in zip(table.tableColumns, fractions) {
-                                    column.minWidth = 32; column.maxWidth = 10000; column.width = floor(contentWidth * fraction)
-                                }
+                    for row in 0..<table.numberOfRows { table.rowView(atRow: row, makeIfNecessary: false)?.isEmphasized = false }
+                    let width = tableWidth ?? table.enclosingScrollView?.contentSize.width ?? frame.width
+                    let id = ObjectIdentifier(table)
+                    if width > 0, widths[id] != width || passes < 8 {
+                        widths[id] = width
+                        let fractions: [CGFloat] = table.tableColumns.count == 5 ? [0.23, 0.19, 0.26, 0.12, 0.20] : [0.30, 0.17, 0.17, 0.36]
+                        if table.tableColumns.count == fractions.count {
+                            table.columnAutoresizingStyle = .noColumnAutoresizing
+                            // The inset table adds 16 pt between content columns and 16 pt at each edge.
+                            let contentWidth = max(240, width - 32 - CGFloat(fractions.count - 1) * 16)
+                            for (column, fraction) in zip(table.tableColumns, fractions) {
+                                column.minWidth = 32; column.maxWidth = 10000; column.width = floor(contentWidth * fraction)
                             }
                         }
                     }
                 }
+            }
+            let known = tables.allObjects.filter { $0.window === window }
+            if passes >= 8, !known.isEmpty {
+                for table in known { style(table, table.convert(table.bounds, to: nil)) }
+                return
+            }
+            func walk(_ view: NSView) {
+                let frame = view.convert(view.bounds, to: nil)
+                if let table = view as? NSTableView, abs(frame.minX - area.minX) < 40 || area.intersects(frame) { style(table, frame) }
                 for child in view.subviews { walk(child) }
             }
             if let root = window.contentView { walk(root) }

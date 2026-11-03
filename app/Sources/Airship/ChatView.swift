@@ -64,6 +64,8 @@ struct ChatPane: View {
 
     var body: some View {
         GeometryReader { geometry in
+            let transcriptFloor = min(Space.scaled(120), geometry.size.height * 0.25)
+            let prompt = promptHeight(geometry.size.height)
             VStack(spacing: 0) {
                 if chat.find.open { ConversationFindBar(term: term, find: chat.find) }
                 if chat.contextSession != nil {
@@ -138,8 +140,9 @@ struct ChatPane: View {
                         if phase == .idle && atBottom && chat.history.pending == 0 { chat.history.browsing = false }
                     }
                     .onScrollGeometryChange(for: ChatScrollGeometry.self) { geometry in
-                        ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50)
+                        ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50, height: geometry.containerSize.height)
                     } action: { old, new in
+                        if new.height != old.height { settle(proxy) }
                         atBottom = new.bottom
                         if userScrolling && new.offset < old.offset - 2 && !new.bottom { chat.history.browsing = true }
                         if userScrolling && new.top && !old.top && chat.history.browsing { page(proxy) }
@@ -149,15 +152,7 @@ struct ChatPane: View {
                         visibleEvent = chat.history.items.first { visible.contains($0.id) }?.id
                         if KeyRouter.debug { NSLog("Airship keys: chat visible %d", visibleEvent == nil ? 0 : 1) }
                     }
-                    .onChange(of: ZoomState.shared.level) { _, _ in
-                        // Reflow invalidates the lazy stack's estimated offsets. Resolve a concrete
-                        // message after layout, keeping the reading location or the live tail.
-                        let browsing = chat.history.browsing
-                        let target = browsing ? visibleEvent : "chat-bottom"
-                        DispatchQueue.main.async {
-                            if let target { proxy.scrollTo(target, anchor: browsing ? .top : .bottom) }
-                        }
-                    }
+                    .onChange(of: ZoomState.shared.level) { _, _ in settle(proxy) }
                     .onChange(of: chat.history.revision) { _, _ in
                         chat.observeQueue(chat.queue(unit), target: term)
                         chat.find.update(chat.history.items)
@@ -193,9 +188,10 @@ struct ChatPane: View {
                             }.padding(.bottom, 8)
                         }
                     }
+                    .frame(minHeight: transcriptFloor)
                 }
                 if chat.contextSession == nil && !store.canCompose(term) { readOnlyFooter }
-                if chat.contextSession == nil && store.canCompose(term) { dock(noticeLimit: max(100, geometry.size.height - promptHeight - 110 - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - promptHeight - 120)))
+                if chat.contextSession == nil && store.canCompose(term) { dock(prompt: prompt, noticeLimit: max(100, geometry.size.height - prompt - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - prompt - 120)))
                     .layoutPriority(1) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -215,6 +211,15 @@ struct ChatPane: View {
         .onChange(of: unit?.queue) { _, value in
             if (value?.revision ?? 0) >= (chat.queueOverride?.revision ?? 0) { chat.queueOverride = nil }
             chat.observeQueue(chat.queue(unit), target: term)
+        }
+    }
+    private func settle(_ proxy: ScrollViewProxy) {
+        // Reflow invalidates the lazy stack's estimated offsets. Resolve a concrete
+        // message after layout, keeping the reading location or the live tail.
+        let browsing = chat.history.browsing
+        let target = browsing ? visibleEvent : "chat-bottom"
+        DispatchQueue.main.async {
+            if let target { proxy.scrollTo(target, anchor: browsing ? .top : .bottom) }
         }
     }
     private func page(_ proxy: ScrollViewProxy) {
@@ -314,10 +319,12 @@ struct ChatPane: View {
         }.padding(.horizontal, Space.x24).padding(.vertical, Space.x12)
     }
 
-    private var promptHeight: CGFloat { Space.scaled(min(144, max(60, CGFloat(chat.draft.components(separatedBy: "\n").count) * 20 + 24))) }
+    private func promptHeight(_ available: CGFloat) -> CGFloat {
+        min(Space.scaled(min(144, max(60, CGFloat(chat.draft.components(separatedBy: "\n").count) * 20 + 24))), max(Space.scaled(60), available * 0.3))
+    }
     private var working: Bool { ["working", "starting", "refreshing"].contains(activity ?? "") }
     @State private var noticeHeight: CGFloat = 260
-    private func dock(noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
+    private func dock(prompt: CGFloat, noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             FileTransferFeedback(target: term)
             if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.unavailable != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
@@ -346,7 +353,7 @@ struct ChatPane: View {
                 }, onImage: { data in
                     chat.attachImage(data, target: term, store: store)
                 }, onFileHover: { store.fileDropHover = $0 ? term.id : nil }, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)
-                    .frame(height: promptHeight)
+                    .frame(height: prompt)
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
                     AIconButton("paperclip", size: .md, help: Shortcuts.find(.attachFiles).noKeyReason ?? "Attach files or images") {
@@ -406,7 +413,7 @@ struct ChatPane: View {
         return false
     }
 }
-private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool }
+private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool; var height: CGFloat }
 
 struct ChatEventRow: View, Equatable {
     @Environment(AirshipStore.self) private var store

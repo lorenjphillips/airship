@@ -67,13 +67,14 @@ enum ConnectionPhase: String {
 
 @MainActor @Observable final class AirshipStore {
     var inventory: [InventoryHost] = []
-    var frames: [String: HostStatus] = [:]
-    var lastSeen: [String: Date] = [:]
+    var frames: [String: HostStatus] = [:] { didSet { refreshStale() } }
+    @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
     private var frameTimes: [String: Double] = [:]
-    var feedUp = false
+    var feedUp = false { didSet { refreshStale() } }
     private(set) var active = true
-    var healthTime = Date()
-    private(set) var feedInterval = 5
+    @ObservationIgnored var healthTime = Date() { didSet { refreshStale() } }
+    private(set) var feedInterval = 5 { didSet { refreshStale() } }
+    private(set) var staleHosts: Set<String> = []
     var onboarding: Int?
     var connection: ConnectionPhase = .starting
     var connectionFailure: Envelope?
@@ -202,7 +203,15 @@ enum ConnectionPhase: String {
     }
     func label(_ host: String) -> String { frames[host]?.label ?? inventory.first { $0.id == host }?.label ?? host }
     func permissions(_ host: String) -> HostPermissions? { frames[host]?.permissions ?? inventory.first { $0.id == host }?.permissions }
-    func isStale(_ host: String, now: Date? = nil) -> Bool { !feedUp || frames[host] == nil || frames[host]?.reachable == false || frames[host]?.error != nil || (now ?? healthTime).timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2) }
+    func isStale(_ host: String, now: Date? = nil) -> Bool {
+        guard let now else { return frames[host] == nil || staleHosts.contains(host) }
+        return stale(host, now: now)
+    }
+    private func stale(_ host: String, now: Date) -> Bool { !feedUp || frames[host] == nil || frames[host]?.reachable == false || frames[host]?.error != nil || now.timeIntervalSince(lastSeen[host] ?? .distantPast) >= Double(feedInterval * 2) }
+    private func refreshStale() {
+        let next = Set(frames.keys.filter { stale($0, now: healthTime) })
+        if next != staleHosts { staleHosts = next }
+    }
     var units: [(String, Unit)] { hosts.flatMap { h in (frames[h]?.units ?? []).map { (h, $0) } } }
     var decisions: [(String, Decision)] { hosts.flatMap { h in (frames[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving || $0.isDeliveryUnknown }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) } }
     var unattendedCount: Int { hosts.filter { permissions($0)?.mode == "unattended" }.count }
@@ -519,7 +528,8 @@ enum ConnectionPhase: String {
     func setToast(_ value: Toast, duration: TimeInterval = 6) {
         toast = value; toastGeneration += 1
         let generation = toastGeneration
-        if !value.error { Task { try? await Task.sleep(nanoseconds: UInt64(duration * 1_000_000_000)); if generation == toastGeneration { toast = nil } } }
+        let lifetime = value.error ? max(duration, 12) : duration
+        Task { try? await Task.sleep(nanoseconds: UInt64(lifetime * 1_000_000_000)); if generation == toastGeneration { toast = nil } }
     }
     private var shellWindows: [UUID: PlainShellWindow] = [:]
     func openShell(_ host: String, _ target: String, title: String? = nil) {
@@ -639,6 +649,14 @@ enum ConnectionPhase: String {
         }
     }
     func beginDrag(_ source: MoveSource) {
+        guard drag != source else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            guard active, drag == nil, NSEvent.pressedMouseButtons & 1 != 0 else { return }
+            startDrag(source)
+        }
+    }
+    func startDrag(_ source: MoveSource) {
         dragRead?.cancel()
         drag = source; dropChecks = [:]
         dragRead = Task {
@@ -652,7 +670,7 @@ enum ConnectionPhase: String {
                     if host.checks?.contains(where: { $0.grade == "fail" }) == true { host.verdict = "fail" }
                     return host
                 }
-            } else { show(e, args: ["move", "check", source.target, "--to", "all"]) }
+            }
             let unchecked = HostCheck(verdict: "fail", headline: e.succeeded ? "This machine did not answer the move check" : e.error?.message ?? "Move check failed")
             for host in hosts where host != source.host && dropChecks[host] == nil { dropChecks[host] = unchecked }
         }
