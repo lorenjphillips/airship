@@ -451,6 +451,8 @@ struct ChatEventRow: View, Equatable {
                     if expanded || currentMatch != nil { MarkdownBlocks(blocks: item.blocks, findQuery: findQuery, activeOccurrence: activeOccurrence).foregroundStyle(P.text2) }
                 }
             case "tool": tool
+            case "notice" where isLongNotice:
+                longNotice
             case "notice":
                 HStack(spacing: 12) {
                     Rectangle().fill(P.border).frame(height: 1)
@@ -462,6 +464,31 @@ struct ChatEventRow: View, Equatable {
             }
             if item.event.truncated == true { AButton("Load full message", kind: .quiet, size: .sm, action: onFull) }
         }
+    }
+    /// Compaction summaries and other multi-paragraph notices collapse to one divider row; the body opens in a card.
+    private var isLongNotice: Bool { let text = item.event.text ?? ""; return text.count > 160 || text.contains("\n") }
+    private var longNoticeTitle: String {
+        let text = (item.event.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.hasPrefix("This session is being continued") || text.localizedCaseInsensitiveContains("summary") && text.count > 400 { return "Summary of earlier conversation" }
+        let first = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text
+        return first.count > 80 ? String(first.prefix(79)) + "…" : first
+    }
+    private var longNotice: some View {
+        let open = expanded || currentMatch != nil
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 12) {
+                Rectangle().fill(P.border).frame(height: 1)
+                AButton(longNoticeTitle, kind: .quiet, size: .sm, glyph: open ? .chevronDown : .chevronRight) { expanded.toggle() }.fixedSize()
+                    .accessibilityLabel(longNoticeTitle).accessibilityValue(open ? "Expanded" : "Collapsed")
+                Rectangle().fill(P.border).frame(height: 1)
+            }
+            if open {
+                MarkdownBlocks(blocks: item.blocks, findQuery: findQuery, activeOccurrence: activeOccurrence)
+                    .foregroundStyle(P.text2).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(16)
+                    .background(P.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).stroked(P.border, radius: 12)
+            }
+        }.padding(.vertical, 4)
     }
     private var activeOccurrence: Int? { currentMatch.flatMap { FindText.ranges(FindText.content(item.event), findQuery).firstIndex(of: $0) } }
     private func fieldHighlight(_ value: String, offset: Int) -> AttributedString {
