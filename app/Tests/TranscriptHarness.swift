@@ -3,6 +3,21 @@ import SwiftUI
 
 // Standalone coverage for command-line-tools hosts without XCTest.
 struct TermTarget: Equatable, Sendable { var host: String; var target: String; var title: String }
+final class PreparationHeartbeat: @unchecked Sendable {
+    let started = DispatchSemaphore(value: 0)
+    let heartbeat = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var responsive = false
+    var observedHeartbeat: Bool { lock.withLock { responsive } }
+    func prepare(_ events: [TranscriptEvent]) {
+        if events.count > 1 {
+            started.signal()
+            let received = heartbeat.wait(timeout: .now() + 2) == .success
+            lock.withLock { responsive = received }
+        }
+        ChatPreparation.shared.prepare(events)
+    }
+}
 @main struct TranscriptHarness {
     @MainActor static func main() async throws {
         let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
@@ -103,6 +118,47 @@ struct TermTarget: Equatable, Sendable { var host: String; var target: String; v
         let burstProcess = Int32(try String(contentsOf: burstPID, encoding: .utf8))!
         bounded.stop(); try await Task.sleep(for: .milliseconds(1100))
         precondition(kill(burstProcess, 0) == -1, "Overflow left an owned reader alive")
+        let costly = dir.appendingPathComponent("costly"), costlyPID = dir.appendingPathComponent("costly-pid")
+        let costlyPage = dir.appendingPathComponent("costly-page")
+        let markdown = String(repeating: "- **Prepared** `code` and [a link](https://example.invalid).\n", count: 60)
+        let costlyEvents = (0..<200).map { index in
+            JSONValue.object(["id": .string("costly-\(index)"), "kind": .string("assistant"), "text": .string("Page \(index)\n\n" + markdown)])
+        }
+        var costlyBytes = try JSONEncoder().encode(Envelope.success(.object(["session_id": .string("session"), "events": .array(costlyEvents)])))
+        costlyBytes.append(10)
+        precondition(costlyBytes.count < 1_048_576)
+        try costlyBytes.write(to: costlyPage)
+        let costlyBody = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(costlyPID.path) + "\nprintf '%s\\n' " + Shell.q(eventLine) + "\n/bin/sleep 0.1\n/bin/cat " + Shell.q(costlyPage.path) + "\nwhile IFS= read -r line; do :; done\n"
+        try costlyBody.write(to: costly, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: costly.path)
+        let probe = PreparationHeartbeat()
+        var costlyFrames: [String] = []
+        let preparing = Transcript(path: costly.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), prepare: { probe.prepare($0) }) { lines in
+            for line in lines {
+                if case .event(let event) = line { costlyFrames.append(event.id) }
+                if case .page(let page) = line { costlyFrames.append("page-\(page.events?.count ?? 0)") }
+            }
+        }
+        preparing.start()
+        func waitForPreparation() -> Bool { probe.started.wait(timeout: .now() + 5) == .success }
+        let preparationStarted = waitForPreparation()
+        var heartbeatRan = false
+        let heartbeatStart = Date()
+        var heartbeatDelay = 0.0
+        DispatchQueue.main.async {
+            MainActor.assumeIsolated {
+                heartbeatDelay = Date().timeIntervalSince(heartbeatStart)
+                heartbeatRan = true
+                probe.heartbeat.signal()
+            }
+        }
+        for _ in 0..<500 where costlyFrames.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        preparing.stop(); try await Task.sleep(for: .milliseconds(1100))
+        let costlyProcess = Int32(try String(contentsOf: costlyPID, encoding: .utf8))!
+        precondition(kill(costlyProcess, 0) == -1, "Costly preparation left an owned reader alive")
+        precondition(preparationStarted && heartbeatRan && probe.observedHeartbeat, "Main actor waited behind transcript preparation")
+        precondition(costlyFrames == ["live", "page-200"], "Preparation reordered or duplicated delivery")
+        print(String(format: "Main-actor heartbeat during held costly preparation: %.2f ms; ordered 200-event page delivered", heartbeatDelay * 1000))
         var lossFailures = 0
         func lossCheck(_ condition: Bool, _ message: String) {
             FileHandle.standardOutput.write(Data("\(condition ? "PASS" : "FAIL") \(message)\n".utf8))

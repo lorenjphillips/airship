@@ -166,6 +166,7 @@ final class Transcript: @unchecked Sendable {
     private let target: TermTarget
     private let selector: String
     private let handler: Handler
+    private let prepare: @Sendable ([TranscriptEvent]) -> Void
     private var process: Process?
     private var input: FileHandle?
     private var output: FileHandle?
@@ -180,12 +181,18 @@ final class Transcript: @unchecked Sendable {
     private var initialDeadline: DispatchWorkItem?
     private var pendingLines: [TranscriptLine] = []
     private var pendingBytes = 0
-    private var deliveryScheduled = false
+    private var delivery: DispatchWorkItem?
+    private var deliveryID: UUID?
+    private var deliveringEvents = 0
+    private var deliveringBytes = 0
 
-    init(path: String, target: TermTarget, selector: String? = nil, loadTail: Bool = false, onLines: @escaping Handler) {
+    init(path: String, target: TermTarget, selector: String? = nil, loadTail: Bool = false,
+         prepare: @escaping @Sendable ([TranscriptEvent]) -> Void = { ChatPreparation.shared.prepare($0) },
+         onLines: @escaping Handler) {
         self.path = path; self.target = target; self.selector = selector ?? target.target; readingTail = loadTail; handler = onLines
+        self.prepare = prepare
     }
-    deinit { teardown() }
+    deinit { delivery?.cancel(); teardown() }
     func start() {
         queue.async { [self] in
             guard stopped else { return }
@@ -194,7 +201,7 @@ final class Transcript: @unchecked Sendable {
         }
     }
     func stop() {
-        queue.async { [self] in stopped = true; generation += 1; pendingLines = []; pendingBytes = 0; teardown() }
+        queue.async { [self] in stopped = true; generation += 1; pendingLines = []; pendingBytes = 0; cancelDelivery(); teardown() }
     }
     private func teardown() {
         initialDeadline?.cancel(); initialDeadline = nil
@@ -292,8 +299,8 @@ final class Transcript: @unchecked Sendable {
             }
             let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
             if let parsed = TranscriptParser.parse(line) {
-                if case .page(let page) = parsed { receivedPage = true; ChatPreparation.shared.prepare(page.events ?? []) }
-                if case .event(let event) = parsed { ChatPreparation.shared.prepare([event]) }
+                if case .page(let page) = parsed { receivedPage = true; prepare(page.events ?? []) }
+                if case .event(let event) = parsed { prepare([event]) }
                 if case .failure = parsed {
                     reportedFailure = true; stopped = true; self.generation += 1; teardown()
                     deliver(lines + [parsed, .ended], generation: generation, bytes: bytes + line.count)
@@ -312,24 +319,37 @@ final class Transcript: @unchecked Sendable {
     }
     private func deliver(_ lines: [TranscriptLine], generation gen: Int, bytes: Int = 1024) {
         pendingLines += lines; pendingBytes += bytes
-        if pendingLines.count > ChatDeliveryLimit.events || pendingBytes > ChatDeliveryLimit.bytes {
+        if pendingLines.count + deliveringEvents > ChatDeliveryLimit.events || pendingBytes + deliveringBytes > ChatDeliveryLimit.bytes {
             generation += 1; stopped = true; teardown()
+            cancelDelivery()
             var failure = Envelope.local("store_busy", "Conversation display fell behind", hint: "Reconnect to load the latest native conversation. No input was retried.")
             failure.error?.details = .object(["resync": .bool(true)])
             pendingLines = [.failure(failure), .ended]; pendingBytes = 1024
         }
-        guard !deliveryScheduled else { return }
-        deliveryScheduled = true
+        scheduleDelivery()
+    }
+    private func cancelDelivery() {
+        delivery?.cancel(); delivery = nil; deliveryID = nil
+        deliveringEvents = 0; deliveringBytes = 0
+    }
+    private func scheduleDelivery() {
+        guard deliveryID == nil, !pendingLines.isEmpty else { return }
+        let id = UUID(), batch = pendingLines
+        deliveringEvents = batch.count; deliveringBytes = pendingBytes
+        pendingLines = []; pendingBytes = 0; deliveryID = id
         let callback = handler
-        DispatchQueue.main.async { [weak self] in
+        let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            let batch = self.queue.sync {
-                let batch = self.pendingLines
-                self.pendingLines = []; self.pendingBytes = 0; self.deliveryScheduled = false
-                return batch
+            MainActor.assumeIsolated { callback(batch) }
+            self.queue.async {
+                guard self.deliveryID == id else { return }
+                self.delivery = nil; self.deliveryID = nil
+                self.deliveringEvents = 0; self.deliveringBytes = 0
+                self.scheduleDelivery()
             }
-            if !batch.isEmpty { MainActor.assumeIsolated { callback(batch) } }
         }
+        delivery = work
+        DispatchQueue.main.async(execute: work)
     }
 }
 

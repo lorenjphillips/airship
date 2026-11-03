@@ -855,6 +855,10 @@ add/remove colors. Notices divide the conversation quietly. A multi-line or long
 
 `LazyVStack` lays out only visible rows. `ChatHistory` retains at most 400 events and their prepared
 markdown/diff data. Initial reads retain the tail before preparing; duplicate events do no markdown work.
+The transcript queue freezes each delivery batch before dispatching it to the main actor, which
+never synchronously waits for that queue. One delivery remains scheduled until its asynchronous
+acknowledgment; pending and in-flight records share the 400-record/8 MiB delivery limits. Stop
+cancels a queued delivery, and overflow replaces queued history with an explicit resync failure.
 A full live window reloads a fresh 200-event tail to keep the CLI’s opaque earlier cursor valid.
 Scroll-up pauses insertion at the reading position, exposes Jump to latest and pages 100 earlier events
 with `--before`; paging evicts the far end. Jump reloads the tail. No archive of rendered rows is retained.
