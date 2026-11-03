@@ -23,6 +23,13 @@ pub struct HelperRoot {
     pub active: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FanOutRefusal {
+    Onward,
+    Changed,
+    Unverified,
+}
+
 pub fn verify_local_with_helpers(
     peer: PeerCredentials,
     inspector: &impl ProcessInspector,
@@ -121,6 +128,33 @@ impl VerifiedCaller {
         }
         self.restrictions = self.restrictions.intersect(&current.restrictions);
         Ok(())
+    }
+
+    pub fn fan_out_copy(
+        &self,
+        inspector: &impl ProcessInspector,
+        managed: &ManagedRoots<'_>,
+        helpers: &[HelperRoot],
+    ) -> Result<VerifiedCaller, FanOutRefusal> {
+        let VerificationEvidence::Local(evidence) = &self.evidence else {
+            return Err(
+                if matches!(self.evidence, VerificationEvidence::Delegated(_)) {
+                    FanOutRefusal::Onward
+                } else {
+                    FanOutRefusal::Unverified
+                },
+            );
+        };
+        let mut copy = verify_local_with_helpers(evidence.peer, inspector, managed, helpers)
+            .map_err(|_| FanOutRefusal::Unverified)?;
+        if copy.principal != self.principal {
+            return Err(FanOutRefusal::Changed);
+        }
+        copy.narrow(&CallerHints {
+            restrictions: self.restrictions.clone(),
+            ..Default::default()
+        });
+        Ok(copy)
     }
 
     pub fn admit_with_helpers(

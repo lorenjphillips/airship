@@ -1269,3 +1269,129 @@ fn runners_keep_unit_launch_step_and_session() -> Result<(), Box<dyn std::error:
     );
     Ok(())
 }
+
+#[test]
+fn fan_out_copy_reverifies_local_callers_and_keeps_restrictions() -> Result<(), CallerUnverified> {
+    let inspector = FakeInspector::normal();
+    let mut origin = verify_local(peer(), &inspector, &managed(&[]))?;
+    origin.narrow(&CallerHints {
+        restrictions: Restrictions {
+            read_only: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    });
+    let copy = origin
+        .fan_out_copy(&inspector, &managed(&[]), &[])
+        .map_err(|_| CallerUnverified)?;
+    assert!(copy.verified());
+    assert_eq!(copy.principal(), origin.principal());
+    assert!(copy.restrictions().read_only);
+    let roots = [root(20, "unit-a")];
+    assert_eq!(
+        origin.fan_out_copy(&inspector, &managed(&roots), &[]).err(),
+        Some(FanOutRefusal::Changed)
+    );
+    Ok(())
+}
+
+#[test]
+fn fan_out_copy_refuses_onward_forwarding_for_delegated_callers()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        paths::Paths,
+        transport::{DelegatedCaller, Enrollment, ServiceIdentity, TrustStore},
+    };
+    use airship_protocol::{
+        CommandId,
+        ipc::{
+            CallerBinding, ChannelBinding, DelegatedPrincipal, DelegatedRequest,
+            DelegatedRestrictions, Invocation, ProcessStart, RequestKey, TargetScope,
+        },
+    };
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "airship-fan-out-{}",
+        crate::operations::random_hex(12)?
+    )));
+    std::fs::DirBuilder::new().mode(0o700).create(&fixture.0)?;
+    let uid = std::fs::metadata(&fixture.0)?.uid();
+    let a = ServiceIdentity::generate(
+        &Paths::resolve(&fixture.0.join("a"), uid)?,
+        "box-a",
+        "generation-a",
+    )?;
+    let b = ServiceIdentity::generate(
+        &Paths::resolve(&fixture.0.join("b"), uid)?,
+        "box-b",
+        "generation-b",
+    )?;
+    let trust = TrustStore::new(&b);
+    trust.enroll(Enrollment {
+        endpoint: a.endpoint().clone(),
+        certificate: a.certificate(),
+    })?;
+    let authority = trust.lease(&b, &a.endpoint().identity)?;
+    let mut request = DelegatedRequest {
+        binding: ChannelBinding {
+            origin: a.endpoint().clone(),
+            destination: b.endpoint().clone(),
+            connection_id: "a".repeat(32),
+            minor: 0,
+        },
+        sequence: 1,
+        scope: TargetScope {
+            host: "box-b".into(),
+            unit: None,
+        },
+        remaining_ms: 5000,
+        hop_count: 1,
+        caller: CallerBinding {
+            principal: DelegatedPrincipal::External {
+                origin_host: "box-a".into(),
+                boot_id: "fixture-boot".into(),
+                pid: 20,
+                uid,
+                start: ProcessStart::Linux { ticks: 1 },
+            },
+            restrictions: DelegatedRestrictions::default(),
+            evidence_digest: "b".repeat(64),
+            policy_revision: 0,
+        },
+        request_key: RequestKey {
+            random: "c".repeat(32),
+            issued_at: 1,
+        },
+        invocation: Invocation {
+            command: CommandId::MoveCheck,
+            arguments: serde_json::Map::from_iter([
+                ("target".into(), serde_json::json!("box-b:unit")),
+                ("to".into(), serde_json::json!("all")),
+            ]),
+            options: Default::default(),
+        },
+        body: None,
+        request_hash: String::new(),
+    };
+    request.request_hash = crate::transport::request_hash(&request)?;
+    let delegated = DelegatedCaller::for_test(
+        request,
+        authority,
+        std::time::Instant::now() + std::time::Duration::from_secs(5),
+    );
+    let caller = verify_delegate(&delegated, &Restrictions::default())?;
+    assert!(caller.verified());
+    assert!(caller.evidence().is_err());
+    let inspector = FakeInspector::normal();
+    assert_eq!(
+        caller.fan_out_copy(&inspector, &managed(&[]), &[]).err(),
+        Some(FanOutRefusal::Onward)
+    );
+    Ok(())
+}

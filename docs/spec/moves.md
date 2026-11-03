@@ -49,7 +49,7 @@ Each guarantee is a test assertion (§24).
 | Workspace | Carried and verified (§7–§9). |
 | Session | Carried and resumed by its exact id (§11). |
 | Process | Restarted. Only `--when now` loses the turn in flight, and the resume prompt tells the agent so. |
-| Host-local | Dependencies are rebuilt (§10). Docker, ports and logins are checked, never copied. |
+| Host-local | Dependencies are not installed (§10). Docker, ports and logins are checked, never copied. |
 | Control | Travels with the unit: the unit spec, unit state, the unit dir `$AIRSHIP_HOME/units/<unit>/` (`spec.json`, `exec.json`, `runner.json`, `result.json`, `handoff.md`, `prompts/`), and the decisions the unit owns. Files the runtime adapter generates on each host (per-session settings, briefs) are regenerated on D, never copied. |
 
 ### 2.2 Parties
@@ -152,7 +152,7 @@ PREPARE: fully reversible; S files untouched; D runs no process
  5 snapshot   S bundle + manifest (manifest written last)                               [packing]
  6 transfer   S → driver → D tar stream; D verifies every sha256 → `staged`             [copying]
  7 prepare    D repo, worktree, commits, staged/unstaged patches, files, digest and index-tree
-              verify, session import, unit dir, decisions committed as `moving`, deps → `prepared`
+              verify, session import, unit dir, decisions committed as `moving` → `prepared`
                                                                                          [rebuilding]
 COMMIT
  8 fence      S CAS snapshotted → committing (refused if rolled_back or cancelled)
@@ -232,7 +232,7 @@ reserved | staged | prepared → expired           (TTL GC; removes created path
 Fields:
 - `created[{kind: worktree|branch|mirror|file|dir|trust, path|name, repo}]`. This lets abort undo exactly what this import created and nothing else, subject to the runtime-owned trust cleanup limit in §11.6.
 - `cwd`, `pane`, `resumed_at`, `size0`, `ws_digest_prepared`.
-- `rehydrate[{id, cmd, ok, last_line}]`, `go_delivered_at`, `salvage[]`, `abort_reason`.
+- `go_delivered_at`, `salvage[]`, `abort_reason`.
 
 ### 5.4 Driver lease
 
@@ -332,7 +332,6 @@ S classifies the workspace at preflight and again at freeze.
 | `git.lfs` | FAIL / WARN | FAIL when D lacks git-lfs. WARN for objects that exist only locally, remedy `git lfs push`. D runs `git lfs pull`. |
 | `git.stash` | INFO | "N stash entries stay on box-a". The stash belongs to the repo, not the unit. |
 | `ws.case_collision` | FAIL | D's filesystem is case-insensitive (probed) and two carried paths differ only in case. The check names both paths. |
-| `ws.dependency_scan` | FAIL, never leavable | The dependency detector walk exceeded its 20,000-entry bound: "Folder too large to scan for dependencies (over 20000 entries)". Preflight still reports every other check; the move itself would fail at snapshot because the dependency plan cannot be computed. Remedy: move a smaller project folder or start the unit in the repository it works on. |
 
 ---
 
@@ -421,55 +420,22 @@ The rule: never reset, never fail.
 
 ---
 
-## 10. Dependency rehydration
+## 10. Dependencies
 
-The plan is computed on S at snapshot, stored in `manifest.deps`, and shown in preflight.
+Moves do not detect or install dependencies; the destination agent handles missing dependencies.
+Preflight does not scan the workspace for lockfiles, the snapshot records no dependency plan and
+D runs no install jobs before go. Dependency directories that the carry rules skip stay behind.
+`plan.deps` and `manifest.deps` stay in the `airship/v1` schemas for compatibility and are
+omitted. `airship _rehydrate <dir>` for framework runners is unaffected.
 
-### 10.1 The mirror rule
+### 10.1 Toolchains
 
-1. One `git ls-files -z` call finds the tracked lockfiles.
-2. A lockfile becomes a job **only if its in-tree dependency dir existed on S**. Nothing is installed on D that wasn't installed on S.
+Version pins (`.nvmrc`, `.node-version`, `.python-version`, `engines`, `packageManager`) are
+compared between S and D. A mismatch is a WARN (`dest.toolchain`).
 
-| Lockfile | Must exist on S | Command on D (frozen; never rewrites the lock) |
-|---|---|---|
-| `pnpm-lock.yaml` | `node_modules` | `pnpm install --frozen-lockfile` (falls back to `corepack pnpm`) |
-| `package-lock.json` | `node_modules` | `npm ci` |
-| `yarn.lock` | `node_modules` or `.yarn/install-state.gz` | berry: `yarn install --immutable`; classic: `yarn install --frozen-lockfile` |
-| `bun.lock`, `bun.lockb` | `node_modules` | `bun install --frozen-lockfile` |
-| `uv.lock` | `.venv` | `uv sync --frozen` (+ `--all-packages` when `[tool.uv.workspace]` is present) |
-| `poetry.lock` | in-project `.venv` | `poetry install --no-interaction --sync` |
-| `Pipfile.lock` | `.venv` | `pipenv sync` |
-| `requirements*.txt` | `.venv` with `pyvenv.cfg` | `python3.X -m venv .venv && .venv/bin/pip install -r <file>`, with X taken from `pyvenv.cfg` |
-| `Gemfile.lock` | `vendor/bundle` or `.bundle/config` | `bundle install` |
-| `composer.lock` | `vendor` | `composer install --no-interaction` |
-| `mix.lock` | `deps` | `mix deps.get` |
-| `pubspec.lock` | `.dart_tool` | `dart pub get` or `flutter pub get` |
-| `go.sum`, `Cargo.lock`, Gradle, Maven, SwiftPM | (global cache) | No job. INFO: "fetches on first build". |
+### 10.2 Disk check on D
 
-The detector table is `deps.DETECTORS`. `airship _rehydrate <dir>` (used by framework runners) uses the same table without the mirror filter, because a fresh worktree has no dependency dirs.
-
-### 10.2 Toolchains
-
-- If a `mise.toml` or `.tool-versions` file exists and `mise` (or `asdf`) is on D, it runs first.
-- Version pins (`.nvmrc`, `.node-version`, `.python-version`, `engines`, `packageManager`) are compared between S and D. A mismatch is a WARN (`dest.toolchain`).
-- **direnv.** If S had allowed `.envrc`, D runs `direnv allow` for the identical content (trust is mirrored), and both the jobs and the resumed unit run under `direnv exec`. If D lacks direnv, it is a WARN.
-
-### 10.3 Execution
-
-- Jobs run under the D user's login shell (`$SHELL -l -c`), two at a time, each with a `moves.install_timeout_s` (900) timeout.
-- Their environment includes `AIRSHIP_MOVE_ID`, `AIRSHIP_MOVE_FROM`, `AIRSHIP_MOVE_TO` and `AIRSHIP_UNIT`.
-- Precedence is repo, then framework, then built-in (§19). A repo `.airship/rehydrate` executable, or a framework `move.rehydrate` in `replace` mode, replaces auto-detection.
-
-**Never fatal.** A failed job becomes:
-- a WARN in the move record;
-- a resume-prompt line: "`pnpm install --frozen-lockfile` failed here (<last line>); run it before tests";
-- a `deps` chip on the moved row.
-
-There is no retry without the frozen flag.
-
-### 10.4 Disk check on D
-
-D needs `moves.disk_floor_gb` (5) + 3 × the bundle size + the dependency-dir sizes measured on S. S measures those with a bounded `du` (3 s budget); if it times out, the report says "≥ N MB".
+D needs `moves.disk_floor_gb` (5) + 3 × the bundle size.
 
 ---
 
@@ -763,7 +729,6 @@ Delivered once, in `go`. `go_delivered_at` makes delivery idempotent. Each line 
 - The last completed step (Codex: the newest `agent_message`; Claude: the last assistant text).
 - Paths, only when they differ: "Paths changed: <old root> is now <new root>, and <old home>/ is now <new home>/."
 - The branch rename and the push hint.
-- Dependency install failures.
 - Items left behind (`--leave`) and files over the size cap.
 - Compose services still running on box-a.
 - The model, if it changed.
@@ -962,7 +927,6 @@ All fields are optional. `docs/protocol.md` and the app's model must tolerate th
                       "carry":{"commits":3,"staged":2,"unstaged":5,"untracked":12,"ignored":4,"mb":1.8,
                                "ignored_examples":[".env",".env.local"]},
                       "not_carried":[{"path":"web/node_modules","why":"rebuilt"}],"left_behind":[]},
-         "deps":["pnpm install --frozen-lockfile (web/)","uv sync --frozen (api/)"],
          "stops":["pnpm dev (port 3000)"],"waits_for":["idle (up to 4h)"],
          "model":{"value":"<model>","source":"tier:best","changed":false},
          "permissions":{"source":"unattended","dest":"ask"},"decisions":0,"estimated_seconds":35},
@@ -974,7 +938,7 @@ All fields are optional. `docs/protocol.md` and the app's model must tolerate th
 Source session, workspace, process, blocker and container facts are inspected once per check.
 Destination probes run concurrently, bounded to eight hosts, using the enrolled service bridge's
 optional `move-preflight-v1` capability. The read-only probe compares user-scope MCP names,
-dependency commands and version pins, bind-tests source listening ports, probes filesystem case
+version pins, bind-tests source listening ports, probes filesystem case
 behavior, and evaluates the destination framework's commands and preflight hook. An unavailable
 probe remains a warning rather than a successful fact; `--strict` promotes warnings as usual.
 Only a probed case-insensitive destination makes carried case collisions fatal.
@@ -991,8 +955,8 @@ The ids are stable. The catalogue is the registry `checks.CHECKS`, and `docs/mov
 | **unit** | `exists`, `alive` ("finished; nothing to move"), `not_moving` (names the id and state), `on_move` (refuse), `runtime_movable`, `adopted` (info when safe; fail when the runtime tree or exact resume is unavailable), `self` (info: "forces --detach") |
 | **session** | `id` (fail if it can't be determined exactly), `strategy` (info for resume, warn for handoff, info for fresh), `exclusive` (fail: not quiescent at preflight), `dest_cli` (fail if missing, below the minimum, or logged out; warn if older than S), `model`, `ctx_limit`, `trust` (info), `mcp` (warn: user-scope MCP server names on S that are missing on D) |
 | **shared** | `idle` (wait or info), `hard_wait` (wait), `blockers`, `stack` (fail or wait), `strays`, `containers`, `children` (warn: "will be stopped") |
-| **git / ws** | `git.op_in_progress`, `git.conflicts`, `git.index_lock`, `git.submodule_dirty`, `git.lfs`, `git.stash`, `ws.mode`, `ws.source_kept`, `ws.carry_size`, `ws.ignored`, `ws.left_behind`, `ws.nested_repo`, `ws.case_collision`, `ws.dependency_scan`, `ws.history`, `ws.repo_config` |
-| **dest** | `reachable` (fail → exit 7), `version` (fail on a move API major mismatch, remedy `airship host deploy <id>`; warn on minor skew), `same_host`, `accepts`, `capacity` (fail → exit 3, with counts that include reservations), `memory`, `disk`, `name` (remedy `--rename NEW`), `path`, `branch` (warn), `repo`, `permissions`, `tools` (warn if a rehydrate tool is missing; fail for framework `requires.commands`), `toolchain`, `ports`, `case_insensitive` (info) |
+| **git / ws** | `git.op_in_progress`, `git.conflicts`, `git.index_lock`, `git.submodule_dirty`, `git.lfs`, `git.stash`, `ws.mode`, `ws.source_kept`, `ws.carry_size`, `ws.ignored`, `ws.left_behind`, `ws.nested_repo`, `ws.case_collision`, `ws.history`, `ws.repo_config` |
+| **dest** | `reachable` (fail → exit 7), `version` (fail on a move API major mismatch, remedy `airship host deploy <id>`; warn on minor skew), `same_host`, `accepts`, `capacity` (fail → exit 3, with counts that include reservations), `memory`, `disk`, `name` (remedy `--rename NEW`), `path`, `branch` (warn), `repo`, `permissions`, `tools` (fail for framework `requires.commands`), `toolchain`, `ports`, `case_insensitive` (info) |
 | **framework** | `framework.<id>`: anything the framework `move.preflight` hook returns, in the same shape. Framework fails are leavable as `--leave framework.<id>`. If the hook crashes, the result is `framework.preflight` fail, with the stderr tail and leavable. |
 
 ### 18.4 Human render
@@ -1023,7 +987,6 @@ Every block is replaceable. Precedence is repo > framework > built-in. Framework
 | caps | `max_carry_mb` | same | 500 |
 | blockers | `blockers[]` | `blockers` (declarative) + `preflight` hook (JSON facts in, checks out) | §12.1 generic classes |
 | busy probe | — | `refresh.busy_probe` (shared with refresh) | dialog, refresh phase, git, IRREVERSIBLE |
-| rehydrate | `rehydrate[]` argv list, or the `.airship/rehydrate` executable (replaces detection; needs trust) | `rehydrate {mode: extend\|replace\|off, exec}` | §10 mirror-rule table |
 | destination requirements | — | `requires.commands` (with `for_roles`), `roles.<r>.permissions.requires_unattended`, `roles.<r>.on_move` | runtime installed and logged in |
 | prompt extras | — | `resume_note` template | §13 |
 
@@ -1047,7 +1010,7 @@ There is one canonical format for repo and framework blockers:
 
 ### 19.2 Core registries
 
-Each registry is a plain data table that tests and forks may replace: `deps.DETECTORS`, `checks.CHECKS`, `freeze.IRREVERSIBLE`, `carry.SKIP`, and per-adapter `blocking_screens`.
+Each registry is a plain data table that tests and forks may replace: `checks.CHECKS`, `freeze.IRREVERSIBLE`, `carry.SKIP`, and per-adapter `blocking_screens`.
 
 ---
 
@@ -1077,7 +1040,7 @@ The app is a thin client over the CLI. [app.md](app.md) owns layout and styling;
   - A "Change box-b permissions…" button opens the host Permissions sheet ([app.md](app.md) §7). That sheet explains each mode and how to undo it, and needs the host id typed before switching to Full Access. When it closes, the drop sheet re-runs the check.
 - **Will carry:** the counts line plus the names of ignored files.
 - **Won't carry:** rebuilt dirs, and files left behind with the reason for each. Each leavable fail gets a checkbox ("Leave the dirty submodule vendor/x behind") that adds `--leave`.
-- **Plan:** session resume, handoff or fresh; where the repo comes from and the history size; deps to install; services that will stop; the model that will be used.
+- **Plan:** session resume, handoff or fresh; where the repo comes from and the history size; services that will stop; the model that will be used.
 - **Checks:** fails first (red), each with its remedy and a "Copy fix" button; then waits and warnings (amber); then "17 checks passed", collapsed.
 - **Button:** "Move", or "Move after it finishes" when there are waits (adds `--after-blockers`). It is disabled while checking and while any unticked fail remains.
 - The app runs `airship move … --detach --json` and follows progress through its normal status feed.
@@ -1086,7 +1049,7 @@ The app is a thin client over the CLI. [app.md](app.md) owns layout and styling;
 
 - The source row becomes a ghost with a phase badge: "→ box-b · waiting for idle | stopping | packing | copying | rebuilding | starting | verifying | handing over". Hovering shows a phase stepper with timings from `move show`.
 - The destination section shows an arriving row: "from box-a · verifying".
-- Arrived rows show "from box-a" plus any of these chips: deps, handoff, permissions changed, model changed, worktree kept.
+- Arrived rows show "from box-a" plus any of these chips: handoff, permissions changed, model changed, worktree kept.
 
 ### 20.4 Terminal states
 
@@ -1199,11 +1162,11 @@ These are part of the gate before the repo goes public (see [testing.md](testing
 | **Freeze** | Hard waits hold under `now` (dialog, refresh, git, irreversible, busy probe); declared blockers of each kind, wait vs fail; shared stack; strays killed in an owned worktree vs left alone in a checkout; owned containers keep the worktree; ports captured and bind-tested; quiescence failure before freeze (fail) and after (rollback). |
 | **Adapters** | Claude slug fixtures (`/tmp` symlink, long path). Codex id selection ignores sub-agent rollouts and refuses when ambiguous. `.jsonl` and `.jsonl.zst` carried to the same relative path, plus the index line and child rollouts. The TUI argv has `tui.resume_cwd` and no prompt. **D's mode wins**: Full Access S → ask D emits no bypass flag; ask S → Full Access D adds it. `requires_unattended` fail. Explicit model missing from the roster → warn and launch unchanged; tier re-resolve warn; default info. Blocking screens per CLI version. |
 | **Runner units** | A runner lane moved mid-agent-step: the unit dir travels, it is held at `airship exec` until `go`, completed steps are skipped, the exec key resumes the same session, and the PR step runs once. A unit that finishes during quiesce → exit 0 `finished`. |
-| **Prompt** | Paths only when different; services; deps notes; branch rename; interrupted turn; model change; orchestrator line; `resume_note`. |
+| **Prompt** | Paths only when different; services; branch rename; interrupted turn; model change; orchestrator line; `resume_note`. |
 | **Crash matrix** (generated) | A simulated set of hosts: a fake transport plus a ledger of live processes per host. For each of the 13 steps × each fault {refuse, fail, short unknown, unknown beyond the window, durable driver-job/service termination before/after a state/event transaction, S reboot, D reboot, concurrent forced rollback, second driver / take-over, controller sleep}: run, then `resume` until terminal. Assert G1 (never more than one live copy, at any instant), G2 (S's digest unchanged unless released), G6, a terminal code in the expected set, that a second `resume` is a no-op with the same code, and that losing derived driver progress doesn't change the outcome. |
 | **Concurrency** | The tick, Stop hook, clear watcher and `send` all hammer a unit during quiesce and freeze: no `/clear` after the lease, no restart, `send` → 5. A SessionEnd from the freeze records `frozen`. An answer during the move → 5, then delivered exactly once after `go`. Two moves plus an evacuate onto one host never exceed its slots (reservations). |
 | **Evacuate plan** | Caps, heavy first, `accepts`, `evacuate_target`, an unhealthy host skipped, the docker tag, per-destination concurrency, exit rollup. |
-| **E2E** (3 fake hosts: separate `AIRSHIP_HOME`s, `tmux -L` sockets, an ssh shim, the installed native executable, stdin closed; one host with a macOS-style home root) | A lane, an agent and an orchestrator (with an open decision) keep their session id and a byte-exact workspace. `--when now`. `AIRSHIP_MOVE_FAULT=<step>:<kind>` (honoured only with `AIRSHIP_TEST=1`) produces every exit code: 0, 3, 5, 6, 7, 8, 10, 11, 12, 13. The fault injector abruptly terminates the fixture driver job or host service at each phase; restart the isolated service and resume its durable job (including the tick reconciliation path) until the move finishes. All original phase, workspace, session and live-copy crash assertions remain required. S self-heals before the fence. A pnpm and a uv fixture rehydrate. D's permission mode applies. `move check --to all` validates against its schema. All of this under framework `default`, `none` and a deleted framework. |
+| **E2E** (3 fake hosts: separate `AIRSHIP_HOME`s, `tmux -L` sockets, an ssh shim, the installed native executable, stdin closed; one host with a macOS-style home root) | A lane, an agent and an orchestrator (with an open decision) keep their session id and a byte-exact workspace. `--when now`. `AIRSHIP_MOVE_FAULT=<step>:<kind>` (honoured only with `AIRSHIP_TEST=1`) produces every exit code: 0, 3, 5, 6, 7, 8, 10, 11, 12, 13. The fault injector abruptly terminates the fixture driver job or host service at each phase; restart the isolated service and resume its durable job (including the tick reconciliation path) until the move finishes. All original phase, workspace, session and live-copy crash assertions remain required. S self-heals before the fence. D's permission mode applies. `move check --to all` validates against its schema. All of this under framework `default`, `none` and a deleted framework. |
 | **App** | Decoding `move{}` with missing fields; the sheet state builder (leave toggles and waits → argv); fixture renders of every progress and terminal state; the permission-change path from the drop sheet. |
 | **Manual, recorded in the PR** | One real Claude move and one real Codex move between two machines (one with a `.zst` rollout, one onto an Asks-first host); one injected rollback; one move to a host that has never seen the repo (mirror), and one with no remote access (full bundle). All in a throwaway `AIRSHIP_HOME` and tmux socket. |
 
@@ -1217,7 +1180,6 @@ These are part of the gate before the repo goes public (see [testing.md](testing
 4. `hostops.py`, `driver.py` and `stream.py`, run against the stub runtime.
 5. The lease checks in core: send, tick, hooks, clear watcher, sweep, answer, and the exec hold.
 6. The spikes (§23), then the Claude and Codex adapter move methods with fixtures.
-7. `deps.py`.
 8. Evacuate.
 9. The app sheet, states, the permission-change path, and the evacuate offer.
 10. `docs/moves.md`, with the exit-code table and the check catalogue generated from the registries.
@@ -1300,8 +1262,6 @@ handoff budget. A handoff or a session without history allocates a fresh destina
 at preflight; an established exact-resume move keeps its native ID. Handoff content and the
 old transcript are carried in the digest-checked bundle and referenced by go.
 
-Dependency plans apply the source dependency-directory mirror rule. Intent is durable before
-installing; a restarted uncertain install produces a warning and is not automatically rerun.
 Retained bundle garbage collection requires a terminal record, matching retention receipt,
 matching full bundle digest and expiry. It removes only that retained bundle. Workspaces and
 native transcripts are retained when ownership or change safety cannot be established.

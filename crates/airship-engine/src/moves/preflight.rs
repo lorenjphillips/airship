@@ -1,4 +1,4 @@
-use super::{command, deps, options::check, session};
+use super::{command, options::check, session};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -135,24 +135,6 @@ pub fn inspect(
             "warn",
             format!("Source MCP inspection failed: {}", failure.message),
             "Repair the user-scope MCP configuration",
-        )),
-    }
-    match deps::scan(root)? {
-        Some(jobs) => {
-            for job in jobs {
-                if let Some(tool) = job.argv.first().filter(|tool| !tool.contains('/')) {
-                    source.tools.insert(tool.clone());
-                }
-            }
-        }
-        None => source.checks.push(check(
-            "ws.dependency_scan",
-            "fail",
-            format!(
-                "Folder too large to scan for dependencies (over {} entries)",
-                deps::SCAN_BOUND
-            ),
-            "Move a smaller project folder, or start the unit in the repository it works on",
         )),
     }
     for (file, tool) in [

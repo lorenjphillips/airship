@@ -397,7 +397,7 @@ fn stopped_background_children_travel_in_durable_freeze_and_resume_prompt() -> T
     )?;
     let source = record(&connection, Role::Source)?;
     assert_eq!(source.freeze.as_ref(), Some(&proof));
-    let text = options::continuation(&source, "/fixture/work", None, &[]);
+    let text = options::continuation(&source, "/fixture/work", None);
     assert!(text.contains("These processes were stopped: watcher (pid 77), subagent (pid 78)."));
     let legacy = json!({"launch":"launch-source","process_identity":"boot-test:ticks:17","source_stopped_at":1000,"session_quiescent_at":1001});
     assert!(

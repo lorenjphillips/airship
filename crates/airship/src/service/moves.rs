@@ -330,26 +330,23 @@ async fn dispatch_request(
             return Ok((report, None));
         }
         if text(invocation, "to") == "all" {
+            if matches!(
+                caller.verification_evidence(),
+                identity::VerificationEvidence::Delegated(_)
+            ) {
+                return Err(fan_out_refusal(identity::FanOutRefusal::Onward));
+            }
             let source = Box::pin(inspect_preflight(service, caller, invocation)).await?;
-            let peer = caller
-                .evidence()
-                .map_err(|failure| error(failure.code(), failure.to_string()))?
-                .peer;
-            let principal = caller.principal().clone();
-            let restrictions = caller.restrictions().clone();
+            let origin = &*caller;
             let mut destinations = Config::load(&service.home)?.hosts;
             destinations.retain(|host| host != &source.saved.host);
             let permits = tokio::sync::Semaphore::new(8);
             let futures = destinations.into_iter().map(|destination| {
                 let permits = &permits;
-                let principal = &principal;
-                let restrictions = &restrictions;
                 let source = &source;
                 async move {
                     let _permit = permits.acquire().await.map_err(|failure|error("internal",failure.to_string()))?;
-                    let mut caller = identity::verify_local_with_helpers(peer,&NativeProcessInspector,&scope(&service.host,service.uid,&service.current_roots().await?),&framework::roots(service).await?).map_err(|failure|error(failure.code(),failure.to_string()))?;
-                    if caller.principal()!=principal {return Err(error("caller_unverified","Move preflight caller changed"));}
-                    caller.narrow(&identity::CallerHints { restrictions:restrictions.clone(),..Default::default() });
+                    let mut caller = origin.fan_out_copy(&NativeProcessInspector,&scope(&service.host,service.uid,&service.current_roots().await?),&framework::roots(service).await?).map_err(fan_out_refusal)?;
                     let mut resolved = invocation.clone();
                     resolved.arguments.insert("to".into(),json!(destination));
                     let report = match preflight_destination(service,&mut caller,&resolved,source).await {
@@ -443,6 +440,22 @@ fn permission_mode(value: &Value) -> &str {
         .as_str()
         .or_else(|| value.as_str())
         .unwrap_or("ask")
+}
+
+fn fan_out_refusal(refusal: identity::FanOutRefusal) -> ErrorRecord {
+    match refusal {
+        identity::FanOutRefusal::Onward => error(
+            "delegation_invalid",
+            "move check --to all cannot forward onward from a delegated request; run it on the controller",
+        ),
+        identity::FanOutRefusal::Changed => {
+            error("caller_unverified", "Move preflight caller changed")
+        }
+        identity::FanOutRefusal::Unverified => error(
+            "caller_unverified",
+            "caller provenance could not be verified",
+        ),
+    }
 }
 
 async fn record(service: &Service, id: &str, role: Role) -> Result<Record, ErrorRecord> {
@@ -991,14 +1004,6 @@ async fn effect(
                     &serde_json::to_vec(&carry).map_err(|e| error("internal", e.to_string()))?,
                 )
                 .map_err(adapter_error)?;
-                let dependencies = moves::deps::plan(&source_path).map_err(adapter_error)?;
-                moves::session::put(
-                    &bundle,
-                    Path::new("deps.json"),
-                    &serde_json::to_vec(&dependencies)
-                        .map_err(|e| error("internal", e.to_string()))?,
-                )
-                .map_err(adapter_error)?;
                 moves::workspace::bundle_digest(&bundle).map_err(adapter_error)
             })
             .await
@@ -1385,7 +1390,6 @@ async fn prepare_destination(
             moves::session::put(&history, &file.path, &bytes).map_err(adapter_error)?;
         }
     }
-    rehydrate(service, source, &workspace).await?;
     Ok(Evidence::Prepared {
         workspace_digest: destination
             .manifest_sha256
@@ -1546,12 +1550,7 @@ async fn launch_unit(
         );
         spec.launch.env.insert(
             "AIRSHIP_MOVE_CONTINUATION".into(),
-            moves::options::continuation(
-                source,
-                &spec.cwd,
-                spec.model.as_deref(),
-                &dependency_notes(service, &source.binding.id)?,
-            ),
+            moves::options::continuation(source, &spec.cwd, spec.model.as_deref()),
         );
     }
     spec.launch.prompt = None;
@@ -2265,7 +2264,6 @@ async fn advance_destination(
                         &source,
                         &saved.spec.cwd,
                         saved.spec.model.as_deref(),
-                        &dependency_notes(service, id)?,
                     ),
                 },
                 Some(saved.launch_id),
@@ -2283,13 +2281,8 @@ async fn advance_destination(
             let path = reference.config.join(path);
             let metadata = std::fs::symlink_metadata(&path)
                 .map_err(|failure| error("preflight_failed", failure.to_string()))?;
-            let notes = dependency_notes(service, &source.binding.id)?;
-            let mut text = moves::options::continuation(
-                &source,
-                &saved.spec.cwd,
-                saved.spec.model.as_deref(),
-                &notes,
-            );
+            let mut text =
+                moves::options::continuation(&source, &saved.spec.cwd, saved.spec.model.as_deref());
             if source.spec["strategy"] == "handoff" {
                 let bundle = artifact(service, id, "bundle")?;
                 let handoff = moves::session::read(&bundle, Path::new("handoff.md"))
@@ -5603,75 +5596,6 @@ async fn selected_destination(
         "no_capacity",
         "no enrolled destination accepts this unit",
     ))
-}
-
-fn dependency_notes(service: &Service, id: &str) -> Result<Vec<String>, ErrorRecord> {
-    let path = artifact(service, id, "deps-result.json")?;
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let parent = path
-        .parent()
-        .ok_or_else(|| error("internal", "dependency receipt path"))?;
-    serde_json::from_slice(
-        &moves::session::read(parent, Path::new("deps-result.json")).map_err(adapter_error)?,
-    )
-    .map_err(|e| error("internal", e.to_string()))
-}
-
-async fn rehydrate(
-    service: &Service,
-    source: &Record,
-    workspace: &Path,
-) -> Result<(), ErrorRecord> {
-    let bundle = artifact(service, &source.binding.id, "bundle")?;
-    if !bundle.join("deps.json").exists() {
-        return Ok(());
-    }
-    let jobs: Vec<moves::deps::Job> = serde_json::from_slice(
-        &moves::session::read(&bundle, Path::new("deps.json")).map_err(adapter_error)?,
-    )
-    .map_err(|e| error("internal", e.to_string()))?;
-    if jobs.is_empty() {
-        return Ok(());
-    }
-    let root = artifact(service, &source.binding.id, "deps-intent.json")?
-        .parent()
-        .ok_or_else(|| error("internal", "dependency intent path"))?
-        .to_path_buf();
-    if root.join("deps-result.json").exists() {
-        return Ok(());
-    }
-    let notes = if root.join("deps-intent.json").exists() {
-        vec!["Dependency installation was interrupted; its outcome is unknown. Verify dependencies before tests.".into()]
-    } else {
-        moves::session::put(
-            &root,
-            Path::new("deps-intent.json"),
-            &serde_json::to_vec(&jobs).map_err(|e| error("internal", e.to_string()))?,
-        )
-        .map_err(adapter_error)?;
-        let workspace = workspace.to_path_buf();
-        let environment = BTreeMap::from([
-            ("AIRSHIP_MOVE_ID".into(), source.binding.id.clone()),
-            ("AIRSHIP_MOVE_FROM".into(), source.binding.source.clone()),
-            ("AIRSHIP_MOVE_TO".into(), source.binding.destination.clone()),
-            ("AIRSHIP_UNIT".into(), source.name.clone()),
-            ("PATH".into(), std::env::var("PATH").unwrap_or_default()),
-        ]);
-        tokio::task::spawn_blocking(move || {
-            moves::deps::run(&workspace, &jobs, &environment, Duration::from_secs(900))
-        })
-        .await
-        .map_err(|e| error("internal", e.to_string()))?
-    };
-    moves::session::put(
-        &root,
-        Path::new("deps-result.json"),
-        &serde_json::to_vec(&notes).map_err(|e| error("internal", e.to_string()))?,
-    )
-    .map_err(adapter_error)?;
-    Ok(())
 }
 
 async fn empty_session(

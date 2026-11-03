@@ -218,12 +218,7 @@ pub fn apply_with_roster(
     Ok(resolution.warnings)
 }
 
-pub fn continuation(
-    source: &super::Record,
-    cwd: &str,
-    model: Option<&str>,
-    deps: &[String],
-) -> String {
+pub fn continuation(source: &super::Record, cwd: &str, model: Option<&str>) -> String {
     let old = &source.spec["unit"]["spec"];
     let args = &source.spec["request"]["arguments"];
     let mut lines = vec![format!(
@@ -263,7 +258,6 @@ pub fn continuation(
                 .join(", ")
         ));
     }
-    lines.extend(deps.iter().cloned());
     if let Some(note) = source.spec["resume_note"]
         .as_str()
         .filter(|note| !note.is_empty())

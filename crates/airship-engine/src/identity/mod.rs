@@ -1,7 +1,9 @@
 mod move_job;
 pub use move_job::{move_job, revalidate_move_job};
 mod helpers;
-pub use helpers::{CallbackScope, HelperRoot, ServedUnit, verify_local_with_helpers};
+pub use helpers::{
+    CallbackScope, FanOutRefusal, HelperRoot, ServedUnit, verify_local_with_helpers,
+};
 mod delegated;
 pub use delegated::{DelegatedEvidence, VerificationEvidence, verify_delegate};
 

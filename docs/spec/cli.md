@@ -1522,7 +1522,6 @@ Single destination:
                       "repo":"mirror clone from github.com/you/app","history":"thin","history_mb":0.3,
                       "carry":{"commits":3,"staged":2,"unstaged":5,"untracked":12,"ignored":4,"mb":1.8,"ignored_examples":[".env",".env.local"]},
                       "not_carried":[{"path":"web/node_modules","why":"rebuilt"}],"left_behind":[]},
-         "deps":["pnpm install --frozen-lockfile (web/)"],
          "stops":["pnpm dev (port 3000)"],"waits_for":["idle (up to 4h)"],
          "model":{"value":"<model>","source":"tier:best","changed":false},
          "permissions":{"source":"unattended","dest":"ask"},"decisions":0,"estimated_seconds":35},
