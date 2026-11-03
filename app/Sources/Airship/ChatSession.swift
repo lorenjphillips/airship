@@ -258,6 +258,7 @@ import Observation
     }
     private func apply(_ page: TranscriptPage, target: TermTarget, store: AirshipStore) {
         guard accepts(page, target: target, store: store) else { return }
+        TimingLog.write("chat page \(target.id) events=\(page.events?.count ?? 0) reason=\(page.reason ?? "-")")
         loading = false
         unavailable = page.unavailableMessage
         unavailableReason = page.reason

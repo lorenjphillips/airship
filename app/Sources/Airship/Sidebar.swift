@@ -409,8 +409,8 @@ struct UnitSidebarRow: View {
             if r == rowID, !isOpen { ShellState.shared.detailsRequest = nil; details = true }
         }
         .onChange(of: details) { _, open in if KeyRouter.debug { NSLog("Airship keys: details %@ %@", rowID.key, open ? "open" : "closed") } }
-        .onDrag {
-            guard unit.isDraggable else { return NSItemProvider() }
+        .itemProvider {
+            guard unit.isDraggable else { return nil }
             store.beginDrag(source); return NSItemProvider(object: source.payload as NSString)
         }
         .dropDestination(for: String.self) { items, _ in
@@ -635,8 +635,8 @@ struct PaneSidebarRow: View {
         .onChange(of: ShellState.shared.detailsRequest) { _, value in
             if value?.key == key { ShellState.shared.detailsRequest = nil; details = true }
         }
-        .onDrag {
-            guard canMove else { return NSItemProvider() }
+        .itemProvider {
+            guard canMove else { return nil }
             let source = MoveSource(host: host, name: pane.paneRef); store.beginDrag(source); return NSItemProvider(object: source.payload as NSString)
         }
     }
