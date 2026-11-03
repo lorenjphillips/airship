@@ -583,6 +583,18 @@ pub(super) async fn forward_with_context(
         None
     };
     let policy_revision = framework::policy(service).await?;
+    if matches!(caller.principal(), Principal::Unit { .. })
+        && matches!(invocation.command, CommandId::Start | CommandId::Lane)
+    {
+        let mut served = units::served_unit(service, caller)
+            .await?
+            .ok_or_else(|| error("caller_unverified", "served unit unavailable"))?;
+        served.origin_host = Some(service.host.clone());
+        caller
+            .bind_served_unit(served)
+            .map_err(|failure| error(failure.code(), failure.to_string()))?;
+        revalidate(service, caller, &invocation).await?;
+    }
     let remaining =
         if let VerificationEvidence::Delegated(evidence) = caller.verification_evidence() {
             evidence

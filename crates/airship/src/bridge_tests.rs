@@ -365,6 +365,7 @@ async fn collision_units(
 
 fn served(unit: &airship_engine::units::Unit) -> identity::ServedUnit {
     identity::ServedUnit {
+        origin_host: None,
         unit_id: unit.id.clone(),
         launch_id: unit.launch_id.clone(),
         parent: unit.spec.parent.clone(),

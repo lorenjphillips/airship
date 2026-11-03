@@ -150,6 +150,7 @@ pub struct VerifiedCaller {
     roots: Vec<RootBinding>,
     privileged_used: bool,
     helper: Option<HelperRoot>,
+    served: Option<ServedUnit>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -358,6 +359,7 @@ pub fn verify_local(
         roots: Vec::new(),
         privileged_used: false,
         helper: None,
+        served: None,
     };
     if caller.evidence()?.coverage != Coverage::Complete
         || caller

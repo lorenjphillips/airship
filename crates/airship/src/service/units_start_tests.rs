@@ -1,0 +1,387 @@
+use super::*;
+use airship_engine::transport::{
+    AuthenticatedChannel, ChannelPool, Enrollment, ForwardRequest, ServiceIdentity, TrustStore,
+};
+use airship_protocol::ipc::TargetScope;
+use std::os::unix::fs::DirBuilderExt;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+
+struct Fixture(PathBuf);
+impl Fixture {
+    fn new() -> TestResult<Self> {
+        let root = std::env::temp_dir().join(format!("cross-host-{}", units::new_launch_id()?));
+        std::fs::DirBuilder::new().mode(0o700).create(&root)?;
+        Ok(Self(root))
+    }
+}
+impl Drop for Fixture {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+fn failure(error: ErrorRecord) -> io::Error {
+    io::Error::other(format!("{}: {}", error.code, error.message))
+}
+fn local(uid: u32, host: &str, unit: &str, launch: &str) -> TestResult<VerifiedCaller> {
+    let inspector = super::super::status_tests::Inspector(uid);
+    Ok(identity::verify_local(
+        PeerCredentials {
+            uid,
+            gid: uid,
+            pid: Some(42),
+        },
+        &inspector,
+        &scope(
+            host,
+            uid,
+            &[ManagedRoot {
+                process: inspector.inspect(42)?.identity,
+                unit_id: unit.into(),
+                launch_id: launch.into(),
+                restrictions: identity::Restrictions::default(),
+                known_descendants: Vec::new(),
+            }],
+        ),
+    )?)
+}
+async fn delegated(
+    root: &Path,
+    metadata: bool,
+    restrictions: identity::Restrictions,
+) -> TestResult<(
+    VerifiedCaller,
+    AuthenticatedChannel<tokio::io::DuplexStream>,
+    AuthenticatedChannel<tokio::io::DuplexStream>,
+)> {
+    let uid = std::fs::metadata(root)?.uid();
+    let a = ServiceIdentity::generate(
+        &Paths::resolve(&root.join("origin"), uid)?,
+        "origin",
+        "generation-a",
+    )?;
+    let b = ServiceIdentity::generate(
+        &Paths::resolve(&root.join("destination"), uid)?,
+        "destination",
+        "generation-b",
+    )?;
+    let ta = TrustStore::new(&a);
+    let tb = TrustStore::new(&b);
+    ta.enroll(Enrollment {
+        endpoint: b.endpoint().clone(),
+        certificate: b.certificate(),
+    })?;
+    tb.enroll(Enrollment {
+        endpoint: a.endpoint().clone(),
+        certificate: a.certificate(),
+    })?;
+    let (left, right) = tokio::io::duplex(65536);
+    let pool_a = ChannelPool::new();
+    let pool_b = ChannelPool::new();
+    let (origin, destination) = tokio::join!(
+        AuthenticatedChannel::connect(left, &a, &ta, &b.endpoint().identity, &pool_a),
+        AuthenticatedChannel::accept_enrolled(right, &b, &tb, &pool_b),
+    );
+    let mut origin = origin?;
+    let mut destination = destination?;
+    let mut caller = local(uid, "origin", "parent-unit", "parent-launch")?;
+    caller.narrow(&identity::CallerHints {
+        restrictions,
+        ..Default::default()
+    });
+    if metadata {
+        caller.bind_served_unit(identity::ServedUnit {
+            origin_host: Some("origin".into()),
+            unit_id: "parent-unit".into(),
+            launch_id: "parent-launch".into(),
+            parent: Some("ancestor".into()),
+        })?;
+    }
+    let (response, verified) = tokio::join!(
+        origin.forward(
+            ForwardRequest {
+                invocation: invocation(root),
+                body: None,
+                request_key: request_key()?,
+                scope: TargetScope {
+                    host: "destination".into(),
+                    unit: None
+                },
+                remaining: Duration::from_secs(20),
+                policy_revision: 0,
+            },
+            &caller
+        ),
+        async {
+            let request = destination.receive_request().await?;
+            let verified = identity::verify_delegate(&request, &identity::Restrictions::default())?;
+            destination
+                .respond(
+                    &request,
+                    Message::Reply {
+                        id: request.request().request_key.random.clone(),
+                        exit: 0,
+                        envelope: Envelope::success("start", "destination", json!({})),
+                        operation_id: None,
+                    },
+                )
+                .await?;
+            Ok::<_, Box<dyn std::error::Error + Send + Sync>>(verified)
+        }
+    );
+    response?;
+    Ok((verified?, origin, destination))
+}
+fn request_key() -> TestResult<airship_protocol::ipc::RequestKey> {
+    Ok(airship_protocol::ipc::RequestKey {
+        random: units::new_launch_id()?,
+        issued_at: now(),
+    })
+}
+fn invocation(root: &Path) -> Invocation {
+    Invocation {
+        command: CommandId::Start,
+        arguments: serde_json::Map::from_iter([
+            ("role".into(), json!("agent")),
+            ("name".into(), json!("child")),
+            ("runtime".into(), json!("stub")),
+            ("cwd".into(), json!(root)),
+        ]),
+        options: Default::default(),
+    }
+}
+async fn service(root: &Path) -> TestResult<Service> {
+    let uid = std::fs::metadata(root)?.uid();
+    let paths = Paths::resolve(&root.join("service"), uid)?;
+    let writer = Arc::new(Writer::open(
+        paths.clone(),
+        "destination".into(),
+        Arc::new(SystemClock),
+        DecisionLimits::default(),
+    )?);
+    std::fs::write(
+        paths.home().join("config.json"),
+        serde_json::to_vec(&json!({
+            "framework":"none","hosts":{"destination":{"slots":20,"min_free_pct":0,"min_disk_gb":0,"permissions":{"mode":"ask"}}}
+        }))?,
+    )?;
+    let roots = Arc::new(RwLock::new(Vec::new()));
+    let context = Context {
+        launcher: Launcher {
+            writer: writer.clone(),
+            paths: paths.clone(),
+            roots: roots.clone(),
+            server: Client::new(
+                "/fixture/tmux".into(),
+                Socket::Path(root.join("tmux.sock")),
+                Default::default(),
+            )?
+            .managed(Hosting::Unregistered),
+        },
+        observers: Default::default(),
+        framework: "none".into(),
+        gate: Default::default(),
+        move_input_gate: Default::default(),
+        reconciled: Default::default(),
+        audit: Default::default(),
+        authority: Default::default(),
+        snapshot: Default::default(),
+        runtimes: BTreeMap::from([(
+            "stub".into(),
+            Arc::new(airship_engine::runtimes::stub::Stub {
+                executable: root.join("synthetic-runtime"),
+            }) as Arc<dyn Runtime + Send + Sync>,
+        )]),
+        read_adapters: Default::default(),
+    };
+    let DbReply::Status(status) = writer.submit(DbRequest::ReadStatus).await? else {
+        return Err("status missing".into());
+    };
+    let (stop, _) = watch::channel(false);
+    Ok(Service {
+        writer,
+        home: paths.home().into(),
+        host: "destination".into(),
+        uid,
+        roots,
+        units: Some(context),
+        generation: status.cursor.generation,
+        stop,
+        ingress: Arc::new(Semaphore::new(1024)),
+        jobs: Default::default(),
+        tick_gate: Default::default(),
+        maintenance: false.into(),
+        maintenance_owner: false,
+        identity_maintenance: false.into(),
+        upgrade_maintenance: false.into(),
+        config_retry: false.into(),
+        uninstall: Default::default(),
+    })
+}
+fn run(future: impl std::future::Future<Output = TestResult>) -> TestResult {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?
+        .block_on(async { tokio::time::timeout(Duration::from_secs(30), future).await? })
+}
+
+#[test]
+fn delegated_unit_start_records_origin_parent_and_preserves_local_lookup() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let (mut caller, _origin, _destination) =
+            delegated(&fixture.0, true, Default::default()).await?;
+        let served = served_unit(&service, &caller)
+            .await
+            .map_err(failure)?
+            .ok_or("served unit missing")?;
+        assert_eq!(served.origin_host.as_deref(), Some("origin"));
+        assert_eq!(served.launch_id, "parent-launch");
+        assert_eq!(served.parent.as_deref(), Some("ancestor"));
+        let (_, receipt) = dispatch(
+            &service,
+            &mut caller,
+            &invocation(&fixture.0),
+            Some(request_key()?),
+        )
+        .await
+        .map_err(failure)?;
+        assert!(receipt.is_some());
+        let saved = snapshot(&service).await.map_err(failure)?;
+        let unit = saved.units.first().ok_or("child missing")?;
+        assert_eq!(unit.spec.parent.as_deref(), Some("origin:parent-unit"));
+        assert_eq!(unit.spec.permissions, "ask");
+        let local_identity = local(service.uid, &service.host, &unit.id, &unit.launch_id)?;
+        let served = served_unit(&service, &local_identity)
+            .await
+            .map_err(failure)?
+            .ok_or("local served missing")?;
+        assert_eq!(served.origin_host, None);
+        assert_eq!(served.unit_id, unit.id);
+        assert_eq!(served.launch_id, unit.launch_id);
+        assert_eq!(served.parent, unit.spec.parent);
+        for (id, launch) in [
+            (unit.id.as_str(), "stale"),
+            ("unknown", unit.launch_id.as_str()),
+        ] {
+            let local = local(service.uid, &service.host, id, launch)?;
+            assert_eq!(
+                served_unit(&service, &local)
+                    .await
+                    .err()
+                    .map(|error| error.code),
+                Some("caller_unverified".into())
+            );
+        }
+        let process = NativeProcessInspector.inspect(std::process::id())?;
+        let managed = ManagedRoot {
+            process: process.identity.clone(),
+            unit_id: unit.id.clone(),
+            launch_id: unit.launch_id.clone(),
+            restrictions: Default::default(),
+            known_descendants: Vec::new(),
+        };
+        units::request(
+            &service.writer,
+            Request::Receipt {
+                launch: unit.launch_id.clone(),
+                pane: "%1".into(),
+                root: storage::LaunchRoot::from_managed(&managed, process.gid, now()),
+            },
+        )
+        .await?;
+        let mut local_identity = identity::verify_local(
+            PeerCredentials {
+                uid: service.uid,
+                gid: process.gid,
+                pid: Some(process.identity.pid),
+            },
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &[managed]),
+        )?;
+        assert!(matches!(local_identity.principal(), Principal::Unit { .. }));
+        let mut local_start = invocation(&fixture.0);
+        local_start
+            .arguments
+            .insert("name".into(), json!("local-child"));
+        dispatch(
+            &service,
+            &mut local_identity,
+            &local_start,
+            Some(request_key()?),
+        )
+        .await
+        .map_err(failure)?;
+        let saved = snapshot(&service).await.map_err(failure)?;
+        let local_child = saved
+            .units
+            .iter()
+            .find(|unit| unit.name == "local-child")
+            .ok_or("local child missing")?;
+        assert_eq!(local_child.spec.parent.as_ref(), Some(&unit.id));
+        Ok(())
+    })
+}
+
+#[test]
+fn delegated_unit_start_refuses_missing_proof_and_stricter_policy() -> TestResult {
+    run(async {
+        for case in 0..3 {
+            let fixture = Fixture::new()?;
+            let service = service(&fixture.0).await?;
+            let (mut caller, _origin, _destination) = delegated(
+                &fixture.0,
+                case != 0,
+                identity::Restrictions {
+                    read_only: case == 1,
+                    ..Default::default()
+                },
+            )
+            .await?;
+            let mut invocation = invocation(&fixture.0);
+            if case == 2 {
+                invocation
+                    .arguments
+                    .insert("permissions".into(), json!("unattended"));
+            }
+            let refusal = dispatch(&service, &mut caller, &invocation, Some(request_key()?))
+                .await
+                .err()
+                .ok_or("start accepted")?;
+            assert_eq!(
+                refusal.code,
+                [
+                    "caller_unverified",
+                    "operator_only",
+                    "permissions_exceed_host"
+                ][case]
+            );
+            assert!(snapshot(&service).await.map_err(failure)?.units.is_empty());
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn delegated_unit_start_rejects_forged_request_identity() {
+    for field in [
+        "unit",
+        "unit_id",
+        "launch_id",
+        "parent",
+        "caller",
+        "served_unit",
+        "origin_host",
+    ] {
+        for options in [false, true] {
+            let mut forged = invocation(Path::new("/fixture"));
+            if options {
+                forged.options.insert(field.into(), json!("forged"));
+            } else {
+                forged.arguments.insert(field.into(), json!("forged"));
+            }
+            assert!(crate::cli::validate_invocation(&forged).is_err(), "{field}");
+        }
+    }
+}

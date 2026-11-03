@@ -1050,6 +1050,40 @@ pub(super) async fn adoption_spec(
     .map_err(|_| error("internal", "adoption resolution failed"))?
 }
 
+pub(super) async fn served_unit(
+    service: &Service,
+    caller: &VerifiedCaller,
+) -> Result<Option<identity::ServedUnit>, ErrorRecord> {
+    let Principal::Unit {
+        unit_id, launch_id, ..
+    } = caller.principal()
+    else {
+        return Ok(None);
+    };
+    if matches!(
+        caller.verification_evidence(),
+        identity::VerificationEvidence::Delegated(_)
+    ) {
+        return caller
+            .delegated_served_unit()
+            .cloned()
+            .map(Some)
+            .map_err(|failure| error(failure.code(), failure.to_string()));
+    }
+    let unit = snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .find(|unit| &unit.id == unit_id && &unit.launch_id == launch_id && unit.closed.is_none())
+        .ok_or_else(|| error("caller_unverified", "served unit unavailable"))?;
+    Ok(Some(identity::ServedUnit {
+        origin_host: None,
+        unit_id: unit.id,
+        launch_id: unit.launch_id,
+        parent: unit.spec.parent,
+    }))
+}
+
 fn launch_id() -> Result<String, ErrorRecord> {
     units::new_launch_id().map_err(unit_error)
 }
@@ -1234,25 +1268,11 @@ pub async fn dispatch(
         let runtimes = context.runtimes.clone();
         let host = service.host.clone();
         let invocation = invocation.clone();
-        let parent = match caller.principal() {
-            Principal::Unit { unit_id, .. } => Some(unit_id.clone()),
-            _ => None,
-        };
-        let served = if let Some(unit_id) = &parent {
-            let unit = snapshot(service)
-                .await?
-                .units
-                .into_iter()
-                .find(|unit| &unit.id == unit_id)
-                .ok_or_else(|| error("caller_unverified", "served unit unavailable"))?;
-            Some(identity::ServedUnit {
-                unit_id: unit.id,
-                launch_id: unit.launch_id,
-                parent: unit.spec.parent,
-            })
-        } else {
-            None
-        };
+        let served = served_unit(service, caller).await?;
+        let parent = served.as_ref().map(|unit| match &unit.origin_host {
+            Some(origin) if origin != &service.host => format!("{origin}:{}", unit.unit_id),
+            _ => unit.unit_id.clone(),
+        });
         let authority = ResolverAuthority {
             writer: service.writer.clone(),
             scope: identity::CallbackScope {
@@ -2081,3 +2101,7 @@ mod reconciliation_tests {
         ));
     }
 }
+
+#[cfg(test)]
+#[path = "units_start_tests.rs"]
+mod start_tests;

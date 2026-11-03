@@ -1085,6 +1085,7 @@ fn helper_root() -> HelperRoot {
         scope: CallbackScope {
             framework_label: "fixture".into(),
             served: Some(ServedUnit {
+                origin_host: None,
                 unit_id: "unit-a".into(),
                 launch_id: "launch-unit-a".into(),
                 parent: Some("immutable-parent".into()),
@@ -1393,5 +1394,168 @@ fn fan_out_copy_refuses_onward_forwarding_for_delegated_callers()
         caller.fan_out_copy(&inspector, &managed(&[]), &[]).err(),
         Some(FanOutRefusal::Onward)
     );
+    Ok(())
+}
+
+#[test]
+fn delegated_unit_metadata_requires_current_origin_launch_and_preserves_restrictions()
+-> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        paths::Paths,
+        transport::{DelegatedCaller, Enrollment, ServiceIdentity, TrustStore},
+    };
+    use airship_protocol::{
+        CommandId,
+        ipc::{
+            ChannelBinding, DelegatedPrincipal, DelegatedRequest, Invocation, RequestKey,
+            TargetScope,
+        },
+    };
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    struct Fixture(std::path::PathBuf);
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let fixture = Fixture(std::env::temp_dir().join(format!(
+        "delegated-unit-{}",
+        crate::operations::random_hex(12)?
+    )));
+    std::fs::DirBuilder::new().mode(0o700).create(&fixture.0)?;
+    let uid = std::fs::metadata(&fixture.0)?.uid();
+    let a = ServiceIdentity::generate(
+        &Paths::resolve(&fixture.0.join("a"), uid)?,
+        "test-host",
+        "generation-a",
+    )?;
+    let b = ServiceIdentity::generate(
+        &Paths::resolve(&fixture.0.join("b"), uid)?,
+        "destination",
+        "generation-b",
+    )?;
+    let trust = TrustStore::new(&b);
+    trust.enroll(Enrollment {
+        endpoint: a.endpoint().clone(),
+        certificate: a.certificate(),
+    })?;
+    let authority = trust.lease(&b, &a.endpoint().identity)?;
+    let inspector = FakeInspector::normal();
+    let mut roots = [root(20, "unit-a")];
+    roots[0].restrictions = Restrictions {
+        capabilities: Some(["ask".into(), "inbox".into()].into()),
+        oneshot: true,
+        read_only: false,
+    };
+    let mut origin = verify_local(peer(), &inspector, &managed(&roots))?;
+    let served = ServedUnit {
+        origin_host: Some("test-host".into()),
+        unit_id: "unit-a".into(),
+        launch_id: "launch-unit-a".into(),
+        parent: Some("parent-a".into()),
+    };
+    for field in ["host", "unit", "launch"] {
+        let mut forged = served.clone();
+        match field {
+            "host" => forged.origin_host = Some("foreign".into()),
+            "unit" => forged.unit_id = "unknown".into(),
+            _ => forged.launch_id = "stale".into(),
+        }
+        assert!(origin.bind_served_unit(forged).is_err());
+    }
+    origin.bind_served_unit(served.clone())?;
+    let request = DelegatedRequest {
+        binding: ChannelBinding {
+            origin: a.endpoint().clone(),
+            destination: b.endpoint().clone(),
+            connection_id: "a".repeat(32),
+            minor: 0,
+        },
+        sequence: 1,
+        scope: TargetScope {
+            host: "destination".into(),
+            unit: None,
+        },
+        remaining_ms: 5000,
+        hop_count: 1,
+        caller: origin.delegation_binding("test-host", 4)?,
+        request_key: RequestKey {
+            random: "c".repeat(32),
+            issued_at: 1,
+        },
+        invocation: Invocation {
+            command: CommandId::Start,
+            arguments: Default::default(),
+            options: Default::default(),
+        },
+        body: None,
+        request_hash: String::new(),
+    };
+    let destination_restrictions = Restrictions {
+        capabilities: Some(["inbox".into()].into()),
+        read_only: true,
+        oneshot: false,
+    };
+    let verified = verify_delegate(
+        &DelegatedCaller::for_test(
+            request.clone(),
+            authority.clone(),
+            std::time::Instant::now() + std::time::Duration::from_secs(5),
+        ),
+        &destination_restrictions,
+    )?;
+    assert_eq!(verified.delegated_served_unit()?, &served);
+    assert_eq!(
+        verified.restrictions().capabilities,
+        destination_restrictions.capabilities
+    );
+    assert!(verified.restrictions().oneshot && verified.restrictions().read_only);
+    for field in ["host", "unit", "launch"] {
+        let mut forged = request.clone();
+        let DelegatedPrincipal::Unit {
+            served_unit: Some(served),
+            ..
+        } = &mut forged.caller.principal
+        else {
+            return Err("served identity missing".into());
+        };
+        match field {
+            "host" => served.origin_host = "foreign".into(),
+            "unit" => served.unit_id = "unknown".into(),
+            _ => served.launch_id = "stale".into(),
+        }
+        assert!(
+            verify_delegate(
+                &DelegatedCaller::for_test(
+                    forged,
+                    authority.clone(),
+                    std::time::Instant::now() + std::time::Duration::from_secs(5)
+                ),
+                &Restrictions::default()
+            )
+            .is_err()
+        );
+    }
+    assert!(
+        verify_delegate(
+            &DelegatedCaller::for_test(request, authority, std::time::Instant::now()),
+            &Restrictions::default()
+        )
+        .is_err()
+    );
+    for stale in [false, true] {
+        let mut caller = verify_local(peer(), &inspector, &managed(&roots))?;
+        caller.bind_served_unit(served.clone())?;
+        let mut current = roots.to_vec();
+        if stale {
+            current[0].launch_id = "replacement".into();
+        } else {
+            current.clear();
+        }
+        assert!(caller.revalidate(&inspector, &managed(&current)).is_err());
+        assert!(caller.delegation_binding("test-host", 4).is_err());
+    }
+    trust.revoke(&a.endpoint().identity)?;
+    assert!(verified.delegated_served_unit().is_err());
     Ok(())
 }

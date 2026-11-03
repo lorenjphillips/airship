@@ -1751,7 +1751,7 @@ async fn refresh_busy(
         let processes=airship_engine::observations::process::descendants(&root.managed().map_err(storage_error)?.process).map_err(|e|error("busy",e.to_string()))?;
         let processes:Vec<_>=processes.into_iter().map(|process|json!({"pid":process.pid})).collect();
         let result=super::framework::dispatch(&writer,&context,super::framework::Hook {
-            entry:&entry,hook:"refresh.busy",id:"refresh",job_id:id,request:json!({"api":1,"hook":"refresh.busy","id":"refresh","now":now(),"input":{"unit":engine_units::public_unit(&unit),"process_tree":processes}}),scope:identity::CallbackScope {framework_label:framework_name,served:Some(identity::ServedUnit{unit_id:unit.id.clone(),launch_id:unit.launch_id.clone(),parent:unit.spec.parent.clone()})},restrictions:identity::Restrictions{read_only:true,..Default::default()},timeout,cancelled,
+            entry:&entry,hook:"refresh.busy",id:"refresh",job_id:id,request:json!({"api":1,"hook":"refresh.busy","id":"refresh","now":now(),"input":{"unit":engine_units::public_unit(&unit),"process_tree":processes}}),scope:identity::CallbackScope {framework_label:framework_name,served:Some(identity::ServedUnit{origin_host:None,unit_id:unit.id.clone(),launch_id:unit.launch_id.clone(),parent:unit.spec.parent.clone()})},restrictions:identity::Restrictions{read_only:true,..Default::default()},timeout,cancelled,
         })?.value();
         Ok(result["busy"].as_bool().unwrap_or(true))
     }).await.map_err(|e|error("busy",e.to_string()))?

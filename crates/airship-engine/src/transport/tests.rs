@@ -619,6 +619,7 @@ fn cross_origin_and_unknown_fields_cannot_construct_authority() -> TestResult {
         let (origin, mut destination) = homes.pair().await?;
         let mut request = record(&origin, 1)?;
         request.caller.principal = DelegatedPrincipal::Unit {
+            served_unit: None,
             origin_host: "box-c".into(),
             unit_id: "unit-a".into(),
             launch_id: "launch-a".into(),
@@ -968,6 +969,7 @@ fn persisted_inventory_and_origin_helper_scope() -> TestResult {
             scope: identity::CallbackScope {
                 framework_label: "framework:sample".into(),
                 served: Some(identity::ServedUnit {
+                    origin_host: None,
                     unit_id: "origin-unit".into(),
                     launch_id: "origin-launch".into(),
                     parent: Some("origin-parent".into()),
@@ -1002,7 +1004,10 @@ fn persisted_inventory_and_origin_helper_scope() -> TestResult {
         ] {
             let (mut origin, mut destination) = homes.pair().await?;
             let command = *command;
-            let expected = root.scope.clone();
+            let mut expected = root.scope.clone();
+            if let Some(served) = &mut expected.served {
+                served.origin_host = Some("box-a".into());
+            }
             let task = tokio::spawn(async move {
                 let request = destination.receive_request().await?;
                 let caller = identity::verify_delegate(&request, &Restrictions::default())?;

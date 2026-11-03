@@ -344,6 +344,7 @@ mod tests {
 
     fn database() -> Result<Connection> {
         let connection = Connection::open_in_memory()?;
+        connection.execute_batch(crate::storage::SCHEMA)?;
         connection.execute_batch(crate::units::store::SCHEMA)?;
         connection.execute_batch(SCHEMA)?;
         connection.execute("INSERT INTO units VALUES('unit','sample','local','{}','launch',NULL,NULL,'live',NULL,1,1,NULL,'operation')", [])?;

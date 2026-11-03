@@ -303,6 +303,7 @@ fn served_helper_ask_requires_current_inbox_and_ask_capabilities() -> Result<()>
     connection.execute("INSERT INTO units VALUES('served','served','local',?1,'launch',NULL,NULL,'running',NULL,1,1000,NULL,'operation')",[serde_json::to_string(&spec)?])?;
     let mut intent = intent("served-job", "role.resolve");
     intent.scope.served = Some(ServedUnit {
+        origin_host: None,
         unit_id: "served".into(),
         launch_id: "launch".into(),
         parent: None,
@@ -390,5 +391,56 @@ fn due_uses_attempt_time_even_when_a_check_fails() -> Result<()> {
         apply(&mut connection, due(), 1060)?,
         Reply::Due(true)
     ));
+    Ok(())
+}
+
+#[test]
+fn remote_served_resolver_keeps_origin_and_cannot_gain_local_write_authority() -> Result<()> {
+    let mut connection = database()?;
+    let mut intent = intent("remote-resolver", "role.resolve");
+    intent.scope.served = Some(crate::identity::ServedUnit {
+        origin_host: Some("origin".into()),
+        unit_id: "remote-unit".into(),
+        launch_id: "remote-launch".into(),
+        parent: Some("ancestor".into()),
+    });
+    apply(&mut connection, Request::Begin(intent.clone()), 1000)?;
+    apply(
+        &mut connection,
+        Request::Bind {
+            job: intent.id.clone(),
+            root: root(),
+        },
+        1000,
+    )?;
+    let Reply::Roots(roots) = apply(&mut connection, Request::Roots, 1000)? else {
+        return Err(Error::Closed);
+    };
+    assert_eq!(roots.len(), 1);
+    assert!(roots[0].active);
+    assert!(roots[0].restrictions.read_only);
+    assert_eq!(roots[0].scope, intent.scope);
+    let authorization = crate::operations::Authorization {
+        principal_key: "helper:remote-resolver".into(),
+        asker_key: "unit:remote-unit".into(),
+        inspect: crate::operations::InspectionScope::Unverified,
+        policy_revision: 7,
+    };
+    assert!(
+        check_decision(
+            &connection,
+            &authorization,
+            &crate::decisions::Asker::Unit {
+                unit: "remote-unit".into()
+            },
+            1000
+        )
+        .is_err()
+    );
+    let mut local = intent.scope;
+    if let Some(served) = &mut local.served {
+        served.origin_host = Some("local".into());
+    }
+    assert!(check_scope(&connection, &local).is_err());
     Ok(())
 }

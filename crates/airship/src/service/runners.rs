@@ -1224,6 +1224,7 @@ async fn rehydrate_hook(
     let scope = identity::CallbackScope {
         framework_label: unit.spec.framework.clone(),
         served: Some(identity::ServedUnit {
+            origin_host: None,
             unit_id: unit.id.clone(),
             launch_id: unit.launch_id.clone(),
             parent: unit.spec.parent.clone(),

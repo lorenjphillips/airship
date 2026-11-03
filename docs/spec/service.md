@@ -171,6 +171,25 @@ Use existing SSH aliases/options/ControlMaster and binary path routing. SSH auth
 
 Each host/home gets an independently generated service identity certificate/key. During explicitly authorized init/deploy, pin that host's certificate trust anchor and expected host/home identity through the existing authenticated SSH deployment route; no trust-on-first-request. Use standard certificate validation against the exact per-host anchor, required peer SAN identity and client/server usages; no global CA giving one host authority to impersonate another. Store DER certificate/PKCS#8 key as private home files, never in editable runtime/framework files. Origin service opens TLS itself and checks the destination identity. The local relay holds no key. Rotation/revocation is explicit tracked deployment, closes old channels and invalidates pending delegation. Do not reuse the mobile bearer credential. Same-UID key extraction remains the section 3 limit, not a claim that a file is an operator discriminator.
 
+For unit-initiated remote `start` and `lane`, the origin service reads the verified caller's
+current open unit and matching launch from its own snapshot, binds its immutable parent, and
+revalidates the caller immediately before forwarding. The optional `served_unit` field on the
+private delegated unit principal carries origin host, unit ID, launch ID and parent. The
+destination requires that record to match the authenticated origin and principal and retains
+the channel/deadline checks; missing or mismatched metadata fails closed. It never looks up a
+remote caller in its local unit snapshot. Local callers retain the local snapshot and current
+launch checks. The child records a remote parent as `origin_host:unit_id`; local parent IDs
+remain unchanged. Invocation fields, environment and framework output cannot supply this proof.
+Other delegated commands do not require the optional record.
+
+A destination resolver helper retains the remote served unit's origin, launch and parent in
+its persisted scope. The helper writer recognizes that remote scope without substituting a
+local unit, and forces its callbacks to read-only; it cannot ask or queue input as a destination
+unit with a colliding ID. Existing local helper launch checks remain unchanged. Origin
+restrictions still intersect destination restrictions, destination launch policy still applies,
+and origin launch revocation before forwarding, expired requests and revoked channels refuse
+admission. This is bounded origin verification, not a destination query of remote process state.
+
 Peer trust is an append-only `peer_trust` inventory in SQLite: peer host/home, database generation,
 pinned DER certificate, active/rotated/revoked state and monotonic revision. The single writer
 exposes `transport::inventory::Request::{InitializeIdentity,Enroll,Rotate,Revoke}` to explicit

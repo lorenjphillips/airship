@@ -142,6 +142,15 @@ fn event(transaction: &Transaction<'_>, job: &str, phase: &str, now: u64) -> Res
 }
 fn check_scope(connection: &Connection, scope: &CallbackScope) -> Result<()> {
     if let Some(served) = &scope.served {
+        if served.unit_id.is_empty()
+            || served.launch_id.is_empty()
+            || served.origin_host.as_ref().is_some_and(String::is_empty)
+        {
+            return Err(Error::Refused);
+        }
+        if remote_scope(connection, scope)? {
+            return Ok(());
+        }
         let saved: Option<(String, String)> = connection
             .query_row(
                 "SELECT launch_id,spec FROM units WHERE id=?1 AND closed IS NULL",
@@ -156,6 +165,21 @@ fn check_scope(connection: &Connection, scope: &CallbackScope) -> Result<()> {
         }
     }
     Ok(())
+}
+fn remote_scope(connection: &Connection, scope: &CallbackScope) -> Result<bool> {
+    let Some(origin) = scope
+        .served
+        .as_ref()
+        .and_then(|served| served.origin_host.as_ref())
+    else {
+        return Ok(false);
+    };
+    let host: String = connection.query_row(
+        "SELECT host_identity FROM meta WHERE singleton=1",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(origin != &host)
 }
 pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
@@ -324,7 +348,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     tx.execute("INSERT INTO framework_jobs VALUES(?1,?2,?3,?4,?5,'intent',NULL,?6,?7,?8,?8)",params![intent.id,intent.framework,intent.hook,intent.hook_id,serde_json::to_string(&intent.scope)?,db(intent.policy_revision)?,db(intent.deadline)?,db(now)?])?;
                     event(&tx, &intent.id, "intent", now)?;
                 }
-                Request::Bind { job, root } => {
+                Request::Bind { job, mut root } => {
                     let (scope, revision, deadline): (String,u64,u64) = tx.query_row("SELECT scope,policy_revision,deadline FROM framework_jobs WHERE id=?1 AND phase='intent'",[&job],|row|Ok((row.get(0)?,unsigned(row,1)?,unsigned(row,2)?)))?;
                     let policy: u64 = tx.query_row(
                         "SELECT policy_revision FROM meta WHERE singleton=1",
@@ -334,7 +358,9 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     if revision != policy || now > deadline {
                         return Err(Error::RevisionChanged);
                     }
-                    check_scope(&tx, &serde_json::from_str(&scope)?)?;
+                    let scope = serde_json::from_str(&scope)?;
+                    check_scope(&tx, &scope)?;
+                    root.read_only |= remote_scope(&tx, &scope)?;
                     root.managed()?;
                     tx.execute("UPDATE framework_jobs SET root=?1,phase='running',updated_at=?2 WHERE id=?3",params![serde_json::to_string(&root)?,db(now)?,job])?;
                     event(&tx, &job, "running", now)?;

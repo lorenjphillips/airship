@@ -58,6 +58,7 @@ pub async fn move_job(
         roots: Vec::new(),
         privileged_used: false,
         helper: None,
+        served: None,
     })
 }
 

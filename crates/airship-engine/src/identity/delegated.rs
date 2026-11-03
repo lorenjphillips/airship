@@ -84,6 +84,7 @@ pub fn verify_delegate(
     }
     let origin = &delegation.request.binding.origin.identity.host;
     let mut callback = None;
+    let mut served = None;
     let mut allowed_callbacks = std::collections::BTreeSet::new();
     let principal = match &binding.principal {
         DelegatedPrincipal::DoctorProbe { origin_host, .. } if origin_host == origin => {
@@ -125,6 +126,7 @@ pub fn verify_delegate(
                         && !unit.launch_id.is_empty() =>
                 {
                     Some(super::ServedUnit {
+                        origin_host: Some(unit.origin_host.clone()),
                         unit_id: unit.unit_id.clone(),
                         launch_id: unit.launch_id.clone(),
                         parent: unit.parent.clone(),
@@ -147,7 +149,22 @@ pub fn verify_delegate(
             origin_host,
             unit_id,
             launch_id,
+            served_unit,
         } if origin_host == origin && !unit_id.is_empty() && !launch_id.is_empty() => {
+            if let Some(unit) = served_unit {
+                if &unit.origin_host != origin
+                    || &unit.unit_id != unit_id
+                    || &unit.launch_id != launch_id
+                {
+                    return Err(CallerUnverified);
+                }
+                served = Some(super::ServedUnit {
+                    origin_host: Some(unit.origin_host.clone()),
+                    unit_id: unit.unit_id.clone(),
+                    launch_id: unit.launch_id.clone(),
+                    parent: unit.parent.clone(),
+                });
+            }
             Principal::Unit {
                 origin_host: origin.clone(),
                 unit_id: unit_id.clone(),
@@ -206,10 +223,33 @@ pub fn verify_delegate(
         roots: Vec::new(),
         privileged_used: false,
         helper: None,
+        served,
     })
 }
 
 impl VerifiedCaller {
+    pub fn bind_served_unit(&mut self, served: super::ServedUnit) -> Result<(), CallerUnverified> {
+        self.require_verified()?;
+        if !matches!(self.evidence, VerificationEvidence::Local(_))
+            || !matches!(&self.principal, Principal::Unit { origin_host, unit_id, launch_id }
+                if served.origin_host.as_ref() == Some(origin_host)
+                    && &served.unit_id == unit_id && &served.launch_id == launch_id)
+        {
+            return Err(CallerUnverified);
+        }
+        self.served = Some(served);
+        Ok(())
+    }
+
+    pub fn delegated_served_unit(&self) -> Result<&super::ServedUnit, CallerUnverified> {
+        self.require_verified()?;
+        let VerificationEvidence::Delegated(evidence) = &self.evidence else {
+            return Err(CallerUnverified);
+        };
+        evidence.revalidate()?;
+        self.served.as_ref().ok_or(CallerUnverified)
+    }
+
     pub fn verification_evidence(&self) -> &VerificationEvidence {
         &self.evidence
     }
@@ -264,7 +304,7 @@ impl VerifiedCaller {
                     framework_label: scope.framework_label.clone(),
                     served_unit: scope.served.as_ref().map(|unit| {
                         airship_protocol::ipc::DelegatedServedUnit {
-                            origin_host: origin.into(),
+                            origin_host: unit.origin_host.clone().unwrap_or_else(|| origin.into()),
                             unit_id: unit.unit_id.clone(),
                             launch_id: unit.launch_id.clone(),
                             parent: unit.parent.clone(),
@@ -282,6 +322,14 @@ impl VerifiedCaller {
                 origin_host: origin_host.clone(),
                 unit_id: unit_id.clone(),
                 launch_id: launch_id.clone(),
+                served_unit: self.served.as_ref().map(|unit| {
+                    airship_protocol::ipc::DelegatedServedUnit {
+                        origin_host: origin_host.clone(),
+                        unit_id: unit.unit_id.clone(),
+                        launch_id: unit.launch_id.clone(),
+                        parent: unit.parent.clone(),
+                    }
+                }),
             },
             Principal::External {
                 origin_host,

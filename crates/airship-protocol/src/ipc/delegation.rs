@@ -54,6 +54,8 @@ pub enum DelegatedPrincipal {
         origin_host: String,
         unit_id: String,
         launch_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        served_unit: Option<DelegatedServedUnit>,
     },
     External {
         origin_host: String,
