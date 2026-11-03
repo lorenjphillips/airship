@@ -1633,7 +1633,7 @@ Output schema: `airship schema unit-commands`. Data contains `unit`, `host`, `ru
 Clients complete `/name ` in the composer, preserve the argument suffix verbatim, and replace
 only the command prefix with `invocation` before using `send --text`. Interactive `terminal`
 commands open Terminal and use `send --draft --text` through the same ready gate. The user presses Return in Terminal; discovery and completion never submit interactive picker choices. Unsupported commands are
-shown disabled. Current adapters report `mid_message: false`: slash dispatch begins a message.
+shown disabled. Non-interactive built-ins such as `compact` (and Codex `review`) use `send`, so Chat submits them directly; a draft left in a native input would block later queued sends. Current adapters report `mid_message: false`: slash dispatch begins a message.
 A literal slash later in prose is left alone.
 
 The host caches successful discovery for 30 seconds per runtime and cwd. A changed runtime or

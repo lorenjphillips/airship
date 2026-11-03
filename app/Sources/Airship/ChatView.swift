@@ -188,11 +188,17 @@ struct ChatPane: View {
                             }.padding(.bottom, 8)
                         }
                     }
-                    .frame(minHeight: transcriptFloor)
+                    // The composer is a bottom inset, so growing it never resizes the lazy transcript viewport.
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if chat.contextSession == nil && !store.canCompose(term) { readOnlyFooter.background(P.canvas) }
+                        if chat.contextSession == nil && store.canCompose(term) { dock(prompt: prompt, noticeLimit: max(100, geometry.size.height - prompt - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - prompt - 120)))
+                            .background(P.canvas) }
+                    }
+                    .onChange(of: prompt) { _, _ in
+                        guard !chat.history.browsing else { return }
+                        DispatchQueue.main.async { proxy.scrollTo("chat-bottom", anchor: .bottom) }
+                    }
                 }
-                if chat.contextSession == nil && !store.canCompose(term) { readOnlyFooter }
-                if chat.contextSession == nil && store.canCompose(term) { dock(prompt: prompt, noticeLimit: max(100, geometry.size.height - prompt - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - prompt - 120)))
-                    .layoutPriority(1) }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

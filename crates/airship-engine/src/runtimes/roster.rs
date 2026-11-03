@@ -1199,7 +1199,11 @@ pub fn discovery(
                         })
                     })
                     .unwrap_or_default();
-                let behavior = if builtin { "terminal" } else { "send" };
+                let behavior = if builtin && name != "compact" {
+                    "terminal"
+                } else {
+                    "send"
+                };
                 commands.insert(
                     name.into(),
                     command_row(
@@ -1226,7 +1230,11 @@ pub fn discovery(
                         "",
                         "built-in",
                         "builtin",
-                        "terminal",
+                        if name == "compact" {
+                            "send"
+                        } else {
+                            "terminal"
+                        },
                         format!("/{name}"),
                     )
                 });
@@ -1287,7 +1295,11 @@ pub fn discovery(
                         "",
                         "built-in",
                         "builtin",
-                        if name == "review" { "send" } else { "terminal" },
+                        if matches!(name, "review" | "compact") {
+                            "send"
+                        } else {
+                            "terminal"
+                        },
                         format!("/{name}"),
                     ),
                 );
