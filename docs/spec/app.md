@@ -851,7 +851,7 @@ Failures retain the message, hint, copyable command and a reconnect/retry action
 User text is right-aligned on a neutral bubble. Assistant markdown is prepared by event id and content,
 with headings, inline emphasis/code/links, lists and fenced code with Copy. Thinking is collapsed.
 Tools occupy one disclosure row with category, title and textual status; edit output uses unified diff
-add/remove colors. Notices divide the conversation quietly. A repeated id replaces its row.
+add/remove colors. Notices divide the conversation quietly. A multi-line or long notice, such as a compaction summary, collapses to one divider pill ("Summary of earlier conversation" or its first line) that opens the full Markdown in an inset card; find matches open it. A repeated id replaces its row.
 
 `LazyVStack` lays out only visible rows. `ChatHistory` retains at most 400 events and their prepared
 markdown/diff data. Initial reads retain the tail before preparing; duplicate events do no markdown work.
