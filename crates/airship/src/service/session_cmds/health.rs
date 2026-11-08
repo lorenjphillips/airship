@@ -1,0 +1,219 @@
+use super::*;
+
+pub(in crate::service) async fn health(
+    service: &Service,
+    fast: bool,
+    dry_run: bool,
+) -> Result<Value, ErrorRecord> {
+    let Ok(_tick_guard) = service.tick_gate.try_lock() else {
+        return Ok(json!({"host":service.host,"fast":fast,"skipped":true,"actions":[]}));
+    };
+    if !dry_run {
+        super::super::observations::poll(service).await?;
+        units::reconcile(service).await?;
+        delivery::reconcile_all(service).await?;
+        delivery::poll(service).await?;
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let panes = context
+        .launcher
+        .server
+        .read()
+        .on_blocking_pool(|server| server.panes())
+        .await
+        .map_err(|e| error("internal", e.to_string()))?;
+    let raw = units::raw_config(context.launcher.paths.home())?;
+    let policy = airship_engine::tick::Policy {
+        restart_after: raw["tick"]["restart_after_minutes"]
+            .as_u64()
+            .unwrap_or(30)
+            .saturating_mul(60),
+        max_restarts: raw["tick"]["max_restarts"].as_u64().unwrap_or(3).min(100) as usize,
+        ..Default::default()
+    };
+    let mut actions = Vec::new();
+    for unit in units::snapshot(service)
+        .await?
+        .units
+        .into_iter()
+        .filter(|unit| unit.closed.is_none())
+    {
+        let original = state(service, &unit.id).await?;
+        let mut public = engine_units::public_unit(&unit);
+        super::super::moves::decorate(service, &unit, &mut public).await?;
+        let moving = !public["move"].is_null()
+            && !matches!(
+                public["move"]["state"].as_str(),
+                Some("done" | "rolled_back")
+            );
+        let unit_panes = if original.adoption.is_some() {
+            server(service, &unit)
+                .await?
+                .read()
+                .on_blocking_pool(|server| server.panes())
+                .await
+                .map_err(|e| error("not_running", e.to_string()))?
+        } else {
+            panes.clone()
+        };
+        let dead = unit.phase == "stopped"
+            || !unit_panes.iter().any(|pane| {
+                Some(&pane.id) == unit.pane.as_ref()
+                    && pane.unit == unit.name
+                    && pane.launch == unit.launch_id
+                    && !pane.dead
+            });
+        let (action, next) =
+            airship_engine::tick::plan(&unit, &original, dead, moving, now(), fast, policy);
+        let target = format!("{}:{}", unit.host, unit.name);
+        actions.push(json!({"unit":target,"step":"health","result":action,"dry_run":dry_run}));
+        if dry_run || moving {
+            continue;
+        }
+        if original.refresh.is_some() {
+            if let Err(failure) = refresh_pass(service, &unit).await {
+                actions.push(
+                    json!({"unit":target,"step":"refresh","result":"failed","error":failure}),
+                );
+            }
+            continue;
+        }
+        if serde_json::to_value(&original).map_err(|e| error("internal", e.to_string()))?
+            != serde_json::to_value(&next).map_err(|e| error("internal", e.to_string()))?
+        {
+            session_ops::request(
+                &service.writer,
+                Request::Health {
+                    unit: unit.id.clone(),
+                    launch: unit.launch_id.clone(),
+                    revision: unit.revision,
+                    state: Box::new(next.clone()),
+                },
+            )
+            .await
+            .map_err(failure)?;
+        }
+        if !fast
+            && !dead
+            && !original.disabled
+            && now() >= original.cooldown_until
+            && unit.spec.capabilities.contains("refresh")
+            && context
+                .read_adapters
+                .get(&unit.spec.runtime)
+                .is_some_and(|adapter| adapter.refresh_mode() == "handoff")
+        {
+            let projection = super::super::observations::projection(service, &unit).await?;
+            if unit
+                .spec
+                .inputs
+                .ctx_limit
+                .zip(projection.data["ctx_tokens"].as_u64())
+                .is_some_and(|(limit, tokens)| tokens >= limit)
+            {
+                let mut caller = service_caller(service)?;
+                let key = RequestKey::generate(now()).map_err(failure)?;
+                let invocation = Invocation {
+                    command: CommandId::Refresh,
+                    arguments: json!({"target":unit.id})
+                        .as_object()
+                        .cloned()
+                        .ok_or_else(|| error("internal", "refresh arguments unavailable"))?,
+                    options: Default::default(),
+                };
+                match refresh(
+                    service,
+                    &mut caller,
+                    &invocation,
+                    Some(airship_protocol::ipc::RequestKey {
+                        random: key.random,
+                        issued_at: key.issued_at,
+                    }),
+                )
+                .await
+                {
+                    Ok((_, receipt)) => {
+                        if let Some(operation) = receipt.and_then(|receipt| receipt.delivery) {
+                            delivery::run_job(service, &operation).await?;
+                        }
+                    }
+                    Err(failure) => actions.push(
+                        json!({"unit":target,"step":"refresh","result":"failed","error":failure}),
+                    ),
+                }
+            }
+        }
+        if action == airship_engine::tick::Action::Restart {
+            let mut caller = service_caller(service)?;
+            let invocation = Invocation {
+                command: CommandId::Restart,
+                arguments: json!({"target":target})
+                    .as_object()
+                    .cloned()
+                    .ok_or_else(|| error("internal", "restart arguments unavailable"))?,
+                options: Default::default(),
+            };
+            let key = RequestKey::generate(now()).map_err(failure)?;
+            let result = units::dispatch(
+                service,
+                &mut caller,
+                &invocation,
+                Some(airship_protocol::ipc::RequestKey {
+                    random: key.random,
+                    issued_at: key.issued_at,
+                }),
+            )
+            .await;
+            match result {
+                Ok((_, Some(receipt))) => {
+                    if let Some(operation) = receipt.job {
+                        arm_unit_job(service, &operation).await?;
+                        units::run_job(service, &operation).await?;
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => actions
+                    .push(json!({"unit":target,"step":"restart","result":"failed","error":error})),
+            }
+        }
+    }
+    if !fast {
+        framework_pass(service, dry_run, &mut actions).await?;
+    }
+    if !dry_run && !fast {
+        retire_aliases(service).await?;
+        upload_retention(service).await?;
+        super::super::moves::poll(service).await?;
+        airship_engine::notifications::request(
+            &service.writer,
+            airship_engine::notifications::Request::Maintain {
+                decision_days: raw["decisions"]["keep_days"].as_u64().unwrap_or(90),
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+    }
+    if !dry_run {
+        watched_notifications(service).await?;
+        notification_channels(service).await?;
+    }
+    Ok(json!({"host":service.host,"fast":fast,"actions":actions}))
+}
+
+pub(in crate::service) async fn notification_status(
+    service: &Service,
+) -> Result<Value, ErrorRecord> {
+    match airship_engine::notifications::request(
+        &service.writer,
+        airship_engine::notifications::Request::Read { after: 0 },
+    )
+    .await
+    .map_err(storage_error)?
+    {
+        airship_engine::notifications::Reply::Events(events) => Ok(json!(events)),
+        _ => Err(error("internal", "notification projection unavailable")),
+    }
+}

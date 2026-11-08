@@ -1,0 +1,145 @@
+mod commands;
+pub(super) use commands::dispatch;
+#[cfg(test)]
+use commands::remap;
+mod adoption;
+use adoption::admit_adoption;
+use adoption::adopt;
+mod lifecycle;
+use lifecycle::arm_unit_job;
+use lifecycle::handoff_stamp;
+use lifecycle::reap;
+use lifecycle::replay;
+use lifecycle::resume;
+pub(super) use lifecycle::server;
+use lifecycle::service_caller;
+use lifecycle::session_key;
+mod health;
+pub(super) use health::health;
+pub(super) use health::notification_status;
+mod refresh;
+use refresh::framework_for;
+use refresh::load_framework;
+use refresh::refresh;
+use refresh::refresh_pass;
+use refresh::rehydrate;
+use refresh::send_invocation;
+mod dependencies;
+mod jobs;
+#[cfg(test)]
+use dependencies::dependency_files;
+use dependencies::dependency_plan;
+pub(super) use jobs::run_job;
+mod controller_upload;
+pub(crate) use controller_upload::controller_upload;
+#[cfg(test)]
+use controller_upload::upload_name;
+mod framework_jobs;
+use framework_jobs::framework_due;
+pub(super) use framework_jobs::framework_hook;
+use framework_jobs::framework_pass;
+pub(super) use framework_jobs::notification_channels;
+pub(super) use reparent::reparent_ready;
+mod maintenance;
+pub(super) use maintenance::collect_status;
+pub(super) use maintenance::framework_host_status;
+pub(super) use maintenance::framework_status;
+use maintenance::retire_aliases;
+use maintenance::upload_retention;
+pub(super) use maintenance::watched_notifications;
+mod reparent;
+use reparent::reparent_existing;
+
+use super::*;
+use airship_engine::units::{
+    self as engine_units,
+    session_ops::{self, Action, Mutation, Reply, Request},
+};
+
+fn failure(failure: storage::Error) -> ErrorRecord {
+    match failure {
+        storage::Error::NotFound => {
+            error("unit_not_found", "session or history record was not found")
+        }
+        storage::Error::RevisionChanged => {
+            error("busy", "unit changed; inspect it before retrying")
+        }
+        storage::Error::InvalidRequest("unit_exists") => {
+            error("already_exists", "unit name is already in use")
+        }
+        storage::Error::InvalidRequest("unit_moving") => {
+            error("unit_moving", "unit has an active move lease")
+        }
+        storage::Error::InvalidRequest("not_adoptable") => error(
+            "not_adoptable",
+            "only in-place adopted units can be released",
+        ),
+        storage::Error::InvalidRequest("session_outcome_unknown") => error(
+            "operation_outcome_unknown",
+            "session effect outcome is unknown; inspect operation ls before retrying",
+        ),
+        other => storage_error(other),
+    }
+}
+
+async fn unit(service: &Service, target: &str) -> Result<engine_units::Unit, ErrorRecord> {
+    let target = if let Some((host, name)) = target.split_once(':') {
+        if host != service.host {
+            return Err(error("host_not_found", "target belongs to another host"));
+        }
+        name
+    } else {
+        target
+    };
+    engine_units::resolve_target(&units::snapshot(service).await?.units, target)
+        .filter(|unit| unit.closed.is_none())
+        .cloned()
+        .ok_or_else(|| error("unit_not_found", "unit was not found"))
+}
+
+pub(super) async fn state(
+    service: &Service,
+    unit: &str,
+) -> Result<session_ops::State, ErrorRecord> {
+    match session_ops::request(&service.writer, Request::Read(unit.into()))
+        .await
+        .map_err(failure)?
+    {
+        Reply::State(state) => Ok(*state),
+        _ => Err(error("internal", "unexpected session state reply")),
+    }
+}
+
+pub(super) async fn decorate(
+    service: &Service,
+    unit: &engine_units::Unit,
+    value: &mut Value,
+) -> Result<(), ErrorRecord> {
+    let state = state(service, &unit.id).await?;
+    value["auto"] = json!(!state.disabled);
+    if let Some(origin) = state.origin {
+        value["origin"] = json!(origin);
+    }
+    if let Some(phase) = state.refresh {
+        value["refresh"]["phase"] = json!(phase.phase);
+    }
+    if state.in_place {
+        value["caps"]["refresh"] = json!(false);
+        value["caps"]["restart"] = json!(false);
+        value["caps_reason"] = json!("adopted in place: reparent to enable");
+    }
+    let extras = framework_status(service, unit).await?;
+    value["framework"] = extras["units"][&unit.name].clone();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod dependency_tests;
+
+#[cfg(test)]
+mod upload_tests;
+
+pub(crate) mod upload;
