@@ -1,0 +1,372 @@
+use super::*;
+
+pub(crate) fn admit_run(
+    home: &Path,
+    host: &str,
+    inspector: &impl ProcessInspector,
+) -> Result<(airship_engine::identity::ProcessSnapshot, Vec<ManagedRoot>), ErrorRecord> {
+    let own = inspector
+        .inspect(std::process::id())
+        .map_err(|e| error("caller_unverified", e.to_string()))?;
+    let peer = PeerCredentials {
+        uid: own.identity.uid,
+        gid: own.gid,
+        pid: Some(own.identity.pid),
+    };
+    let provisional = identity::verify_local(peer, inspector, &scope(host, own.identity.uid, &[]))
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    provisional
+        .require_verified()
+        .map_err(|e| error(e.code(), e.to_string()))?;
+    let roots = storage::read_launch_roots(home, own.identity.uid)
+        .map_err(|failure| error("caller_unverified", failure.to_string()))?
+        .iter()
+        .map(|root| root.managed())
+        .collect::<storage::Result<Vec<_>>>()
+        .map_err(storage_error)?;
+    let helpers = storage::read_helper_roots(home, own.identity.uid)
+        .map_err(|failure| error("caller_unverified", failure.to_string()))?;
+    let caller = identity::verify_local_with_helpers(
+        peer,
+        inspector,
+        &scope(host, own.identity.uid, &roots),
+        &helpers,
+    )
+    .map_err(|e| error(e.code(), e.to_string()))?;
+    external(&caller)?;
+    Ok((own, roots))
+}
+
+pub async fn run(home: &Path, config: &Config, dry_run: bool) -> Result<Value, ErrorRecord> {
+    run_inner(home, config, dry_run, false).await
+}
+
+pub(crate) async fn run_inner(
+    home: &Path,
+    config: &Config,
+    dry_run: bool,
+    maintenance_owner: bool,
+) -> Result<Value, ErrorRecord> {
+    let (own, roots) = admit_run(home, &config.host, &NativeProcessInspector)?;
+    airship_engine::migrate::selector::admission(home, own.identity.uid).map_err(storage_error)?;
+    if dry_run {
+        match std::fs::File::open(home) {
+            Ok(directory) => {
+                directory.try_lock().map_err(|failure| match failure {
+                    std::fs::TryLockError::WouldBlock => {
+                        error("store_busy", "home already has an owner")
+                    }
+                    std::fs::TryLockError::Error(failure) => error("internal", failure.to_string()),
+                })?;
+                let lock_path = home.join("run/owner.lock");
+                match std::fs::symlink_metadata(&lock_path) {
+                    Ok(metadata)
+                        if metadata.is_file()
+                            && !metadata.file_type().is_symlink()
+                            && metadata.uid() == own.identity.uid
+                            && metadata.nlink() == 1 =>
+                    {
+                        let lock = std::fs::File::open(lock_path)
+                            .map_err(|failure| error("internal", failure.to_string()))?;
+                        lock.try_lock().map_err(|failure| match failure {
+                            std::fs::TryLockError::WouldBlock => {
+                                error("store_busy", "home already has an owner")
+                            }
+                            std::fs::TryLockError::Error(failure) => {
+                                error("internal", failure.to_string())
+                            }
+                        })?;
+                    }
+                    Ok(_) => return Err(error("internal", "invalid owner lock path")),
+                    Err(failure) if failure.kind() == io::ErrorKind::NotFound => {}
+                    Err(failure) => return Err(error("internal", failure.to_string())),
+                }
+            }
+            Err(failure) if failure.kind() == io::ErrorKind::NotFound => {}
+            Err(failure) => return Err(error("internal", failure.to_string())),
+        }
+        return Ok(
+            json!({"dry_run": true, "validated": true, "command": "service run", "would_initialize": !home.join("state/control.sqlite3").exists(), "would_listen": true}),
+        );
+    }
+    let paths =
+        Paths::resolve(home, own.identity.uid).map_err(|e| error("internal", e.to_string()))?;
+    let identity_pending = airship_engine::transport::rename::pending_target(paths.home())
+        .map_err(storage_error)?
+        .is_some();
+    let decision_config = units::raw_config(home)?;
+    let decision_limit = |key: &str, default: u32| -> Result<u32, ErrorRecord> {
+        decision_config["decisions"]
+            .get(key)
+            .map_or(Ok(default), |value| {
+                value
+                    .as_u64()
+                    .and_then(|value| u32::try_from(value).ok())
+                    .ok_or_else(|| {
+                        error(
+                            "config_invalid",
+                            "decision limit must be an unsigned integer",
+                        )
+                    })
+            })
+    };
+    let decision_limits = DecisionLimits {
+        max_open: decision_limit("max_open", 5)?,
+        max_open_external: decision_limit("max_open_external", 20)?,
+    };
+    if airship_engine::install::uninstall::pending(paths.home()).map_err(storage_error)?
+        != maintenance_owner
+    {
+        return Err(error(
+            "busy",
+            "uninstall maintenance is pending; finish uninstall or explicitly initialize the retained home",
+        ));
+    }
+    let writer = Arc::new(
+        Writer::open(
+            paths.clone(),
+            config.host.clone(),
+            Arc::new(SystemClock),
+            decision_limits,
+        )
+        .map_err(storage_error)?,
+    );
+    let upgrade_pending =
+        airship_engine::host::deploy::upgrade::pending(paths.home()).map_err(storage_error)?;
+    if !maintenance_owner && !identity_pending && !upgrade_pending {
+        airship_engine::framework::jobs::request(
+            &writer,
+            airship_engine::framework::jobs::Request::Recover,
+        )
+        .await
+        .map_err(storage_error)?;
+    }
+    let generation = match writer
+        .submit(DbRequest::ReadStatus)
+        .await
+        .map_err(storage_error)?
+    {
+        DbReply::Status(status) => status.cursor.generation,
+        _ => return Err(error("internal", "unexpected startup status")),
+    };
+    airship_engine::transport::inventory::request(
+        &writer,
+        airship_engine::transport::inventory::Request::Open,
+    )
+    .await
+    .map_err(storage_error)?;
+    writer
+        .submit(DbRequest::Maintain)
+        .await
+        .map_err(storage_error)?;
+    let (stop, mut shutdown) = watch::channel(false);
+    let roots = Arc::new(std::sync::RwLock::new(roots));
+    let unit_context = units::initialize(
+        paths.clone(),
+        writer.clone(),
+        roots.clone(),
+        config.framework.clone(),
+    )?;
+    if !maintenance_owner && !identity_pending && !upgrade_pending {
+        let reconciler = unit_context.launcher.clone();
+        tokio::task::spawn_blocking(move || reconciler.reconcile())
+            .await
+            .map_err(|failure| error("internal", failure.to_string()))?
+            .map_err(storage_error)?;
+    }
+    let service = Arc::new(Service {
+        writer,
+        home: paths.home().to_path_buf(),
+        host: config.host.clone(),
+        uid: own.identity.uid,
+        roots,
+        units: Some(unit_context),
+        generation: generation.clone(),
+        ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
+        jobs: tokio::sync::Mutex::new(JoinSet::new()),
+        tick_gate: tokio::sync::Mutex::new(()),
+        maintenance: std::sync::atomic::AtomicBool::new(
+            maintenance_owner || identity_pending || upgrade_pending,
+        ),
+        maintenance_owner,
+        identity_maintenance: std::sync::atomic::AtomicBool::new(identity_pending),
+        upgrade_maintenance: std::sync::atomic::AtomicBool::new(upgrade_pending),
+        config_retry: std::sync::atomic::AtomicBool::new(false),
+        uninstall: std::sync::Mutex::new(None),
+        stop,
+    });
+    service
+        .jobs
+        .lock()
+        .await
+        .spawn(checkpoints::run(service.clone()));
+    let periodic_service = service.clone();
+    let mut periodic_stop = service.stop.subscribe();
+    let mut periodic = tokio::spawn(async move {
+        let maintenance_deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+        let mut last_health = tokio::time::Instant::now();
+        let mut last_full = last_health;
+        let mut health_interval = Duration::from_secs(60);
+        let mut full_interval = Duration::from_secs(600);
+        let mut background = audit::Background::default();
+        loop {
+            match race(
+                periodic_stop.changed(),
+                tokio::time::sleep(Duration::from_millis(250)),
+            )
+            .await
+            {
+                Left(_) => break,
+                Right(_) => {
+                    if periodic_service
+                        .maintenance
+                        .load(std::sync::atomic::Ordering::Acquire)
+                    {
+                        if periodic_service.maintenance_owner
+                            && tokio::time::Instant::now() >= maintenance_deadline
+                        {
+                            periodic_service.stop.send_replace(true);
+                            break;
+                        }
+                        continue;
+                    }
+                    let _ = background.moves(&periodic_service).await;
+                    let _ = units::reconcile(&periodic_service).await;
+                    let _ = background.delivery(&periodic_service).await;
+                    let _ = config::notify(&periodic_service).await;
+                    let _ = background.tags(&periodic_service).await;
+                    if !periodic_service
+                        .config_retry
+                        .swap(true, std::sync::atomic::Ordering::AcqRel)
+                    {
+                        let worker = periodic_service.clone();
+                        periodic_service.jobs.lock().await.spawn(async move {
+                            let _ = config::retry(&worker).await;
+                            worker
+                                .config_retry
+                                .store(false, std::sync::atomic::Ordering::Release);
+                        });
+                    }
+                    if last_health.elapsed() >= health_interval {
+                        last_health = tokio::time::Instant::now();
+                        let fast = last_full.elapsed() < full_interval;
+                        if !fast {
+                            last_full = last_health;
+                        }
+                        let _ = session_cmds::health(&periodic_service, fast, false).await;
+                        if let Ok(raw) = units::raw_config(&periodic_service.home) {
+                            health_interval = Duration::from_secs(
+                                raw["tick"]["fast_seconds"].as_u64().unwrap_or(60).max(1),
+                            );
+                            full_interval = Duration::from_secs(
+                                raw["tick"]["every_minutes"]
+                                    .as_u64()
+                                    .unwrap_or(10)
+                                    .max(1)
+                                    .saturating_mul(60),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    });
+    let listener = bridge::Listener::bind_service(&paths)?;
+    let bridge_listener = bridge::Listener::bind(&paths)?;
+    let admission = Arc::new(Semaphore::new(32));
+    let mut tasks = JoinSet::new();
+    tasks.spawn(observations::run(service.clone()));
+    let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .map_err(|e| error("internal", e.to_string()))?;
+    let stopped_by = loop {
+        let completed = async {
+            if tasks.is_empty() {
+                std::future::pending::<()>().await;
+            }
+            tasks.join_next().await
+        };
+        match race(
+            signal.recv(),
+            race(
+                shutdown.changed(),
+                race(
+                    completed,
+                    race(
+                        listener.listener.accept(),
+                        bridge_listener.listener.accept(),
+                    ),
+                ),
+            ),
+        )
+        .await
+        {
+            Left(_) => break "signal",
+            Right(Left(_)) => break "stop",
+            Right(Right(Left(_))) => {}
+            Right(Right(Right(accepted))) => {
+                let (accepted, delegated) = match accepted {
+                    Left(accepted) => (accepted, false),
+                    Right(accepted) => (accepted, true),
+                };
+                let (stream, _) = accepted.map_err(|e| error("internal", e.to_string()))?;
+                if let Ok(permit) = admission.clone().try_acquire_owned() {
+                    let service = service.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        let _ = if delegated {
+                            bridge::inbound(stream, service).await
+                        } else {
+                            connection(stream, service).await
+                        };
+                    });
+                }
+            }
+        }
+    };
+    drop(listener);
+    drop(bridge_listener);
+    service.stop.send_replace(true);
+    let drained = tokio::time::timeout(
+        Duration::from_secs(10),
+        drain(&mut tasks, &service.jobs, &mut periodic),
+    )
+    .await;
+    if drained.is_err() {
+        periodic.abort();
+        let mut jobs = service.jobs.lock().await;
+        jobs.abort_all();
+        while jobs.join_next().await.is_some() {}
+        tasks.abort_all();
+        while tasks.join_next().await.is_some() {}
+    }
+    let pending_operations = if maintenance_owner {
+        0
+    } else {
+        service
+            .writer
+            .submit(DbRequest::Maintain)
+            .await
+            .map_err(storage_error)?;
+        units::snapshot(&service)
+            .await?
+            .jobs
+            .iter()
+            .filter(|job| job.phase != "finished")
+            .count()
+    };
+    drop(service);
+    Ok(
+        json!({"stopped_by": stopped_by, "generation": generation, "pending_operations": pending_operations}),
+    )
+}
+
+pub(super) async fn drain(
+    tasks: &mut JoinSet<()>,
+    jobs: &tokio::sync::Mutex<JoinSet<()>>,
+    periodic: &mut tokio::task::JoinHandle<()>,
+) {
+    while tasks.join_next().await.is_some() {}
+    let _ = periodic.await;
+    let mut jobs = jobs.lock().await;
+    while jobs.join_next().await.is_some() {}
+}

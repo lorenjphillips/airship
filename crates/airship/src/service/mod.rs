@@ -1,0 +1,349 @@
+mod lifecycle;
+pub(crate) use lifecycle::admit_run;
+#[cfg(test)]
+use lifecycle::drain;
+pub use lifecycle::run;
+pub(super) use lifecycle::run_inner;
+mod connection;
+use connection::connection;
+use connection::external;
+use connection::finish;
+mod dispatch;
+use dispatch::dispatch;
+use dispatch::dispatch_secret;
+mod public;
+pub(crate) use public::bound_status;
+pub use public::empty_host;
+use public::host_status;
+pub use public::now;
+pub use public::public_decision;
+use public::public_operation;
+use public::public_whoami;
+
+mod audit;
+#[path = "../bridge_service.rs"]
+mod bridge;
+mod checkpoints;
+mod config;
+mod delivery;
+pub(crate) mod doctor;
+mod framework;
+mod framework_cmds;
+pub(crate) mod host_cmds;
+pub(crate) mod install;
+mod lane_run;
+mod moves;
+mod observations;
+mod placement;
+mod repo_cmds;
+mod runners;
+mod runtime_cmds;
+pub(crate) mod server_cmds;
+pub(crate) mod session_cmds;
+mod sessions;
+#[cfg(test)]
+mod status_tests;
+mod terminal;
+mod units;
+mod worktrees;
+use crate::async_util::{
+    Either::{Left, Right},
+    race,
+};
+use crate::wire;
+use airship_engine::{
+    config::Config,
+    decisions::{Asker, CreateDecision, Decision, DecisionInput, DecisionLimits},
+    events::{Cursor as EngineCursor, Frame},
+    host::process::{NativeProcessInspector, ProcessInspector},
+    identity::{self, ManagedRoot, ManagedRoots, PeerCredentials, Principal, VerifiedCaller},
+    operations::{Authorization, Operation, RequestKey},
+    paths::Paths,
+    storage::{self, Clock, DbReply, DbRequest, OperationState, Status, SystemClock, Writer},
+};
+use airship_protocol::{
+    CommandId, catalog,
+    ipc::{Cursor, Invocation, Message, OperationId},
+    public::{Caller, CallerMay, Envelope, ErrorRecord, Whoami},
+};
+pub use install::maintenance_owner;
+use serde_json::{Value, json};
+use std::{
+    io,
+    os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
+use tokio::{
+    net::{UnixListener, UnixStream},
+    sync::{Semaphore, watch},
+    task::JoinSet,
+};
+
+pub fn error(code: &str, message: impl Into<String>) -> ErrorRecord {
+    let message = message.into();
+    ErrorRecord::registered(code, &message).unwrap_or_else(|| ErrorRecord::usage(message))
+}
+
+pub fn storage_error(failure: storage::Error) -> ErrorRecord {
+    let code = match &failure {
+        storage::Error::DeliveryCode(code) => code,
+        storage::Error::MigrationRequired => "migration_required",
+        storage::Error::NotFound => "operation_not_found",
+        storage::Error::Refused => "operator_only",
+        storage::Error::StoreBusy => "store_busy",
+        storage::Error::IdempotencyConflict(_) => "idempotency_conflict",
+        storage::Error::AnswerForgery => "answer_forgery",
+        storage::Error::AskCap => "ask_cap",
+        storage::Error::AskCapHost => "ask_cap_host",
+        storage::Error::FieldTooLong(_) => "field_too_long",
+        storage::Error::InvalidRequest(_) => "invalid_value",
+        storage::Error::Paths(airship_engine::paths::Error::OwnerBusy) => "store_busy",
+        _ => "internal",
+    };
+    let mut record = error(code, failure.to_string());
+    if let storage::Error::IdempotencyConflict(reason) = failure {
+        record.details = json!({"reason": reason});
+    }
+    record
+}
+
+fn cursor(value: EngineCursor) -> Cursor {
+    Cursor {
+        generation: value.generation,
+        seq: value.seq,
+    }
+}
+
+fn scope<'a>(host: &'a str, uid: u32, roots: &'a [ManagedRoot]) -> ManagedRoots<'a> {
+    ManagedRoots {
+        origin_host: host,
+        owner_uid: uid,
+        roots,
+    }
+}
+
+struct Service {
+    writer: Arc<Writer>,
+    home: PathBuf,
+    host: String,
+    uid: u32,
+    roots: Arc<std::sync::RwLock<Vec<ManagedRoot>>>,
+    units: Option<units::Context>,
+    generation: String,
+    stop: watch::Sender<bool>,
+    ingress: Arc<Semaphore>,
+    jobs: tokio::sync::Mutex<JoinSet<()>>,
+    tick_gate: tokio::sync::Mutex<()>,
+    maintenance: std::sync::atomic::AtomicBool,
+    maintenance_owner: bool,
+    identity_maintenance: std::sync::atomic::AtomicBool,
+    upgrade_maintenance: std::sync::atomic::AtomicBool,
+    config_retry: std::sync::atomic::AtomicBool,
+    uninstall: std::sync::Mutex<Option<airship_engine::install::uninstall::Plan>>,
+}
+
+enum ReplySink<'a> {
+    Multiplexed(
+        &'a airship_engine::transport::ChannelResponder,
+        &'a airship_engine::transport::DelegatedCaller,
+    ),
+    Local(&'a mut UnixStream),
+    Fanout {
+        accepted: &'a tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
+        envelope: &'a mut Option<Envelope>,
+        host: &'a str,
+    },
+    Delegated(
+        &'a mut airship_engine::transport::AuthenticatedChannel<UnixStream>,
+        &'a airship_engine::transport::DelegatedCaller,
+    ),
+}
+impl ReplySink<'_> {
+    async fn send(&mut self, message: Message) -> io::Result<()> {
+        match self {
+            Self::Local(stream) => wire::send(*stream, message).await,
+            Self::Fanout {
+                accepted,
+                envelope: result,
+                host,
+            } => match message {
+                Message::Accepted { .. } => {
+                    let (sent, received) = tokio::sync::oneshot::channel();
+                    accepted
+                        .send((message, sent))
+                        .await
+                        .map_err(|_| io::Error::other("fan-out observer closed"))?;
+                    received.await.map_err(io::Error::other)
+                }
+                Message::Reply {
+                    mut envelope,
+                    operation_id,
+                    ..
+                } => {
+                    if let Some(failure) = &mut envelope.error
+                        && let Some(operation) = operation_id
+                    {
+                        if !failure.details.is_object() {
+                            failure.details = json!({});
+                        }
+                        failure.details["operation_id"] = json!(operation.as_str());
+                        failure.details["inspect"] = json!(format!(
+                            "airship operation show {} --host {}",
+                            operation.as_str(),
+                            host
+                        ));
+                    }
+                    **result = Some(envelope);
+                    Ok(())
+                }
+                _ => Err(io::Error::other("invalid fan-out response")),
+            },
+            Self::Multiplexed(channel, request) => channel
+                .respond(request, message)
+                .await
+                .map_err(io::Error::other),
+            Self::Delegated(channel, request) => channel
+                .respond(request, message)
+                .await
+                .map_err(io::Error::other),
+        }
+    }
+}
+
+impl Service {
+    async fn current_roots(&self) -> Result<Vec<ManagedRoot>, ErrorRecord> {
+        self.current_roots_checked(|| async { Ok(()) }).await
+    }
+    async fn current_roots_checked<F, Fut>(
+        &self,
+        mut after_read: F,
+    ) -> Result<Vec<ManagedRoot>, ErrorRecord>
+    where
+        F: FnMut() -> Fut,
+        Fut: std::future::Future<Output = Result<(), ErrorRecord>>,
+    {
+        if let Some(context) = &self.units {
+            let mut authority = context.authority.lock().await;
+            for _ in 0..3 {
+                let DbReply::UnitsRevision(revision) = self
+                    .writer
+                    .submit(DbRequest::UnitsRevision)
+                    .await
+                    .map_err(storage_error)?
+                else {
+                    return Err(error("internal", "unexpected authority revision"));
+                };
+                if let Some((_, roots)) = authority.as_ref().filter(|(saved, _)| *saved == revision)
+                {
+                    return Ok(roots.clone());
+                }
+                let launcher = context.launcher.clone();
+                let roots = tokio::task::spawn_blocking(move || launcher.verification_roots())
+                    .await
+                    .map_err(|failure| error("internal", failure.to_string()))?
+                    .map_err(storage_error)?;
+                after_read().await?;
+                let DbReply::UnitsRevision(after) = self
+                    .writer
+                    .submit(DbRequest::UnitsRevision)
+                    .await
+                    .map_err(storage_error)?
+                else {
+                    return Err(error("internal", "unexpected authority revision"));
+                };
+                if revision == after {
+                    *authority = Some((revision, roots.clone()));
+                    return Ok(roots);
+                }
+            }
+            let mut failure = error(
+                "service_unavailable",
+                "Launch ownership is changing during service reconciliation; retry when the service has a stable snapshot.",
+            );
+            failure.details = json!({"stage":"reconciliation","reason":"launch_ownership_changing","retryable":true});
+            failure.hint = Some("Retry after service reconciliation completes.".into());
+            Err(failure)
+        } else {
+            self.roots
+                .read()
+                .map(|roots| roots.clone())
+                .map_err(|_| error("internal", "launch roots unavailable"))
+        }
+    }
+    async fn status(&self) -> Result<Status, ErrorRecord> {
+        delivery::reconcile_all(self).await?;
+        match self
+            .writer
+            .submit(DbRequest::ReadStatus)
+            .await
+            .map_err(storage_error)?
+        {
+            DbReply::Status(status) => Ok(status),
+            _ => Err(error("internal", "unexpected status reply")),
+        }
+    }
+}
+
+fn flag(invocation: &Invocation, name: &str) -> bool {
+    invocation
+        .arguments
+        .get(name)
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+}
+fn text<'a>(invocation: &'a Invocation, name: &str) -> &'a str {
+    invocation
+        .arguments
+        .get(name)
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+fn read_authorization(caller: &VerifiedCaller) -> Authorization {
+    Authorization::public_view(caller)
+}
+
+struct Receipt {
+    operation: OperationId,
+    cursor: Cursor,
+    shutdown: bool,
+    job: Option<String>,
+    policy: Option<(String, String)>,
+    delivery: Option<String>,
+    delivery_async: bool,
+}
+
+type DispatchResult = Result<(Value, Option<Receipt>), ErrorRecord>;
+type ReplyResult = Result<DispatchReply, ErrorRecord>;
+
+struct DispatchReply {
+    data: Value,
+    receipt: Option<Receipt>,
+    warnings: Vec<airship_protocol::public::Warning>,
+    failure: Option<ErrorRecord>,
+}
+
+impl DispatchReply {
+    fn from_result(result: DispatchResult) -> ReplyResult {
+        match result {
+            Ok((data, receipt)) => Ok(Self {
+                data,
+                receipt,
+                warnings: Vec::new(),
+                failure: None,
+            }),
+            Err(failure) if failure.details.get("report").is_some() => Ok(Self {
+                data: failure.details["report"].clone(),
+                receipt: None,
+                warnings: Vec::new(),
+                failure: Some(failure),
+            }),
+            Err(failure) => Err(failure),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

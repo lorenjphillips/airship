@@ -1,0 +1,89 @@
+#[test]
+fn shutdown_drains_jobs_submitted_by_the_periodic_worker() -> Result<(), Box<dyn std::error::Error>>
+{
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        let jobs = Arc::new(tokio::sync::Mutex::new(JoinSet::new()));
+        let finished = Arc::new(AtomicBool::new(false));
+        let worker_jobs = jobs.clone();
+        let worker_finished = finished.clone();
+        let mut periodic = tokio::spawn(async move {
+            tokio::task::yield_now().await;
+            worker_jobs.lock().await.spawn(async move {
+                tokio::task::yield_now().await;
+                worker_finished.store(true, Ordering::Release);
+            });
+        });
+        tokio::time::timeout(
+            Duration::from_secs(1),
+            drain(&mut JoinSet::new(), &jobs, &mut periodic),
+        )
+        .await?;
+        assert!(finished.load(Ordering::Acquire));
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })
+}
+
+#[test]
+fn failed_report_retains_data_and_error() -> Result<(), Box<dyn std::error::Error>> {
+    let mut failure = super::error("framework_checks_failed", "invalid framework");
+    failure.details = serde_json::json!({"report":{"verdict":"fail","checks":[]}});
+    let reply = super::DispatchReply::from_result(Err(failure))
+        .map_err(|failure| std::io::Error::other(failure.message))?;
+    assert_eq!(reply.data["verdict"], "fail");
+    assert_eq!(reply.failure.ok_or("missing error")?.kind.code(), 14);
+    assert!(reply.receipt.is_none());
+    Ok(())
+}
+
+use super::*;
+
+#[test]
+fn unverified_public_identity_has_no_mutation_or_inspection_rights()
+-> Result<(), Box<dyn std::error::Error>> {
+    let caller = identity::verify_local(
+        PeerCredentials {
+            uid: 42,
+            gid: 42,
+            pid: None,
+        },
+        &NativeProcessInspector,
+        &scope("host-test", 42, &[]),
+    )?;
+    let public =
+        public_whoami(&caller, "host-test").map_err(|error| io::Error::other(error.message))?;
+    assert_eq!(public["caller"]["kind"], "external");
+    assert_eq!(public["caller"]["verified"], false);
+    assert!(
+        public["may"]
+            .as_object()
+            .is_some_and(|rights| rights.values().all(|right| right == false))
+    );
+    assert_eq!(
+        external(&caller).err().map(|error| error.code),
+        Some("caller_unverified".into())
+    );
+    assert!(Authorization::for_caller(&caller, false, None).is_err());
+    Ok(())
+}
+
+#[test]
+fn wire_validation_normalizes_defaults_and_refuses_authority_options()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut invocation = Invocation {
+        command: CommandId::OperationLs,
+        arguments: Default::default(),
+        options: Default::default(),
+    };
+    let normalized = crate::cli::validate_invocation(&invocation)
+        .map_err(|error| io::Error::other(error.message))?;
+    assert_eq!(normalized.arguments.get("state"), Some(&json!("unknown")));
+    invocation
+        .options
+        .insert("caller".into(), json!({"kind":"external"}));
+    assert!(crate::cli::validate_invocation(&invocation).is_err());
+    Ok(())
+}
