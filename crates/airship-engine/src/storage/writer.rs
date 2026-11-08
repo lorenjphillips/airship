@@ -1,0 +1,93 @@
+use super::*;
+
+impl Writer {
+    pub fn open(
+        paths: Paths,
+        host_identity: String,
+        clock: Arc<dyn Clock>,
+        limits: DecisionLimits,
+    ) -> Result<Self> {
+        if host_identity.is_empty() || host_identity.len() > 256 {
+            return Err(Error::InvalidRequest("host_identity"));
+        }
+        let owner = paths.acquire_owner()?;
+        let uid = std::fs::metadata(paths.home())?.uid();
+        let selected = crate::migrate::selector::admission(paths.home(), uid)?;
+        if selected.is_some() && !migration_accepted(paths.home(), uid, selected.as_ref())? {
+            return Err(Error::MigrationRequired);
+        }
+        paths.prepare_database()?;
+        let (sender, receiver) = mpsc::sync_channel(128);
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let completed_revision = Arc::new(Mutex::new(None));
+        let published_revision = completed_revision.clone();
+        let thread =
+            thread::Builder::new().name("storage-writer".into()).spawn(
+                move || match Database::open(paths, host_identity, clock, owner, limits) {
+                    Ok(mut database) => {
+                        if ready_tx.send(Ok(())).is_ok() {
+                            database.run(receiver, published_revision);
+                        }
+                    }
+                    Err(error) => {
+                        let _ = ready_tx.send(Err(error));
+                    }
+                },
+            )?;
+        match ready_rx.recv().map_err(|_| Error::Closed)? {
+            Ok(()) => Ok(Self {
+                sender: Some(sender),
+                thread: Some(thread),
+                pending_bytes: Arc::new(AtomicUsize::new(0)),
+                completed_revision,
+            }),
+            Err(error) => {
+                let _ = thread.join();
+                Err(error)
+            }
+        }
+    }
+
+    pub fn completed_revision(&self) -> Option<u64> {
+        self.completed_revision
+            .lock()
+            .ok()
+            .and_then(|revision| *revision)
+    }
+
+    pub fn submit_blocking(&self, request: DbRequest) -> Result<DbReply> {
+        let charge = RequestCharge::reserve(&request, &self.pending_bytes)?;
+        let (reply, receiver) = oneshot::channel();
+        self.sender
+            .as_ref()
+            .ok_or(Error::Closed)?
+            .try_send(Envelope {
+                request,
+                reply: Reply(reply),
+                charge,
+            })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => Error::StoreBusy,
+                mpsc::TrySendError::Disconnected(_) => Error::Closed,
+            })?;
+        receiver.blocking_recv().map_err(|_| Error::Closed)?.result
+    }
+
+    pub async fn submit(&self, request: DbRequest) -> Result<DbReply> {
+        let charge = RequestCharge::reserve(&request, &self.pending_bytes)?;
+        let (reply, receiver) = oneshot::channel();
+        self.sender
+            .as_ref()
+            .ok_or(Error::Closed)?
+            .try_send(Envelope {
+                request,
+                reply: Reply(reply),
+                charge,
+            })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => Error::StoreBusy,
+                mpsc::TrySendError::Disconnected(_) => Error::Closed,
+            })?;
+        receiver.await.map_err(|_| Error::Closed)?.result
+    }
+}
