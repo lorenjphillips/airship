@@ -523,7 +523,7 @@ mod tests {
             io::Read,
             os::unix::{fs::PermissionsExt, net::UnixListener},
         };
-        let root = std::path::Path::new("/tmp").join(format!(
+        let root = std::env::temp_dir().join(format!(
             "aw-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
