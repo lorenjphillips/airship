@@ -1,5 +1,6 @@
 use super::{AdapterError, ReadAdapter};
 use crate::host::process::{NativeProcessInspector, ProcessInspector};
+use crate::paths::FileLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -225,7 +226,7 @@ struct Entry {
     inode: u64,
 }
 
-fn lock(path: &Path) -> Result<File> {
+fn lock(path: &Path) -> Result<FileLock> {
     writable(path)?;
     let lock = OpenOptions::new()
         .read(true)
@@ -246,9 +247,7 @@ fn lock(path: &Path) -> Result<File> {
     {
         return Err(error("runtime configuration lock ownership is unsafe"));
     }
-    lock.try_lock()
-        .map_err(|_| error("runtime configuration writer is busy"))?;
-    Ok(lock)
+    FileLock::try_lock(lock).map_err(|_| error("runtime configuration writer is busy"))
 }
 
 fn mark(journal: &Path, index: usize, suffix: &str) -> Result<()> {

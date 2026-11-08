@@ -188,11 +188,12 @@ impl Paths {
 
     pub fn acquire_owner(&self) -> Result<OwnerLock> {
         self.validate()?;
-        let directory = File::open(&self.home)?;
-        lock(&directory)?;
+        let directory = lock(File::open(&self.home)?)?;
         self.validate()?;
-        let file = private_file(&self.home.join("run/owner.lock"), self.owner_uid)?;
-        lock(&file)?;
+        let file = lock(private_file(
+            &self.home.join("run/owner.lock"),
+            self.owner_uid,
+        )?)?;
         let owner = OwnerLock {
             file,
             directory,
@@ -205,8 +206,8 @@ impl Paths {
 }
 
 pub struct OwnerLock {
-    file: File,
-    directory: File,
+    file: FileLock,
+    directory: FileLock,
     paths: Paths,
     fenced: AtomicBool,
 }
@@ -244,9 +245,32 @@ fn identity(metadata: &fs::Metadata) -> (u64, u64) {
     (metadata.dev(), metadata.ino())
 }
 
-fn lock(file: &File) -> Result<()> {
-    match file.try_lock() {
-        Ok(()) => Ok(()),
+pub(crate) struct FileLock(File);
+
+impl FileLock {
+    pub(crate) fn try_lock(file: File) -> std::result::Result<Self, std::fs::TryLockError> {
+        file.try_lock()?;
+        Ok(Self(file))
+    }
+}
+
+impl std::ops::Deref for FileLock {
+    type Target = File;
+
+    fn deref(&self) -> &File {
+        &self.0
+    }
+}
+
+impl Drop for FileLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
+fn lock(file: File) -> Result<FileLock> {
+    match FileLock::try_lock(file) {
+        Ok(lock) => Ok(lock),
         Err(std::fs::TryLockError::WouldBlock) => Err(Error::OwnerBusy),
         Err(std::fs::TryLockError::Error(error)) => Err(error.into()),
     }
@@ -294,4 +318,28 @@ fn private_file(path: &Path, uid: u32) -> Result<File> {
     }
     file.set_permissions(fs::Permissions::from_mode(0o600))?;
     Ok(file)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn released_owner_unlocks_retained_descriptors()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!(
+            "airship-owner-{}",
+            crate::operations::random_hex(16)?
+        ));
+        fs::create_dir(&root)?;
+        let paths = Paths::resolve(&root, fs::metadata(&root)?.uid())?;
+        let owner = paths.acquire_owner()?;
+        let _file = owner.file.try_clone()?;
+        let _directory = owner.directory.try_clone()?;
+        drop(owner);
+        let next = paths.acquire_owner()?;
+        drop(next);
+        fs::remove_dir_all(root)?;
+        Ok(())
+    }
 }
