@@ -13,8 +13,7 @@ airship schema status --raw    # one schema document, no envelope
 airship commands --json        # every command: flags, effects, agent_safe, output schema, exits
 ```
 
-Schema id: `airship/v1`. The build specification behind this document is `docs/spec/cli.md`;
-where the two differ, `cli.md` wins and this file is fixed.
+Schema id: `airship/v1`. Discover command arguments in the generated [CLI reference](cli.md) and exact output shapes with `airship schema`.
 
 ---
 
@@ -180,7 +179,7 @@ rejection also includes `host`. Dry-run slot preflight `detail` includes `host` 
 
 - `caller.kind` remains `unit|external`; additive `verified:true|false` records service provenance. A unit is identified by kernel peer/process/start evidence and managed/adopted ancestry; hints are not authority. Unverified external-kind callers have `may.answer:false` and cannot change permissions.
 - `source` remains `pane ancestry env forwarded none`; `client` remains `cli app`. Local/remote process evidence is revalidated per mutation. Verified origin-service delegation preserves original caller/parent and destination restrictions, never environment JSON. Raw SSH privileged calls are unverified.
-- This is an application permission boundary, not an OS sandbox against same-UID key/state access, descriptor transfer, deliberate provenance escape or tmux control. Private framing, lifecycle and limitations are owned by [service.md](spec/service.md).
+- This is an application permission boundary, not an OS sandbox against same-UID key/state access, descriptor transfer, deliberate provenance escape or tmux control.
 - **Operator-only** commands are refused with 6 `operator_only` for unit callers. External
   callers pass `--operator` (else 2 `operator_flag_required`) for `answer`, `dialog --choose`,
   `move rollback --dest-down`, `evacuate --when now` and `repo trust`. Loosening a host's
@@ -260,8 +259,7 @@ started, closed, exit, last_line, model, tags, origin, moved_to, move_id, adopte
 operator_only, leavable}`. A report's `verdict` is `fail` > `wait` > `warn` > `ok`.
 Doctor ids are extensible strings. macOS adds `power.sleep`, `power.autorestart`,
 `power.womp`, `power.filevault` and `scheduler.login`; unreadable shared probes use
-`power.battery` or `power.settings`. See the
-[doctor row contract](spec/cli.md#always-on-mac-doctor-rows) for levels and remedies.
+`power.battery` or `power.settings`. Each row includes its level and remedy.
 Mesh route rows (`mesh.<source>.<peer>`) report reachability independently of the peer's health;
 nonpassing peer checks retain their detail/remedy under `mesh.<source>.<peer>.<check-id>`.
 Workers use a terminal read-only `doctor` hop with no flags or stdin for peer checks,
@@ -606,7 +604,7 @@ upload or create snapshots. Remote dry runs require staged destination descripto
 Error registry additions: usage `attachment_source_missing`, `attachment_type_unsupported`,
 `attachment_range_invalid`, `attachment_changed`; refused `attachment_too_large`,
 `attachment_upload_failed`, `attachments_unsupported`, `attachment_images_unsupported`.
-All fields remain optional to readers. See `docs/spec/cli.md` §14 for delivery and receipt limits.
+All fields remain optional to readers.
 
 ### Conversation search and stable context anchors
 
@@ -617,7 +615,7 @@ Matching is literal, Unicode case-folded substring; results sort newest-first wi
 `complete:false` means an index pass needs continuation: keep querying with `before`; no ranked results
 are returned until indexing finishes. Complete result pages pin indexed versions across appends;
 `before:null` ends the snapshot. Keep query and scope unchanged. All-host errors use the usual partial
-error envelope and retain successful results in `data`. See schema `search` and CLI spec for byte/time caps.
+error envelope and retain successful results in `data`. See schema `search` and the [CLI reference](cli.md#search) for available controls.
 
 Open a hit with `transcript UNIT --host ID --session SESSION_ID --around EVENT_ID --tail 40 --json`.
 It returns the normal chronological transcript page, including a `before` cursor, with context around

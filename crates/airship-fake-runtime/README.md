@@ -1,7 +1,7 @@
 # Synthetic runtime
 
 `airship-fake-runtime` is a development fixture. It refuses execution unless
-`AIRSHIP_TEST_NO_SERVICES=1`; run executable tests through `xtask::safety::Fixture`.
+`AIRSHIP_TEST_NO_SERVICES=1`; use disposable homes and explicit private sockets.
 It makes no network calls and discovers no runtime configuration or credentials.
 Its only implicit configuration lookup is the launch's explicit `--settings` file.
 
@@ -31,8 +31,7 @@ A scenario is strict JSON:
 
 `fixture_root` must already exist and `HOME` must resolve to its `home` directory.
 Receipt paths are relative to the root; transcript paths are relative to that home.
-Parent traversal and existing symlink escapes are refused. The inherited runner
-boundary remains mandatory for concurrent path replacement and arbitrary hooks.
+Parent traversal and existing symlink escapes are refused.
 Receipts contain argv including argv[0], the complete environment, cwd, PID and
 session/resume identity. `argv_bytes` and `env_bytes` preserve non-UTF-8 Unix bytes;
 the corresponding text fields use lossy UTF-8 for convenient assertions. Keep
@@ -75,12 +74,7 @@ through `/bin/sh -c`. Commands inherit the fixture environment with NO_SERVICES
 retained and receive native JSON on stdin. Empty, failing or malformed hook output
 is inert. Native `additionalContext` and Stop `decision:block` reason text become
 user records with exact text; a block renders busy output. Responses are retained
-in root `hook-responses.jsonl`. Hook commands must also be allowed by the runner.
+in root `hook-responses.jsonl`. Hook commands must use synthetic executables.
 
 JSON uses the workspace serde dependencies. Safe SIGTERM handling uses pinned
 `signal-hook`, avoiding first-party unsafe and inherited signal-mask changes.
-The custom integration test executable dispatches the runner's launch/measurement
-shims and runs each candidate inside its inherited containment. The tmux case
-uses a foreground server and only an explicit socket beneath the fixture root.
-Linux signal/tmux acceptance remains pending until the runner exposes equivalent
-support; no uncontained fallback is used.

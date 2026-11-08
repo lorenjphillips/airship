@@ -1,56 +1,14 @@
-# airship: contributor guide
+# Airship contributor guide
 
-Read `docs/spec/00-architecture.md` and `docs/spec/cli.md` first; they are the authorities.
-`docs/spec/service.md` owns private IPC, verified identity, service lifecycle, SQLite/events,
-operation recovery and offline cutover. `docs/protocol.md` is the public client contract.
+Rust 1.99.1, edition 2024; production code lives in `crates/`. Preserve native Swift clients and terminal rendering.
 
-## Rules
+- Keep crate boundaries: protocol defines the public contract, engine is policy-free, CLI owns executable adapters, default framework owns roles and tiers. xtask depends on protocol, never engine.
+- Keep runtime-name branches inside runtime adapters and concrete model IDs inside synthetic fixtures. Libraries return errors; executables render output and exit.
+- The protocol command catalog owns parsing, help, discovery and schemas. Preserve `airship/v1` compatibility. Never prompt except in `attach`.
+- Use engine paths. The service owns normal state writes; offline repair takes the same exclusive lock. Commit state and events atomically. Never automatically replay uncertain external effects.
+- No first-party unsafe, production unwrap/expect, TODOs, stubs, broad lint suppressions or added source/doc comments. Preserve legal notices and write original code.
+- Keep examples synthetic and scrub private identities, hosts, paths and secrets. Use the contributor identity in `xtask/data/scrub/identity.json` for commits.
+- Never touch live services, runtime homes, existing sockets or installed apps in tests. Use synthetic runtimes, disposable homes and explicit private sockets; propagate `AIRSHIP_TEST_NO_SERVICES=1` and close stdin.
+- Keep `docs/cli.md` generated with `cargo xtask docs --write`. Follow [app/AGENTS.md](app/AGENTS.md) for Mac app changes.
 
-- Rust 1.99.1, edition 2024, root Cargo workspace: `crates/airship-protocol`,
-  `crates/airship-engine`, `crates/airship`, `crates/airship-framework-default`, `xtask/`.
-  Coordinator owns shared manifests, protocol and committed Cargo.lock.
-- The Rust crates and `xtask/` own production behavior and validation. Native supported paths require no Python.
-  User Python projects and framework executables remain supported.
-- Enforce crate/module boundaries mechanically. Engine is policy-free: no default-framework
-  roles/tiers or working-method keys, no concrete model IDs outside synthetic fixtures,
-  and no runtime-name branching outside runtime adapters.
-- Libraries return errors, never print envelopes or exit. Reuse an exit kind and register
-  new error codes in the protocol registry and `docs/spec/cli.md` together.
-- One protocol command catalog owns every command/flag, parsing/help/discovery/docs,
-  safety metadata, routing and output schemas. Public `airship/v1` remains compatible.
-- Never prompt; attach is the only interactive command. JSON/environment are not caller proof.
-- Paths come from engine paths. Service is the only normal mutable-state writer; offline
-  migration/repair takes the same exclusive lock. State and event commit atomically in SQLite.
-  Persist external-effect intent; uncertain terminal/hook delivery must never replay automatically.
-- No first-party unsafe, production unwrap/expect, TODOs, stubs, broad lint suppressions or
-  added source/doc comments. Record decisions in owning specs; preserve legal notices.
-- Write original code from Airship contracts/general patterns. Do not consult/copy other
-  products' repositories, code or fixtures, imitate their architecture names or name them in artifacts.
-- Scrub code/docs/fixtures/commit metadata: no private names/hosts/home paths/product details
-  or dated handoffs. Use configured identity from `xtask/data/scrub/identity.json`.
-
-## Validation and safety
-
-Native checks are specified in `docs/spec/testing.md`; new targets must be implemented before
-being claimed passed. Use the native contract, scrub and boundary checks:
-
-```sh
-AIRSHIP_TEST_NO_SERVICES=1 cargo test -p airship --test contracts < /dev/null
-AIRSHIP_TEST_NO_SERVICES=1 cargo xtask scrub --tree --history < /dev/null
-AIRSHIP_TEST_NO_SERVICES=1 cargo xtask lint-boundary < /dev/null
-```
-
-Tests require synthetic runtimes, disposable HOME/AIRSHIP_HOME/runtime config, explicit private
-sockets, closed stdin and timeouts. The runner checks absolute and PATH executable resolution,
-fixture-root symlink boundaries and owned PID teardown. Propagate AIRSHIP_TEST_NO_SERVICES=1
-through every child and refuse native service mutations before effects; inject manager operations.
-Temporary HOME is not isolation from launchd/systemd. Use init --no-scheduler and explicitly
-started foreground fixture services. Never touch real runtime homes, existing sockets, installed
-apps or live services. Native containment (inherited macOS sandbox-exec profile or disposable
-Linux container) is mandatory before executable integration. Unavailable means pending; never run uncontained or mark passed.
-
-For the Mac app read `app/AGENTS.md` and `docs/design/system.md`; build with --no-open and temporary
-AIRSHIP_APP_DEST, use synthetic previews. Preserve Swift clients/native terminal. Keep docs/cli.md
-generated; update owning specs/schemas with behavior. Marketing website and Cloudflare remain
-outside this repository. Installer/release links are stable interfaces. See CONTRIBUTING.md,
-SECURITY.md and docs/releasing.md for contribution, vulnerability and release procedures.
+Validate locally with `make check`. Keep tests fast and focused on behavior.

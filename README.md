@@ -58,7 +58,7 @@ airship init --dry-run
 airship init
 ```
 
-Use `init --no-scheduler` to manage ticks yourself; later `init` preserves that choice, and `init --scheduler` opts back in. Setup records integrations in `~/.airship/install.json`. `uninstall --keep-data` removes recorded, unedited integrations and refuses to remove running units without an explicit request. See [setup and uninstall](docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
+Use `init --no-scheduler` to manage ticks yourself; later `init` preserves that choice, and `init --scheduler` opts back in. Setup records integrations in `~/.airship/install.json`. `uninstall --keep-data` removes recorded, unedited integrations and refuses to remove running units without an explicit request. See [setup and uninstall](docs/cli.md#uninstall).
 
 For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
@@ -80,7 +80,7 @@ curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship
 brew install --cask ./airship.rb
 ```
 
-See [local cask usage](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). The DMG and cask require a published signed release; unsigned CI artifacts are for development. Source builds require Swift 6 and the macOS SDK; full Xcode is needed for app tests and universal releases:
+See [local cask usage](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). The DMG and cask require a published signed release; unsigned artifacts are for development. Source builds require Swift 6 and the macOS SDK; full Xcode is needed for app tests and universal releases:
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
@@ -89,7 +89,7 @@ AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 
-Source builds are ad-hoc signed by default. See the [app guide](app/AGENTS.md), [design system](docs/design/system.md) and [synthetic preview harness](app/Preview/README.md). All screenshots above use synthetic data.
+Source builds are ad-hoc signed by default. See the [app guide](app/AGENTS.md) and [synthetic preview harness](app/Preview/README.md). All screenshots above use synthetic data.
 
 ## Five-minute quickstart
 
@@ -118,7 +118,7 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add` deploys Airship; runtime installation and login remain yours. Move with `airship move check helper --to box-a`, then `airship move helper --to box-a`. `airship evacuate box-a --dry-run` previews evacuation, excluding orchestrators unless requested. See [moves and recovery](docs/spec/moves.md).
+`host add` deploys Airship; runtime installation and login remain yours. Move with `airship move check helper --to box-a`, then `airship move helper --to box-a`. `airship evacuate box-a --dry-run` previews evacuation, excluding orchestrators unless requested. See [moves and recovery](docs/cli.md#move).
 
 ## Permissions
 
@@ -134,7 +134,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Changes take effect on restart: `--apply idle` waits for the next ready point on the same conversation; `--apply now` interrupts the turn. Without `--apply`, loosening waits for the next restart. Check the unit's badge until it restarts. In-place adopted sessions are skipped; unreachable hosts retain their last policy and show as stale. Moves use the destination's policy. **Auto-review** (`auto`) uses runtime approval review where supported, falling back to `ask`. The app's host Permissions sheet shows the same controls and impact. See [permission modes](docs/spec/config.md#6-permission-modes-and-full-access).
+Changes take effect on restart: `--apply idle` waits for the next ready point on the same conversation; `--apply now` interrupts the turn. Without `--apply`, loosening waits for the next restart. Check the unit's badge until it restarts. In-place adopted sessions are skipped; unreachable hosts retain their last policy and show as stale. Moves use the destination's policy. **Auto-review** (`auto`) uses runtime approval review where supported, falling back to `ask`. The app's host Permissions sheet shows the same controls and impact. See [permission modes](docs/cli.md#host-permissions).
 
 ## Frameworks
 
@@ -176,7 +176,7 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-Replace `<model>` with your choice. Use `--host box-a` for host defaults, or `start --model` / `--effort` / `--ctx-limit` for one unit. `models ctx` controls the refresh/compaction threshold, not the maximum window. If discovery cannot find a window, set `models.<runtime>.windows` to a JSON map of ids to token counts. Defaults affect future launches; `airship set` changes an existing unit. See [model and context resolution](docs/spec/config.md#7-models-and-context).
+Replace `<model>` with your choice. Use `--host box-a` for host defaults, or `start --model` / `--effort` / `--ctx-limit` for one unit. `models ctx` controls the refresh/compaction threshold, not the maximum window. If discovery cannot find a window, set `models.<runtime>.windows` to a JSON map of ids to token counts. Defaults affect future launches; `airship set` changes an existing unit. See [model and context resolution](docs/cli.md#models-ls).
 
 **iOS companion preview.** A native companion is available in source under `ios/`: sessions, recent output, messages,
 and individual decision answers, with an offline demo. It connects through the optional
@@ -187,12 +187,11 @@ This development preview needs device and private HTTPS validation before distri
 ## Docs and contributing
 
 - [CLI reference](docs/cli.md) · [JSON protocol](docs/protocol.md)
-- [Architecture](docs/spec/00-architecture.md) · [configuration](docs/spec/config.md) · [runtimes](docs/spec/runtimes.md)
-- [Framework example](docs/framework-example.md) · [moves](docs/spec/moves.md) · [Mac app](docs/spec/app.md) · [testing](docs/spec/testing.md)
+- [Framework example](docs/framework-example.md) · [Mac app](app/AGENTS.md)
 - [Contributing](CONTRIBUTING.md) · [agent instructions](AGENTS.md) · [translations](docs/i18n/CONTRIBUTING.md)
 - [Releasing](docs/releasing.md) · [private vulnerability reports](SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
+Run `make check` for local validation. Tests use synthetic runtimes, disposable homes and private sockets; they never touch live services.
 
 ## License
 

@@ -1,13 +1,13 @@
 # A custom framework
 
-[The quickfix example](../airship/data/examples/quickfix/framework.json) defines one lane that
-makes a failing command pass. Its [runner](../airship/data/examples/quickfix/bin/fix.py) calls
+[The quickfix example](../crates/airship-framework-default/data/examples/quickfix/framework.json) defines one lane that
+makes a failing command pass. Its [runner](../crates/airship-framework-default/data/examples/quickfix/bin/fix.sh) calls
 `airship exec --key agent`, commits only staged changes and writes a result. The keyed agent step
 resumes after a move or restart; repeated commits are skipped when the tree is clean.
 
 ```sh
-airship framework validate ./airship/data/examples/quickfix --deep
-airship framework use ./airship/data/examples/quickfix
+airship framework validate ./crates/airship-framework-default/data/examples/quickfix --deep
+airship framework use ./crates/airship-framework-default/data/examples/quickfix
 airship framework settings check 'make test'
 airship lane fix 'login test times out'
 ```
@@ -35,7 +35,6 @@ It prints the brief as text; JSON returns `identity`, `role`, `host`, `brief` an
 The command uses the same role compilation and mechanics renderer as launches. `--host` uses
 normal forwarding, so the selected host's framework, inventory and permissions apply.
 It neither launches a unit nor writes state, installs built-ins or runs framework hooks.
-Packaged templates can be unpacked temporarily when running from a zipapp.
 
 A role alone has no task or prepared checkout: the preview uses unit name `preview`, the
 selected host's current directory, an empty reference and goal, default role settings/runtime,

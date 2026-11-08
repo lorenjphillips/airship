@@ -28,7 +28,7 @@ The installer downloads over HTTPS and verifies SHA256SUMS. Checksums detect cor
 they do not protect against a compromised release account serving both files. Release
 DMGs are Developer ID signed and notarized; verify that the release is published from
 the expected repository. See [release procedures](docs/releasing.md) and the
-[permission model](docs/spec/config.md#6-permission-modes-and-full-access).
+[permission model](README.md#permissions).
 
 Agent-assisted machine setup preserves the operator boundary. `host setup-prompt` and
 `host check --ssh` are read-only. `host propose` checks a connection and creates a typed

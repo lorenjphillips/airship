@@ -5,5 +5,5 @@ airship skill and a bin shim for the installed native CLI. Run `airship init` fi
 honors `AIRSHIP_HOME` and never edits global runtime settings or talks to tmux or ssh directly.
 
 Generate the skill with `cargo xtask release plugin target/release/airship`, which invokes
-`airship guide --format skill` inside native containment. Check drift with
+offline `airship commands --all --json` with a disposable home. Check drift with
 `cargo xtask release plugin --check target/release/airship`.

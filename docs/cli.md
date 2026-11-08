@@ -2,7 +2,7 @@
 
 Generated from `crates/airship-protocol/src/catalog_data.rs`. Regenerate with `cargo xtask docs --write`; verify with `cargo xtask docs --check`.
 
-Every command accepts `--json`. Commands never prompt; `attach` is interactive. The owning behavior contract is [spec/cli.md](spec/cli.md); JSON output follows [protocol.md](protocol.md).
+Every command accepts `--json`. Commands never prompt; `attach` is interactive. JSON output follows [protocol.md](protocol.md).
 
 ## Global flags
 
