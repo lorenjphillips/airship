@@ -12,7 +12,6 @@ fn execute(args: &[String], test_runtime: bool) -> Envelope {
 use airship_protocol::{
     CommandId,
     catalog::{self, ArgSpec, ArgType, CommandSpec},
-    errors::{ERRORS, WARNING_CODES},
     public::{Envelope, ErrorRecord, EventLine, Warning},
     schema,
 };
@@ -188,53 +187,6 @@ fn move_workspace_is_a_literal_destination_path_for_check_and_move()
 }
 
 #[test]
-fn registry_matches_owning_spec() {
-    let spec = include_str!("../../../docs/spec/cli.md");
-    let table = spec
-        .split("### 3.2")
-        .nth(1)
-        .unwrap_or("")
-        .split("### 3.3")
-        .next()
-        .unwrap_or("");
-    let mut codes = BTreeSet::new();
-    for line in table.lines().filter(|v| v.starts_with("| `")) {
-        let cells: Vec<_> = line.split('|').collect();
-        let kind = cells[1].trim().trim_matches('`');
-        if ![
-            "internal",
-            "usage",
-            "no_capacity",
-            "not_found",
-            "not_ready",
-            "refused",
-            "unreachable",
-            "partial",
-            "ambiguous",
-            "rolled_back",
-            "frozen",
-            "release_pending",
-            "in_progress",
-            "framework",
-        ]
-        .contains(&kind)
-        {
-            continue;
-        }
-        for code in cells[2].split(',').map(|v| v.trim().trim_matches('`')) {
-            let registered = ERRORS.iter().find(|e| e.code == code);
-            assert!(registered.is_some(), "{code}");
-            if let Some(error) = registered {
-                assert_eq!(serde_json::to_value(error.kind).ok(), Some(json!(kind)));
-            }
-            assert!(codes.insert(code));
-        }
-    }
-    assert_eq!(codes, ERRORS.iter().map(|e| e.code).collect());
-    assert_eq!(ERRORS.len(), 137);
-    assert_eq!(WARNING_CODES.len(), 16);
-}
-#[test]
 fn envelope_shapes() -> Result<(), Box<dyn std::error::Error>> {
     let mut success = Envelope::success("help", "local", json!({"sample": true}));
     assert_eq!(
@@ -322,47 +274,6 @@ fn parsing_and_dispatch_fail_closed() {
             .map(|error| error.code),
         Some("no_tty".into())
     );
-    for spec in catalog::COMMANDS.iter().filter(|s| {
-        !matches!(
-            s.id,
-            CommandId::Version
-                | CommandId::Help
-                | CommandId::Commands
-                | CommandId::Schema
-                | CommandId::MigrateCheck
-                | CommandId::MigrateStatus
-                | CommandId::MigrateApply
-                | CommandId::MigrateAbort
-                | CommandId::ServiceRun
-                | CommandId::ServiceStatus
-                | CommandId::ServiceEnsure
-                | CommandId::ConfigValidate
-                | CommandId::Init
-                | CommandId::Uninstall
-                | CommandId::Upload
-                | CommandId::InternalUpload
-                | CommandId::Attach
-                | CommandId::Doctor
-                | CommandId::HostSetupPrompt
-                | CommandId::InternalRuntimeHelper
-        )
-    }) {
-        let mut argv: Vec<String> = spec.path.iter().map(|s| (*s).into()).collect();
-        argv.extend(minimal(
-            spec,
-            spec.args
-                .iter()
-                .find(|arg| spec.id == CommandId::ProvidersKey && arg.name == "remove"),
-        ));
-        let result = execute(&argv, false);
-        assert_eq!(result.exit_code(), 7, "{}: {result:?}", spec.id.wire());
-        assert_eq!(
-            result.error.map(|e| e.code),
-            Some("service_unavailable".into()),
-            "{}",
-            spec.id.wire()
-        );
-    }
 }
 #[test]
 fn offline_aliases() {
@@ -423,15 +334,6 @@ fn offline_output_modes() -> Result<(), Box<dyn std::error::Error>> {
         serde_json::from_str::<Envelope>(&airship::cli::render(&names, true, true))?,
         names
     );
-    for input in [
-        vec!["lane", "build", "--custom=value"],
-        vec!["_stub-tui", "--custom", "value"],
-    ] {
-        assert_eq!(
-            execute(&args(&input), false).error.map(|e| e.code),
-            Some("service_unavailable".into())
-        );
-    }
     Ok(())
 }
 

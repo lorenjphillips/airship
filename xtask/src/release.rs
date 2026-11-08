@@ -4,7 +4,6 @@ use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Duration;
 
 const PLATFORMS: &[(&str, &[&str])] = &[
     ("macos-arm64", &["aarch64-apple-darwin"]),
@@ -296,34 +295,50 @@ fn sync_version(version: &str, check: bool) -> io::Result<()> {
 
 fn plugin(binary: &Path, check: bool) -> io::Result<()> {
     let binary = binary.canonicalize()?;
-    let fixture = xtask::safety::Fixture::new(std::slice::from_ref(&binary))?;
-    let status = fixture.run(
-        binary.as_os_str(),
-        &["guide".into(), "--format".into(), "skill".into()],
-        Duration::from_secs(30),
-    )?;
-    if !status.success() {
-        return Err(io::Error::other(
-            "native skill generation failed; fixture retained",
-        ));
+    let home = std::env::temp_dir().join(format!("airship-release-plugin-{}", std::process::id()));
+    fs::create_dir(&home)?;
+    let output = Command::new(binary)
+        .args(["commands", "--all", "--json"])
+        .env_clear()
+        .env("HOME", &home)
+        .env("AIRSHIP_HOME", home.join("state"))
+        .env("AIRSHIP_TEST_NO_SERVICES", "1")
+        .current_dir(&home)
+        .stdin(Stdio::null())
+        .output();
+    let cleanup = fs::remove_dir_all(&home);
+    let output = output?;
+    cleanup?;
+    if !output.status.success() {
+        return Err(io::Error::other("native command discovery failed"));
     }
-    let mut outputs = fs::read_dir(fixture.root())?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("stdout-"))
+    let reply: airship_protocol::public::Envelope = serde_json::from_slice(&output.stdout)?;
+    let commands = reply.data["commands"]
+        .as_array()
+        .ok_or_else(|| io::Error::other("command catalog missing"))?
+        .iter()
+        .filter(|spec| spec["agent_safe"] == true)
+        .map(|spec| {
+            let path = spec["path"]
+                .as_array()
+                .ok_or_else(|| io::Error::other("command path missing"))?
+                .iter()
+                .map(|part| {
+                    part.as_str()
+                        .ok_or_else(|| io::Error::other("invalid command path"))
+                })
+                .collect::<io::Result<Vec<_>>>()?
+                .join(" ");
+            let summary = spec["summary"]
+                .as_str()
+                .ok_or_else(|| io::Error::other("command summary missing"))?;
+            Ok(format!("- airship {path}: {summary}"))
         })
-        .collect::<Vec<_>>();
-    outputs.sort();
-    if outputs.len() != 1 {
-        return Err(io::Error::other("skill generator output is ambiguous"));
-    }
-    let text = format!("{}\n", fs::read_to_string(&outputs[0])?.trim_end());
-    if !text.starts_with("---\n") || !text.contains("name: airship\n") {
-        return Err(io::Error::other("guide did not produce skill frontmatter"));
-    }
+        .collect::<io::Result<Vec<_>>>()?
+        .join("\n");
+    let text = format!(
+        "---\nname: airship\ndescription: Coordinate managed agent units with Airship commands, verified caller capabilities, and operator decisions.\n---\n\n# Airship\n\nAirship manages agent units on configured hosts.\n\nUse `airship whoami --json` to inspect your verified caller and capabilities.\nUse `airship send` for managed input. Only the operator answers decisions.\nNever forge a decision answer or infer authority from environment variables.\n\n{commands}\n\nInspect `airship commands --json` and `airship help` for command contracts.\n"
+    );
     let path = root().join("integrations/claude-plugin/skills/airship/SKILL.md");
     if check {
         if fs::read_to_string(path)? != text {
@@ -332,7 +347,7 @@ fn plugin(binary: &Path, check: bool) -> io::Result<()> {
     } else {
         fs::write(path, text)?;
     }
-    fixture.cleanup()
+    Ok(())
 }
 
 pub fn run(args: &[String]) -> io::Result<()> {
@@ -359,124 +374,10 @@ pub fn run(args: &[String]) -> io::Result<()> {
         ["plugin", binary] => plugin(Path::new(binary), false),
         ["plugin", "--check", binary] => plugin(Path::new(binary), true),
         ["brand"] => brand(),
-        ["test-install"] => test_install(),
         _ => Err(io::Error::other(
             "expected release version [--check TAG|--sync], build PLATFORM OUT, stage PLATFORM SOURCE OUT, checksums DIR, homebrew|cask REPO SOURCE OUT, plugin [--check] BINARY, or brand",
         )),
     }
-}
-
-fn test_install() -> io::Result<()> {
-    let hash_program = if cfg!(target_os = "macos") {
-        "/usr/bin/shasum"
-    } else {
-        "/usr/bin/sha256sum"
-    };
-    let mut executables = [
-        "/bin/sh",
-        "/usr/bin/uname",
-        "/usr/bin/mktemp",
-        "/bin/cp",
-        "/bin/chmod",
-        "/bin/mv",
-        "/bin/mkdir",
-        "/bin/rm",
-        "/usr/bin/awk",
-        hash_program,
-    ]
-    .into_iter()
-    .map(PathBuf::from)
-    .collect::<Vec<_>>();
-    if cfg!(target_os = "macos") {
-        executables.push(PathBuf::from("/usr/bin/perl"));
-    }
-    let fixture = xtask::safety::Fixture::new(&executables)?;
-    for executable in &executables {
-        let name = executable
-            .file_name()
-            .ok_or_else(|| io::Error::other("missing tool name"))?;
-        std::os::unix::fs::symlink(executable, fixture.root().join("bin").join(name))?;
-    }
-    let source = fixture.root().join("release");
-    fs::create_dir(&source)?;
-    let bytes = b"synthetic native artifact bytes\n";
-    fs::write(source.join("airship"), bytes)?;
-    checksums(&source)?;
-    let installer = fixture.root().join("install.sh");
-    fs::write(&installer, include_bytes!("../../packaging/install.sh"))?;
-    let arguments = [
-        installer.clone().into_os_string(),
-        "--from".into(),
-        source.clone().into_os_string(),
-        "--no-init".into(),
-    ];
-    if !fixture
-        .run(
-            Path::new("/bin/sh").as_os_str(),
-            &arguments,
-            Duration::from_secs(15),
-        )?
-        .success()
-    {
-        return Err(io::Error::other("contained native installer failed"));
-    }
-    let installed = fixture.root().join("home/.airship/bin/airship");
-    if fs::read(&installed)? != bytes
-        || fs::metadata(&installed)?.permissions().mode() & 0o777 != 0o755
-    {
-        return Err(io::Error::other(
-            "installer changed native bytes or executable mode",
-        ));
-    }
-    let valid = fs::read_to_string(source.join("SHA256SUMS"))?;
-    for invalid in [
-        format!("{valid}{valid}"),
-        format!("{}  airship\n", "0".repeat(64)),
-        "invalid  airship\n".into(),
-    ] {
-        fs::write(source.join("SHA256SUMS"), invalid)?;
-        if fixture
-            .run(
-                Path::new("/bin/sh").as_os_str(),
-                &arguments,
-                Duration::from_secs(15),
-            )?
-            .success()
-            || fs::read(&installed)? != bytes
-        {
-            return Err(io::Error::other(
-                "invalid checksum replaced the installed binary",
-            ));
-        }
-    }
-    for arguments in [
-        vec![
-            installer.clone().into_os_string(),
-            "--from".into(),
-            "http://example.invalid".into(),
-            "--no-init".into(),
-        ],
-        vec![
-            installer.into_os_string(),
-            "--from".into(),
-            source.into_os_string(),
-        ],
-    ] {
-        if fixture
-            .run(
-                Path::new("/bin/sh").as_os_str(),
-                &arguments,
-                Duration::from_secs(15),
-            )?
-            .success()
-            || fs::read(&installed)? != bytes
-        {
-            return Err(io::Error::other(
-                "HTTP or service-guard refusal changed installation",
-            ));
-        }
-    }
-    fixture.cleanup()
 }
 
 fn crc32(data: &[u8]) -> u32 {

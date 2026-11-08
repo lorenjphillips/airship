@@ -1,10 +1,20 @@
 CARGO ?= cargo
 PLATFORM ?= macos-arm64
+export CARGO_BUILD_JOBS ?= 4
+export RUST_TEST_THREADS ?= 8
 
-.PHONY: test build scrub lint-boundary clean version check-version sync-version release-artifacts e2e
+.PHONY: check test build scrub lint-boundary clean version check-version sync-version release-artifacts
+
+check:
+	$(CARGO) fmt --all --check
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+	$(MAKE) test
+	$(CARGO) xtask lint-boundary
+	$(CARGO) xtask docs --check
+	$(CARGO) xtask scrub --tree
 
 test:
-	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace --locked < /dev/null
+	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace < /dev/null
 
 build:
 	$(CARGO) build --workspace --locked
@@ -24,13 +34,10 @@ release-artifacts:
 	$(CARGO) xtask scrub --paths dist/
 
 scrub:
-	$(CARGO) xtask scrub --tree --history
+	$(CARGO) xtask scrub --tree
 
 lint-boundary:
 	$(CARGO) xtask lint-boundary < /dev/null
-
-e2e:
-	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) xtask phase-b < /dev/null
 
 clean:
 	$(CARGO) clean

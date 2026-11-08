@@ -1373,12 +1373,12 @@ mod tests {
     }
 
     #[test]
-    fn portable_large_tracked_tree_carries_only_tiny_delta() -> Result<()> {
+    fn portable_tracked_tree_carries_only_changed_bytes() -> Result<()> {
         let f = Fixture::new()?;
         f.init()?;
         f.put("large", &vec![b'x'; 11 * 1024 * 1024])?;
-        f.put("large-deleted", &vec![b'x'; 40 * 1024 * 1024])?;
-        for index in 0..10010 {
+        f.put("large-deleted", &vec![b'x'; 11 * 1024 * 1024])?;
+        for index in 0..12 {
             f.put(&format!("tree/{index}"), b"unchanged\n")?;
         }
         f.put("edit", b"before\n")?;

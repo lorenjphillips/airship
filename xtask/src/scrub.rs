@@ -415,19 +415,18 @@ fn exempt(path: &str) -> bool {
     })
 }
 fn shipped(path: &str) -> bool {
-    !path.starts_with("docs/spec/")
-        && ([
-            "crates/",
-            "xtask/",
-            "airship/",
-            "app/",
-            "integrations/",
-            "packaging/",
-            "docs/",
-        ]
-        .iter()
-        .any(|p| path.starts_with(p))
-            || matches!(path, "README.md" | "install.sh"))
+    [
+        "crates/",
+        "xtask/",
+        "airship/",
+        "app/",
+        "integrations/",
+        "packaging/",
+        "docs/",
+    ]
+    .iter()
+    .any(|p| path.starts_with(p))
+        || matches!(path, "README.md" | "install.sh")
 }
 fn git(root: &Path, args: &[&str]) -> io::Result<Vec<u8>> {
     let output = Command::new("git")
@@ -696,7 +695,7 @@ mod tests {
             );
         }
         let mut hits = BTreeSet::new();
-        rules.text("docs/spec/porting-map.md", "oldtool-status", &mut hits)?;
+        rules.text("AGENTS.md", "oldtool-status", &mut hits)?;
         assert!(hits.is_empty());
         rules.allow.push(Allow {
             path: "README.md".into(),

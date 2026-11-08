@@ -605,6 +605,37 @@ mod tests {
     use super::*;
     type TestResult<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
+    fn retry_busy<T>(mut effect: impl FnMut() -> Result<T>) -> Result<T> {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(250);
+        loop {
+            match effect() {
+                Err(failure)
+                    if failure
+                        .message
+                        .ends_with("runtime configuration writer is busy")
+                        && std::time::Instant::now() < until =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn prepare(
+        adapter: ReadAdapter,
+        env: &BTreeMap<String, String>,
+        cwd: &Path,
+        created: bool,
+        journal: &Path,
+    ) -> Result<Vec<Value>> {
+        retry_busy(|| super::prepare(adapter, env, cwd, created, journal))
+    }
+
+    fn cleanup(journal: &Path) -> Result<()> {
+        retry_busy(|| super::cleanup(journal))
+    }
+
     struct Temporary(PathBuf);
     impl Temporary {
         fn path(&self) -> &Path {

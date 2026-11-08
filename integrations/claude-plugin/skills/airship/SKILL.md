@@ -29,7 +29,7 @@ Never forge a decision answer or infer authority from environment variables.
 - airship host propose: Check a connection and request operator approval to add it
 - airship host ls: List hosts (config only, no ssh)
 - airship host show: One host: config, permissions, affected units, audit tail
-- airship host check: Reachability, Python, tmux, runtimes, scheduler, version skew
+- airship host check: Reachability, tmux, runtimes, scheduler, version skew
 - airship host permissions: Permission mode of every host
 - airship config get: Read config (one key, or all)
 - airship config validate: Validate config.json

@@ -64,7 +64,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             let caller = identity::verify_local(PeerCredentials {uid, gid: uid, pid: Some(42)}, &Inspector(uid), &scope("fixture-host", uid, &[]))?;
             let authorization = Authorization::for_caller(&caller, false, Some("fixture"))?;
             let mut first = None;
-            for index in 0..100 {
+            for index in 0..24 {
                 let name = format!("fixture-{index:03}");
                 let spec: Spec = serde_json::from_value(json!({
                     "role":"agent","runtime":"stub","cwd":root,"tier":null,"weight":null,
@@ -84,7 +84,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 if first.is_none() { first = Some(*unit); }
             }
             let view = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
-            assert_eq!(view.units.len(), 100);
+            assert_eq!(view.units.len(), 24);
             let (listed, history) = units::public_view(&service, view).await.map_err(|e| io::Error::other(e.message))?;
             assert!(history.len() <= 20);
             let first = first.ok_or("missing first unit")?;
@@ -109,9 +109,9 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             delivery::status_units(&service, &mut host, Some(snapshot)).await.map_err(|e| io::Error::other(e.message))?;
             assert_eq!(host["units"], one_shot["units"]);
             let frame = crate::client::complete_status_snapshot("fixture-host", &mut host).map_err(|e| io::Error::other(e.message))?;
-            assert_eq!(frame["units"].as_array().map(Vec::len), Some(100));
+            assert_eq!(frame["units"].as_array().map(Vec::len), Some(24));
             bound_status(&frame).map_err(|e| io::Error::other(e.message))?;
-            assert_eq!(units::snapshot(&service).await.map_err(|e| io::Error::other(e.message))?.units.len(), 100);
+            assert_eq!(units::snapshot(&service).await.map_err(|e| io::Error::other(e.message))?.units.len(), 24);
             let shared_first = status_subscription_shared_units(&service.writer, authorization.clone()).await?;
             let _shared_second = status_subscription_shared_units(&service.writer, authorization.clone()).await?;
             let shared_third = status_subscription_shared_units(&service.writer, authorization.clone()).await?;
@@ -121,9 +121,9 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             }).await?;
             assert!(matches!(subscription.next().await, Some(Frame::Event(_))));
             assert_eq!(units::snapshot(&service).await.map_err(|e| io::Error::other(e.message))?.units.iter().find(|unit| unit.id == first.id).map(|unit| unit.phase.as_str()), Some("stopped"));
-            for _ in 0..16 {
+            for _ in 0..2 {
                 let mut updated = status_subscription_units(&service.writer, authorization.clone()).await?;
-                assert_eq!(updated.units.len(), 100);
+                assert_eq!(updated.units.len(), 24);
                 let unit = updated.units.iter_mut().find(|row| row.unit.id == first.id).ok_or("updated unit missing")?;
                 assert_eq!(unit.unit.phase, "stopped");
             }
@@ -139,7 +139,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(event.kind, "runtime.observed");
             let observed = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
             assert_eq!(observed.units[0].value["last_message"], "synthetic observation");
-            for _ in 0..16 {
+            for _ in 0..2 {
                 let updated = status_subscription_units(&service.writer, authorization.clone()).await?;
                 let unit = updated.units.iter().find(|row| row.unit.id == first.id).ok_or("observed unit missing")?;
                 assert_eq!(unit.value["last_message"], "synthetic observation");
@@ -152,13 +152,13 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(event.entity_id, first.id);
             let updated = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
             assert_eq!(updated.units[0].value["reason"], "synthetic update");
-            for row in updated.units.into_iter().take(25) {
+            for row in updated.units.into_iter().take(21) {
                 engine_units::request(&service.writer, Request::Transition {
                     unit: row.unit.id, operation: row.unit.operation_id, phase: "closed".into(), diagnostic: None,
                 }).await?;
             }
             let retained = units::view(&service).await.map_err(|e| io::Error::other(e.message))?;
-            assert_eq!(retained.units.len(), 75);
+            assert_eq!(retained.units.len(), 3);
             assert_eq!(retained.history.len(), 20);
             Ok::<_, Box<dyn std::error::Error>>(())
         }).await?

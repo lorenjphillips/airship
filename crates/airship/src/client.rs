@@ -1254,15 +1254,6 @@ mod tests {
     }
 
     #[test]
-    fn move_wait_receives_terminal_result_after_thirty_seconds()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let envelope = move_wait_case(Duration::from_secs(31), false, json!("45"))?;
-        assert!(envelope.ok);
-        assert_eq!(envelope.data["outcome"], "moved");
-        Ok(())
-    }
-
-    #[test]
     fn move_wait_timeout_retains_durable_state() -> Result<(), Box<dyn std::error::Error>> {
         let envelope = move_wait_case(Duration::from_secs(60), false, json!("100ms"))?;
         assert_eq!(

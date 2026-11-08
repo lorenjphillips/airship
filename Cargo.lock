@@ -60,7 +60,6 @@ dependencies = [
  "serde",
  "serde_json",
  "signal-hook",
- "xtask",
 ]
 
 [[package]]
@@ -1787,16 +1786,12 @@ dependencies = [
 name = "xtask"
 version = "1.0.0"
 dependencies = [
- "airship-engine",
  "airship-protocol",
  "fancy-regex",
  "flate2",
  "glob",
- "libproc",
- "nix 0.31.3",
  "plist",
  "proc-macro2",
- "rusqlite",
  "serde",
  "serde_json",
  "sha2",
