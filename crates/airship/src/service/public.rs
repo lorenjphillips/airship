@@ -72,14 +72,17 @@ pub(super) fn public_operation(operation: Operation) -> Result<Value, ErrorRecor
                 json!({"id":operation.id,"phase":operation.phase,"outcome":operation.outcome,"result":value,"created_at":operation.created_at,"updated_at":operation.updated_at}),
             );
         }
-        Some(value) => {
-            let receipt: storage::CommitReceipt = serde_json::from_value(value)
-                .map_err(|failure| error("internal", failure.to_string()))?;
-            (
+        Some(value) => match serde_json::from_value::<storage::CommitReceipt>(value.clone()) {
+            Ok(receipt) => (
                 "ask",
                 Some(json!({"decision": public_decision(&receipt.result)})),
-            )
-        }
+            ),
+            Err(_) => {
+                return Ok(
+                    json!({"id":operation.id,"command":value["command"],"phase":operation.phase,"outcome":operation.outcome,"result":value.get("result").cloned().unwrap_or(Value::Null),"error":value["error"],"created_at":operation.created_at,"updated_at":operation.updated_at}),
+                );
+            }
+        },
         None => ("ask", None),
     };
     Ok(

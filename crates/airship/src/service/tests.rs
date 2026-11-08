@@ -87,3 +87,22 @@ fn wire_validation_normalizes_defaults_and_refuses_authority_options()
     assert!(crate::cli::validate_invocation(&invocation).is_err());
     Ok(())
 }
+
+#[test]
+fn unrecognized_operation_results_are_listed() -> Result<(), Box<dyn std::error::Error>> {
+    let operation = Operation {
+        id: "op-deploy".into(),
+        principal_key: "external:fixture".into(),
+        phase: "failed".into(),
+        outcome: "unknown".into(),
+        revision: 1,
+        result: Some(r#"{"ok":false,"error":{"code":"bad_args"}}"#.into()),
+        created_at: 1,
+        updated_at: 2,
+        policy_revision: 0,
+    };
+    let public = public_operation(operation).map_err(|failure| failure.message)?;
+    assert_eq!(public["id"], "op-deploy");
+    assert_eq!(public["error"]["code"], "bad_args");
+    Ok(())
+}
