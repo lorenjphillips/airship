@@ -1,0 +1,45 @@
+use super::*;
+
+#[test]
+fn remote_credentials_wait_for_metadata_publication_acknowledgment() {
+    let saved = json!({"stale":["box-a","box-b","box-c"]});
+    assert_eq!(
+        provider_publication_stale(&saved, &["box-a".into()], vec!["box-b".into()]),
+        vec!["box-b", "box-c"]
+    );
+    assert!(
+        provider_publication_stale(
+            &saved,
+            &["box-a".into(), "box-b".into(), "box-c".into()],
+            Vec::new()
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn metadata_never_accepts_credential_headers() -> Result<(), ErrorRecord> {
+    let mut invocation = Invocation {command:CommandId::ProvidersAdd,
+        arguments:json!({"id":"example","name":"Example","base_url":"https://example.invalid/v1","wire_api":"responses","model":["manual-model"],"header":["X-Client=example"]}).as_object().cloned().unwrap_or_default(),options:Default::default()};
+    let provider = provider_from_invocation(&invocation)?;
+    assert_eq!(provider.models, ["manual-model"]);
+    for header in [
+        "Authorization=private",
+        "X-Api-Key=private",
+        "Cookie=private",
+        "missing-delimiter",
+    ] {
+        invocation
+            .arguments
+            .insert("header".into(), json!([header]));
+        let failure = provider_from_invocation(&invocation)
+            .err()
+            .ok_or_else(|| error("internal", "credential header accepted"))?;
+        assert!(!failure.message.contains("private"));
+    }
+    invocation
+        .arguments
+        .insert("header".into(), json!(["X-Client=a", "x-client=b"]));
+    assert!(provider_from_invocation(&invocation).is_err());
+    Ok(())
+}

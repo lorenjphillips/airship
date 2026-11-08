@@ -1,0 +1,157 @@
+mod providers;
+#[cfg(test)]
+use providers::provider_from_invocation;
+#[cfg(test)]
+use providers::provider_publication_stale;
+use providers::provider_request;
+pub use providers::providers;
+mod models;
+#[cfg(test)]
+use models::model_edits;
+pub use models::model_write;
+mod probes;
+pub(super) use probes::cached_roster;
+use probes::native_environment;
+pub(super) use probes::native_probe;
+use probes::probe_context;
+use probes::runtime_cache;
+pub use probes::runtime_reads;
+use probes::runtime_tools;
+mod sign_in;
+pub use sign_in::sign_in;
+mod execution;
+pub(super) use execution::provider_execution;
+use execution::provider_execution_identity;
+use execution::provider_remote;
+pub use execution::unit_commands;
+
+use super::*;
+use airship_engine::{
+    config::document,
+    runtimes::{
+        ReadAdapter,
+        roster::{self, Roster},
+    },
+};
+use std::collections::BTreeMap;
+
+fn defaults(
+    config: &Value,
+    host: &str,
+    adapters: &BTreeMap<String, ReadAdapter>,
+) -> Result<Value, ErrorRecord> {
+    let mut role_runtimes = json!({});
+    for role in ["orchestrator", "lane", "agent"] {
+        let key = format!("{role}_runtime");
+        if let Some(runtime) = config["hosts"][host]["defaults"][&key]
+            .as_str()
+            .or(config["defaults"][&key].as_str())
+        {
+            role_runtimes[role] = json!(runtime);
+        }
+    }
+    let mut runtimes = json!({});
+    for (runtime, adapter) in adapters {
+        let mut rows = json!({});
+        for role in ["default", "orchestrator", "lane", "agent"] {
+            rows[role] =
+                roster::defaults_row(config, host, runtime, role, *adapter, &Roster::default())?;
+        }
+        runtimes[runtime] = rows;
+    }
+    Ok(json!({"host":host, "role_runtimes":role_runtimes, "runtimes":runtimes}))
+}
+
+pub async fn dispatch(service: &Service) -> DispatchResult {
+    let home = service.home.clone();
+    let host = service.host.clone();
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
+    let adapters: BTreeMap<_, _> = context
+        .read_adapters
+        .iter()
+        .filter(|(name, _)| {
+            roster::visible(name, std::env::var("AIRSHIP_TEST").as_deref() == Ok("1"))
+        })
+        .map(|(name, adapter)| (name.clone(), *adapter))
+        .collect();
+    let document = document::Document::load(&home)?;
+    let mut config = document::defaults("")?;
+    document::merge(&mut config, &document.raw);
+    let mut result = defaults(&config, &host, &adapters)?;
+    for (runtime, adapter) in &adapters {
+        let cached = cached_roster(service, runtime).await?;
+        for role in ["default", "orchestrator", "lane", "agent"] {
+            result["runtimes"][runtime][role] =
+                roster::defaults_row(&config, &host, runtime, role, *adapter, &cached)?;
+        }
+    }
+    Ok((result, None))
+}
+
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod provider_metadata_tests;
+
+#[cfg(test)]
+mod model_write_tests;
+
+pub(super) async fn gather<F: std::future::Future>(futures: Vec<F>) -> Vec<F::Output> {
+    use std::task::Poll;
+    let mut pending = futures
+        .into_iter()
+        .map(|future| Some(Box::pin(future)))
+        .collect::<Vec<_>>();
+    let mut results = (0..pending.len()).map(|_| None).collect::<Vec<_>>();
+    std::future::poll_fn(|context| {
+        for (index, future) in pending.iter_mut().enumerate() {
+            if let Some(work) = future
+                && let Poll::Ready(value) = work.as_mut().poll(context)
+            {
+                results[index] = Some(value);
+                *future = None;
+            }
+        }
+        if pending.iter().all(Option::is_none) {
+            Poll::Ready(results.iter_mut().filter_map(Option::take).collect())
+        } else {
+            Poll::Pending
+        }
+    })
+    .await
+}
+
+pub(super) async fn probe_argv(
+    service: &Service,
+    argv: Vec<String>,
+    kind: &str,
+    cwd: Option<&Path>,
+) -> Result<airship_engine::host::probe::Output, ErrorRecord> {
+    let (launcher, executable) = probe_context(service)?;
+    let spec = airship_engine::host::probe::Spec {
+        argv,
+        cwd: cwd.unwrap_or(&service.home).to_owned(),
+        environment: BTreeMap::new(),
+        timeout_ms: if kind == "status" { 8000 } else { 5000 },
+        byte_limit: if kind == "roster" {
+            2 * 1024 * 1024
+        } else {
+            65536
+        },
+        terminal: false,
+        read_environment: Vec::new(),
+        input: None,
+    };
+    airship_engine::host::probe::run(launcher.server.clone(), &launcher.paths, &executable, spec)
+        .await
+        .map_err(|_| {
+            error(
+                "not_ready",
+                "managed runtime probe failed; a running managed server is required",
+            )
+        })
+}
