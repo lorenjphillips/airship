@@ -1,0 +1,508 @@
+use super::*;
+
+fn units() -> Result<Vec<Unit>, Box<dyn std::error::Error>> {
+    (0..20)
+        .map(|index| {
+            let launch = json!({"unit":"fixture","cwd":"/fixture","unit_dir":"/fixture",
+                "mode":"tui","model":null,"effort":null,"permission":"ask",
+                "allow":[],"brief":null,"prompt":null,"session_id":null,
+                "resume_id":null,"skills_dir":null,"extra_dirs":[],"env":{}});
+            Ok(serde_json::from_value(json!({
+                "id":format!("unit-{index}"),"name":format!("unit-{index}"),
+                "host":"fixture","launch_id":format!("launch-{index}"),
+                "session_id":null,"pane":null,"phase":"live","diagnostic":null,
+                "revision":1,"started":1,"closed":null,"operation_id":"fixture",
+                "spec":{"role":"fixture","runtime":"stub","cwd":"/fixture",
+                    "tier":null,"weight":null,"model":null,"effort":null,
+                    "permissions":"ask","framework":"none","parent":null,
+                    "tags":{},"capabilities":[],"oneshot":false,
+                    "launch":launch}
+            }))?)
+        })
+        .collect()
+}
+
+#[test]
+fn child_churn_preserves_completed_sibling_file_discovery() {
+    use airship_engine::host::process::{NativeStartIdentity, ProcessIdentity};
+    use airship_engine::runtimes::OpenFile;
+    let process = |pid| ProcessIdentity {
+        boot_id: "fixture".into(),
+        pid,
+        start: NativeStartIdentity::LinuxTicks(u64::from(pid)),
+        uid: 1000,
+    };
+    let file = |process| OpenFile {
+        process,
+        path: "/fixture/session.jsonl".into(),
+        device: 1,
+        inode: 1,
+    };
+    let mut pending = Discovery {
+        launch: "fixture".into(),
+        pane: "%1".into(),
+        session: None,
+        revision: 1,
+        processes: vec![process(1), process(2), process(3), process(4)],
+        tree: observations::process::DescendantDiscovery::default(),
+        tree_ready: true,
+        opened: vec![file(process(1)), file(process(2)), file(process(3))],
+        next: 3,
+        verification: None,
+    };
+    for pid in 5..25 {
+        pending.reconcile_processes(vec![process(1), process(pid), process(2), process(4)]);
+        assert_eq!(pending.next, 2);
+        assert_eq!(pending.processes[..2], [process(1), process(2)]);
+        assert_eq!(pending.opened, vec![file(process(1)), file(process(2))]);
+    }
+}
+
+#[test]
+fn startup_hook_cannot_publish_idle_before_complete_native_observation() {
+    let mut data = json!({"state":"idle"});
+    assert_eq!(hook_activity(&data), "unknown");
+    data["complete"] = json!(false);
+    assert_eq!(hook_activity(&data), "unknown");
+    data["complete"] = json!(true);
+    assert_eq!(hook_activity(&data), "idle");
+    data["continuation"] = json!(true);
+    assert_eq!(hook_activity(&data), "unknown");
+    data["state"] = json!("working");
+    assert_eq!(hook_activity(&data), "working");
+    data["state"] = json!("waiting");
+    assert_eq!(hook_activity(&data), "needs_you");
+    data["state"] = json!("ended");
+    assert_eq!(hook_activity(&data), "stopped");
+}
+
+#[test]
+fn startup_hook_preserves_verified_first_input_without_inventing_transcript() {
+    let mut data = json!({"state":"idle","complete":false,"reconciliation":true,"first_input_ready":true,"transcript":"/fixture/expected.jsonl","observation":{"activity":"idle","reason":"Ready for first message","session_id":"fixture","transcript":null,"turn_active":false,"blocked":null,"draft":"","last_message":""}});
+    assert_eq!(hook_observation(&data, "fixture", 1), data["observation"]);
+    data["first_input_ready"] = json!(false);
+    assert_eq!(hook_observation(&data, "fixture", 1)["activity"], "unknown");
+    data["first_input_ready"] = json!(true);
+    for state in ["working", "waiting", "ended"] {
+        data["state"] = json!(state);
+        assert_ne!(hook_observation(&data, "fixture", 1)["activity"], "idle");
+    }
+}
+
+#[test]
+fn duplicate_file_notifications_do_not_repeat_observation_work()
+-> Result<(), Box<dyn std::error::Error>> {
+    let units = units()?;
+    let live = vec![&units[0]];
+    let root = std::env::temp_dir().join(airship_engine::units::new_launch_id()?);
+    std::fs::create_dir(&root)?;
+    let path = root.join("session.jsonl");
+    std::fs::write(&path, b"first")?;
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher = None;
+    files.set_transcript(units[0].launch_id.clone(), path.clone());
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    files
+        .changes
+        .lock()
+        .map_err(|_| "changes lock")?
+        .paths
+        .insert(path.clone());
+    assert_eq!(files.select(&live, 0, None), None);
+    std::fs::write(&path, b"changed content")?;
+    files
+        .changes
+        .lock()
+        .map_err(|_| "changes lock")?
+        .paths
+        .insert(path);
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    assert!(files.fresh);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn registration_reuses_paths_and_rearms_replacements_and_rescans()
+-> Result<(), Box<dyn std::error::Error>> {
+    let units = units()?;
+    let live = vec![&units[0]];
+    let launch = &units[0].launch_id;
+    let root = std::env::temp_dir().join(airship_engine::units::new_launch_id()?);
+    std::fs::create_dir(&root)?;
+    let first = root.join("first.jsonl");
+    let second = root.join("second.jsonl");
+    std::fs::write(&first, b"first")?;
+    std::fs::write(&second, b"second")?;
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher.as_ref().ok_or("native watcher unavailable")?;
+    files.set_transcript(launch.clone(), first.clone());
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    assert!(
+        files
+            .roots
+            .contains(watch_root(&first).ok_or("watch root")?)
+    );
+    let cached = files
+        .wanted
+        .first()
+        .ok_or("registered path")?
+        .as_os_str()
+        .as_encoded_bytes()
+        .as_ptr();
+    files.select(&live, 0, None);
+    assert_eq!(
+        cached,
+        files
+            .wanted
+            .first()
+            .ok_or("registered path")?
+            .as_os_str()
+            .as_encoded_bytes()
+            .as_ptr()
+    );
+    files.set_transcript(launch.clone(), second.clone());
+    files.checked.remove(launch);
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    assert!(
+        files
+            .wanted
+            .contains(watch_root(&second).ok_or("watch root")?)
+    );
+    assert!(
+        files
+            .roots
+            .contains(watch_root(&second).ok_or("watch root")?)
+    );
+    files.changes.lock().map_err(|_| "changes lock")?.rescan = true;
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    assert!(
+        files
+            .roots
+            .contains(watch_root(&second).ok_or("watch root")?)
+    );
+    assert_eq!(files.select(&[], 0, None), None);
+    assert!(files.checked.is_empty());
+    assert!(files.stamps.is_empty());
+    assert!(files.transcripts.is_empty());
+    assert!(files.active.is_empty());
+    assert!(files.roots.is_empty());
+    drop(files);
+    std::fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn directory_change_schedules_every_transcript() -> Result<(), Box<dyn std::error::Error>> {
+    let units = units()?;
+    let live: Vec<_> = units.iter().collect();
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher = None;
+    for unit in &units {
+        files.set_transcript(
+            unit.launch_id.clone(),
+            PathBuf::from(format!("/fixture/{}.jsonl", unit.id)),
+        );
+        files
+            .checked
+            .insert(unit.launch_id.clone(), tokio::time::Instant::now());
+    }
+    files
+        .changes
+        .lock()
+        .map_err(|_| "changes lock")?
+        .paths
+        .insert("/fixture".into());
+    let mut selected = BTreeSet::new();
+    for index in 0..units.len() {
+        selected.insert(
+            files
+                .select(&live, index, None)
+                .ok_or("lost directory change")?,
+        );
+    }
+    assert_eq!(selected.len(), units.len());
+    assert_eq!(files.select(&live, 0, None), None);
+    Ok(())
+}
+
+#[test]
+fn discovery_continuation_observes_current_screen() -> Result<(), Box<dyn std::error::Error>> {
+    use airship_engine::runtimes::ReadAdapter;
+    let unit = units()?.remove(0);
+    let frame = "Quick safety check: Is this a project you created or one you trust?\n❯ No, exit\n  Yes, I trust this folder\nEnter to confirm · Esc to cancel";
+    let turn = deferred(&unit, &json!({}), ReadAdapter::Claude, frame);
+    assert_eq!(turn.observation.activity, "needs_you");
+    assert_eq!(
+        turn.observation
+            .blocked
+            .as_ref()
+            .map(|block| block.kind.as_str()),
+        Some("trust")
+    );
+    let state = json!({"observation":turn.observation});
+    let cleared = deferred(&unit, &state, ReadAdapter::Claude, "❯ ");
+    assert!(cleared.observation.blocked.is_none());
+    assert_eq!(cleared.observation.activity, "unknown");
+    Ok(())
+}
+
+#[test]
+fn shared_pane_snapshot_does_not_extend_fallback_deadline() -> Result<(), Box<dyn std::error::Error>>
+{
+    let units = units()?;
+    let live = vec![&units[0]];
+    let launch = &units[0].launch_id;
+    let path = PathBuf::from("/fixture/transcript.jsonl");
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher = None;
+    files.set_transcript(launch.clone(), path.clone());
+    files
+        .roots
+        .insert(watch_root(&path).ok_or("watch root missing")?.to_path_buf());
+    let now = tokio::time::Instant::now();
+    files
+        .checked
+        .insert(launch.clone(), now - Duration::from_secs(29));
+    assert_eq!(files.select(&live, 0, None), None);
+    files.observed_terminal(launch, now - Duration::from_secs(31));
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    Ok(())
+}
+
+#[test]
+fn blocked_screen_is_polled_before_watched_transcript_deadline()
+-> Result<(), Box<dyn std::error::Error>> {
+    let units = units()?;
+    let live = vec![&units[0]];
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher = None;
+    files.set_transcript(
+        units[0].launch_id.clone(),
+        "/fixture/transcript.jsonl".into(),
+    );
+    files.roots.insert(
+        watch_root(Path::new("/fixture/transcript.jsonl"))
+            .ok_or("watch root missing")?
+            .to_path_buf(),
+    );
+    files.checked.insert(
+        units[0].launch_id.clone(),
+        tokio::time::Instant::now() - Duration::from_secs(2),
+    );
+    assert_eq!(files.select(&live, 0, None), None);
+    files.attention.insert(units[0].launch_id.clone());
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    assert_eq!(files.select(&live, 0, None), None);
+    files.attention.clear();
+    files.checked.insert(
+        units[0].launch_id.clone(),
+        tokio::time::Instant::now() - Duration::from_secs(2),
+    );
+    assert_eq!(files.select(&live, 0, None), None);
+    Ok(())
+}
+
+#[test]
+fn due_input_attention_precedes_retained_unit_fallback() -> Result<(), Box<dyn std::error::Error>> {
+    let mut units = units()?;
+    for unit in &mut units[..19] {
+        unit.phase = "stopped".into();
+    }
+    let live: Vec<_> = units.iter().collect();
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher = None;
+    for unit in &units {
+        files.checked.insert(
+            unit.launch_id.clone(),
+            tokio::time::Instant::now() - Duration::from_secs(2),
+        );
+    }
+    files.attention.insert(units[19].launch_id.clone());
+    assert_eq!(files.select(&live, 0, None), Some(19));
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    Ok(())
+}
+
+#[test]
+fn unobserved_live_launch_precedes_retained_unit_fallback() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut units = units()?;
+    for unit in &mut units[..19] {
+        unit.phase = "stopped".into();
+    }
+    let live: Vec<_> = units.iter().collect();
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher = None;
+    assert_eq!(files.select(&live, 0, None), Some(19));
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    Ok(())
+}
+
+#[test]
+fn discovery_continuation_precedes_other_due_units() -> Result<(), Box<dyn std::error::Error>> {
+    let units = units()?;
+    let live: Vec<_> = units.iter().collect();
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    assert_eq!(files.select(&live, 0, Some(&units[19].launch_id)), Some(19));
+    Ok(())
+}
+
+#[test]
+fn codex_discovery_resumes_after_verification_budget_expires()
+-> Result<(), Box<dyn std::error::Error>> {
+    let unit = units()?.remove(0);
+    let root = std::env::temp_dir().join(format!(
+        "airship-discovery-{}",
+        airship_engine::operations::random_hex(8)?
+    ));
+    std::fs::create_dir(&root)?;
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        use airship_engine::{
+            host::process::{NativeStartIdentity, ProcessIdentity},
+            runtimes::{OpenFile, ReadAdapter},
+        };
+        let root = root.canonicalize()?;
+        let directory = root.join("sessions/2000/01/01");
+        std::fs::create_dir_all(&directory)?;
+        let session = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let path = directory.join(format!("rollout-2000-01-01T00-00-00-{session}.jsonl"));
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n",
+                json!({
+                    "type":"session_meta", "payload":{"id":session,"cwd":root,"source":"cli"}
+                })
+            ),
+        )?;
+        let process = ProcessIdentity {
+            pid: 900001,
+            uid: 501,
+            boot_id: "fixture-boot".into(),
+            start: NativeStartIdentity::LinuxTicks(123),
+        };
+        let identity = airship_engine::runtimes::codex::session::FileIdentity::at(&path)?;
+        let opened = vec![OpenFile {
+            process: process.clone(),
+            path: path.clone(),
+            device: identity.device,
+            inode: identity.inode,
+        }];
+        let pending = Discovery {
+            launch: unit.launch_id.clone(),
+            pane: "%1".into(),
+            session: None,
+            revision: unit.revision,
+            processes: vec![process],
+            tree: observations::process::DescendantDiscovery::default(),
+            tree_ready: true,
+            opened: vec![],
+            next: 1,
+            verification: None,
+        };
+        let discovery = std::sync::Mutex::new(None);
+        let turn = defer_discovery(
+            &discovery,
+            pending,
+            opened,
+            &unit,
+            &json!({}),
+            ReadAdapter::Codex,
+            "❯ ",
+        )
+        .map_err(|failure| failure.message)?;
+        assert!(turn.continuation && !turn.complete);
+        let resumed = discovery
+            .lock()
+            .map_err(|_| "discovery lock")?
+            .take()
+            .ok_or("lost discovery continuation")?;
+        assert_eq!(resumed.next, resumed.processes.len());
+        assert!(resumed.verification.is_none());
+        let turn = ReadAdapter::Codex.reader(None).poll(&ReadInput {
+            config: &root,
+            cwd: &root,
+            launch: &resumed.launch,
+            pane: &resumed.pane,
+            pane_pid: 900001,
+            processes: &resumed.processes,
+            opened: &resumed.opened,
+            expected_session: None,
+            frame: "❯ ",
+            running: true,
+            recent: false,
+            now: 946684800,
+            state: &json!({}),
+        });
+        assert!(turn.complete);
+        assert_eq!(turn.observation.activity, "idle");
+        assert_eq!(turn.observation.session_id.as_deref(), Some(session));
+        assert_eq!(turn.observation.transcript.as_deref(), path.to_str());
+        Ok(())
+    })();
+    std::fs::remove_dir_all(&root)?;
+    result
+}
+
+#[test]
+fn codex_open_rollout_accepts_shared_file_and_rejects_conflicting_identity()
+-> Result<(), Box<dyn std::error::Error>> {
+    use airship_engine::{
+        host::process::{NativeStartIdentity, ProcessIdentity},
+        runtimes::{OpenFile, codex::session::FileIdentity},
+    };
+    let root = std::env::temp_dir().join(format!(
+        "airship-open-rollout-{}",
+        airship_engine::operations::random_hex(8)?
+    ));
+    std::fs::create_dir(&root)?;
+    let result = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let path = root.join("rollout-time-aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.jsonl");
+        std::fs::write(&path, b"synthetic rollout\n")?;
+        let identity = FileIdentity::at(&path)?;
+        let first = OpenFile {
+            process: ProcessIdentity {
+                pid: 900001,
+                uid: 501,
+                boot_id: "fixture-boot".into(),
+                start: NativeStartIdentity::LinuxTicks(123),
+            },
+            path: path.clone(),
+            device: identity.device,
+            inode: identity.inode,
+        };
+        let second = OpenFile {
+            process: ProcessIdentity {
+                pid: 900002,
+                start: NativeStartIdentity::LinuxTicks(456),
+                ..first.process.clone()
+            },
+            ..first.clone()
+        };
+        verify_open_rollout(&path, &[first.clone(), second.clone()])
+            .map_err(|failure| failure.message)?;
+        assert!(verify_open_rollout(&path, &[]).is_err());
+        for conflicting in [
+            OpenFile {
+                device: second.device.wrapping_add(1),
+                ..second.clone()
+            },
+            OpenFile {
+                inode: second.inode.wrapping_add(1),
+                ..second.clone()
+            },
+        ] {
+            assert!(verify_open_rollout(&path, &[first.clone(), conflicting]).is_err());
+        }
+        let other = root.join("rollout-time-11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(&other, b"different rollout\n")?;
+        assert!(verify_open_rollout(&other, &[first.clone(), second.clone()]).is_err());
+        std::fs::rename(&path, root.join("previous.jsonl"))?;
+        std::fs::write(&path, b"replaced rollout\n")?;
+        assert!(verify_open_rollout(&path, &[first, second]).is_err());
+        Ok(())
+    })();
+    std::fs::remove_dir_all(&root)?;
+    result
+}

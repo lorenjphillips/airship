@@ -1,0 +1,298 @@
+use super::*;
+
+pub(super) fn hook_activity(data: &Value) -> &'static str {
+    match data["state"].as_str().unwrap_or_default() {
+        "working" | "compacting" => "working",
+        "waiting" if data["notify_type"] != "idle_prompt" => "needs_you",
+        "ended" => "stopped",
+        _ if data["complete"] == true
+            && data["continuation"] != true
+            && data["reconciliation"] != true =>
+        {
+            "idle"
+        }
+        _ => "unknown",
+    }
+}
+
+pub(super) fn hook_observation(data: &Value, session: &str, at: u64) -> Value {
+    let activity = hook_activity(data);
+    if activity == "unknown"
+        && data["state"] == "idle"
+        && data["first_input_ready"] == true
+        && data["continuation"] != true
+        && !data["degraded"].is_string()
+        && data["observation"]["activity"] == "idle"
+        && data["observation"]["session_id"] == session
+        && data["observation"]["transcript"].is_null()
+    {
+        return data["observation"].clone();
+    }
+    json!({"activity":activity,"reason":"","session_id":session,"since":at,"turn_active":activity=="working","transcript":data["transcript"],"ctx_tokens":data["ctx_tokens"],"last_message":data["last_message"].as_str().unwrap_or_default(),"blocked":null,"draft":""})
+}
+
+pub async fn hook(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+) -> DispatchResult {
+    let Principal::Unit {
+        unit_id, launch_id, ..
+    } = caller.principal()
+    else {
+        return Ok((Value::Null, None));
+    };
+    let Some(context) = &service.units else {
+        return Ok((Value::Null, None));
+    };
+    let _guard = context.gate.lock().await;
+    let snapshot = units::snapshot(service).await?;
+    let Some(unit) = snapshot.units.iter().find(|unit| {
+        &unit.id == unit_id
+            && &unit.launch_id == launch_id
+            && unit.closed.is_none()
+            && matches!(
+                unit.phase.as_str(),
+                "live" | "stop_intent" | "restart_intent"
+            )
+    }) else {
+        return Ok((Value::Null, None));
+    };
+    let mut unit = unit.clone();
+    let aliases = super::super::session_cmds::state(service, &unit.id)
+        .await?
+        .aliases;
+    if invocation
+        .options
+        .get("unit_hint")
+        .and_then(Value::as_str)
+        .is_some_and(|hint| {
+            hint != unit.name
+                && hint != unit.id
+                && hint != format!("{}:{}", unit.host, unit.name)
+                && !aliases
+                    .iter()
+                    .any(|alias| hint == alias || hint == format!("{}:{alias}", unit.host))
+        })
+        || invocation
+            .options
+            .get("launch_hint")
+            .and_then(Value::as_str)
+            .is_some_and(|hint| hint != unit.launch_id)
+    {
+        return Ok((Value::Null, None));
+    }
+    if unit.spec.runtime != text(invocation, "runtime") {
+        return Ok((Value::Null, None));
+    }
+    let Some(adapter) = context.read_adapters.get(&unit.spec.runtime) else {
+        return Ok((Value::Null, None));
+    };
+    let payload = invocation.options.get("stdin").unwrap_or(&Value::Null);
+    let event = text(invocation, "event");
+    let mut session_changed = false;
+    if event == "SessionStart"
+        && payload["source"] == "clear"
+        && let Some(session) = payload["session_id"]
+            .as_str()
+            .filter(|session| Some(*session) != unit.session_id.as_deref())
+        && adapter
+            .hook(event, payload, session, now() as i64)
+            .is_some()
+        && invocation.options.get("dry_run") != Some(&Value::Bool(true))
+    {
+        caller
+            .revalidate(
+                &NativeProcessInspector,
+                &scope(&service.host, service.uid, &service.current_roots().await?),
+            )
+            .map_err(|failure| error(failure.code(), failure.to_string()))?;
+        let root = snapshot
+            .launches
+            .iter()
+            .find(|launch| launch.id == unit.launch_id)
+            .and_then(|launch| launch.root.as_ref())
+            .ok_or_else(|| error("caller_unverified", "session root unavailable"))?;
+        let adapter = *adapter;
+        let config = adapter.config_home(&unit.spec.launch.env);
+        let pane = unit
+            .pane
+            .clone()
+            .ok_or_else(|| error("caller_unverified", "session pane unavailable"))?;
+        let process = root.managed().map_err(storage_error)?.process;
+        let session_owned = session.to_owned();
+        let verified = tokio::task::spawn_blocking(move || {
+            let processes = observations::process::descendants(&process).ok()?;
+            adapter
+                .clearing_session(
+                    &config,
+                    &processes,
+                    &pane,
+                    &session_owned,
+                    &mut airship_engine::runtimes::ReadBudget::default(),
+                )
+                .then_some(())
+        })
+        .await
+        .map_err(|_| error("internal", "session evidence failed"))?;
+        if verified.is_none() {
+            return Ok((Value::Null, None));
+        }
+        super::super::delivery::seal_clear(service, &unit, session).await?;
+        bind_session(
+            service,
+            &unit,
+            session,
+            root.clone(),
+            airship_engine::units::SessionEvidence::ClearingHook,
+        )
+        .await?;
+        session_changed = true;
+        context
+            .observers
+            .readers
+            .lock()
+            .await
+            .remove(&unit.launch_id);
+        unit = units::snapshot(service)
+            .await?
+            .units
+            .into_iter()
+            .find(|saved| saved.id == unit.id)
+            .ok_or_else(|| error("unit_not_found", "unit missing after session binding"))?;
+    }
+    let Some(session) = unit.session_id.as_deref() else {
+        return Ok((Value::Null, None));
+    };
+    let Some(patch) = adapter.hook(event, payload, session, now() as i64) else {
+        return Ok((Value::Null, None));
+    };
+    if invocation.options.get("dry_run") == Some(&Value::Bool(true)) {
+        return Ok((Value::Null, None));
+    }
+    let mut projection = projection(service, &unit).await?;
+    if let Some(patch) = patch.as_object() {
+        for (key, value) in patch {
+            projection.data[key] = value.clone();
+        }
+    }
+    if event != "StatusLine" {
+        if projection.data["first_input_ready"] == true
+            && !airship_engine::units::conversation::state(
+                &service.writer,
+                &unit.id,
+                &unit.launch_id,
+            )
+            .await
+            .map_err(storage_error)?
+            .first_input()
+        {
+            projection.data["first_input_ready"] = json!(false);
+        }
+        projection.data["observation"] = hook_observation(&projection.data, session, now());
+    }
+    if event != "StatusLine" && projection.data["state"] != "ended" {
+        let server = super::super::session_cmds::server(service, &unit).await?;
+        if let Some(pane) = unit.pane.clone()
+            && let Ok(frame) = server
+                .read()
+                .on_blocking_pool(move |server| server.capture_screen(&pane, true))
+                .await
+            && let Ok(mut observed) = serde_json::from_value::<airship_engine::runtimes::Observation>(
+                projection.data["observation"].clone(),
+            )
+        {
+            adapter.delivery_screen(&frame, &mut observed, now() as i64);
+            if projection.data["first_input_ready"] == true
+                && !adapter.first_input_ready(&frame, &observed)
+            {
+                projection.data["first_input_ready"] = json!(false);
+                if observed.activity == "idle" {
+                    observed.activity = "unknown".into();
+                    observed.reason = "Waiting for verified input readiness".into();
+                    observed.turn_active = None;
+                }
+            }
+            if let Some(blocked) = &observed.blocked {
+                observed.activity = "needs_you".into();
+                observed.reason = blocked.text.clone();
+                observed.turn_active = Some(false);
+            }
+            projection.data["observation"] =
+                serde_json::to_value(observed).map_err(|e| error("internal", e.to_string()))?;
+        } else if projection.data["first_input_ready"] == true {
+            projection.data["first_input_ready"] = json!(false);
+            projection.data["observation"]["activity"] = json!("unknown");
+            projection.data["observation"]["reason"] = json!("Input screen unavailable");
+        }
+    }
+    if event == "StopFailure" {
+        projection.data["notification_event"] =
+            serde_json::to_value(airship_engine::notifications::Event {
+                kind: "stop_failure".into(),
+                level: "normal".into(),
+                unit: Some(unit.name.clone()),
+                title: format!("{} failed to stop", unit.name),
+                body: payload["message"]
+                    .as_str()
+                    .or_else(|| payload["error"].as_str())
+                    .unwrap_or_default()
+                    .chars()
+                    .take(16384)
+                    .collect(),
+                key: format!("stopfail:{}:{}", unit.name, now()),
+                data: json!({"launch":unit.launch_id}),
+            })
+            .map_err(|e| error("internal", e.to_string()))?;
+    }
+    caller
+        .revalidate(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+        )
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    let screen_attention = projection.data["observation"]["blocked"].is_object()
+        || projection.data["observation"]["turn_active"] == true
+        || (event == "SessionStart" && projection.data["complete"] != true);
+    observations::request(
+        &service.writer,
+        Request::Commit {
+            projection: Box::new(projection),
+            events: vec![],
+            retain: None,
+            reset: session_changed,
+        },
+    )
+    .await
+    .map_err(storage_error)?;
+    if let Ok(mut files) = context.observers.files.lock() {
+        if screen_attention {
+            if files.attention.insert(unit.launch_id.clone()) {
+                files.checked.remove(&unit.launch_id);
+                context.observers.changed.notify_one();
+            }
+        } else {
+            files.attention.remove(&unit.launch_id);
+        }
+    }
+    let response = delivery::hook(service, &unit, event, payload).await?;
+    if !response.is_null() {
+        let mut projection = self::projection(service, &unit).await?;
+        projection.data["state"] = json!("working");
+        projection.data["complete"] = json!(false);
+        projection.data["observation"]["activity"] = json!("working");
+        projection.data["observation"]["turn_active"] = json!(true);
+        observations::request(
+            &service.writer,
+            Request::Commit {
+                projection: Box::new(projection),
+                events: vec![],
+                retain: None,
+                reset: false,
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+    }
+    Ok((response, None))
+}
