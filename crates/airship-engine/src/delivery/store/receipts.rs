@@ -1,0 +1,395 @@
+use super::*;
+
+pub(crate) struct ClearBoundary<'a> {
+    pub unit: &'a str,
+    pub launch: &'a str,
+    pub previous: &'a str,
+    pub session: &'a str,
+    pub runtime: &'a str,
+    pub pane: &'a str,
+    pub root: &'a storage::LaunchRoot,
+    pub revision: u64,
+}
+
+pub(crate) fn confirm_clear(
+    tx: &Transaction<'_>,
+    boundary: &ClearBoundary<'_>,
+    now: u64,
+) -> Result<bool> {
+    let payload: Option<String> = tx.query_row(
+        "SELECT a.payload FROM delivery_receipt_owners o JOIN delivery_attempts a ON a.id=o.attempt WHERE o.unit=?1 AND a.confirmed=0",
+        [boundary.unit], |row| row.get(0),
+    ).optional()?;
+    let Some(payload) = payload else {
+        return Ok(false);
+    };
+    let mut attempt: Attempt = serde_json::from_str(&payload)?;
+    if attempt.control != Some(InputControl::Clear)
+        || attempt.control_session.as_deref() != Some(boundary.session)
+        || attempt.confirmed
+        || attempt.receipt_closed
+        || !attempt.submit_intended
+        || !matches!(attempt.channel.as_str(), "terminal" | "tick")
+        || !attempt.belongs_to(boundary.revision)
+        || attempt.fence.unit != boundary.unit
+        || attempt.fence.launch != boundary.launch
+        || attempt.fence.session.as_deref() != Some(boundary.previous)
+        || boundary.previous == boundary.session
+        || boundary.session.is_empty()
+        || attempt.runtime != boundary.runtime
+        || attempt.pane != boundary.pane
+        || attempt.process.managed()?.process != boundary.root.managed()?.process
+        || attempt.process.launch_id != boundary.root.launch_id
+        || attempt.process.unit_id != boundary.root.unit_id
+    {
+        return Ok(false);
+    }
+    let Some(id) = attempt.message.as_ref() else {
+        return Ok(false);
+    };
+    let mut queue = queue(tx, boundary.unit)?;
+    let Some(message) = queue.messages.iter_mut().find(|message| {
+        message.id == *id
+            && matches!(message.status.as_str(), "delivering" | "delivery_unknown")
+            && message.conversation_revision == Some(boundary.revision)
+            && !message.draft
+    }) else {
+        return Ok(false);
+    };
+    let receipt = ControlReceipt {
+        kind: InputControl::Clear,
+        session_id: boundary.session.into(),
+        conversation_revision: boundary.revision.checked_add(1).ok_or(Error::StoreBusy)?,
+    };
+    message.status = "delivered".into();
+    message.error = None;
+    message.delivered_at = Some(now);
+    message.session_id = attempt.fence.session.clone();
+    message.control_receipt = Some(receipt.clone());
+    tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":boundary.unit,"result":"sent","operation_id":message.operation,"message_id":id,"status":"delivered","control_receipt":receipt}).to_string(),message.operation])?;
+    attempt.confirmed = true;
+    attempt.receipt_diagnostic = None;
+    attempt.control_receipt = Some(receipt);
+    tx.execute(
+        "UPDATE delivery_attempts SET payload=?1,confirmed=1 WHERE id=?2",
+        params![serde_json::to_string(&attempt)?, attempt.id],
+    )?;
+    tx.execute(
+        "DELETE FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2",
+        params![boundary.unit, attempt.id],
+    )?;
+    save_queue(tx, &mut queue, now)?;
+    event(tx, "delivery.control_confirmed", &attempt.id, 2, now)?;
+    Ok(true)
+}
+
+pub(crate) fn bind_queue_generation(
+    tx: &Transaction<'_>,
+    unit: &str,
+    revision: u64,
+    replaced: bool,
+    now: u64,
+) -> Result<()> {
+    let mut saved = queue(tx, unit)?;
+    let mut changed = false;
+    for message in saved
+        .messages
+        .iter_mut()
+        .filter(|message| message.status != "delivered")
+    {
+        if message.conversation_revision.is_none() && revision == 0 {
+            message.conversation_revision = Some(revision);
+            changed = true;
+        }
+        if replaced && message.conversation_revision == Some(revision)
+            || revision > 0 && message.conversation_revision.is_none()
+        {
+            message.error = Some(
+                json!({"code":"busy","message":"Input belongs to the previous native conversation; it remains preserved and will not be sent to the replacement"}),
+            );
+            changed = true;
+        }
+    }
+    if changed {
+        save_queue(tx, &mut saved, now)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn bind_first_input(
+    tx: &Connection,
+    root: &storage::LaunchRoot,
+    runtime: &str,
+    pane: &str,
+    session: &str,
+    evidence: &crate::units::SessionEvidence,
+) -> Result<()> {
+    let crate::units::SessionEvidence::StartingTranscript {
+        path,
+        device,
+        inode,
+    } = evidence
+    else {
+        return Ok(());
+    };
+    let mut statement = tx.prepare(
+        "SELECT payload FROM delivery_attempts WHERE unit=?1 AND launch=?2 AND confirmed=0",
+    )?;
+    let attempts = statement
+        .query_map(params![root.unit_id, root.launch_id], |row| {
+            row.get::<_, String>(0)
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    drop(statement);
+    for payload in attempts {
+        let mut attempt: Attempt = serde_json::from_str(&payload)?;
+        if !attempt.belongs_to(crate::units::conversation::revision(tx, &root.unit_id)?)
+            || attempt
+                .fence
+                .session
+                .as_deref()
+                .is_some_and(|expected| expected != session)
+            || attempt.source.is_some()
+            || attempt.runtime != runtime
+            || attempt.pane != pane
+            || attempt.process.managed()?.process != root.managed()?.process
+            || !matches!(attempt.channel.as_str(), "terminal" | "tick" | "draft")
+        {
+            continue;
+        }
+        attempt.fence.session = Some(session.into());
+        attempt.source = Some(Source {
+            path: path.clone(),
+            device: *device,
+            inode: *inode,
+            offset: 0,
+        });
+        tx.execute(
+            "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+            params![serde_json::to_string(&attempt)?, attempt.id],
+        )?;
+    }
+    Ok(())
+}
+
+pub(super) fn receipt_diagnostic(
+    tx: &Transaction<'_>,
+    attempt: &mut Attempt,
+    reason: &str,
+    terminal: bool,
+    now: u64,
+) -> Result<bool> {
+    if attempt.confirmed
+        || attempt.receipt_closed
+        || attempt.receipt_diagnostic.as_deref() == Some(reason) && !terminal
+    {
+        return Ok(false);
+    }
+    attempt.receipt_diagnostic = Some(reason.into());
+    attempt.receipt_closed = terminal;
+    let published_unknown = if terminal {
+        tx.execute(
+            "DELETE FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2",
+            params![attempt.fence.unit, attempt.id],
+        )?;
+        reservation::publish_unknown(tx, attempt, reason, now)?
+    } else {
+        false
+    };
+    tx.execute(
+        "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+        params![serde_json::to_string(attempt)?, attempt.id],
+    )?;
+    if !published_unknown && let Some(id) = &attempt.message {
+        let mut queue = queue(tx, &attempt.fence.unit)?;
+        if let Some(message) = queue
+            .messages
+            .iter_mut()
+            .find(|message| &message.id == id && message.status == "delivery_unknown")
+        {
+            message.error = Some(
+                json!({"kind":"not_ready","code":"not_submitted","message":reason,"hint":"Input will not be replayed. Inspect the native conversation before taking further action.","details":{"attempt_id":attempt.id,"receipt_closed":terminal}}),
+            );
+            save_queue(tx, &mut queue, now)?;
+        }
+    }
+    event(tx, "delivery.receipt_diagnostic", &attempt.id, 1, now)?;
+    Ok(true)
+}
+pub(crate) fn close_receipt_owner(
+    tx: &Transaction<'_>,
+    unit: &str,
+    reason: &str,
+    now: u64,
+) -> Result<()> {
+    let payload: Option<String> = tx.query_row("SELECT a.payload FROM delivery_receipt_owners o JOIN delivery_attempts a ON a.id=o.attempt WHERE o.unit=?1", [unit], |row| row.get(0)).optional()?;
+    if let Some(payload) = payload {
+        receipt_diagnostic(tx, &mut serde_json::from_str(&payload)?, reason, true, now)?;
+    }
+    Ok(())
+}
+
+pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Result<Reply> {
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let payload: Option<String> = tx
+        .query_row(
+            "SELECT payload FROM delivery_attempts WHERE id=?1",
+            [&evidence.attempt],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(payload) = payload else {
+        return Ok(Reply::Updated(false));
+    };
+    let mut attempt: Attempt = serde_json::from_str(&payload)?;
+    let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![attempt.fence.unit,attempt.fence.launch,attempt.fence.session],|row|row.get(0))?;
+    let owner = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2)",
+        params![attempt.fence.unit, attempt.id],
+        |row| row.get::<_, bool>(0),
+    )?;
+    let source = match (&attempt.source, &evidence.source) {
+        (Some(saved), Some(observed)) => {
+            saved.path == observed.path
+                && saved.device == observed.device
+                && saved.inode == observed.inode
+                && observed.offset >= saved.offset
+        }
+        _ => false,
+    };
+    if attempt.confirmed
+        || attempt.receipt_closed
+        || attempt.channel == "draft"
+        || !current
+        || !attempt.belongs_to(crate::units::conversation::revision(
+            &tx,
+            &attempt.fence.unit,
+        )?)
+        || evidence.unit != attempt.fence.unit
+        || evidence.launch != attempt.fence.launch
+        || Some(&evidence.session) != attempt.fence.session.as_ref()
+        || !evidence.user
+        || !source
+        || evidence.native_id.is_empty()
+    {
+        return Ok(Reply::Updated(false));
+    }
+    let consumed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_native_receipts WHERE unit=?1 AND session=?2 AND native_id=?3)", params![attempt.fence.unit,evidence.session,evidence.native_id], |row| row.get(0))?;
+    if !attempt.effect_intended() || !owner {
+        let reason = if !attempt.effect_intended() {
+            "Native input has no persisted attempt effect boundary"
+        } else {
+            "Native input receipt attribution has no active owner"
+        };
+        receipt_diagnostic(&tx, &mut attempt, reason, true, now)?;
+        tx.commit()?;
+        return Ok(Reply::Updated(false));
+    }
+    if attempt.control.is_some() {
+        receipt_diagnostic(
+            &tx,
+            &mut attempt,
+            "Native user input intervened before the expected control boundary",
+            true,
+            now,
+        )?;
+        tx.commit()?;
+        return Ok(Reply::Updated(false));
+    }
+    if consumed
+        || !attempt.receipt_matches(&evidence.text, evidence.native_body.as_deref())
+        || !evidence.ts.is_finite()
+        || evidence.ts + 1.0 < attempt.created_at as f64
+        || attempt.baseline.contains(&evidence.native_id)
+    {
+        let reason = if consumed {
+            "Native user event already belongs to another input attempt"
+        } else if attempt.baseline.contains(&evidence.native_id)
+            || !evidence.ts.is_finite()
+            || evidence.ts + 1.0 < attempt.created_at as f64
+        {
+            "First native user event does not follow the input attempt"
+        } else {
+            "First native user event differs from the attempted input"
+        };
+        receipt_diagnostic(&tx, &mut attempt, reason, true, now)?;
+        tx.commit()?;
+        return Ok(Reply::Updated(false));
+    }
+    tx.execute(
+        "INSERT INTO delivery_native_receipts VALUES(?1,?2,?3,?4)",
+        params![
+            attempt.fence.unit,
+            evidence.session,
+            evidence.native_id,
+            attempt.id
+        ],
+    )?;
+    tx.execute(
+        "DELETE FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2",
+        params![attempt.fence.unit, attempt.id],
+    )?;
+    attempt.confirmed = true;
+    attempt.receipt_diagnostic = None;
+    tx.execute(
+        "UPDATE delivery_attempts SET payload=?1,confirmed=1 WHERE id=?2",
+        params![serde_json::to_string(&attempt)?, attempt.id],
+    )?;
+    for id in &attempt.decisions {
+        let changed=tx.execute("UPDATE decisions SET status='answered',delivered=1,delivered_at=?1,updated_at=?1,revision=revision+1 WHERE id=?2 AND status='delivery_unknown'",params![integer(now)?,id])?;
+        if changed > 0 {
+            event(
+                &tx,
+                "decision.delivered",
+                id,
+                decision(&tx, id)?.revision,
+                now,
+            )?;
+        }
+    }
+    if let Some(id) = &attempt.message {
+        let mut queue = queue(&tx, &attempt.fence.unit)?;
+        if let Some(message) = queue.messages.iter_mut().find(|message| {
+            message.id == *id
+                && matches!(message.status.as_str(), "delivering" | "delivery_unknown")
+        }) {
+            message.status = "delivered".into();
+            message.error = None;
+            message.delivered_at = Some(now);
+            message.session_id = attempt.fence.session.clone();
+            message.native_event_id = Some(evidence.native_id.clone());
+            tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":attempt.fence.unit,"result":"sent","operation_id":message.operation,"message_id":id,"status":"delivered"}).to_string(),message.operation])?;
+            save_queue(&tx, &mut queue, now)?;
+        }
+    }
+    if (!attempt.attachments.is_empty() || attempt.move_step.is_some())
+        && source
+        && !evidence.native_id.is_empty()
+    {
+        tx.execute(
+            "INSERT INTO delivery_receipts VALUES(?1,?2,?3,?4,?5)",
+            params![
+                attempt.id,
+                attempt.fence.unit,
+                attempt.fence.session,
+                serde_json::to_string(&NativeReceipt {
+                    attempt: attempt.clone(),
+                    native_id: evidence.native_id,
+                    ts: evidence.ts,
+                    source: evidence.source,
+                    display_text: Some(
+                        evidence
+                            .native_body
+                            .unwrap_or_else(|| evidence.text.clone())
+                    ),
+                    native_text: Some(evidence.text),
+                })?,
+                integer(now)?
+            ],
+        )?;
+        tx.execute("DELETE FROM delivery_receipts WHERE rowid NOT IN (SELECT rowid FROM delivery_receipts ORDER BY rowid DESC LIMIT 200)",[])?;
+    }
+    event(&tx, "delivery.confirmed", &attempt.id, 2, now)?;
+    tx.commit()?;
+    Ok(Reply::Updated(true))
+}

@@ -1,0 +1,356 @@
+use super::*;
+
+fn operator(authorization: &Authorization) -> Result<()> {
+    if !matches!(authorization.inspect, InspectionScope::Operator) {
+        return Err(Error::Refused);
+    }
+    Ok(())
+}
+pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> {
+    let Mutation {
+        authorization,
+        generation,
+        key,
+        action,
+        dry_run,
+        answered_by,
+    } = mutation;
+    let canonical = serde_json::to_vec(&(1u8, &action))?;
+    let digest = hash(&canonical);
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let (current, policy, floor): (String, u64, u64) = tx.query_row(
+        "SELECT generation,policy_revision,clock_floor FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((row.get(0)?, unsigned(row, 1)?, unsigned(row, 2)?)),
+    )?;
+    let now = now.max(floor);
+    if generation != current {
+        return Err(Error::IdempotencyConflict("generation"));
+    }
+    let previous: Option<(String,String,String,String)> = tx.query_row("SELECT id,principal_key,payload_hash,result FROM operations WHERE generation=?1 AND request_key=?2",params![generation,key.random],|row|Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?))).optional()?;
+    if let Some((operation, principal, saved, result)) = previous {
+        if principal != authorization.principal_key || saved != digest {
+            return Err(Error::IdempotencyConflict("payload"));
+        }
+        return Ok(Reply::Accepted {
+            operation,
+            result: serde_json::from_str(&result)?,
+            seq: tx.query_row("SELECT coalesce(max(seq),0) FROM events", [], |row| {
+                unsigned(row, 0)
+            })?,
+        });
+    }
+    key.validate(now)?;
+    if authorization.policy_revision != policy {
+        return Err(Error::RevisionChanged);
+    }
+    let (count,running):(u64,u64)=tx.query_row("SELECT count(*),coalesce(sum(phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown'),0) FROM operations WHERE generation=?1",[&generation],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
+    if count >= 180000 || running >= 1024 {
+        return Err(Error::StoreBusy);
+    }
+    let operation = format!("op-{}", random_hex(16)?);
+    let mut kind = "queue";
+    let result = match &action {
+        Action::Send {
+            unit,
+            launch,
+            conversation_revision,
+            text,
+            attachments,
+            draft,
+        } => {
+            kind = "send";
+            require_unit(&tx, unit)?;
+            let current_conversation = crate::units::conversation::revision(&tx, unit)?;
+            if conversation_revision.is_some_and(|expected| expected != current_conversation) {
+                return Err(code("busy"));
+            }
+            if let Some(launch) = launch {
+                let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL)", params![unit, launch], |row| row.get(0))?;
+                if !current {
+                    return Err(code("busy"));
+                }
+            }
+            forbid_forgery(text)?;
+            if text.trim().is_empty() && attachments.is_empty() {
+                return Err(Error::InvalidRequest("empty message"));
+            }
+            attachments::validate_descriptors(attachments)?;
+            let mut queue = queue(&tx, unit)?;
+            if queue
+                .messages
+                .iter()
+                .filter(|message| message.status != "delivered")
+                .count()
+                >= 20
+            {
+                return Err(code("outbox_full"));
+            }
+            let id = format!("m-{}", random_hex(12)?);
+            queue.messages.push(Message {
+                id: id.clone(),
+                text: text.clone(),
+                attachments: attachments.clone(),
+                status: "pending".into(),
+                created_at: now,
+                error: None,
+                delivered_at: None,
+                session_id: None,
+                conversation_revision: Some(current_conversation),
+                native_event_id: None,
+                control_receipt: None,
+                operation: operation.clone(),
+                draft: *draft,
+            });
+            save_queue(&tx, &mut queue, now)?;
+            json!({"unit":unit,"result":"queued","operation_id":operation,"message_id":id,"status":"pending","revision":queue.revision,"attachments":attachments})
+        }
+        Action::Edit { unit, revision, .. }
+        | Action::Cancel { unit, revision, .. }
+        | Action::Reorder { unit, revision, .. } => {
+            require_unit(&tx, unit)?;
+            let mut queue = queue(&tx, unit)?;
+            if queue.revision != *revision {
+                return Err(code("queue_changed"));
+            }
+            match &action {
+                Action::Edit { id, text, .. } => {
+                    forbid_forgery(text)?;
+                    let message = queue
+                        .messages
+                        .iter_mut()
+                        .find(|message| message.id == *id)
+                        .ok_or_else(|| code("queue_message_not_found"))?;
+                    if message.status != "pending" {
+                        return Err(code("queue_delivering"));
+                    }
+                    if text.trim().is_empty() && message.attachments.is_empty() {
+                        return Err(Error::InvalidRequest("empty message"));
+                    }
+                    message.text = text.clone();
+                }
+                Action::Cancel { id, .. } => {
+                    let message = queue
+                        .messages
+                        .iter()
+                        .find(|message| message.id == *id)
+                        .ok_or_else(|| code("queue_message_not_found"))?;
+                    if message.status != "pending" {
+                        return Err(code("queue_delivering"));
+                    }
+                    tx.execute("UPDATE operations SET phase='cancelled',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3", params![integer(now)?,json!({"unit":unit,"result":"cancelled","operation_id":message.operation,"message_id":id,"status":"cancelled"}).to_string(),message.operation])?;
+                    queue.messages.retain(|message| message.id != *id);
+                }
+                Action::Reorder { ids, .. } => {
+                    if queue.messages.iter().any(|message| {
+                        matches!(message.status.as_str(), "delivering" | "delivery_unknown")
+                    }) {
+                        return Err(code("queue_delivering"));
+                    }
+                    let pending: Vec<_> = queue
+                        .messages
+                        .iter()
+                        .filter(|message| message.status == "pending")
+                        .map(|message| message.id.clone())
+                        .collect();
+                    let unique: std::collections::BTreeSet<_> = ids.iter().collect();
+                    if ids.len() != pending.len()
+                        || unique.len() != ids.len()
+                        || ids.iter().any(|id| !pending.contains(id))
+                    {
+                        return Err(code("queue_changed"));
+                    }
+                    queue.messages.sort_by_key(|message| {
+                        ids.iter()
+                            .position(|id| id == &message.id)
+                            .map_or(0, |index| index + 1)
+                    });
+                }
+                _ => return Err(Error::InvalidRequest("queue action")),
+            }
+            save_queue(&tx, &mut queue, now)?;
+            serde_json::to_value(queue)?
+        }
+        Action::HostApproved {
+            id,
+            revision,
+            inventory_key,
+            check,
+        } => {
+            kind = "host approve";
+            operator(&authorization)?;
+            let saved = decision(&tx, id)?;
+            if saved.status != "open" || saved.revision != *revision {
+                return Err(Error::RevisionChanged);
+            }
+            let mut action = saved
+                .input
+                .action
+                .clone()
+                .ok_or(Error::InvalidRequest("machine proposal action"))?;
+            crate::doctor::proposals::validate(&action)?;
+            if action["deployment"]["inventory_key"] != *inventory_key
+                || serde_json::from_value::<crate::doctor::Report>(check.clone()).is_err()
+            {
+                return Err(Error::Refused);
+            }
+            action["check"] = check.clone();
+            if let Some(action) = action.as_object_mut() {
+                action.remove("error");
+            }
+            let answer = format!(
+                "Machine {} added. Health report: {}",
+                action["host_id"].as_str().unwrap_or_default(),
+                check
+            );
+            tx.execute(
+                "UPDATE decision_actions SET content=?2 WHERE decision=?1",
+                params![id, action.to_string()],
+            )?;
+            tx.execute("UPDATE decisions SET status='answered',answer=?1,answered_at=?2,answered_by=?4,updated_at=?2,revision=revision+1 WHERE id=?3",params![answer,integer(now)?,id,answered_by.as_ref().map(Value::to_string).unwrap_or_else(||json!({"kind":"operator","client":"cli","host":saved.host}).to_string())])?;
+            event(&tx, "decision.answered", id, saved.revision + 1, now)?;
+            json!({"decision":decision_public(&decision(&tx,id)?,now,None),"delivery":if saved.delivery=="poll" {"poll"} else {"queued"},"reason":"approved","host_id":action["host_id"],"check":check})
+        }
+        Action::Answer {
+            id,
+            text,
+            accept,
+            choose,
+        } => {
+            kind = "answer";
+            operator(&authorization)?;
+            let saved = decision(&tx, id)?;
+            match saved.status.as_str() {
+                "delivery_unknown" => return Err(code("decision_delivery_unknown")),
+                "moving" => return Err(code("decision_moving")),
+                "open" => {}
+                _ => return Err(code("already_answered")),
+            }
+            if usize::from(text.is_some()) + usize::from(*accept) + usize::from(choose.is_some())
+                != 1
+            {
+                return Err(Error::InvalidRequest("answer selection"));
+            }
+            if saved.input.action.is_some() && (*accept || choose.is_some()) {
+                return Err(code("operator_only"));
+            }
+            let answer = if let Some(text) = text {
+                text.trim_end().to_owned()
+            } else if *accept {
+                saved.input.recommendation.clone()
+            } else {
+                saved
+                    .input
+                    .options
+                    .get(
+                        choose
+                            .and_then(|index| index.checked_sub(1))
+                            .ok_or(Error::InvalidRequest("choice"))?,
+                    )
+                    .cloned()
+                    .ok_or(Error::InvalidRequest("choice"))?
+            };
+            if answer.len() > 1024 * 1024 {
+                return Err(Error::FieldTooLong("answer"));
+            }
+            tx.execute("UPDATE decisions SET status='answered',answer=?1,answered_at=?2,answered_by=?4,updated_at=?2,revision=revision+1 WHERE id=?3",params![answer,integer(now)?,id,answered_by.as_ref().map(Value::to_string).unwrap_or_else(||json!({"kind":"operator","client":"cli","host":saved.host}).to_string())])?;
+            event(&tx, "decision.answered", id, saved.revision + 1, now)?;
+            json!({"decision":decision_public(&decision(&tx,id)?,now,None),"delivery":if saved.delivery=="poll" {"poll"} else {"queued"}})
+        }
+        Action::AnswerBatch { ids, asker } => {
+            kind = "answer";
+            operator(&authorization)?;
+            let mut answered = Vec::new();
+            let mut skipped = Vec::new();
+            let current = decisions(&tx)?;
+            for id in ids {
+                if !current.iter().any(|saved| saved.id == *id) {
+                    skipped.push(json!({"id":id,"reason":"decision_not_found"}));
+                }
+            }
+            for saved in current {
+                let key = match &saved.input.asker {
+                    crate::decisions::Asker::Unit { unit } => unit.as_str(),
+                    crate::decisions::Asker::External { label, .. } => label.as_str(),
+                    crate::decisions::Asker::Core { .. } => "core",
+                };
+                if (!ids.is_empty() && !ids.contains(&saved.id))
+                    || asker.as_ref().is_some_and(|asker| asker != key)
+                {
+                    continue;
+                }
+                if saved.input.action.is_some() {
+                    skipped.push(json!({"id":saved.id,"reason":"typed action requires its approval command"}));
+                    continue;
+                }
+                if saved.status != "open" {
+                    if !ids.is_empty() {
+                        skipped.push(json!({"id":saved.id,"reason":saved.status}));
+                    }
+                    continue;
+                }
+                tx.execute("UPDATE decisions SET status='answered',answer=recommendation,answered_at=?1,answered_by=?3,updated_at=?1,revision=revision+1 WHERE id=?2",params![integer(now)?,saved.id,answered_by.as_ref().map(Value::to_string).unwrap_or_else(||json!({"kind":"operator","client":"cli","host":saved.host}).to_string())])?;
+                event(&tx, "decision.answered", &saved.id, saved.revision + 1, now)?;
+                answered.push(saved.id);
+            }
+            json!({"answered":answered,"skipped":skipped})
+        }
+        Action::Control {
+            unit,
+            kind: control,
+            choice,
+            fingerprint,
+            launch,
+            session,
+        } => {
+            crate::units::move_hooks::require_input_available(&tx, unit)?;
+            let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND closed IS NULL)",params![unit,launch,session],|row|row.get(0))?;
+            if !valid {
+                return Err(Error::RevisionChanged);
+            }
+            kind = if control == "dialog" {
+                "dialog"
+            } else {
+                "interrupt"
+            };
+            if control == "dialog" {
+                operator(&authorization)?;
+            }
+            require_unit(&tx, unit)?;
+            json!({"unit":unit,"result":"accepted","control":control,"choice":choice,"fingerprint":fingerprint})
+        }
+        Action::Resolve { id } => {
+            kind = "decisions.resolve";
+            operator(&authorization)?;
+            let saved = decision(&tx, id)?;
+            if saved.status != "delivery_unknown" && saved.status != "resolved" {
+                return Err(code("decision_not_unknown"));
+            }
+            if saved.status != "resolved" {
+                tx.execute("UPDATE decisions SET status='resolved',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,id])?;
+                event(&tx, "decision.resolved", id, saved.revision + 1, now)?;
+            }
+            json!({"decision":decision_public(&decision(&tx,id)?,now,None)})
+        }
+    };
+    if dry_run {
+        return Ok(Reply::Result(
+            json!({"dry_run":true,"validated":true,"plan":result}),
+        ));
+    }
+    tx.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'succeeded','confirmed',1,?9,?10,?10,?11)",params![generation,operation,key.random,integer(key.issued_at)?,authorization.principal_key,digest,canonical,kind,result.to_string(),integer(now)?,integer(policy)?])?;
+    tx.execute(
+        "INSERT INTO delivery_jobs(operation,action) VALUES(?1,?2)",
+        params![operation, serde_json::to_string(&action)?],
+    )?;
+    event(&tx, "delivery.accepted", &operation, 1, now)?;
+    let seq = tx.query_row("SELECT coalesce(max(seq),0) FROM events", [], |row| {
+        unsigned(row, 0)
+    })?;
+    tx.commit()?;
+    Ok(Reply::Accepted {
+        operation,
+        result,
+        seq,
+    })
+}
