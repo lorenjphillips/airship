@@ -2404,7 +2404,8 @@ impl Database {
                 transaction.execute("UPDATE meta SET oldest_retained_seq=coalesce((SELECT min(seq) FROM events),(SELECT seq FROM sqlite_sequence WHERE name='events'),0) WHERE singleton=1", [])?;
             }
             let compacted = transaction.execute("UPDATE operations SET result=NULL,payload=NULL WHERE id IN (SELECT id FROM operations WHERE phase IN ('succeeded','failed','cancelled') AND outcome!='unknown' AND updated_at<?1 AND result IS NOT NULL LIMIT 1000)", [db(now.saturating_sub(7 * 86400))?])?;
-            let deleted = transaction.execute("DELETE FROM operations WHERE id IN (SELECT id FROM operations WHERE phase IN ('succeeded','failed','cancelled') AND outcome!='unknown' AND updated_at<?1 LIMIT 1000)", [db(now.saturating_sub(8 * 86400))?])?;
+            let referenced = operation_references(&transaction)?;
+            let deleted = transaction.execute(&format!("DELETE FROM operations WHERE id IN (SELECT id FROM operations WHERE phase IN ('succeeded','failed','cancelled') AND outcome!='unknown' AND updated_at<?1{referenced} LIMIT 1000)"), [db(now.saturating_sub(8 * 86400))?])?;
             transaction.commit()?;
             if removed < 1000 && deleted < 1000 && compacted < 1000 {
                 break;
@@ -2412,6 +2413,26 @@ impl Database {
         }
         self.checkpoint_if_due(0)
     }
+}
+
+fn operation_references(connection: &Connection) -> Result<String> {
+    let quote = |name: String| format!("\"{}\"", name.replace('"', "\"\""));
+    let mut statement = connection.prepare("SELECT m.name,f.\"from\" FROM sqlite_schema m JOIN pragma_foreign_key_list(m.name) f WHERE m.type='table' AND f.\"table\"='operations' AND upper(f.on_delete) NOT IN ('CASCADE','SET NULL','SET DEFAULT') ORDER BY 1,2")?;
+    let references = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(references
+        .into_iter()
+        .map(|(table, column)| {
+            format!(
+                " AND NOT EXISTS(SELECT 1 FROM {} WHERE {}=operations.id)",
+                quote(table),
+                quote(column)
+            )
+        })
+        .collect())
 }
 
 pub(crate) fn update_floor(connection: &Connection, wall: u64) -> Result<u64> {

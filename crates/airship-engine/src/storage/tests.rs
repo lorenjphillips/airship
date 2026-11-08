@@ -894,6 +894,43 @@ fn event_count_retention_prunes_in_bounded_transactions() -> TestResult {
 }
 
 #[test]
+fn retention_keeps_terminal_operations_that_rows_still_reference() -> TestResult {
+    let fixture = Fixture::new()?;
+    let mut database = fixture.database()?;
+    let generation = cursor(&database.connection)?.0.generation;
+    fixture.clock.set(8 * 86400 + 1);
+    seed_operations(&database, &generation, 3, "succeeded", "confirmed")?;
+    database
+        .connection
+        .execute("UPDATE meta SET clock_floor=0", [])?;
+    database.connection.execute(
+        "INSERT INTO unit_session_intents(operation,unit,revision,action) VALUES('op-seed-1','unit-fixture',1,'close')",
+        [],
+    )?;
+    database.connection.execute(
+        "INSERT INTO config_permission_intents(operation,content) VALUES('op-seed-2','{}')",
+        [],
+    )?;
+    database.maintain()?;
+    let remaining = database
+        .connection
+        .prepare("SELECT id FROM operations ORDER BY id")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    assert_eq!(remaining, ["op-seed-1", "op-seed-2"]);
+    database
+        .connection
+        .execute("DELETE FROM unit_session_intents", [])?;
+    database.maintain()?;
+    let count: i64 =
+        database
+            .connection
+            .query_row("SELECT count(*) FROM operations", [], |row| row.get(0))?;
+    assert_eq!(count, 1);
+    Ok(())
+}
+
+#[test]
 fn compaction_processes_more_than_one_thousand_results() -> TestResult {
     let fixture = Fixture::new()?;
     let mut database = fixture.database()?;
