@@ -1,0 +1,66 @@
+use super::*;
+#[test]
+fn native_metadata_uses_explicit_model_fields_and_version_scoped_cache()
+-> Result<(), Box<dyn std::error::Error>> {
+    assert_eq!(
+        toml_model(b"model = \"synthetic-model\" # retained\n[projects]\nmodel = \"other\""),
+        Some("synthetic-model".into())
+    );
+    assert_eq!(
+        toml_model(b"model = 'synthetic-model'\n"),
+        Some("synthetic-model".into())
+    );
+    assert_eq!(
+        native_version(b"synthetic-runtime 1.2.3\n", b""),
+        Some("1.2.3".into())
+    );
+    assert!(native_version(b"unknown native output", b"").is_none());
+    let connection = rusqlite::Connection::open_in_memory()?;
+    connection.execute_batch(CACHE_SCHEMA)?;
+    cache(
+        &connection,
+        CacheRequest::Put {
+            key: "models:synthetic".into(),
+            version: "1.2.3".into(),
+            data: json!({"models":[]}),
+        },
+        100,
+    )?;
+    assert!(
+        cache(
+            &connection,
+            CacheRequest::Get {
+                key: "models:synthetic".into(),
+                version: Some("1.2.4".into()),
+                max_age: 600
+            },
+            101
+        )?
+        .is_none()
+    );
+    assert!(
+        cache(
+            &connection,
+            CacheRequest::Get {
+                key: "models:synthetic".into(),
+                version: None,
+                max_age: 600
+            },
+            701
+        )?
+        .is_none()
+    );
+    assert!(
+        cache(
+            &connection,
+            CacheRequest::Get {
+                key: "models:synthetic".into(),
+                version: Some("1.2.3".into()),
+                max_age: 600
+            },
+            101
+        )?
+        .is_some()
+    );
+    Ok(())
+}
