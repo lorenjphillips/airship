@@ -1,0 +1,628 @@
+use super::*;
+
+pub(super) fn active_framework(service: &Service, unit: &Unit) -> Result<Framework, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let raw = units::raw_config(&service.home)?;
+    let mut loader = Loader::new(&service.home);
+    loader.native_modes = airship_framework_default::NATIVE_MODES
+        .iter()
+        .copied()
+        .collect();
+    loader.bundled = airship_framework_default::RESOURCES
+        .iter()
+        .map(|resource| (resource.path, resource.bytes))
+        .collect();
+    loader.setting_overrides = raw["framework_settings"].clone();
+    let framework = loader.active(&context.framework, &raw["framework_overrides"]);
+    if let Some(failure) = &framework.failure {
+        return Err(error(&failure.code, &failure.message));
+    }
+    if framework.identity != unit.spec.framework {
+        return Err(error(
+            "framework_invalid",
+            "runner framework changed since launch; restart with its configured framework",
+        ));
+    }
+    Ok(framework)
+}
+fn prompt_file(unit: &Unit, value: &str) -> Result<String, ErrorRecord> {
+    let path = Path::new(value);
+    let path = if path.is_absolute() {
+        path.to_owned()
+    } else {
+        Path::new(&unit.spec.cwd).join(path)
+    };
+    let mut body = String::new();
+    fs::File::open(path)
+        .and_then(|file| file.take(16 * 1024 * 1024 + 1).read_to_string(&mut body))
+        .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    if body.len() > 16 * 1024 * 1024 {
+        return Err(error("content_too_large", "runner prompt exceeds 16 MiB"));
+    }
+    Ok(body)
+}
+fn launch_input(
+    unit: &Unit,
+    framework: &Framework,
+    invocation: &Invocation,
+    resumed: bool,
+) -> Result<airship_engine::runtimes::LaunchSpec, ErrorRecord> {
+    let runner = unit
+        .spec
+        .runner
+        .as_ref()
+        .ok_or_else(|| error("exec_outside_runner", "unit has no runner"))?;
+    let role = runner.specification["role"].as_str().unwrap_or_default();
+    let policy = &framework.document["roles"][role]["permissions"]["allow"];
+    let allowed = policy["access"].as_str().unwrap_or("read");
+    let access = option(invocation, "access").unwrap_or(allowed);
+    if !matches!(access, "read" | "write") || access == "write" && allowed != "write" {
+        return Err(error("role_refused", "exec access exceeds the runner role"));
+    }
+    let mut input = unit.spec.launch.clone();
+    input.mode = "exec".into();
+    input.session_id = None;
+    input.resume_id = None;
+    input.unit = unit.name.clone();
+    input.env.insert("AIRSHIP_ACCESS".into(), access.into());
+    input.env.insert("AIRSHIP_UNIT".into(), unit.name.clone());
+    input
+        .env
+        .insert("AIRSHIP_LAUNCH".into(), unit.launch_id.clone());
+    input.allow = policy["bash"]
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default();
+    input.extra_dirs = policy["write_dirs"]
+        .as_array()
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(|value| {
+                    if Path::new(value).is_absolute() {
+                        value.into()
+                    } else {
+                        Path::new(&unit.spec.cwd).join(value).display().to_string()
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if let Some(value) = option(invocation, "model") {
+        input.model = Some(value.into());
+    }
+    if let Some(value) = option(invocation, "effort") {
+        input.effort = Some(value.into());
+    }
+    if resumed {
+        input.prompt = Some(
+            if unit
+                .spec
+                .launch
+                .env
+                .get("AIRSHIP_MOVE_EXEC_KEY")
+                .map(String::as_str)
+                == option(invocation, "key")
+            {
+                unit.spec
+                    .launch
+                    .env
+                    .get("AIRSHIP_MOVE_CONTINUATION")
+                    .cloned()
+                    .unwrap_or_else(|| "Continue from your last completed step.".into())
+            } else {
+                "Continue from your last completed step.".into()
+            },
+        );
+        return Ok(input);
+    }
+    let supplied = if let Some(path) = option(invocation, "prompt_file") {
+        prompt_file(unit, path)?
+    } else {
+        option(invocation, "prompt").unwrap_or_default().into()
+    };
+    if supplied.len() > 16 * 1024 * 1024 {
+        return Err(error("content_too_large", "runner prompt exceeds 16 MiB"));
+    }
+    if engine_units::answer_forgery(&supplied) {
+        return Err(error("answer_forgery", "reserved answer marker"));
+    }
+    let mut sections=vec!["You are running one headless turn for a framework runner. Complete the requested work within the configured access and command permissions. Return the result to the runner.".to_owned()];
+    if let Some(values) = framework.document["brief"]["sections"].as_array() {
+        for (index, section) in values.iter().enumerate() {
+            if section["for"]
+                .as_array()
+                .is_some_and(|values| !values.iter().any(|value| value == "lane"))
+            {
+                continue;
+            }
+            let text = framework
+                .read_text(&format!("/brief/sections/{index}/file"))
+                .map_err(|failure| error(&failure.code, failure.message))?;
+            if let Some(text) = text {
+                sections.push(
+                    airship_engine::framework::render(&text, &runner.specification)
+                        .map_err(|failure| error(&failure.code, failure.message))?,
+                );
+            }
+        }
+    }
+    sections.push(supplied);
+    input.prompt = Some(sections.join("\n\n"));
+    Ok(input)
+}
+pub(super) fn durable(path: &Path, bytes: &[u8]) -> Result<(), ErrorRecord> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| error("invalid_value", "output requires a parent directory"))?;
+    let temporary = parent.join(format!(
+        ".runner-{}",
+        engine_units::new_launch_id().map_err(step_error)?
+    ));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temporary)
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    file.write_all(bytes)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&temporary, path))
+        .and_then(|_| fs::File::open(parent)?.sync_all())
+        .map_err(|failure| error("internal", failure.to_string()))
+}
+fn project(
+    service: &Service,
+    unit: &Unit,
+    step: &Step,
+    result: &Value,
+    last_file: Option<&str>,
+) -> Result<(), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let directory = context.launcher.paths.home().join("units").join(&unit.name);
+    let path = directory.join("exec.json");
+    let mut saved = match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)
+            .map_err(|failure| error("internal", failure.to_string()))?,
+        Err(failure) if failure.kind() == io::ErrorKind::NotFound => json!({}),
+        Err(failure) => return Err(error("internal", failure.to_string())),
+    };
+    saved[&step.key] = result.clone();
+    durable(
+        &path,
+        &serde_json::to_vec(&saved).map_err(|failure| error("internal", failure.to_string()))?,
+    )?;
+    if let Some(last_file) = last_file {
+        let candidate = if Path::new(last_file).is_absolute() {
+            PathBuf::from(last_file)
+        } else {
+            Path::new(&unit.spec.cwd).join(last_file)
+        };
+        let parent = candidate
+            .parent()
+            .ok_or_else(|| error("invalid_value", "invalid last-message path"))?
+            .canonicalize()
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        let workspace = Path::new(&unit.spec.cwd)
+            .canonicalize()
+            .map_err(|failure| error("invalid_value", failure.to_string()))?;
+        if !parent.starts_with(workspace) && !parent.starts_with(&directory) {
+            return Err(error(
+                "invalid_value",
+                "last-message path must stay in the runner workspace or unit directory",
+            ));
+        }
+        let name = candidate
+            .file_name()
+            .ok_or_else(|| error("invalid_value", "invalid last-message path"))?;
+        durable(
+            &parent.join(name),
+            result["last_message"]
+                .as_str()
+                .unwrap_or_default()
+                .as_bytes(),
+        )?;
+    }
+    Ok(())
+}
+async fn bind(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    step: &Step,
+    session: String,
+) -> Result<Step, ErrorRecord> {
+    let snapshot = units::snapshot(service).await?;
+    let current = snapshot
+        .units
+        .iter()
+        .find(|saved| {
+            saved.id == unit.id && saved.launch_id == step.launch_id && saved.phase == "live"
+        })
+        .ok_or_else(|| error("busy", "runner launch changed"))?;
+    if current.session_id.is_none() && current.spec.runtime == step.runtime {
+        let root = snapshot
+            .launches
+            .iter()
+            .find(|launch| launch.id == current.launch_id)
+            .and_then(|launch| launch.root.as_ref())
+            .ok_or_else(|| error("busy", "runner process receipt is missing"))?;
+        let path = step
+            .execution
+            .as_ref()
+            .ok_or_else(|| error("busy", "runner output evidence missing"))?
+            .directory
+            .join("stdout");
+        let metadata = fs::metadata(&path).map_err(|failure| error("busy", failure.to_string()))?;
+        engine_units::request(
+            &service.writer,
+            engine_units::Request::BindSession {
+                unit: current.id.clone(),
+                launch: current.launch_id.clone(),
+                revision: current.revision,
+                expected: None,
+                session: session.clone(),
+                runtime: current.spec.runtime.clone(),
+                pane: current
+                    .pane
+                    .clone()
+                    .ok_or_else(|| error("busy", "runner pane missing"))?,
+                root: root.clone(),
+                evidence: engine_units::SessionEvidence::StartingTranscript {
+                    path: path.display().to_string(),
+                    device: metadata.dev(),
+                    inode: metadata.ino(),
+                },
+            },
+        )
+        .await
+        .map_err(step_error)?;
+    }
+    if step.session_id == session {
+        return Ok(step.clone());
+    }
+    steps::request(
+        &service.writer,
+        steps::Request::Bind {
+            authorization: authorization(service, caller).await?,
+            unit: step.unit_id.clone(),
+            launch: step.launch_id.clone(),
+            key: step.key.clone(),
+            revision: step.revision,
+            session,
+        },
+    )
+    .await
+    .map_err(step_error)?
+    .ok_or_else(|| error("internal", "session binding missing"))
+}
+pub(super) async fn stage(
+    service: &Service,
+    unit: &Unit,
+    step: &Step,
+    plan: LaunchPlan,
+) -> Result<Step, ErrorRecord> {
+    let launcher = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?
+        .launcher
+        .clone();
+    let unit = unit.clone();
+    let step = step.clone();
+    tokio::task::spawn_blocking(move || {
+        let staged = step_exec::stage(&launcher, &unit, &step, plan)?;
+        step_exec::spawn(&launcher, &unit, &staged)
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))?
+    .map_err(step_error)
+}
+pub(super) async fn finish_execution(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    step: &Step,
+    result: Value,
+) -> Result<Value, ErrorRecord> {
+    admit(caller, unit, step, RunnerRoute::Finish { key: &step.key })?;
+    let launcher = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?
+        .launcher
+        .clone();
+    let saved = unit.clone();
+    tokio::task::spawn_blocking(move || step_exec::stop(&launcher, &saved))
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?
+        .map_err(step_error)?;
+    let saved = read(service, unit, &step.key)
+        .await?
+        .ok_or_else(|| error("internal", "runner step missing"))?;
+    transition(service, caller, &saved, "finished", Some(result.clone())).await?;
+    Ok(result)
+}
+pub(super) async fn exec(
+    service: &Service,
+    caller: &VerifiedCaller,
+    invocation: &Invocation,
+    unit: &Unit,
+) -> Result<Value, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let key = option(invocation, "key").unwrap_or("agent");
+    let saved = read(service, unit, key).await?;
+    if let Some(saved) = &saved
+        && saved.phase == "finished"
+        && !flag(invocation, "again")
+    {
+        let result = saved
+            .result
+            .clone()
+            .ok_or_else(|| error("internal", "completed runner result missing"))?;
+        project(
+            service,
+            unit,
+            saved,
+            &result,
+            option(invocation, "last_message"),
+        )?;
+        return Ok(result);
+    }
+    let runtime_name = option(invocation, "runtime").unwrap_or(&unit.spec.runtime);
+    let runtime = context
+        .runtimes
+        .get(runtime_name)
+        .ok_or_else(|| {
+            error(
+                "runtime_not_installed",
+                "headless runtime adapter unavailable",
+            )
+        })?
+        .clone();
+    let framework = active_framework(service, unit)?;
+    let raw = units::raw_config(&service.home)?;
+    let provider = if option(invocation, "provider").is_none()
+        && saved.as_ref().is_some_and(|step| step.phase != "finished")
+    {
+        saved.as_ref().and_then(|step| step.provider.clone())
+    } else {
+        airship_engine::runtimes::providers::resolve_id(
+            &raw,
+            &service.host,
+            runtime_name,
+            &unit.spec.role,
+            unit.spec.tier.as_deref(),
+            option(invocation, "provider"),
+            unit.spec
+                .launch
+                .provider
+                .as_ref()
+                .and_then(|value| value["id"].as_str()),
+        )
+    };
+    let resumed = saved.as_ref().is_some_and(|step| {
+        step.phase != "finished"
+            && (step.phase == "unfinished"
+                || step
+                    .execution
+                    .as_ref()
+                    .is_some_and(|execution| execution.dispatching))
+    });
+    let mut input = launch_input(unit, &framework, invocation, resumed)?;
+    input.provider = if let Some(id) = &provider {
+        if !airship_engine::runtimes::providers::supports(runtime.read_adapter()) {
+            return Err(error(
+                "provider_unsupported",
+                "runtime does not support custom providers",
+            ));
+        }
+        let config = airship_engine::config::document::Document::load(&service.home)?.resolved(
+            Some(&service.host),
+            "",
+            &service.home,
+        )?;
+        let selected = airship_engine::runtimes::providers::configured(&config)?
+            .remove(id)
+            .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
+        if selected.wire_api != "responses" {
+            return Err(error(
+                "provider_unsupported",
+                "runtime requires a Responses API provider",
+            ));
+        }
+        airship_engine::runtimes::providers::ensure_key(&context.launcher.paths, id)
+            .map_err(|failure| error(&failure.code, failure.message))?;
+        Some(
+            serde_json::to_value(selected)
+                .map_err(|failure| error("internal", failure.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let host_mode = raw["hosts"][&service.host]["permissions"]["mode"]
+        .as_str()
+        .unwrap_or("ask");
+    if !units::rank(&input.permission)
+        .zip(units::rank(host_mode))
+        .is_some_and(|(requested, host)| requested <= host)
+    {
+        input.permission = host_mode.into();
+    }
+    let mut step = if let Some(saved) = saved.filter(|saved| saved.phase != "finished") {
+        if saved.runtime != runtime_name || saved.provider != provider {
+            return Err(error(
+                "exec_outside_runner",
+                "unfinished step runtime and provider are immutable",
+            ));
+        }
+        saved
+    } else {
+        let session = runtime
+            .allocate_session()
+            .map_err(|failure| error(&failure.code, failure.message))?
+            .unwrap_or_default();
+        begin(
+            service,
+            caller,
+            unit,
+            Intent {
+                key,
+                runtime: runtime_name,
+                provider,
+                session,
+                again: flag(invocation, "again"),
+            },
+        )
+        .await?
+    };
+    admit(caller, unit, &step, RunnerRoute::Exec { key })?;
+    if step.phase == "running"
+        && step
+            .execution
+            .as_ref()
+            .is_none_or(|execution| execution.stopped)
+    {
+        step = transition(service, caller, &step, "unfinished", None).await?;
+    }
+    let resume_effect = resumed
+        && step
+            .execution
+            .as_ref()
+            .is_none_or(|execution| execution.stopped);
+    if resume_effect && step.session_id.is_empty() {
+        return Err(error(
+            "busy",
+            "stopped step has pending native session evidence; it cannot launch another session",
+        ));
+    }
+    if step.phase == "intent" || step.phase == "unfinished" {
+        step = transition(service, caller, &step, "running", None).await?;
+    }
+    if step
+        .execution
+        .as_ref()
+        .is_some_and(|execution| execution.stopped)
+    {
+        input.prompt = Some("Continue from your last completed step.".into());
+    }
+    input.unit_dir = context
+        .launcher
+        .paths
+        .home()
+        .join("units")
+        .join(&unit.name)
+        .join(&unit.launch_id)
+        .display()
+        .to_string();
+    if !step.session_id.is_empty() {
+        input.session_id = Some(step.session_id.clone());
+        if resume_effect {
+            input.resume_id = Some(step.session_id.clone());
+        }
+    }
+    if step
+        .execution
+        .as_ref()
+        .is_none_or(|execution| execution.stopped)
+    {
+        let configured = units::ConfiguredRuntime {
+            runtime: runtime.clone(),
+            limits: serde_json::to_value(&unit.spec.inputs)
+                .map_err(|failure| error("internal", failure.to_string()))?,
+        };
+        let plan = if input.resume_id.is_some() {
+            configured.resume(&input)
+        } else {
+            configured.launch(&input)
+        }
+        .map_err(|failure| error(&failure.code, failure.message))?;
+        stage(service, unit, &step, plan).await?;
+    }
+    let mut shutdown = service.stop.subscribe();
+    loop {
+        let saved = read(service, unit, key)
+            .await?
+            .ok_or_else(|| error("busy", "runner step disappeared"))?;
+        if saved.launch_id != unit.launch_id {
+            return Err(error("exec_outside_runner", "runner launch changed"));
+        }
+        step = saved;
+        if step.phase == "finished" {
+            return step
+                .result
+                .ok_or_else(|| error("internal", "runner result missing"));
+        }
+        let execution = step
+            .execution
+            .as_ref()
+            .ok_or_else(|| error("busy", "step spawn is pending reconciliation"))?;
+        if execution.stopped {
+            return Err(error(
+                "not_running",
+                "runner step was stopped; restart the runner to resume its session",
+            ));
+        }
+        let (stdout, exit) = step_exec::output(&step).map_err(step_error)?;
+        let mut last = String::new();
+        let mut denied = Vec::new();
+        for line in stdout.lines() {
+            if let Some(event) = runtime.parse_exec_line(line) {
+                if let Some(session) = event.session_id {
+                    if !step.session_id.is_empty() && step.session_id != session {
+                        return Err(error(
+                            "exec_outside_runner",
+                            "runtime reported a different native session",
+                        ));
+                    }
+                    if step.session_id.is_empty() || unit.session_id.is_none() {
+                        step = bind(service, caller, unit, &step, session).await?;
+                    }
+                }
+                if event.kind == "denied" {
+                    denied.push(event.text.clone());
+                }
+                if matches!(event.kind.as_str(), "message" | "done" | "error")
+                    && !event.text.is_empty()
+                {
+                    last = event.text;
+                }
+            }
+        }
+        if let Some(exit) = exit {
+            if step.session_id.is_empty() {
+                return Err(error(
+                    "busy",
+                    "runtime ended before native session evidence; the pending key remains fenced",
+                ));
+            }
+            let result = json!({"key":key,"runtime":step.runtime,"session_id":step.session_id,"exit":exit,"last_message":last,"denied":denied,"resumed":resumed});
+            let result = finish_execution(service, caller, unit, &step, result).await?;
+            project(
+                service,
+                unit,
+                &step,
+                &result,
+                option(invocation, "last_message"),
+            )?;
+            return Ok(result);
+        }
+        tokio::select! {_=tokio::time::sleep(Duration::from_millis(50))=>{},_=shutdown.changed()=>return Err(error("service_unavailable","service stopped; retry the same runner key to reconcile its native session"))}
+    }
+}
