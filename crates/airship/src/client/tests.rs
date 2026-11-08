@@ -1,0 +1,204 @@
+use super::ResyncBudget;
+
+use super::*;
+
+#[test]
+fn complete_watch_frame_uses_one_write_and_preserves_jsonl()
+-> Result<(), Box<dyn std::error::Error>> {
+    #[derive(Default)]
+    struct Output {
+        bytes: Vec<u8>,
+        writes: usize,
+        flushes: usize,
+    }
+    impl Write for Output {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.writes += 1;
+            self.bytes.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+    let line = EventLine {
+        schema: airship_protocol::SCHEMA.into(),
+        command: "status".into(),
+        host: "fixture".into(),
+        event: json!({"type":"host","host":"fixture","ts":1000,"data":{"units":[{"last_message":"x".repeat(200 * 1024)}]}}),
+    };
+    let mut output = Output::default();
+    write_event_line(&mut output, &line)?;
+    assert_eq!(output.writes, 1);
+    assert_eq!(output.flushes, 1);
+    assert_eq!(output.bytes.last(), Some(&b'\n'));
+    assert_eq!(
+        serde_json::from_slice::<Value>(&output.bytes)?,
+        serde_json::to_value(line)?
+    );
+    Ok(())
+}
+
+async fn move_wait_fixture(
+    home: &Path,
+    finish_after: Duration,
+    disconnect: bool,
+    timeout: Value,
+) -> Result<airship_protocol::public::Envelope, Box<dyn std::error::Error>> {
+    let listener = tokio::net::UnixListener::bind(home.join("run/service.sock"))?;
+    let saved = home.join("move-result.json");
+    std::fs::write(
+        &saved,
+        json!({"move_id":"mv-fixture","outcome":"moved","session_id":"session-fixture"})
+            .to_string(),
+    )?;
+    let server: tokio::task::JoinHandle<io::Result<()>> = tokio::spawn(async move {
+        let finished = tokio::time::Instant::now() + finish_after;
+        let mut disconnects = if disconnect { 2 } else { 0 };
+        loop {
+            let (mut stream, _) = listener.accept().await?;
+            let _ = wire::receive(&mut stream).await?;
+            wire::send(
+                &mut stream,
+                Message::Hello {
+                    supported_minor: vec![0],
+                    host_id: "host-fixture".into(),
+                    generation: "generation-fixture".into(),
+                    capabilities: vec![],
+                    limits: json!({}),
+                },
+            )
+            .await?;
+            let Message::Request { id, invocation, .. } = wire::receive(&mut stream).await? else {
+                return Err(io::Error::other("expected wait request"));
+            };
+            let invocation = crate::cli::validate_invocation(&invocation)
+                .map_err(|failure| io::Error::other(failure.message))?;
+            assert_eq!(invocation.command, CommandId::MoveWait);
+            assert_eq!(invocation.arguments["id"], "mv-fixture");
+            if disconnects > 0 {
+                disconnects -= 1;
+                if disconnects == 0 {
+                    let envelope = airship_protocol::public::Envelope::failure(
+                        "move wait",
+                        "host-fixture",
+                        error("operation_outcome_unknown", "bridge connection ended"),
+                    );
+                    wire::send(
+                        &mut stream,
+                        Message::Reply {
+                            id,
+                            exit: envelope.exit_code(),
+                            envelope,
+                            operation_id: None,
+                        },
+                    )
+                    .await?;
+                }
+                continue;
+            }
+            let wait = airship_engine::delivery::wait_duration(invocation.arguments.get("timeout"))
+                .map_err(io::Error::other)?;
+            tokio::time::sleep_until(finished.min(tokio::time::Instant::now() + wait)).await;
+            let envelope = if tokio::time::Instant::now() >= finished {
+                airship_protocol::public::Envelope::success(
+                    "move wait",
+                    "host-fixture",
+                    serde_json::from_slice(&std::fs::read(&saved)?)?,
+                )
+            } else {
+                let mut failure = error(
+                    "move_in_progress",
+                    "move continues as a durable service job",
+                );
+                failure.details =
+                    json!({"move_id":"mv-fixture","outcome":"in_progress","state":"quiescing"});
+                airship_protocol::public::Envelope::failure("move wait", "host-fixture", failure)
+            };
+            wire::send(
+                &mut stream,
+                Message::Reply {
+                    id,
+                    exit: envelope.exit_code(),
+                    envelope,
+                    operation_id: None,
+                },
+            )
+            .await?;
+        }
+    });
+    let result = tokio::time::timeout(
+        Duration::from_secs(40),
+        request_envelope(
+            home,
+            Invocation {
+                command: CommandId::MoveWait,
+                arguments: serde_json::from_value(json!({"id":"mv-fixture","timeout":timeout}))?,
+                options: Default::default(),
+            },
+        ),
+    )
+    .await;
+    server.abort();
+    let _ = server.await;
+    Ok(result?.map_err(|failure| io::Error::other(failure.message))?)
+}
+
+fn move_wait_case(
+    finish_after: Duration,
+    disconnect: bool,
+    timeout: Value,
+) -> Result<airship_protocol::public::Envelope, Box<dyn std::error::Error>> {
+    let home = std::env::temp_dir().join(format!(
+        "as-wait-{}",
+        airship_engine::operations::random_hex(8)?
+    ));
+    std::fs::create_dir_all(home.join("run"))?;
+    let result = runtime()
+        .map_err(|failure| io::Error::other(failure.message))?
+        .block_on(move_wait_fixture(&home, finish_after, disconnect, timeout));
+    std::fs::remove_dir_all(home)?;
+    result
+}
+
+#[test]
+fn move_wait_reconnects_to_saved_terminal_result() -> Result<(), Box<dyn std::error::Error>> {
+    let envelope = move_wait_case(Duration::ZERO, true, json!("45"))?;
+    assert!(envelope.ok);
+    assert_eq!(envelope.data["outcome"], "moved");
+    assert_eq!(envelope.data["session_id"], "session-fixture");
+    let attached_late = move_wait_case(Duration::ZERO, false, json!("45"))?;
+    assert_eq!(attached_late.data, envelope.data);
+    Ok(())
+}
+
+#[test]
+fn move_wait_timeout_retains_durable_state() -> Result<(), Box<dyn std::error::Error>> {
+    let envelope = move_wait_case(Duration::from_secs(60), false, json!("100ms"))?;
+    assert_eq!(
+        envelope.error.as_ref().map(|failure| failure.code.as_str()),
+        Some("move_in_progress")
+    );
+    assert_eq!(
+        envelope
+            .error
+            .as_ref()
+            .map(|failure| &failure.details["state"]),
+        Some(&json!("quiescing"))
+    );
+    Ok(())
+}
+
+#[test]
+fn resync_stops_after_three_consecutive_attempts_and_resets_after_snapshot() {
+    let mut budget = ResyncBudget::default();
+    assert!(budget.retry().is_ok());
+    assert!(budget.retry().is_ok());
+    budget.completed();
+    assert!(budget.retry().is_ok());
+    assert!(budget.retry().is_ok());
+    let failure = budget.retry().err();
+    assert!(failure.is_some_and(|failure| failure.code == "store_busy"
+        && failure.hint.as_deref() == Some("airship status --brief")));
+}
