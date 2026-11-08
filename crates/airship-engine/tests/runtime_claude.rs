@@ -866,3 +866,50 @@ fn native_paste_wrapper_keeps_raw_receipt_bytes_and_event_identity() -> Result {
     fs::remove_dir_all(root)?;
     Ok(())
 }
+
+#[test]
+fn harness_records_render_as_notices() {
+    let parse = |mut record: Value| {
+        record["uuid"] = json!("event");
+        record["sessionId"] = json!("session");
+        transcript::Parser::new("session")
+            .feed(&record, 0)
+            .into_iter()
+            .map(|event| format!("{}:{}", event.kind, event.text))
+            .collect::<Vec<_>>()
+    };
+    let user = |content: &str| json!({"type":"user","message":{"content":content}});
+    let task = "<task-notification><summary>Fixture done</summary></task-notification>";
+    for (record, expected) in [
+        (
+            json!({"type":"user","origin":{"kind":"task-notification"},"message":{"content":task}}),
+            vec!["notice:Fixture done"],
+        ),
+        (
+            json!({"type":"user","isMeta":true,"origin":{"kind":"peer","name":"peer","body":"hello"},"message":{"content":"x"}}),
+            vec!["notice:Message from peer: hello"],
+        ),
+        (
+            json!({"type":"user","isMeta":true,"message":{"content":"<system-reminder>x</system-reminder>"}}),
+            vec![],
+        ),
+        (
+            user("<command-name>/compact</command-name><command-args>keep</command-args>"),
+            vec!["notice:/compact keep"],
+        ),
+        (
+            user("<local-command-stdout>\u{1b}[2mCompacted\u{1b}[22m</local-command-stdout>"),
+            vec!["notice:Compacted"],
+        ),
+        (
+            json!({"type":"system","subtype":"local_command","content":"<command-name>/rename</command-name>"}),
+            vec!["notice:/rename"],
+        ),
+        (
+            user("typed <task-notification> text"),
+            vec!["user:typed <task-notification> text"],
+        ),
+    ] {
+        assert_eq!(parse(record), expected);
+    }
+}

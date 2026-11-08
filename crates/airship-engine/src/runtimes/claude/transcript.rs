@@ -34,6 +34,101 @@ pub(crate) fn native_body_v1(text: &str) -> &str {
     body
 }
 
+fn tagged<'a>(text: &'a str, tag: &str) -> Option<&'a str> {
+    let open = format!("<{tag}>");
+    let close = format!("</{tag}>");
+    let start = text.find(&open)? + open.len();
+    let end = start + text[start..].find(&close)?;
+    Some(&text[start..end])
+}
+
+fn plain(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\x1b' {
+            if chars.next_if_eq(&'[').is_some() {
+                while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {}
+            }
+        } else {
+            output.push(c);
+        }
+    }
+    output.trim().to_owned()
+}
+
+fn harness_notice(record: &Value) -> Option<Option<String>> {
+    let content = &record["message"]["content"];
+    let body = match content {
+        Value::String(value) => value.clone(),
+        Value::Array(blocks) if blocks.iter().all(|b| b["type"] == "text") => text(content),
+        _ => return (record["isMeta"] == true).then_some(None),
+    };
+    let origin = &record["origin"];
+    if origin["kind"] == "task-notification" {
+        let summary = tagged(&body, "summary").map(plain).unwrap_or_default();
+        return Some(Some(if summary.is_empty() {
+            "Background task finished.".into()
+        } else {
+            summary
+        }));
+    }
+    if origin["kind"] == "peer" {
+        let from = origin["name"].as_str().unwrap_or("another session");
+        let message = origin["body"]
+            .as_str()
+            .map(plain)
+            .or_else(|| tagged(&body, "cross-session-message").map(plain))
+            .unwrap_or_default();
+        return Some(Some(
+            format!("Message from {from}: {message}").trim().to_owned(),
+        ));
+    }
+    if record["isMeta"] == true {
+        return Some(
+            (record["promptSource"] == "system")
+                .then(|| plain(&body))
+                .filter(|value| !value.is_empty()),
+        );
+    }
+    command_markup(&body)
+}
+
+fn command_markup(body: &str) -> Option<Option<String>> {
+    let trimmed = body.trim_start();
+    if trimmed.starts_with("<command-name>") || trimmed.starts_with("<command-message>") {
+        let name = tagged(body, "command-name")
+            .or_else(|| tagged(body, "command-message"))
+            .map(plain)
+            .unwrap_or_default();
+        let args = tagged(body, "command-args").map(plain).unwrap_or_default();
+        let value = format!("{name} {args}").trim().to_owned();
+        return Some((!value.is_empty()).then_some(value));
+    }
+    if trimmed.starts_with("<bash-input>") {
+        let input = tagged(body, "bash-input").map(plain).unwrap_or_default();
+        return Some(Some(format!("! {input}").trim().to_owned()));
+    }
+    for tags in [
+        ["local-command-stdout", "local-command-stderr"],
+        ["bash-stdout", "bash-stderr"],
+    ] {
+        if tags
+            .iter()
+            .any(|tag| trimmed.starts_with(&format!("<{tag}>")))
+        {
+            let value = tags
+                .iter()
+                .filter_map(|tag| tagged(body, tag).map(plain))
+                .filter(|value| !value.is_empty())
+                .collect::<Vec<_>>()
+                .join("\n");
+            return Some((!value.is_empty()).then_some(value));
+        }
+    }
+    None
+}
+
 #[derive(Clone, Debug)]
 pub struct Parser {
     session_id: String,
@@ -234,6 +329,13 @@ impl Parser {
             if value == subtype {
                 value.clear();
             }
+            if subtype == "local_command" {
+                match command_markup(&value) {
+                    Some(Some(clean)) => value = clean,
+                    Some(None) => return output,
+                    None => {}
+                }
+            }
             if subtype == "stop_hook_summary" && value.is_empty() {
                 return output;
             }
@@ -250,6 +352,19 @@ impl Parser {
             }
             output.push(self.event(record, &key, "notice", value));
         } else if ["user", "assistant"].contains(&kind) {
+            if kind == "user" && !self.raw_user_text {
+                match harness_notice(record) {
+                    Some(Some(value)) => {
+                        output.push(self.event(record, &format!("{key}:0"), "notice", value));
+                        for event in &output {
+                            self.store(event);
+                        }
+                        return output;
+                    }
+                    Some(None) => return output,
+                    None => {}
+                }
+            }
             let message = &record["message"];
             let content = if let Some(s) = message["content"].as_str() {
                 vec![json!({"type": "text", "text": s})]
