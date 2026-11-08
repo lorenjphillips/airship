@@ -31,6 +31,12 @@ pub(crate) fn run_env(
     limit: usize,
     environment: &std::collections::BTreeMap<String, String>,
 ) -> io::Result<Output> {
+    #[cfg(test)]
+    let git = (program == Path::new("/usr/bin/git"))
+        .then(|| std::env::var_os("AIRSHIP_TEST_GIT"))
+        .flatten();
+    #[cfg(test)]
+    let program = git.as_deref().map(Path::new).unwrap_or(program);
     let mut command = Command::new(program);
     command
         .args(arguments)
