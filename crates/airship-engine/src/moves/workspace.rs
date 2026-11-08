@@ -56,40 +56,14 @@ fn paths(bytes: &[u8]) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 pub(crate) fn generated_directory(path: &Path) -> bool {
-    matches!(
-        path.file_name().and_then(|name| name.to_str()),
-        Some(
-            "node_modules"
-                | ".venv"
-                | "venv"
-                | "__pycache__"
-                | ".pytest_cache"
-                | ".mypy_cache"
-                | ".ruff_cache"
-                | ".tox"
-                | ".nox"
-                | ".turbo"
-                | ".next"
-                | ".nuxt"
-                | ".svelte-kit"
-                | ".parcel-cache"
-                | ".cache"
-                | "dist"
-                | "build"
-                | "out"
-                | "coverage"
-                | ".gradle"
-                | ".build"
-                | "DerivedData"
-                | "Pods"
-                | ".terraform"
-                | ".dart_tool"
-                | "target"
-                | "vendor"
-                | "deps"
-                | "_build"
-        )
-    ) || path.join("CACHEDIR.TAG").exists()
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            include_str!("generated-directories.txt")
+                .lines()
+                .any(|directory| directory == name)
+        })
+        || path.join("CACHEDIR.TAG").exists()
 }
 
 fn visible_index(source: &Path) -> Result<()> {
@@ -327,7 +301,7 @@ fn portable_checkout(source: &Path) -> Result<()> {
         args.extend(batch.iter().map(|path| path.as_os_str().to_owned()));
         let attributes = git(source, &args)?;
         let fields: Vec<_> = attributes.split(|byte| *byte == 0).collect();
-        for record in fields.chunks_exact(3) {
+        for record in fields.as_chunks::<3>().0 {
             if matches!(
                 record[1],
                 b"filter" | b"text" | b"eol" | b"working-tree-encoding" | b"ident" | b"crlf"
@@ -1484,7 +1458,8 @@ mod tests {
             &f.bundle,
             &BTreeSet::from(["ws.nested_repo".into()]),
         )
-        .expect_err("multi repo must refuse");
+        .err()
+        .ok_or_else(|| error("multi repo must refuse"))?;
         assert_eq!(failure.code, "preflight_failed");
         assert_eq!(
             failure.message,
@@ -1521,12 +1496,19 @@ mod tests {
         f.put(".gitignore", b"subdir/.env\n")?;
         f.commit()?;
         f.put("subdir/.env", b"ignored secret\n")?;
-        fs::set_permissions(f.source.join("subdir/.env"), fs::Permissions::from_mode(0))
-            .map_err(error)?;
+        fs::set_permissions(
+            f.source.join("subdir/.env"),
+            fs::Permissions::from_mode(0o000),
+        )
+        .map_err(error)?;
         let cache = session::directory(&f.root, Path::new("cache"))?;
         for failure in [
-            precopy(&f.source.join("subdir"), &cache).expect_err("subdirectory must refuse"),
-            snapshot(&f.source.join("subdir"), &f.bundle).expect_err("subdirectory must refuse"),
+            precopy(&f.source.join("subdir"), &cache)
+                .err()
+                .ok_or_else(|| error("subdirectory must refuse"))?,
+            snapshot(&f.source.join("subdir"), &f.bundle)
+                .err()
+                .ok_or_else(|| error("subdirectory must refuse"))?,
         ] {
             assert!(
                 failure.message.contains("repository workspace root"),
@@ -1582,7 +1564,7 @@ mod tests {
                 }
                 fs::write(project.join(".gitignore"), b".env\n").map_err(error)?;
                 fs::write(project.join(".env"), b"nested secret\n").map_err(error)?;
-                fs::set_permissions(project.join(".env"), fs::Permissions::from_mode(0))
+                fs::set_permissions(project.join(".env"), fs::Permissions::from_mode(0o000))
                     .map_err(error)?;
                 let cache = session::directory(&f.root, Path::new("cache"))?;
                 precopy(&f.source, &cache)?;
@@ -1622,7 +1604,7 @@ mod tests {
                 symlink("inward/../outside", f.source.join("escape")).map_err(error)?;
                 if outside_exists {
                     fs::write(f.root.join("outside"), b"outside secret\n").map_err(error)?;
-                    fs::set_permissions(f.root.join("outside"), fs::Permissions::from_mode(0))
+                    fs::set_permissions(f.root.join("outside"), fs::Permissions::from_mode(0o000))
                         .map_err(error)?;
                 }
                 if tracked {
@@ -1703,7 +1685,7 @@ mod tests {
                 symlink("inward/../outside", f.source.join("escape")).map_err(error)?;
                 if outside_exists {
                     fs::write(f.root.join("outside"), b"outside secret\n").map_err(error)?;
-                    fs::set_permissions(f.root.join("outside"), fs::Permissions::from_mode(0))
+                    fs::set_permissions(f.root.join("outside"), fs::Permissions::from_mode(0o000))
                         .map_err(error)?;
                 }
                 if tracked {
@@ -1746,7 +1728,8 @@ mod tests {
         assert!(!String::from_utf8_lossy(&bytes).contains("tracked_sha256"));
         fs::write(f.bundle.join("workspace.json"), &bytes).map_err(error)?;
         let failure = prepare(&f.bundle, &f.destination, &digest(&manifest)?)
-            .expect_err("legacy delta must refuse");
+            .err()
+            .ok_or_else(|| error("legacy delta must refuse"))?;
         assert!(failure.message.contains("ws.tracked_fingerprint"));
         assert!(failure.message.contains("source"));
         assert!(verify(&f.source, &manifest).is_err());
@@ -1862,7 +1845,7 @@ mod tests {
             }
             f.put(".gitignore", b".env\n")?;
             f.put(".env", b"private replacement\n")?;
-            fs::set_permissions(f.source.join(".env"), fs::Permissions::from_mode(0))
+            fs::set_permissions(f.source.join(".env"), fs::Permissions::from_mode(0o000))
                 .map_err(error)?;
             let cache = session::directory(&f.root, Path::new("cache"))?;
             precopy(&f.source, &cache)?;
@@ -1927,8 +1910,9 @@ mod tests {
                     .iter()
                     .any(|check| check["id"] == "ws.carry_size" && check["level"] == "fail")
             );
-            let failure =
-                snapshot(&f.source, &f.bundle).expect_err("transformation must refuse early");
+            let failure = snapshot(&f.source, &f.bundle)
+                .err()
+                .ok_or_else(|| error("transformation must refuse early"))?;
             assert!(failure.message.contains("transformation"));
             assert!(!f.bundle.join("history.bundle").exists());
         }
@@ -2024,7 +2008,8 @@ mod tests {
                 && check["leavable"] == false));
             for leave in [BTreeSet::new(), BTreeSet::from(["ws.nested_repo".into()])] {
                 let failure = snapshot_with_leaves(&f.source, &f.bundle, &leave)
-                    .expect_err("linked worktrees must refuse");
+                    .err()
+                    .ok_or_else(|| error("linked worktrees must refuse"))?;
                 assert_eq!(failure.code, "preflight_failed");
                 assert_eq!(failure.message, multiple_repositories(2));
             }
@@ -2046,7 +2031,9 @@ mod tests {
                 .iter()
                 .any(|check| check["id"] == "ws.carry_size" && check["level"] == "fail")
         );
-        let failure = snapshot(&f.source, &f.bundle).expect_err("intent-to-add must refuse early");
+        let failure = snapshot(&f.source, &f.bundle)
+            .err()
+            .ok_or_else(|| error("intent-to-add must refuse early"))?;
         assert!(failure.message.contains("intent-to-add"));
         assert!(!f.bundle.join("history.bundle").exists());
         Ok(())
@@ -2070,7 +2057,9 @@ mod tests {
                     .map(|check| check["level"].as_str()),
                 Some(Some("fail"))
             );
-            let failure = snapshot(&f.source, &f.bundle).expect_err("hidden changes must refuse");
+            let failure = snapshot(&f.source, &f.bundle)
+                .err()
+                .ok_or_else(|| error("hidden changes must refuse"))?;
             assert!(failure.message.contains("index flags"));
             assert_eq!(
                 fs::read(f.source.join("work")).map_err(error)?,
