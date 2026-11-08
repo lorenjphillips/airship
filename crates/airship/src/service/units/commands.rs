@@ -1,0 +1,424 @@
+use super::*;
+
+pub(super) fn launch_id() -> Result<String, ErrorRecord> {
+    units::new_launch_id().map_err(unit_error)
+}
+
+pub async fn dispatch(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    let mutation = matches!(
+        invocation.command,
+        CommandId::Start
+            | CommandId::Lane
+            | CommandId::LaneRun
+            | CommandId::Stop
+            | CommandId::Restart
+            | CommandId::Close
+    );
+    if mutation && caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot change unit lifecycle",
+        ));
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context is unavailable"))?;
+    if !mutation {
+        let snapshot = snapshot(service).await?;
+        let active: Vec<_> = snapshot
+            .units
+            .iter()
+            .filter(|unit| unit.closed.is_none())
+            .collect();
+        let data = match invocation.command {
+            CommandId::Ls => {
+                let role = text(invocation, "role");
+                let mut observed = Vec::new();
+                for unit in active.into_iter().filter(|unit| {
+                    (role.is_empty() || unit.spec.role == role)
+                        && (!flag(invocation, "dead") || unit.phase == "stopped")
+                }) {
+                    observed.push(super::super::observations::public_unit(service, unit).await?);
+                }
+                json!({"units": observed, "other": []})
+            }
+            CommandId::Show => {
+                let name = target(service, text(invocation, "target"))?;
+                let unit = units::resolve_target(&snapshot.units, name)
+                    .filter(|unit| unit.closed.is_none())
+                    .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+                let observed = super::super::observations::public_unit(service, unit).await?;
+                let dir = context.launcher.paths.home().join("units").join(&unit.name);
+                let mut spec = serde_json::to_value(&unit.spec.launch)
+                    .map_err(|failure| error("internal", failure.to_string()))?;
+                spec["role"] = json!(unit.spec.role);
+                spec["runtime"] = observed["runtime"].clone();
+                spec["tags"] = json!(unit.spec.tags);
+                spec["owns_worktree"] = json!(units::worktree::owned_path(&unit.spec).is_some());
+                spec["branch"] = unit
+                    .spec
+                    .worktree
+                    .as_ref()
+                    .map(|intent| json!(intent.branch))
+                    .or_else(|| {
+                        unit.spec
+                            .runner
+                            .as_ref()
+                            .map(|runner| runner.specification["worktree"]["branch"].clone())
+                    })
+                    .unwrap_or(Value::Null);
+                for (key, value) in serde_json::to_value(&unit.spec.inputs)
+                    .map_err(|_| error("internal", "launch inputs serialization failed"))?
+                    .as_object()
+                    .into_iter()
+                    .flatten()
+                {
+                    spec[key] = value.clone();
+                }
+                super::super::delivery::reconcile(service, unit).await?;
+                let DbReply::Status(status) = service
+                    .writer
+                    .submit(DbRequest::ReadStatus)
+                    .await
+                    .map_err(storage_error)?
+                else {
+                    return Err(error("internal", "unexpected status reply"));
+                };
+                let mut decisions = Vec::new();
+                for decision in status.decisions.iter().filter(|decision| matches!(&decision.input.asker,Asker::Unit {unit:asker} if asker==&unit.id || asker==&unit.name)) {
+                    decisions.push(super::super::delivery::public_decision(service, decision).await?);
+                }
+                json!({"unit":observed,"exit":observed["exit"],"finished":observed["finished"],"spec":spec,"decisions":decisions,"exec":{},"result":observed["result"],"paths":{"unit_dir":dir,"state":context.launcher.paths.database(),"handoff":dir.join("handoff.md"),"log":dir.join("log")},"history":snapshot.history.iter().filter(|row|row.record["name"]==name).take(5).map(|row|&row.record).collect::<Vec<_>>()})
+            }
+            CommandId::HistoryLs => {
+                let name = text(invocation, "name");
+                let limit = text(invocation, "limit")
+                    .parse::<usize>()
+                    .unwrap_or(20)
+                    .min(1000);
+                json!({"records":snapshot.history.into_iter().filter(|row|name.is_empty()||row.record["name"]==name).take(limit).map(|row|row.record).collect::<Vec<_>>()})
+            }
+            _ => return Err(error("bad_args", "unknown unit read")),
+        };
+        return Ok((data, None));
+    }
+    caller
+        .require_verified()
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    let key = key.ok_or_else(|| error("bad_args", "mutation requires request key"))?;
+    let key = RequestKey {
+        random: key.random,
+        issued_at: key.issued_at,
+    };
+    let command = match invocation.command {
+        CommandId::Start | CommandId::Lane | CommandId::LaneRun => "start",
+        CommandId::Stop => "stop",
+        CommandId::Restart => "restart",
+        CommandId::Close => "close",
+        _ => return Err(error("bad_args", "unknown unit mutation")),
+    };
+    let policy_revision = super::super::framework::policy(service).await?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(unit_error)?
+        .at_policy(policy_revision);
+    let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+    if !dry_run {
+        let replay = units::request(
+            &service.writer,
+            Request::Replay {
+                authorization: authorization.clone(),
+                generation: service.generation.clone(),
+                key: key.clone(),
+                command: command.into(),
+                payload: serde_json::to_value(invocation)
+                    .map_err(|failure| error("internal", failure.to_string()))?,
+            },
+        )
+        .await
+        .map_err(unit_error)?;
+        match replay {
+            Reply::Missing => {}
+            Reply::Complete {
+                operation_id,
+                result,
+            } => return Ok((result, Some(receipt(service, operation_id).await?))),
+            Reply::Accepted { unit, .. } => {
+                let mut receipt = receipt(service, unit.operation_id.clone()).await?;
+                receipt.job = Some(unit.operation_id.clone());
+                return Ok((Value::Null, Some(receipt)));
+            }
+            _ => return Err(error("internal", "unexpected replay reply")),
+        }
+    }
+    if command == "restart"
+        && (flag(invocation, "fresh") || option(invocation, "message").is_some())
+    {
+        return Err(error(
+            "invalid_value",
+            "Restart with --fresh or --message is unavailable; omit these flags.",
+        ));
+    }
+    airship_engine::framework::jobs::request(
+        &service.writer,
+        airship_engine::framework::jobs::Request::Admission {
+            authorization: authorization.clone(),
+            generation: service.generation.clone(),
+            key: key.clone(),
+        },
+    )
+    .await
+    .map_err(unit_error)?;
+    let mut resolved_name = None;
+    let mut brief = None;
+    let mut spec = if invocation.command == CommandId::LaneRun {
+        Some(super::super::lane_run::resolve(service, caller, invocation, &key).await?)
+    } else if command == "start" {
+        let home = context.launcher.paths.home().to_owned();
+        let framework = context.framework.clone();
+        let runtimes = context.runtimes.clone();
+        let host = service.host.clone();
+        let invocation = invocation.clone();
+        let served = served_unit(service, caller).await?;
+        let parent = served.as_ref().map(|unit| match &unit.origin_host {
+            Some(origin) if origin != &service.host => format!("{origin}:{}", unit.unit_id),
+            _ => unit.unit_id.clone(),
+        });
+        let authority = ResolverAuthority {
+            writer: service.writer.clone(),
+            scope: identity::CallbackScope {
+                framework_label: "framework".into(),
+                served,
+            },
+            restrictions: caller.restrictions().clone(),
+            job_id: format!("helper-{}", key.random),
+            cancelled: service.stop.subscribe(),
+        };
+        let resolved = tokio::task::spawn_blocking(move || {
+            resolve(
+                &home,
+                &framework,
+                &runtimes,
+                &host,
+                parent,
+                &invocation,
+                authority,
+            )
+        })
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))??;
+        resolved_name = resolved.name;
+        brief = Some((resolved.framework, resolved.brief_context, resolved.role));
+        Some(resolved.spec)
+    } else {
+        None
+    };
+    let _guard = context.gate.lock().await;
+    caller
+        .revalidate_with_helpers(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &super::super::framework::roots(service).await?,
+        )
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    if super::super::framework::policy(service).await? != policy_revision {
+        return Err(error(
+            "busy",
+            "authorization policy changed during resolution",
+        ));
+    }
+    let name = if command == "start" {
+        option(invocation, "name")
+            .or(resolved_name)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}-{}",
+                    spec.as_ref()
+                        .map(|spec| spec.role.as_str())
+                        .unwrap_or("unit"),
+                    key.random.get(..8).unwrap_or("invalid")
+                )
+            })
+    } else {
+        let requested = target(service, text(invocation, "target"))?;
+        units::resolve_target(&snapshot(service).await?.units, requested)
+            .filter(|unit| unit.closed.is_none())
+            .map(|unit| unit.name.clone())
+            .ok_or_else(|| error("unit_not_found", "unit was not found"))?
+    };
+    if !units::valid_name(&name) {
+        return Err(error("invalid_value", "invalid unit name"));
+    }
+    if invocation.command == CommandId::Start
+        && let Some(spec) = &mut spec
+    {
+        super::super::worktrees::resolve(service, invocation, &name, spec).await?;
+    }
+    if let Some(spec) = &mut spec {
+        spec.socket = match context.launcher.server.socket() {
+            Socket::Name(name) => name.clone(),
+            Socket::Path(path) => path.display().to_string(),
+        };
+        spec.launch.unit = name.clone();
+        if let Some((framework, mut inputs, role)) = brief.take() {
+            inputs["unit"]["dir"] = json!(spec.cwd);
+            if let Some(intent) = &spec.worktree {
+                inputs["vars"]["branch"] = json!(intent.branch);
+                inputs["vars"]["base"] = json!(intent.base);
+            }
+            let unit_dir = context.launcher.paths.home().join("units").join(&name);
+            inputs["unit"]["name"] = json!(name);
+            inputs["unit"]["unit_dir"] = json!(unit_dir);
+            inputs["unit"]["handoff_path"] = json!(unit_dir.join("handoff.md"));
+            inputs["ctx_limit"] = json!(spec.inputs.ctx_limit);
+            let kind = spec.role.clone();
+            spec.launch.brief = Some(
+                tokio::task::spawn_blocking(move || {
+                    units::brief::compose(&framework, &role, &kind, &inputs)
+                })
+                .await
+                .map_err(|failure| error("internal", failure.to_string()))?
+                .map_err(|failure| error(&failure.code, failure.message))?,
+            );
+        }
+        spec.launch.env.insert("AIRSHIP_UNIT".into(), name.clone());
+    }
+    let launch = launch_id()?;
+    if let Some(spec) = &mut spec {
+        let runtime = context
+            .runtimes
+            .get(&spec.runtime)
+            .or_else(|| {
+                spec.runner
+                    .as_ref()
+                    .and_then(|_| context.runtimes.values().next())
+            })
+            .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+        if !units::plain::is_plain(spec) {
+            runtime.configure_environment(
+                &context.launcher.paths.home().join("units").join(&name),
+                &mut spec.launch.env,
+            );
+        }
+        let runtime = ConfiguredRuntime {
+            runtime: runtime.clone(),
+            limits: serde_json::to_value(&spec.inputs)
+                .map_err(|_| error("internal", "launch inputs serialization failed"))?,
+        };
+        let session_id = Prepared::validate(
+            &context.launcher.paths,
+            &name,
+            &launch,
+            spec,
+            &runtime,
+            spec.launch.resume_id.is_some(),
+        )
+        .map_err(|failure| error(&failure.code, failure.message))?;
+        spec.launch.session_id = session_id;
+    }
+
+    let raw = raw_config(context.launcher.paths.home())?;
+    let host = &raw["hosts"][&service.host];
+    if command == "restart" {
+        let current = snapshot(service)
+            .await?
+            .units
+            .into_iter()
+            .find(|unit| unit.name == name && unit.closed.is_none())
+            .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+        if units::conversation::state(&service.writer, &current.id, &current.launch_id)
+            .await
+            .map_err(unit_error)?
+            .unused_launch()
+        {
+            unused_native_session(service, &current).await?;
+        }
+        let mut saved = current.spec;
+        if let Some(pending) = super::super::observations::policy::pending(
+            service,
+            &snapshot(service)
+                .await?
+                .units
+                .into_iter()
+                .find(|unit| unit.name == name && unit.closed.is_none())
+                .ok_or_else(|| error("unit_not_found", "unit was not found"))?
+                .id,
+        )
+        .await?
+        .filter(|pending| pending.armed)
+        {
+            saved = pending.spec;
+        }
+        let host_mode = host["permissions"]["mode"].as_str().unwrap_or("ask");
+        let requested = saved.permission_override.as_deref().unwrap_or(host_mode);
+        let mode = if rank(requested)
+            .zip(rank(host_mode))
+            .is_some_and(|(unit, host)| unit <= host)
+        {
+            requested
+        } else {
+            host_mode
+        };
+        saved.permissions = mode.into();
+        saved.launch.permission = mode.into();
+        saved.launch.prompt = None;
+        saved.inputs.runtime_capabilities = context
+            .runtimes
+            .get(&saved.runtime)
+            .map(|runtime| runtime.capabilities())
+            .unwrap_or_default();
+        spec = Some(saved);
+    }
+    caller
+        .revalidate(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+        )
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    let authorization = Authorization::for_caller(caller, false, None)
+        .map_err(unit_error)?
+        .at_policy(policy_revision);
+    if command == "start"
+        && let Some(spec) = spec.as_ref()
+    {
+        super::super::placement::admit(service, &spec.role, spec.weight.as_deref()).await?;
+    }
+    let begin = Begin {
+        authorization,
+        generation: service.generation.clone(),
+        key,
+        command: command.into(),
+        payload: serde_json::to_value(invocation)
+            .map_err(|failure| error("internal", failure.to_string()))?,
+        name,
+        spec: spec.map(Box::new),
+        launch_id: launch.clone(),
+        slots: host["slots"].as_u64().unwrap_or(2),
+        heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
+        dry_run,
+    };
+    let accepted = units::request(&service.writer, Request::Begin(Box::new(begin)))
+        .await
+        .map_err(unit_error)?;
+    match accepted {
+        Reply::Complete {
+            operation_id,
+            result,
+        } => Ok((result, Some(receipt(service, operation_id).await?))),
+        Reply::Validated => Ok((
+            json!({"dry_run":true,"validated":true,"command":command}),
+            None,
+        )),
+        Reply::Accepted { unit, .. } => {
+            let mut receipt = receipt(service, unit.operation_id.clone()).await?;
+            receipt.job = Some(unit.operation_id.clone());
+            Ok((Value::Null, Some(receipt)))
+        }
+        _ => Err(error("internal", "unexpected unit admission reply")),
+    }
+}
