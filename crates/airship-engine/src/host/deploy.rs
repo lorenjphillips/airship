@@ -1,4 +1,4 @@
-#[path = "upgrade.rs"]
+#[path = "upgrade/mod.rs"]
 pub mod upgrade;
 
 use crate::{config::document::error, operations::hash, transport::ssh::SshRoute};
