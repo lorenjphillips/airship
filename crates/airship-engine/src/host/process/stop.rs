@@ -373,8 +373,15 @@ pub fn stop_tree_recorded(
     let owner = NativeProcessInspector
         .inspect_metadata(std::process::id())?
         .identity;
-    if owner.boot_id != root.boot_id || owner.uid != root.uid {
+    if owner.uid != root.uid {
         return Err(changed());
+    }
+    if owner.boot_id != root.boot_id {
+        return if owner.boot_id.is_empty() || root.boot_id.is_empty() {
+            Err(changed())
+        } else {
+            Ok(())
+        };
     }
     if saved.len() > 8192
         || saved
@@ -672,4 +679,22 @@ pub(crate) fn helper_children(root: &ProcessIdentity) -> io::Result<()> {
         io::ErrorKind::TimedOut,
         "helper child stop not confirmed",
     ))
+}
+
+#[cfg(test)]
+mod boot_tests {
+    use super::*;
+
+    #[test]
+    fn tree_from_an_earlier_boot_is_already_stopped() -> io::Result<()> {
+        let mut root = NativeProcessInspector
+            .inspect_metadata(std::process::id())?
+            .identity;
+        root.pid = u32::MAX;
+        root.boot_id = "fixture-earlier-boot".into();
+        stop_tree(&root, Duration::from_millis(500))?;
+        root.boot_id.clear();
+        assert!(stop_tree(&root, Duration::from_millis(500)).is_err());
+        Ok(())
+    }
 }
