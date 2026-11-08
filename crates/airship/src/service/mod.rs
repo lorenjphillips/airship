@@ -21,7 +21,7 @@ use public::public_operation;
 use public::public_whoami;
 
 mod audit;
-#[path = "../bridge_service.rs"]
+#[path = "../bridge_service/mod.rs"]
 mod bridge;
 mod checkpoints;
 mod config;
