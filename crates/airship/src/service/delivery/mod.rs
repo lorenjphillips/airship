@@ -1,0 +1,485 @@
+mod commands;
+pub use commands::dispatch;
+mod jobs;
+pub(super) use jobs::admit;
+pub(super) use jobs::arm;
+use jobs::make_intent;
+use jobs::prepare_intent;
+pub use jobs::run_job;
+mod reconciliation;
+pub use reconciliation::flush;
+pub use reconciliation::hook;
+pub use reconciliation::poll;
+pub use reconciliation::reconcile;
+pub use reconciliation::reconcile_all;
+pub(super) use reconciliation::seal_clear;
+mod input;
+pub(super) use input::input;
+mod control;
+use control::control_frame;
+use control::control_frame_scoped;
+use control::interrupt_fingerprint;
+use control::run_control;
+use control::run_control_scoped;
+
+use super::*;
+use airship_engine::{
+    delivery::{
+        self, Action, Attempt, Evidence, Intent, Mutation, Reply, Request, Source, attachments,
+    },
+    observations::Projection,
+    runtimes::{Observation, ReadAdapter},
+    units::Unit,
+};
+
+#[cfg(debug_assertions)]
+#[path = "../delivery_move_fault.rs"]
+mod move_fault;
+
+pub(super) fn require_staged_remote_attachments(
+    invocation: &Invocation,
+) -> Result<(), ErrorRecord> {
+    if invocation.command == CommandId::Send
+        && ["attach", "attach_range"].iter().any(|key| {
+            invocation
+                .arguments
+                .get(*key)
+                .and_then(Value::as_array)
+                .is_some_and(|values| !values.is_empty())
+        })
+    {
+        let mut failure = error(
+            "attachment_upload_failed",
+            "Remote send requires attachments staged on the destination host",
+        );
+        failure.hint = Some(
+            "Keep this draft. Upload the file to the destination, then send its verified host descriptor with --attachment.".into(),
+        );
+        return Err(failure);
+    }
+    Ok(())
+}
+
+enum RenderProbe {
+    Ready,
+    ObservationPending,
+    Pending(String),
+    Mismatch(String),
+}
+
+fn wait_for_paste_render(
+    limit: std::time::Duration,
+    mut check: impl FnMut() -> Result<RenderProbe, ErrorRecord>,
+) -> Result<(), ErrorRecord> {
+    let until = std::time::Instant::now() + limit;
+    let mut mismatch: Option<(String, std::time::Instant)> = None;
+    loop {
+        let probe = check()?;
+        let now = std::time::Instant::now();
+        let reason = match probe {
+            RenderProbe::Ready if now < until => return Ok(()),
+            RenderProbe::Ready => "render completed after deadline".into(),
+            RenderProbe::ObservationPending => {
+                mismatch = None;
+                "native input source observation is pending".into()
+            }
+            RenderProbe::Pending(reason) => {
+                mismatch = None;
+                reason
+            }
+            RenderProbe::Mismatch(text) => {
+                if let Some((prior, since)) = &mismatch
+                    && prior == &text
+                    && now.duration_since(*since) >= std::time::Duration::from_millis(300)
+                {
+                    return Err(error(
+                        "not_submitted",
+                        "Composer text mismatch persisted across captures",
+                    ));
+                }
+                if mismatch.as_ref().is_none_or(|(prior, _)| prior != &text) {
+                    mismatch = Some((text, now));
+                }
+                "composer text mismatch has not stabilized".into()
+            }
+        };
+        let remaining = until.saturating_duration_since(now);
+        if remaining.is_zero() {
+            return Err(error(
+                "not_submitted",
+                format!("Input render deadline expired: {reason}"),
+            ));
+        }
+        std::thread::sleep(remaining.min(std::time::Duration::from_millis(100)));
+    }
+}
+
+async fn request(service: &Service, request: Request) -> Result<Reply, ErrorRecord> {
+    delivery::request(&service.writer, request)
+        .await
+        .map_err(storage_error)
+}
+async fn decisions(service: &Service) -> Result<Vec<Decision>, ErrorRecord> {
+    match request(service, Request::Decisions).await? {
+        Reply::Decisions(decisions) => Ok(decisions),
+        _ => Err(error("internal", "decision reply")),
+    }
+}
+async fn queue(service: &Service, unit: &str) -> Result<delivery::Queue, ErrorRecord> {
+    match request(service, Request::Queue(unit.into())).await? {
+        Reply::Queue(queue) => Ok(queue),
+        _ => Err(error("internal", "queue reply")),
+    }
+}
+pub(super) async fn public_queue(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
+    let mut value = serde_json::to_value(queue(service, &unit.id).await?)
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    value["unit"] = json!(unit.name);
+    Ok(value)
+}
+async fn attempts(service: &Service, unit: &str) -> Result<Vec<Attempt>, ErrorRecord> {
+    match request(service, Request::Attempts(unit.into())).await? {
+        Reply::Attempts(attempts) => Ok(attempts),
+        _ => Err(error("internal", "attempt reply")),
+    }
+}
+pub(super) async fn public_decision(
+    service: &Service,
+    decision: &Decision,
+) -> Result<Value, ErrorRecord> {
+    let attempt = if let Asker::Unit { unit } = &decision.input.asker {
+        attempts(service, unit)
+            .await?
+            .into_iter()
+            .find(|attempt| attempt.decisions.contains(&decision.id))
+    } else {
+        None
+    };
+    let mut value = delivery::decision_public(decision, now(), attempt.as_ref());
+    if let Asker::Unit { unit: id } = &decision.input.asker {
+        let units = units::snapshot(service).await?;
+        let unit = units.units.iter().find(|unit| unit.id == *id);
+        if let Some(unit) = unit {
+            value["asker"]["unit"] = json!(unit.name);
+        }
+        value["asker_live"] = json!(unit.is_some());
+    } else if let Asker::External {
+        via_unit: Some(id), ..
+    } = &decision.input.asker
+        && let Some(unit) = units::snapshot(service)
+            .await?
+            .units
+            .iter()
+            .find(|unit| unit.id == *id)
+    {
+        value["asker"]["via_unit"] = json!(unit.name);
+    }
+    Ok(value)
+}
+async fn find_unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
+    find_retained_unit(service, target, false).await
+}
+
+async fn find_retained_unit(
+    service: &Service,
+    target: &str,
+    retained: bool,
+) -> Result<Unit, ErrorRecord> {
+    let name = target
+        .strip_prefix(&format!("{}:", service.host))
+        .unwrap_or(target);
+    airship_engine::units::resolve_target(&units::snapshot(service).await?.units, name)
+        .filter(|unit| unit.closed.is_none() || retained)
+        .cloned()
+        .ok_or_else(|| {
+            error(
+                if name.contains('%') {
+                    "not_managed"
+                } else {
+                    "unit_not_found"
+                },
+                "managed unit unavailable",
+            )
+        })
+}
+fn number(invocation: &Invocation, name: &str) -> Option<u64> {
+    invocation.arguments.get(name).and_then(|value| {
+        value
+            .as_u64()
+            .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+    })
+}
+fn strings(invocation: &Invocation, name: &str) -> Vec<String> {
+    invocation
+        .arguments
+        .get(name)
+        .and_then(Value::as_array)
+        .map(|values| {
+            values
+                .iter()
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+fn source(projection: &Projection) -> Option<Source> {
+    let path = projection.data["observation"]["transcript"]
+        .as_str()
+        .or_else(|| projection.data["transcript"].as_str())?;
+    let metadata = std::fs::metadata(path).ok()?;
+    if !metadata.is_file() {
+        return None;
+    }
+    Some(Source {
+        path: path.into(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        offset: metadata.len(),
+    })
+}
+fn adapter(service: &Service, unit: &Unit) -> Result<ReadAdapter, ErrorRecord> {
+    service
+        .units
+        .as_ref()
+        .and_then(|context| context.read_adapters.get(&unit.spec.runtime))
+        .copied()
+        .ok_or_else(|| error("not_running", "runtime adapter unavailable"))
+}
+
+pub(super) async fn gate(
+    service: &Service,
+    unit: &Unit,
+) -> Result<(String, Projection), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("not_running", "unit context unavailable"))?;
+    let projection = observations::projection(service, unit).await?;
+    if airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
+        .await
+        .map_err(storage_error)?
+    {
+        return Ok(("unit_moving".into(), projection));
+    }
+    if context
+        .observers
+        .retrying
+        .lock()
+        .map_err(|_| error("internal", "inspection retry state unavailable"))?
+        .contains(&unit.launch_id)
+    {
+        return Ok(("runtime_observation_unavailable".into(), projection));
+    }
+    ready_projection(service, unit, projection).await
+}
+
+async fn ready_projection(
+    service: &Service,
+    unit: &Unit,
+    projection: Projection,
+) -> Result<(String, Projection), ErrorRecord> {
+    if unit.diagnostic.is_some() {
+        return Ok(("busy".into(), projection));
+    }
+    let mut observation: Observation =
+        serde_json::from_value(projection.data["observation"].clone()).unwrap_or(Observation {
+            activity: "unknown".into(),
+            reason: String::new(),
+            since: None,
+            blocked: None,
+            draft: String::new(),
+            turn_active: None,
+            session_id: None,
+            transcript: None,
+            ctx_tokens: None,
+            last_message: String::new(),
+            model_seen: None,
+        });
+    let root = units::snapshot(service)
+        .await?
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .and_then(|launch| launch.root)
+        .ok_or_else(|| error("not_running", "launch root unavailable"))?;
+    let process = root.managed().map_err(storage_error)?.process;
+    let server = super::session_cmds::server(service, unit).await?;
+    let saved = unit.clone();
+    let adapter = adapter(service, unit)?;
+    let (running, frame) = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
+        let pane = server
+            .read()
+            .panes()
+            .map_err(|_| error("not_running", "pane unavailable"))?
+            .into_iter()
+            .find(|pane| {
+                Some(&pane.id) == saved.pane.as_ref()
+                    && pane.launch == saved.launch_id
+                    && pane.unit == saved.name
+            })
+            .ok_or_else(|| error("not_running", "pane unavailable"))?;
+        let running = !pane.dead && server.process_matches(&pane, &process);
+        let frame = server
+            .read()
+            .capture_screen(&pane.id, true)
+            .map_err(|_| error("not_running", "screen unavailable"))?;
+        Ok((running, frame))
+    })
+    .await
+    .map_err(|_| error("internal", "ready gate failed"))??;
+    adapter.delivery_screen(&frame, &mut observation, now() as i64);
+    let mut reason = input_gate(adapter, unit, &projection, &observation, &frame, running);
+    if reason.is_empty() && projection.data["first_input_ready"] == true {
+        let conversation =
+            airship_engine::units::conversation::state(&service.writer, &unit.id, &unit.launch_id)
+                .await
+                .map_err(storage_error)?;
+        if !conversation.first_input()
+            || conversation.transcript_bound
+                && (projection.data["complete"] != true || source(&projection).is_none())
+        {
+            reason = "busy".into();
+        }
+    }
+    Ok((reason, projection))
+}
+
+fn input_gate(
+    adapter: ReadAdapter,
+    unit: &Unit,
+    projection: &Projection,
+    observation: &Observation,
+    frame: &str,
+    running: bool,
+) -> String {
+    let first_input = unit.session_id == projection.fence.session
+        && projection.data["first_input_ready"] == true
+        && projection.data["continuation"] != true
+        && adapter.first_input_ready(frame, observation);
+    let complete = projection.data["complete"] == true
+        && projection.data["continuation"] != true
+        && projection.data["reconciliation"] != true
+        && observation.session_id == unit.session_id
+        && unit.session_id.is_some();
+    let mut reason = if first_input {
+        delivery::first_input_ready(running, &unit.phase, observation)
+    } else {
+        delivery::ready(running, &unit.phase, complete, observation)
+    }
+    .to_owned();
+    if reason.is_empty() && !adapter.ready(observation, &projection.data) {
+        reason = "busy".into();
+    }
+    reason
+}
+async fn revalidate(service: &Service, caller: &mut VerifiedCaller) -> Result<(), ErrorRecord> {
+    caller
+        .revalidate_with_helpers(
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &service.current_roots().await?),
+            &framework::roots(service).await?,
+        )
+        .map_err(|failure| error(failure.code(), failure.to_string()))
+}
+
+#[path = "../delivery_move.rs"]
+mod move_input;
+pub(super) use move_input::{move_continuation, move_trust};
+
+pub(super) fn failure_envelope(command: &str, host: &str, mut failure: ErrorRecord) -> Envelope {
+    if failure.hint.is_none() {
+        failure.hint = match failure.code.as_str() {
+            "dialog_closed" | "dialog_changed" => {
+                Some("Read the current dialog and use its current fingerprint.".into())
+            }
+            "dialog_unanswerable" => {
+                Some("Open Terminal and answer this unsupported dialog there.".into())
+            }
+            "dialog_unconfirmed" => {
+                Some("Check Terminal; the uncertain Enter will not be sent again.".into())
+            }
+            "interrupt_timeout" => {
+                Some("Check the current turn in Terminal before issuing another interrupt.".into())
+            }
+            code if code.starts_with("attachment") => {
+                Some("Correct the file path, type, range, or size, then reattach the file.".into())
+            }
+            _ => None,
+        };
+    }
+    let data = if matches!(
+        failure.code.as_str(),
+        "not_answered" | "decision_delivery_unknown"
+    ) && failure.details.get("decision").is_some()
+    {
+        json!({"decision":failure.details["decision"]})
+    } else if failure.code == "partial" {
+        failure.details["data"].clone()
+    } else {
+        Value::Null
+    };
+    let mut envelope = Envelope::failure(command, host, failure);
+    envelope.data = data;
+    envelope
+}
+
+pub(super) async fn host_status(
+    service: &Service,
+    status: &Status,
+    brief: bool,
+) -> Result<Value, ErrorRecord> {
+    host_status_with_view(service, status, brief, None).await
+}
+
+pub(super) async fn host_status_with_view(
+    service: &Service,
+    status: &Status,
+    brief: bool,
+    view: Option<Arc<airship_engine::units::view::Snapshot>>,
+) -> Result<Value, ErrorRecord> {
+    let mut data = super::host_status(status, brief);
+    super::placement::publish(service, &mut data).await?;
+    data["events"] = super::session_cmds::notification_status(service).await?;
+    let mut extras = super::session_cmds::framework_host_status(service).await?;
+    let host = extras["host"].clone();
+    extras["chips"] = host["chips"].clone();
+    extras["data"] = host["data"].clone();
+    if let Some(object) = extras.as_object_mut() {
+        object.remove("units");
+        object.remove("host");
+    }
+    data["framework"] = extras;
+    if !brief {
+        status_units(service, &mut data, view).await?;
+        let mut attention = Vec::new();
+        for decision in &status.decisions {
+            if matches!(
+                decision.status.as_str(),
+                "open" | "moving" | "delivery_unknown"
+            ) {
+                attention.push(public_decision(service, decision).await?);
+            }
+        }
+        data["decisions"] = json!(attention);
+    }
+    super::bound_status(&data)?;
+    Ok(data)
+}
+
+pub(super) async fn status_units(
+    service: &Service,
+    data: &mut Value,
+    view: Option<Arc<airship_engine::units::view::Snapshot>>,
+) -> Result<(), ErrorRecord> {
+    let (units, history) = match view {
+        Some(view) => units::public_shared_view(service, view).await?,
+        None => units::public_view(service, units::view(service).await?).await?,
+    };
+    data["units"] = json!(units);
+    data["history"] = json!(history);
+    Ok(())
+}
+
+#[cfg(test)]
+mod render_wait_tests;

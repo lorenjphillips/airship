@@ -1,0 +1,316 @@
+use super::*;
+
+pub(in crate::service) async fn input(
+    service: &Service,
+    unit: &Unit,
+    projection: &Projection,
+    attempt: &Attempt,
+) -> Result<(), ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let prerequisites = async {
+        Ok::<_, ErrorRecord>((
+            super::super::session_cmds::server(service, unit).await?,
+            adapter(service, unit)?,
+        ))
+    }
+    .await;
+    let (server, adapter) = match prerequisites {
+        Ok(ready) => ready,
+        Err(failure) => {
+            request(
+                service,
+                Request::NoInputEffect {
+                    attempt: attempt.id.clone(),
+                    reason: failure.message.clone(),
+                },
+            )
+            .await?;
+            return Err(failure);
+        }
+    };
+    let saved = unit.clone();
+    let proof = attempt.clone();
+    let draft = attempt.channel == "draft";
+    let writer = service.writer.clone();
+    let admitted_projection = projection.clone();
+    let effect_gate = context.gate.clone();
+    let inspection_retry = context.observers.retrying.clone();
+    let fault_home = service.home.clone();
+    let result = tokio::task::spawn_blocking(move || -> Result<(), ErrorRecord> {
+        use airship_engine::host::tmux::Error::GateClosed;
+        use airship_engine::observations::{Reply as ObservationReply, Request as ObservationRequest};
+        let refused = |reason: &str| error("not_submitted", reason);
+        let process = proof.process.managed().map_err(storage_error)?.process;
+        let owned = server.own(&proof.pane, &saved.name, &proof.fence.launch, process.clone())
+            .map_err(|_| refused("Input pane or process ownership changed"))?;
+        let check = |pasted: bool| -> Result<RenderProbe, ErrorRecord> {
+            server.verify(&owned).map_err(|_| refused("Input pane or process ownership changed"))?;
+            let storage::DbReply::Delivery(Reply::Attempt(Some(active))) = writer.submit_blocking(
+                storage::DbRequest::Delivery(Request::InputAttempt(proof.id.clone())))
+                .map_err(|_| refused("Input attempt authority could not be revalidated"))? else {
+                    return Err(refused("Input attempt, policy or conversation ownership changed"));
+                };
+            if active.pane != proof.pane || active.runtime != proof.runtime
+                || active.socket != proof.socket || active.text != proof.text
+                || active.process.managed().map_err(storage_error)?.process != process {
+                return Err(refused("Input attempt identity changed"));
+            }
+            if let Some(source) = &active.source
+                && !std::fs::metadata(&source.path).is_ok_and(|metadata| metadata.is_file() && metadata.dev() == source.device && metadata.ino() == source.inode && metadata.len() >= source.offset) {
+                return Err(refused("Native input source changed or became unavailable"));
+            }
+            if proof.message.is_some() {
+                let storage::DbReply::Delivery(Reply::Decisions(decisions)) = writer.submit_blocking(
+                    storage::DbRequest::Delivery(Request::Decisions)).map_err(|_| refused("Input decision ownership could not be revalidated"))? else {
+                        return Err(refused("Input decision ownership unavailable"));
+                    };
+                if decisions.iter().any(|decision| decision.status == "answered" && !decision.delivered
+                    && matches!(&decision.input.asker, Asker::Unit { unit } if unit == &proof.fence.unit)) {
+                    return Err(refused("A pending decision superseded this input"));
+                }
+            }
+            let storage::DbReply::Observations(ObservationReply::Projection(Some(mut latest))) = writer.submit_blocking(
+                storage::DbRequest::Observations(ObservationRequest::Read(proof.fence.unit.clone()))).map_err(|_| refused("Input observation could not be revalidated"))? else {
+                    return Err(refused("Input observation unavailable"));
+                };
+            if latest.fence.launch != active.fence.launch { return Err(refused("Input observation launch changed")); }
+            let observation_pending = latest.data["input_unavailable"] == true
+                || inspection_retry.lock().map_err(|_| refused("Input inspection state unavailable"))?
+                    .contains(&active.fence.launch);
+            let mut source_pending = None;
+            if active.first_input && admitted_projection.data["first_input_ready"] == true {
+                if let Some(reason) = latest.data["input_error"].as_str() {
+                    return Err(refused(&format!("Native input source refused: {reason}")));
+                }
+                if latest.data["history_seen"] == true {
+                    return Err(refused("Native input source acquired history before submit"));
+                }
+                source_pending = if latest.data["continuation"] == true {
+                    Some("native source discovery is continuing")
+                } else if latest.data["source_present"] == true && latest.data["reconciliation"] == true {
+                    Some("current native source requires reconciliation")
+                } else if latest.data["source_present"] == true && latest.data["complete"] != true {
+                    Some("current native source observation is incomplete")
+                } else { None };
+                let native_state = latest.data["state"].as_str().unwrap_or_default().to_owned();
+                let live_observation = latest.data["observation"].clone();
+                latest = admitted_projection.clone();
+                if matches!(native_state.as_str(), "working" | "compacting" | "ended" | "waiting") {
+                    latest.data["observation"] = live_observation;
+                    latest.data["first_input_ready"] = json!(false);
+                }
+                latest.fence.session = active.fence.session.clone();
+                latest.data["observation"]["session_id"] = json!(active.fence.session);
+            } else if latest.fence.session != active.fence.session {
+                return Err(refused("Input observation session changed"));
+            }
+            let mut current = saved.clone();
+            current.session_id = active.fence.session.clone();
+            let mut frame = server.read().capture_screen(&proof.pane, true)
+                .map_err(|_| refused("Native input screen capture failed"))?;
+            let mut observed: Observation = serde_json::from_value(latest.data["observation"].clone())
+                .map_err(|_| refused("Input observation is invalid"))?;
+            adapter.delivery_screen(&frame, &mut observed, now() as i64);
+            if observed.blocked.is_some() { return Err(refused("Input stopped because a native dialog opened")); }
+            let mut rendered = !pasted;
+            if pasted {
+                match adapter.input_render(&frame, &proof.text) {
+                    airship_engine::runtimes::InputRender::Ready(clean) => { frame = clean; rendered = true; }
+                    airship_engine::runtimes::InputRender::Pending(clean) => { frame = clean; }
+                    airship_engine::runtimes::InputRender::Mismatch => {
+                        return Ok(RenderProbe::Mismatch(adapter.input_render_key(&frame)));
+                    }
+                }
+                adapter.delivery_screen(&frame, &mut observed, now() as i64);
+                observed.draft.clear();
+            }
+            if observation_pending {
+                super::super::observations::fault::checked(&fault_home, &saved.id)?;
+                return Ok(RenderProbe::ObservationPending);
+            }
+            if let Some(reason) = source_pending {
+                return Ok(RenderProbe::Pending(reason.into()));
+            }
+            let reason = input_gate(adapter, &current, &latest, &observed, &frame, true);
+            if !reason.is_empty() {
+                if pasted && matches!(reason.as_str(), "busy" | "starting") {
+                    Ok(RenderProbe::Pending(format!("native input gate: {reason}")))
+                } else {
+                    Err(refused(&format!("Native input gate closed: {reason}")))
+                }
+            } else if rendered {
+                Ok(RenderProbe::Ready)
+            } else {
+                Ok(RenderProbe::Pending("waiting for complete composer text".into()))
+            }
+        };
+        let failure = std::cell::RefCell::new(None);
+        let remember = |result: Result<(), ErrorRecord>| result.map_err(|reason| {
+            *failure.borrow_mut() = Some(reason);
+            GateClosed
+        });
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        super::super::observations::fault::wait(&fault_home, &saved.id, "before")?;
+        let before_paste = || check(false).and_then(|probe| match probe {
+            RenderProbe::Pending(reason) => Err(refused(&format!("Native input is waiting before paste: {reason}"))),
+            RenderProbe::Mismatch(_) => Err(refused("Native composer changed before paste")),
+            probe => Ok(probe),
+        });
+        loop {
+            wait_for_paste_render(until.saturating_duration_since(std::time::Instant::now()), before_paste)?;
+            let _effect = effect_gate.blocking_lock();
+            let retry = std::cell::Cell::new(false);
+            let pasted = server.send_literal_attempt(&owned, &proof.text, || remember(before_paste().and_then(|probe| {
+                if std::time::Instant::now() >= until {
+                    return Err(refused("Input render deadline expired before paste"));
+                }
+                match probe {
+                    RenderProbe::Ready => Ok(()),
+                    RenderProbe::ObservationPending => {
+                        retry.set(true);
+                        Err(refused("Native input source observation is pending"))
+                    }
+                    RenderProbe::Pending(reason) => Err(refused(&format!("Native input is waiting before paste: {reason}"))),
+                    RenderProbe::Mismatch(_) => Err(refused("Native composer changed before paste")),
+                }
+            })), || remember(match writer.submit_blocking(storage::DbRequest::Delivery(Request::PasteIntent(proof.id.clone()))) {
+                Ok(storage::DbReply::Delivery(Reply::Updated(true))) => Ok(()),
+                _ => Err(refused("Paste intent refused changed input ownership")),
+            }));
+            if retry.get() {
+                failure.borrow_mut().take();
+                continue;
+            }
+            pasted.map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native paste outcome is unknown")))?;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        super::super::observations::fault::wait(&fault_home, &saved.id, "after")?;
+        loop {
+            wait_for_paste_render(until.saturating_duration_since(std::time::Instant::now()), || check(true))?;
+            let _effect = effect_gate.blocking_lock();
+            if std::time::Instant::now() >= until {
+                return Err(refused("Input render deadline expired while waiting for final ownership check"));
+            }
+            if !matches!(check(true)?, RenderProbe::Ready) { continue; }
+            if !draft {
+                server.send_key_attempt(&owned, "Enter", || remember(
+                    if std::time::Instant::now() < until { Ok(()) }
+                    else { Err(refused("Input render deadline expired before Enter")) }
+                ), || remember(match writer.submit_blocking(storage::DbRequest::Delivery(Request::SubmitIntent(proof.id.clone()))) {
+                    Ok(storage::DbReply::Delivery(Reply::Updated(true))) => Ok(()),
+                    _ => Err(refused("Submit intent refused changed input ownership")),
+                })).map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native Enter outcome is unknown")))?;
+            }
+            return Ok(());
+        }
+    }).await;
+    let failed = !matches!(result, Ok(Ok(())));
+    let no_effect = failed
+        && matches!(
+            request(
+                service,
+                Request::NoInputEffect {
+                    attempt: attempt.id.clone(),
+                    reason: match &result {
+                        Ok(Err(failure)) => failure.message.clone(),
+                        _ => "Input worker stopped before any native paste request".into(),
+                    },
+                }
+            )
+            .await?,
+            Reply::Updated(true)
+        );
+    if failed
+        && !no_effect
+        && let Some(active) = attempts(service, &unit.id)
+            .await?
+            .into_iter()
+            .find(|active| active.id == attempt.id)
+        && !active.submit_intended
+    {
+        request(
+            service,
+            Request::ReceiptIssue {
+                attempt: attempt.id.clone(),
+                reason: match &result {
+                    Ok(Err(failure)) => format!("{}; native receipt attribution is closed", failure.message),
+                    _ => "Input worker stopped before the submit boundary; native receipt attribution is closed".into(),
+                },
+                terminal: true,
+            },
+        )
+        .await?;
+    }
+    if draft
+        && matches!(result, Ok(Ok(())))
+        && let Reply::Attempt(Some(active)) =
+            request(service, Request::InputAttempt(attempt.id.clone())).await?
+    {
+        request(
+            service,
+            Request::ConfirmDraft {
+                attempt: attempt.id.clone(),
+                fence: active.fence,
+                text: active.text,
+            },
+        )
+        .await?;
+    }
+    if !draft && attempt.message.is_some() && !no_effect {
+        let reason = if failed {
+            match &result {
+                Ok(Err(failure)) => failure.message.clone(),
+                _ => "Input worker stopped before native receipt confirmation".into(),
+            }
+        } else {
+            match await_receipt(service, unit, attempt).await {
+                Ok(()) => "Native receipt observation deadline expired".into(),
+                Err(failure) => failure.message,
+            }
+        };
+        request(
+            service,
+            Request::InputUncertain {
+                attempt: attempt.id.clone(),
+                reason,
+            },
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+async fn await_receipt(
+    service: &Service,
+    unit: &Unit,
+    attempt: &Attempt,
+) -> Result<(), ErrorRecord> {
+    let until = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let current = find_unit(service, &unit.id).await?;
+        if current.closed.is_some()
+            || current.launch_id != unit.launch_id
+            || current.conversation_revision != unit.conversation_revision
+        {
+            return Err(error(
+                "not_submitted",
+                "Input conversation changed before receipt confirmation",
+            ));
+        }
+        observations::request_input_observation(service, &current)?;
+        reconcile(service, &current).await?;
+        if attempts(service, &unit.id)
+            .await?
+            .iter()
+            .all(|active| active.id != attempt.id || active.receipt_closed)
+            || tokio::time::Instant::now() >= until
+        {
+            return Ok(());
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}

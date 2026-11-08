@@ -1,0 +1,627 @@
+use super::*;
+
+pub async fn dispatch(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+    if matches!(
+        invocation.command,
+        CommandId::DecisionsLs | CommandId::DecisionsGet
+    ) {
+        if !dry_run {
+            reconcile_all(service).await?;
+        }
+        if invocation.command == CommandId::DecisionsLs {
+            let status = text(invocation, "status");
+            let asker = text(invocation, "asker");
+            let mut values = Vec::new();
+            for decision in decisions(service).await? {
+                let matches = match status {
+                    "" | "open" => matches!(
+                        decision.status.as_str(),
+                        "open" | "moving" | "delivery_unknown"
+                    ),
+                    "all" => true,
+                    status => decision.status == status,
+                };
+                let by = match &decision.input.asker {
+                    Asker::Unit { unit } => unit.as_str(),
+                    Asker::External { label, .. } => label.as_str(),
+                    Asker::Core { .. } => "core",
+                };
+                let public = public_decision(service, &decision).await?;
+                if matches && (asker.is_empty() || asker == by || public["asker"]["unit"] == asker)
+                {
+                    values.push(public);
+                }
+            }
+            return Ok((json!({"decisions":values}), None));
+        }
+        let id = text(invocation, "id");
+        let waiting = invocation
+            .arguments
+            .get("wait")
+            .is_some_and(|value| !value.is_null());
+        let duration =
+            delivery::wait_duration(invocation.arguments.get("wait")).map_err(storage_error)?;
+        let until = tokio::time::Instant::now() + duration;
+        loop {
+            let decision = decisions(service)
+                .await?
+                .into_iter()
+                .find(|decision| decision.id == id)
+                .ok_or_else(|| error("decision_not_found", "decision unavailable"))?;
+            if waiting && decision.status == "delivery_unknown" {
+                let mut failure = error(
+                    "decision_delivery_unknown",
+                    "Check Terminal, then explicitly resolve the decision",
+                );
+                failure.details = json!({"decision":public_decision(service, &decision).await?});
+                failure.hint = Some(
+                    "Check Terminal, then explicitly resolve the decision with --operator".into(),
+                );
+                return Err(failure);
+            }
+            if !waiting || decision.status == "answered" || decision.status == "resolved" {
+                let value =
+                    if !dry_run && decision.delivery == "poll" && decision.status == "answered" {
+                        match request(service, Request::Poll(id.into())).await? {
+                            Reply::Result(value) => value,
+                            _ => return Err(error("internal", "poll reply")),
+                        }
+                    } else {
+                        public_decision(service, &decision).await?
+                    };
+                return Ok((json!({"decision":value}), None));
+            }
+            if tokio::time::Instant::now() >= until {
+                let mut failure = error("not_answered", "decision not answered");
+                failure.details = json!({"decision":public_decision(service,&decision).await?});
+                return Err(failure);
+            }
+            tokio::time::sleep(
+                Duration::from_secs(2)
+                    .min(until.saturating_duration_since(tokio::time::Instant::now())),
+            )
+            .await;
+            revalidate(service, caller).await?;
+            if matches!(caller.principal(), Principal::Helper { .. }) {
+                airship_engine::operations::authorize_callback(caller, invocation, None)
+                    .map_err(storage_error)?;
+            }
+            if !dry_run {
+                reconcile_all(service).await?;
+            }
+        }
+    }
+    if invocation.command == CommandId::Transcript {
+        let unit = find_unit(service, text(invocation, "target")).await?;
+        let full = text(invocation, "full");
+        let before = text(invocation, "before");
+        let around = text(invocation, "around");
+        if !full.is_empty() && (flag(invocation, "follow") || !before.is_empty()) {
+            return Err(error(
+                "bad_args",
+                "full is incompatible with follow or before",
+            ));
+        }
+        let tail = if invocation.arguments.get("tail").is_none_or(Value::is_null) {
+            Some(200)
+        } else {
+            number(invocation, "tail")
+        }
+        .filter(|tail| *tail > 0)
+        .ok_or_else(|| error("invalid_value", "tail must be positive"))?;
+        let requested = text(invocation, "session");
+        let selected_session = if requested.is_empty() {
+            unit.session_id.clone()
+        } else {
+            Some(requested.to_owned())
+        };
+        let projection = observations::projection(service, &unit).await?;
+        let base = json!({"unit":unit.name,"unit_id":unit.id,"launch_id":unit.launch_id,"conversation_revision":unit.conversation_revision,"host":service.host,"runtime":unit.spec.runtime,"session_id":selected_session,"events":[],"before":null,"cursor":null});
+        let Some(session) = selected_session.as_ref() else {
+            let mut value = base;
+            value["reason"] = json!("session_unknown");
+            return Ok((value, None));
+        };
+        let Ok(adapter) = adapter(service, &unit) else {
+            let mut value = base;
+            value["reason"] = json!("runtime_unsupported");
+            return Ok((value, None));
+        };
+        let observed = (selected_session == unit.session_id)
+            .then(|| source(&projection))
+            .flatten()
+            .map(|source| std::path::PathBuf::from(source.path));
+        let config = adapter.config_home(&unit.spec.launch.env);
+        let cwd = std::path::PathBuf::from(&unit.spec.cwd);
+        let saved_session = session.clone();
+        let snapshot = tokio::task::spawn_blocking(move || -> storage::Result<_> {
+            let path = match observed {
+                Some(path) => Some(path),
+                None => adapter.retained_transcript(&config, &cwd, &saved_session)?,
+            };
+            path.map(|path| adapter.read_transcript(&path, &saved_session))
+                .transpose()
+        })
+        .await
+        .map_err(|_| error("internal", "transcript reader failed"))?
+        .map_err(storage_error)?;
+        let Some(mut snapshot) = snapshot else {
+            let mut value = base;
+            value["reason"] = json!("transcript_missing");
+            return Ok((value, None));
+        };
+        let Reply::Receipts(receipts) = request(
+            service,
+            Request::Receipts {
+                unit: unit.id.clone(),
+                session: session.clone(),
+            },
+        )
+        .await?
+        else {
+            return Err(error("internal", "attachment receipt reply"));
+        };
+        for event in &mut snapshot.events {
+            if event["kind"] != "user" {
+                continue;
+            }
+            if let Some(receipt) = receipts.iter().find(|receipt| {
+                receipt.source.as_ref().is_some_and(|source| {
+                    source.path == snapshot.source.path
+                        && source.device == snapshot.source.device
+                        && source.inode == snapshot.source.inode
+                        && snapshot.offsets.get(&receipt.native_id) == Some(&source.offset)
+                }) && event["id"] == receipt.native_id
+                    && event["text"].as_str()
+                        == Some(
+                            receipt
+                                .display_text
+                                .as_deref()
+                                .unwrap_or(&receipt.attempt.text),
+                        )
+                    && event["ts"].as_f64() == Some(receipt.ts)
+            }) {
+                event["text"] = json!(receipt.attempt.original);
+                event["attachments"] = json!(receipt.attempt.attachments);
+            }
+        }
+        let mut result = base;
+        let page = delivery::transcript::page(
+            snapshot,
+            usize::try_from(tail).unwrap_or(usize::MAX),
+            before,
+            full,
+            around,
+        )
+        .map_err(storage_error)?;
+        if let Some(fields) = page.as_object() {
+            for (key, value) in fields {
+                result[key] = value.clone();
+            }
+        }
+        return Ok((result, None));
+    }
+    let unit = if matches!(
+        invocation.command,
+        CommandId::Send
+            | CommandId::QueueLs
+            | CommandId::QueueEdit
+            | CommandId::QueueCancel
+            | CommandId::QueueReorder
+            | CommandId::Dialog
+            | CommandId::Interrupt
+    ) {
+        Some(
+            find_retained_unit(
+                service,
+                text(invocation, "target"),
+                invocation.command == CommandId::QueueLs,
+            )
+            .await?,
+        )
+    } else {
+        None
+    };
+    if invocation.command == CommandId::QueueLs {
+        return Ok((
+            public_queue(
+                service,
+                &unit.ok_or_else(|| error("internal", "queue target"))?,
+            )
+            .await?,
+            None,
+        ));
+    }
+    revalidate(service, caller).await?;
+    if invocation.command == CommandId::Send
+        && matches!(caller.principal(), Principal::Helper { .. })
+    {
+        airship_engine::operations::authorize_callback(
+            caller,
+            invocation,
+            unit.as_ref().map(|unit| unit.id.as_str()),
+        )
+        .map_err(storage_error)?;
+    }
+    if invocation.command == CommandId::Dialog && number(invocation, "choose").is_none() {
+        let unit = unit
+            .as_ref()
+            .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+        let (_, frame, mut observed, _) = control_frame(service, unit).await?;
+        adapter(service, unit)?.delivery_screen(&frame, &mut observed, now() as i64);
+        let tail: String = frame
+            .chars()
+            .rev()
+            .take(4000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        return Ok((
+            json!({"unit":unit.name,"blocked":observed.blocked,"screen_tail":tail}),
+            None,
+        ));
+    }
+    if invocation.command == CommandId::QueueEdit {
+        let unit = unit
+            .as_ref()
+            .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+        adapter(service, unit)?
+            .input_control(text(invocation, "text"))
+            .map_err(|failure| error(&failure.code, failure.message))?;
+    }
+    let action = match invocation.command {
+        CommandId::Send => {
+            if matches!(
+                caller.verification_evidence(),
+                airship_engine::identity::VerificationEvidence::Delegated(_)
+            ) {
+                require_staged_remote_attachments(invocation)?;
+            }
+            let unit = unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+            if flag(invocation, "stdin") || !text(invocation, "file").is_empty() {
+                return Err(error(
+                    "bad_args",
+                    "message file/stdin must be retained by the invoking CLI",
+                ));
+            }
+            let text = text(invocation, "text").to_owned();
+            delivery::forbid_forgery(&text).map_err(storage_error)?;
+            let control = adapter(service, unit)?
+                .input_control(&text)
+                .map_err(|failure| error(&failure.code, failure.message))?;
+            if control.is_some()
+                && source(&observations::projection(service, unit).await?).is_none()
+            {
+                return Err(error(
+                    "busy",
+                    "Clear cannot yet be verified without a native transcript; no control input was accepted",
+                ));
+            }
+            let paths = strings(invocation, "attach");
+            let ranges = strings(invocation, "attach_range");
+            let descriptors = strings(invocation, "attachment");
+            if control.is_some()
+                && (!paths.is_empty() || !ranges.is_empty() || !descriptors.is_empty())
+            {
+                return Err(error(
+                    "invalid_value",
+                    "Native conversation controls cannot carry attachments",
+                ));
+            }
+            if paths.len() + ranges.len() + descriptors.len() > 10 {
+                return Err(error(
+                    "attachment_too_large",
+                    "at most ten attachments are allowed",
+                ));
+            }
+            let host = service.host.clone();
+            let attachments = tokio::task::spawn_blocking(
+                move || -> Result<Vec<attachments::Attachment>, ErrorRecord> {
+                    let mut attachments = Vec::new();
+                    for path in paths {
+                        attachments.push(
+                            attachments::local(Path::new(&path), &host, None)
+                                .map_err(storage_error)?,
+                        );
+                    }
+                    for range in ranges {
+                        let mut parts = range.rsplitn(3, ':');
+                        let end = parts
+                            .next()
+                            .and_then(|part| part.parse::<u64>().ok())
+                            .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
+                        let start = parts
+                            .next()
+                            .and_then(|part| part.parse::<u64>().ok())
+                            .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
+                        let path = parts
+                            .next()
+                            .ok_or_else(|| error("attachment_range_invalid", "invalid range"))?;
+                        attachments.push(
+                            attachments::local(Path::new(path), &host, Some((start, end)))
+                                .map_err(storage_error)?,
+                        );
+                    }
+                    for descriptor in descriptors {
+                        attachments.push(serde_json::from_str(&descriptor).map_err(|_| {
+                            error("invalid_value", "invalid attachment descriptor")
+                        })?);
+                    }
+                    attachments::validate(&attachments, &host).map_err(storage_error)?;
+                    Ok(attachments)
+                },
+            )
+            .await
+            .map_err(|_| error("internal", "attachment inspection failed"))??;
+            if !flag(invocation, "queue") {
+                let reason = match gate(service, unit).await {
+                    Ok((reason, _)) => reason,
+                    Err(failure)
+                        if matches!(failure.code.as_str(), "not_running" | "busy" | "starting") =>
+                    {
+                        failure.code
+                    }
+                    Err(failure) => return Err(failure),
+                };
+                if reason == "unit_moving" {
+                    return Err(error("unit_moving", "unit is leased by a move"));
+                }
+                let pending = decisions(service).await?.iter().any(|decision| {
+                decision.status == "answered"
+                    && !decision.delivered
+                    && matches!(&decision.input.asker,Asker::Unit{unit:asker} if asker==&unit.id)
+            }) || queue(service, &unit.id)
+                .await?
+                .next_message(unit.conversation_revision)
+                .is_some();
+                if !reason.is_empty() || pending {
+                    return Err(error(
+                        if pending { "busy" } else { &reason },
+                        "input gate closed",
+                    ));
+                }
+            }
+            if flag(invocation, "draft") && flag(invocation, "queue") {
+                return Err(error("bad_args", "draft cannot be queued"));
+            }
+            Action::Send {
+                unit: unit.id.clone(),
+                conversation_revision: invocation
+                    .arguments
+                    .get("conversation_revision")
+                    .filter(|value| !value.is_null())
+                    .map(|_| {
+                        number(invocation, "conversation_revision").ok_or_else(|| {
+                            error("invalid_value", "conversation revision must be nonnegative")
+                        })
+                    })
+                    .transpose()?,
+                launch: invocation
+                    .arguments
+                    .get("launch_id")
+                    .and_then(Value::as_str)
+                    .map(String::from),
+                text,
+                attachments,
+                draft: flag(invocation, "draft"),
+            }
+        }
+        CommandId::QueueEdit => Action::Edit {
+            unit: unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?
+                .id
+                .clone(),
+            revision: number(invocation, "revision")
+                .ok_or_else(|| error("invalid_value", "revision required"))?,
+            id: text(invocation, "message_id").into(),
+            text: text(invocation, "text").into(),
+        },
+        CommandId::QueueCancel => Action::Cancel {
+            unit: unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?
+                .id
+                .clone(),
+            revision: number(invocation, "revision")
+                .ok_or_else(|| error("invalid_value", "revision required"))?,
+            id: text(invocation, "message_id").into(),
+        },
+        CommandId::QueueReorder => Action::Reorder {
+            unit: unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?
+                .id
+                .clone(),
+            revision: number(invocation, "revision")
+                .ok_or_else(|| error("invalid_value", "revision required"))?,
+            ids: strings(invocation, "message_ids"),
+        },
+        CommandId::Dialog | CommandId::Interrupt => {
+            let unit = unit
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
+            let (_, frame, observed, _) = control_frame(service, unit).await?;
+            let kind = if invocation.command == CommandId::Dialog {
+                "dialog"
+            } else {
+                "interrupt"
+            };
+            if kind == "dialog" {
+                if text(invocation, "fingerprint").is_empty() {
+                    return Err(error("bad_args", "dialog choice requires a fingerprint"));
+                }
+                if number(invocation, "choose").is_none_or(|choice| choice == 0) {
+                    return Err(error("invalid_value", "dialog choice must be positive"));
+                }
+                let previous = request(
+                    service,
+                    Request::Control(airship_engine::delivery::controls::Request::Find {
+                        unit: unit.id.clone(),
+                        launch: unit.launch_id.clone(),
+                        session: unit.session_id.clone(),
+                        kind: "dialog".into(),
+                        fingerprint: text(invocation, "fingerprint").into(),
+                        choice: number(invocation, "choose").map(|choice| choice as usize),
+                    }),
+                )
+                .await?;
+                let closed_receipt = matches!(&previous,Reply::Result(value) if value["key"]=="Enter" && value["choice"].as_u64()==number(invocation,"choose"));
+                let blocked = if let Some(blocked) = observed.blocked {
+                    blocked
+                } else if closed_receipt {
+                    let key = key.ok_or_else(|| error("invalid_value", "request key required"))?;
+                    let action = Action::Control {
+                        unit: unit.id.clone(),
+                        launch: unit.launch_id.clone(),
+                        session: unit.session_id.clone(),
+                        kind: "dialog".into(),
+                        choice: number(invocation, "choose").map(|choice| choice as usize),
+                        fingerprint: Some(text(invocation, "fingerprint").into()),
+                    };
+                    return admit(
+                        service,
+                        caller,
+                        action,
+                        key,
+                        dry_run,
+                        invocation
+                            .options
+                            .get("client")
+                            .and_then(Value::as_str)
+                            .unwrap_or("cli"),
+                    )
+                    .await;
+                } else {
+                    return Err(error(
+                        "dialog_closed",
+                        "dialog closed without matching receipt",
+                    ));
+                };
+                if blocked.fingerprint != text(invocation, "fingerprint") {
+                    return Err(error("dialog_changed", "dialog changed"));
+                }
+                if adapter(service, unit)?
+                    .dialog_key(&frame, number(invocation, "choose").unwrap_or(0) as usize)
+                    .is_none()
+                {
+                    return Err(error("dialog_unanswerable", "unsupported dialog menu"));
+                }
+            } else if observed.blocked.is_some() {
+                return Err(error("dialog_open", "dialog open"));
+            }
+            if matches!(unit.phase.as_str(), "moving" | "refreshing") {
+                return Err(error(
+                    if unit.phase == "moving" {
+                        "unit_moving"
+                    } else {
+                        "refreshing"
+                    },
+                    "unit unavailable for input",
+                ));
+            }
+            Action::Control {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                session: unit.session_id.clone(),
+                kind: kind.into(),
+                choice: number(invocation, "choose").map(|value| value as usize),
+                fingerprint: Some(if kind == "interrupt" {
+                    interrupt_fingerprint(service, unit).await?
+                } else {
+                    text(invocation, "fingerprint").to_owned()
+                }),
+            }
+        }
+        CommandId::Answer => {
+            if flag(invocation, "accept_all")
+                && (!text(invocation, "id").is_empty()
+                    || invocation
+                        .arguments
+                        .get("text")
+                        .is_some_and(|value| !value.is_null())
+                    || flag(invocation, "accept")
+                    || number(invocation, "choose").is_some())
+            {
+                return Err(error(
+                    "bad_args",
+                    "accept-all cannot be combined with an individual answer",
+                ));
+            }
+            if !flag(invocation, "accept_all")
+                && (!text(invocation, "ids").is_empty() || !text(invocation, "asker").is_empty())
+            {
+                return Err(error(
+                    "bad_args",
+                    "ids and asker filters require accept-all",
+                ));
+            }
+            if flag(invocation, "accept_all") {
+                Action::AnswerBatch {
+                    ids: text(invocation, "ids")
+                        .split(',')
+                        .filter(|id| !id.is_empty())
+                        .map(String::from)
+                        .collect(),
+                    asker: if text(invocation, "asker").is_empty() {
+                        None
+                    } else {
+                        Some(
+                            find_unit(service, text(invocation, "asker"))
+                                .await
+                                .map(|unit| unit.id)
+                                .unwrap_or_else(|_| text(invocation, "asker").to_owned()),
+                        )
+                    },
+                }
+            } else {
+                Action::Answer {
+                    id: text(invocation, "id").into(),
+                    text: invocation
+                        .arguments
+                        .get("text")
+                        .and_then(Value::as_str)
+                        .map(String::from),
+                    accept: flag(invocation, "accept"),
+                    choose: number(invocation, "choose")
+                        .and_then(|value| usize::try_from(value).ok()),
+                }
+            }
+        }
+        CommandId::DecisionsResolve => Action::Resolve {
+            id: text(invocation, "id").into(),
+        },
+        _ => return Err(error("bad_args", "unsupported delivery command")),
+    };
+    let key = key.ok_or_else(|| error("invalid_value", "request key required"))?;
+    let (result, mut receipt) = admit(
+        service,
+        caller,
+        action,
+        key,
+        dry_run,
+        invocation
+            .options
+            .get("client")
+            .and_then(Value::as_str)
+            .unwrap_or("cli"),
+    )
+    .await?;
+    if invocation.command == CommandId::Send
+        && flag(invocation, "queue")
+        && result["result"] == "queued"
+        && let Some(receipt) = &mut receipt
+    {
+        receipt.delivery_async = true;
+    }
+    Ok((result, receipt))
+}
