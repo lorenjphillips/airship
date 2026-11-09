@@ -92,7 +92,7 @@ struct SettingsView: View {
                 HStack(spacing: Space.x12) {
                     ASwitch(server?.hosted_by == "app" ? "On" : "Off", isOn: Binding(get: { server?.hosted_by == "app" }, set: { store.perform($0 ? AppIdentity.rehostArguments() : ["server", "rehost", "cli"]) }))
                         .disabled(!store.mock && !AppIdentity.canHostServer())
-                    Text(!store.mock && !AppIdentity.canHostServer() ? "Move Airship to Applications" : tmuxStatus(server)).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
+                    Text(AppIdentity.isDevelopment ? "Uses the installed tmux host" : !store.mock && !AppIdentity.canHostServer() ? "Move Airship to Applications" : tmuxStatus(server)).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
                 }
             }
             ASettingsRow("Hold ⌘Q to quit", info: "A tap of ⌘Q shows a reminder instead of quitting; hold it for a second to quit. Quit from the menu or the Dock quits at once.", alignment: .center) {

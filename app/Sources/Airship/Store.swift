@@ -244,6 +244,10 @@ enum ConnectionPhase: String {
             guard launchID == id, !Task.isCancelled else { return }
             localHost = status.data?["host"]?.string ?? localHost
             if !status.succeeded || status.data?["ready"]?.bool != true {
+                if AppIdentity.isDevelopment {
+                    failConnection(status.succeeded ? .local("service_unavailable", "The Airship service is not ready", hint: "Start the installed service, then reconnect.") : status, args: ["service", "status"])
+                    return
+                }
                 connection = .starting
                 let ready = await cli.run(["service", "ensure", "--operator"])
                 guard launchID == id, !Task.isCancelled else { return }

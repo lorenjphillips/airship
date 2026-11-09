@@ -57,7 +57,7 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
     var failure: SetupFailure?
     var filesOpen = false
     var pathHint: String?
-    var needsAppMove: Bool { preview == "app" || !mock && Bundle.main.bundleURL.pathExtension == "app" && !AppIdentity.canHostServer() }
+    var needsAppMove: Bool { preview == "app" || !mock && !AppIdentity.isDevelopment && Bundle.main.bundleURL.pathExtension == "app" && !AppIdentity.canHostServer() }
     let preview: String?
     let mock: Bool
 

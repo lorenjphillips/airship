@@ -4,6 +4,10 @@ enum TmuxHost {
     static let flag = "--tmux-server"
     static var label: String { AppIdentity.tmuxLabel }
     static func runServer() -> Never {
+        if AppIdentity.isDevelopment {
+            fputs("Airship Dev uses the installed tmux host\n", stderr)
+            exit(6)
+        }
         if ProcessInfo.processInfo.environment["AIRSHIP_TEST_NO_SERVICES"] == "1" {
             fputs("Airship: service mutations are disabled in tests\n", stderr)
             exit(6)

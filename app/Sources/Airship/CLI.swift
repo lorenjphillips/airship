@@ -137,7 +137,7 @@ enum AirshipPaths {
     static var support: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support")
-        return base.appendingPathComponent("Airship")
+        return base.appendingPathComponent(AppIdentity.isDevelopment ? "Airship Dev" : "Airship")
     }
 
     static var jobs: String { home() + "/jobs" }

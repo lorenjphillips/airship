@@ -4,6 +4,7 @@ import Foundation
 /// build stamped into Info.plist. `AIRSHIP_BUNDLE_ID` overrides for isolated test bundles.
 enum AppIdentity {
     static let defaultBundleID = "party.airship.app"
+    static var isDevelopment: Bool { Bundle.main.bundleIdentifier == "party.airship.app.dev" }
 
     static func bundleID(env: [String: String] = ProcessInfo.processInfo.environment, bundle: Bundle = .main) -> String {
         if let id = env["AIRSHIP_BUNDLE_ID"], !id.isEmpty { return id }
@@ -26,7 +27,7 @@ enum AppIdentity {
 
     static func canHostServer(at url: URL = Bundle.main.bundleURL) -> Bool {
         let parts = url.standardizedFileURL.pathComponents
-        return url.pathExtension == "app" && parts.contains("Applications")
+        return !isDevelopment && url.pathExtension == "app" && parts.contains("Applications")
             && !parts.contains("Volumes") && !parts.contains("AppTranslocation")
     }
 
