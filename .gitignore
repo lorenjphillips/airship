@@ -21,3 +21,4 @@ tests/e2e/out/
 /.renders/
 
 /target
+/local.mk

@@ -3,7 +3,10 @@ PLATFORM ?= macos-arm64
 export CARGO_BUILD_JOBS ?= 4
 export RUST_TEST_THREADS ?= 8
 
-.PHONY: check test build scrub lint-boundary clean version check-version sync-version release-artifacts
+-include local.mk
+export DEPLOY_HOSTS
+
+.PHONY: check test build deploy scrub lint-boundary clean version check-version sync-version release-artifacts
 
 check:
 	$(CARGO) fmt --all --check
@@ -18,6 +21,9 @@ test:
 
 build:
 	$(CARGO) build --workspace --locked
+
+deploy:
+	@CARGO="$(CARGO)" sh scripts/deploy.sh
 
 version:
 	@$(CARGO) xtask release version

@@ -28,3 +28,8 @@ debug = "line-tables-only"
 
 [profile.dev.package."*"]
 debug = false
+
+[profile.fast]
+inherits = "release"
+incremental = true
+codegen-units = 256

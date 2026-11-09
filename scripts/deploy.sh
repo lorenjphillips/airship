@@ -1,0 +1,140 @@
+#!/bin/sh
+set -eu
+set -f
+
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+quote() { printf "'%s'" "$(printf '%s' "$1" | sed "s/'/'\\\\''/g")"; }
+sha256() {
+  if [ -x /usr/bin/sha256sum ]; then
+    digest=$(/usr/bin/sha256sum "$1")
+  else
+    digest=$(/usr/bin/shasum -a 256 "$1")
+  fi
+  printf '%s\n' "${digest%% *}"
+}
+remote() {
+  /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$@" </dev/null
+}
+
+if [ "${1:-}" = --install ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  export PATH
+  source=$2 expected=$3
+  AIRSHIP_HOME=${4:-"$HOME/.airship"}
+  skip_restart=$5 timeout=$6
+  AIRSHIP_TEST_NO_SERVICES=$7
+  export AIRSHIP_HOME AIRSHIP_TEST_NO_SERVICES
+  case "$AIRSHIP_HOME" in
+    '~') AIRSHIP_HOME=$HOME ;;
+    \~/*) AIRSHIP_HOME=$HOME/${AIRSHIP_HOME#\~/} ;;
+  esac
+  case "$AIRSHIP_HOME" in /*) ;; *) fail 'AIRSHIP_HOME must be absolute.' ;; esac
+  [ "$AIRSHIP_TEST_NO_SERVICES" != 1 ] || skip_restart=1
+  [ "$(sha256 "$source")" = "$expected" ] || fail 'Uploaded SHA256 mismatch.'
+  mkdir -p "$AIRSHIP_HOME/bin"
+  stage=$(mktemp -d "$AIRSHIP_HOME/bin/.deploy.XXXXXXXX")
+  probe=
+  trap 'if [ -n "$probe" ]; then kill "$probe" 2>/dev/null || :; wait "$probe" 2>/dev/null || :; fi; rm -rf "$stage"' EXIT
+  trap 'exit 1' HUP INT TERM
+  binary=$AIRSHIP_HOME/bin/airship
+  result=unchanged
+  if ! cmp -s "$source" "$binary"; then
+    cp "$source" "$stage/airship"
+    chmod 755 "$stage/airship"
+    if [ -f "$binary" ]; then
+      cp -p "$binary" "$stage/airship.prev"
+      mv -f "$stage/airship.prev" "$binary.prev"
+    fi
+    mv -f "$stage/airship" "$binary"
+    result=installed
+    if [ "$skip_restart" != 1 ]; then
+      case "$(uname -s)" in
+        Darwin) /bin/launchctl kickstart -k "gui/$(id -u)/party.airship.service" ;;
+        Linux) /usr/bin/systemctl --user restart airship.service ;;
+        *) fail 'Unsupported service manager.' ;;
+      esac
+    else
+      result='installed (restart disabled)'
+    fi
+  fi
+  [ "$(sha256 "$binary")" = "$expected" ] || fail 'Installed SHA256 mismatch.'
+  deadline=$(($(date +%s) + timeout))
+  while [ "$(date +%s)" -lt "$deadline" ]; do
+    "$binary" service status --json >"$stage/status" 2>&1 </dev/null &
+    probe=$!
+    while kill -0 "$probe" 2>/dev/null; do
+      [ "$(date +%s)" -lt "$deadline" ] || break
+      sleep 1
+    done
+    [ "$(date +%s)" -lt "$deadline" ] || break
+    if wait "$probe" && grep -Eq '"ready"[[:space:]]*:[[:space:]]*true[[:space:]]*[,}]' "$stage/status"; then
+      probe=
+      printf '%s; sha256=%s; ready\n' "$result" "$expected"
+      exit 0
+    fi
+    probe=
+    sleep 1
+  done
+  cat "$stage/status" >&2
+  fail "Service not ready within ${timeout}s ($result; SHA256 verified)."
+fi
+
+timeout=${DEPLOY_TIMEOUT:-30}
+case "$timeout" in ''|*[!0-9]*|0*) fail 'DEPLOY_TIMEOUT must be positive seconds without leading zeros.' ;; esac
+skip_restart=${DEPLOY_SKIP_RESTART:-0}
+no_services=${AIRSHIP_TEST_NO_SERVICES:-0}
+for host in ${DEPLOY_HOSTS:-}; do
+  case "$host" in -*) fail "Invalid SSH destination: $host" ;; esac
+done
+cd "$(dirname "$0")/.."
+script=$PWD/scripts/deploy.sh
+binary=${CARGO_TARGET_DIR:-target}/fast/airship
+if [ "${DEPLOY_DRY_RUN:-0}" = 1 ]; then
+  printf '%s build --locked --profile fast -p airship --bin airship\n' "${CARGO:-cargo}"
+  for host in local ${DEPLOY_HOSTS:-}; do
+    printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): /bin/launchctl kickstart -k gui/<uid>/party.airship.service (macOS) or /usr/bin/systemctl --user restart airship.service (Linux); verify SHA256 and service status --json ready within %ss\n' \
+      "$host" "$binary" "${AIRSHIP_HOME:-~/.airship}" "$skip_restart" "$no_services" "$timeout"
+  done
+  exit 0
+fi
+"${CARGO:-cargo}" build --locked --profile fast -p airship --bin airship </dev/null
+expected=$(sha256 "$binary")
+logs=$(mktemp -d "${TMPDIR:-/tmp}/airship-deploy.XXXXXXXX")
+trap 'rm -rf "$logs"' EXIT
+trap 'exit 1' HUP INT TERM
+
+deploy_remote() (
+  host=$1
+  stage=$(remote "$host" /usr/bin/mktemp -d /tmp/airship-deploy.XXXXXXXX)
+  trap 'remote "$host" "/bin/rm -rf $(quote "$stage")" || :' EXIT
+  trap 'exit 1' HUP INT TERM
+  /usr/bin/scp -q -o BatchMode=yes -o ConnectTimeout=10 \
+    -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
+    "$binary" "$script" "$host:$stage/" </dev/null
+  remote "$host" "/bin/sh $(quote "$stage/deploy.sh") --install $(quote "$stage/airship") $(quote "$expected") $(quote "${AIRSHIP_HOME:-}") $(quote "$skip_restart") $(quote "$timeout") $(quote "$no_services")"
+)
+
+/bin/sh "$script" --install "$binary" "$expected" "${AIRSHIP_HOME:-}" \
+  "$skip_restart" "$timeout" "$no_services" >"$logs/0" 2>&1 &
+set -- "local:$!"
+index=0
+for host in ${DEPLOY_HOSTS:-}; do
+  index=$((index + 1))
+  deploy_remote "$host" >"$logs/$index" 2>&1 &
+  set -- "$@" "$host:$!"
+done
+index=0
+failed=0
+for job do
+  host=${job%:*}
+  if wait "${job##*:}"; then
+    printf '%s: OK %s\n' "$host" "$(cat "$logs/$index")"
+  else
+    printf '%s: FAILED\n' "$host" >&2
+    cat "$logs/$index" >&2
+    failed=1
+  fi
+  index=$((index + 1))
+done
+exit "$failed"
