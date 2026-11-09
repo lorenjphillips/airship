@@ -17,21 +17,32 @@ remote() {
     -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$@" </dev/null
 }
 
-if [ "${1:-}" = --install ]; then
-  PATH=/usr/bin:/bin:/usr/sbin:/sbin
-  export PATH
-  source=$2 expected=$3
-  AIRSHIP_HOME=${4:-"$HOME/.airship"}
-  skip_restart=$5 timeout=$6
-  AIRSHIP_TEST_NO_SERVICES=$7
-  export AIRSHIP_HOME AIRSHIP_TEST_NO_SERVICES
+resolve_home() {
+  AIRSHIP_HOME=${1:-"$HOME/.airship"}
   case "$AIRSHIP_HOME" in
     '~') AIRSHIP_HOME=$HOME ;;
     \~/*) AIRSHIP_HOME=$HOME/${AIRSHIP_HOME#\~/} ;;
   esac
   case "$AIRSHIP_HOME" in /*) ;; *) fail 'AIRSHIP_HOME must be absolute.' ;; esac
+}
+
+if [ "${1:-}" = --digest ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  resolve_home "${2:-}"
+  [ ! -f "$AIRSHIP_HOME/bin/airship" ] || sha256 "$AIRSHIP_HOME/bin/airship"
+  exit 0
+fi
+
+if [ "${1:-}" = --install ]; then
+  PATH=/usr/bin:/bin:/usr/sbin:/sbin
+  export PATH
+  source=$2 expected=$3
+  resolve_home "${4:-}"
+  skip_restart=$5 timeout=$6
+  AIRSHIP_TEST_NO_SERVICES=$7
+  export AIRSHIP_HOME AIRSHIP_TEST_NO_SERVICES
   [ "$AIRSHIP_TEST_NO_SERVICES" != 1 ] || skip_restart=1
-  [ "$(sha256 "$source")" = "$expected" ] || fail 'Uploaded SHA256 mismatch.'
+  [ ! -f "$source" ] || [ "$(sha256 "$source")" = "$expected" ] || fail 'Uploaded SHA256 mismatch.'
   mkdir -p "$AIRSHIP_HOME/bin"
   stage=$(mktemp -d "$AIRSHIP_HOME/bin/.deploy.XXXXXXXX")
   probe=
@@ -39,7 +50,7 @@ if [ "${1:-}" = --install ]; then
   trap 'exit 1' HUP INT TERM
   binary=$AIRSHIP_HOME/bin/airship
   result=unchanged
-  if ! cmp -s "$source" "$binary"; then
+  if [ -f "$source" ] && ! cmp -s "$source" "$binary"; then
     cp "$source" "$stage/airship"
     chmod 755 "$stage/airship"
     if [ -f "$binary" ]; then
@@ -111,7 +122,11 @@ deploy_remote() (
   trap 'exit 1' HUP INT TERM
   /usr/bin/scp -q -o BatchMode=yes -o ConnectTimeout=10 \
     -o ServerAliveInterval=5 -o ServerAliveCountMax=3 \
-    "$binary" "$script" "$host:$stage/" </dev/null
+    "$script" "$host:$stage/" </dev/null
+  if [ "$(remote "$host" "/bin/sh $(quote "$stage/deploy.sh") --digest $(quote "${AIRSHIP_HOME:-}")")" != "$expected" ]; then
+    gzip -6 -c "$binary" | /usr/bin/ssh -o BatchMode=yes -o ConnectTimeout=10 \
+      -o ServerAliveInterval=5 -o ServerAliveCountMax=3 "$host" "gzip -dc > $(quote "$stage/airship")"
+  fi
   remote "$host" "/bin/sh $(quote "$stage/deploy.sh") --install $(quote "$stage/airship") $(quote "$expected") $(quote "${AIRSHIP_HOME:-}") $(quote "$skip_restart") $(quote "$timeout") $(quote "$no_services")"
 )
 
