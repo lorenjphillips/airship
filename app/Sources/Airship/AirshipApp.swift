@@ -55,9 +55,6 @@ struct ShellMenus: Commands {
         CommandGroup(replacing: .appSettings) { item(.settings) }
         CommandGroup(replacing: .newItem) {
             item(.new)
-            item(.newAgent)
-            item(.newOrchestrator)
-            item(.newLane)
             Divider()
             item(.addHost)
         }
@@ -372,7 +369,7 @@ struct RootView: View {
 
     /// The single window title names what the detail shows; state stays in Details and tooltips.
     private var title: String {
-        if let session = store.pendingSession { return "New " + session.state.kind }
+        if store.pendingSession != nil { return "New thread" }
         if let t = store.terminal { return t.title }
         return shell.page.title
     }
@@ -421,7 +418,7 @@ struct ShellToolbar: ToolbarContent {
     @Environment(AirshipStore.self) private var store
 
     @ToolbarContentBuilder private var sessionControls: some ToolbarContent {
-        if let draft = store.pendingSession, draft.target == nil {
+        if let draft = store.pendingSession, draft.opened == nil {
             ToolbarItem(placement: .primaryAction) {
                 DraftModeControl(session: draft)
             }.airshipToolbarChrome()
@@ -457,16 +454,9 @@ struct ShellToolbar: ToolbarContent {
         sessionControls
         activeSessionControls
         ToolbarItem(placement: .primaryAction) {
-            HStack(spacing: 2) {
-                AButton("New", kind: toolbarButtonKind, size: .md, help: Shortcuts.help("New orchestrator", .new)) {
-                    ShellActions.perform(.new, store)
-                }
-                AIconMenu(symbol: "chevron.down", help: "New session kind") {
-                    Button("Orchestrator  ⌘N") { store.beginNew("orchestrator") }
-                    Button("Agent  ⌥⌘N") { store.beginNew("agent") }
-                    Button("Lane  ⌃⌘N") { store.beginNew("lane") }
-                }
-            }.disabled(store.launchBusy)
+            AButton("New", kind: toolbarButtonKind, size: .md, help: Shortcuts.help("New thread", .new)) {
+                ShellActions.perform(.new, store)
+            }
             .tourAnchor(.new)
         }.airshipToolbarChrome()
         ToolbarItem(placement: .primaryAction) {
@@ -487,7 +477,6 @@ struct ShellToolbar: ToolbarContent {
     case .removeHost(let h): RemoveHostSheet(host: store.inventory.first { $0.id == h } ?? InventoryHost(id: h))
     case .permissions(let h): PermissionsSheet(host: h, mode: store.permissions(h)?.mode)
     case .permissionUndo(let h, let mode): PermissionsSheet(host: h, mode: mode, currentMode: store.permissions(h)?.mode)
-    case .models(let h, let u): ModelPickers(host: h, unit: u)
     case .addHost: AddHostSheet()
     case .hostHealth(let host): HostHealthSheet(host: host)
     case .move(let pending): MoveSheet(pending: pending)
@@ -592,7 +581,7 @@ struct ShellWindowAccessor: NSViewRepresentable {
 
 private struct DraftModeControl: View {
     @Environment(AirshipStore.self) private var store
-    let session: SessionLaunch
+    let session: ThreadDraft
     var body: some View {
         ASegmented(["Terminal", "Chat"], selection: Binding(get: { "Chat" }, set: { value in
             if value == "Terminal" { Task { await store.launchDraft(session, terminal: true) } }

@@ -26,7 +26,7 @@ private final class WeakTourView { weak var view: NSView?; init(_ view: NSView) 
     }
     static let stops = [
         Stop(title: "Your attention, in one place", text: "Needs You collects questions and permissions. Select a unit below to see its terminal.", target: .sidebar),
-        Stop(title: "Start with New", text: "New opens an orchestrator ready to type. Change its session chips if needed, or choose Agent or Lane from the menu.", target: .new),
+        Stop(title: "Start with New", text: "New opens a thread ready to type. Its chips pick the project, agent and model; Return starts it.", target: .new),
         Stop(title: "Find anything with ⌘K", text: "Jump to a unit, run an action, or change a setting. Type to narrow the list.", target: .palettePanel),
         Stop(title: "A terminal for every unit", text: "Select a unit to work in its terminal. Closing the pane leaves the unit running.", target: .terminal),
         Stop(title: "Go deeper when you need to", text: "Details (⌘I) shows state and context. Explorer (⇧⌘E) opens the unit’s files.", target: .details),

@@ -19,11 +19,13 @@ struct TerminalPane: View {
     var body: some View {
         let attachment = store.terminalAttachment(term)
         VStack(spacing: 0) {
-            if let session = store.sessions[term.id] { SessionBar(session: session).zIndex(1) }
             if let unit = store.unitForDisplay(term),
                unit.blocked?.kind == "login", let runtime = unit.runtime {
                 RuntimeSignInView(host: term.host, runtime: runtime, target: unit.commandTarget, loginBlocked: true, blockedSince: unit.blocked?.since, blockedFingerprint: unit.blocked?.fingerprint)
                     .padding(Space.x12)
+            }
+            if let unit = store.unitForDisplay(term), let blocked = unit.blocked, blocked.kind == "limit" {
+                LimitCard(term: term, unit: unit, blocked: blocked).padding(Space.x12)
             }
             if store.endedTerminals.contains(term.id) {
                 HStack(spacing: 8) {
@@ -38,15 +40,19 @@ struct TerminalPane: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             FileTransferFeedback(target: term).padding(.horizontal, 12)
+            if !term.isPane, let unit = store.unitForDisplay(term), unit.runtime != nil {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    UnitComposerBar(term: term, unit: unit).padding(.horizontal, 12).padding(.vertical, Space.x4)
+                }
+            }
             TerminalHost(attachment: attachment, cache: store.terminals, cli: store.cli.path, mock: store.mock,
-                         banner: AirshipTerminal.mockScreen(term, runtime: store.sessions[term.id]?.state.runtime, underway: store.sessions[term.id]?.submitted == true),
+                         banner: AirshipTerminal.mockScreen(term, runtime: store.mock ? store.unitForDisplay(term)?.runtime : nil, underway: true),
                          fontSize: fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus, drops: store.fileDrops,
                          onEnded: { [weak store] lifetime in store?.terminalEnded(attachment.key, lifetime: lifetime) },
-                         onSubmit: { [weak store] in store?.sessions[attachment.key]?.markSubmitted() })
+                         onSubmit: {})
                 .id(attachment.key + "|" + attachment.process + "|" + String(store.termGeneration))
                 .padding(.leading, 10).padding(.top, 6).padding(.bottom, 4)
         }
-        .task(id: attachment.key + "|" + attachment.process) { store.ensureSession(term) }
         .animation(Motion.fast, value: store.endedTerminals.contains(term.id))
         .background(P.sidebar)
         .overlay(alignment: .bottom) {

@@ -6,6 +6,11 @@ struct SessionChip: View {
     var editable = true
     let help: String
     var modelDisplay: ModelDisplay? = nil
+    var symbol: String? = nil
+    var brand: String? = nil
+    var dot: Color? = nil
+    var key: String? = nil
+    var fixed = false
     let action: () -> Void
     @State private var hover = false
     @FocusState private var focused: Bool
@@ -14,13 +19,16 @@ struct SessionChip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Space.x4) {
+                if let dot { Circle().fill(dot).frame(width: 6, height: 6) }
+                if let symbol { Image(systemName: symbol).font(.system(size: Space.scaled(11))).foregroundStyle(P.text3) }
+                if let brand { ProviderLogo(brand: brand) }
                 if let modelDisplay { ProviderLogo(brand: modelDisplay.brand) }
-                Text(value).textStyle(.captionMedium).lineLimit(1).truncationMode(.middle)
+                Text(value).textStyle(.captionMedium).lineLimit(1).truncationMode(.middle).fixedSize(horizontal: fixed, vertical: false)
                 if editable { GlyphView(glyph: .chevronDown, size: .sm, color: P.text3).frame(width: 10, height: 10) }
             }.foregroundStyle(P.text2)
         }
         .buttonStyle(SessionChipStyle(editable: editable, hover: hover))
-        .disabled(!editable).help(modelDisplay?.help ?? (help + ": " + value))
+        .disabled(!editable).help(modelDisplay?.help ?? KeyCap.help(help + ": " + value, key))
         .opacity(enabled ? 1 : 0.4)
         .animation(Motion.hover, value: hover)
         .focused($focused).focusEffectDisabled().focusRing(focused || preview == .focus)

@@ -50,10 +50,6 @@ enum DefaultContextSelection {
     }
 }
 
-enum RuntimeName {
-    static func label(_ runtime: String) -> String { runtime == "claude" ? "Claude Code" : runtime == "codex" ? "Codex" : runtime.capitalized }
-}
-
 // MARK: Shared pickers
 
 /// The model popup (§6.8): grouped roster, the inherit/default item first, Codex's "Show hidden", Claude's
@@ -155,94 +151,6 @@ struct WindowCaption: View {
     private func commit() { if let n = Int(text) { onSet?(n); editing = false } }
 }
 
-/// Model · Effort · Context for one unit or a fresh session (§6.8 Model & context). `defaultLabel` names the first
-/// popup item ("Default", "Inherit", "Keep current").
-struct ModelControls: View {
-    @Binding var selection: ModelSelection
-    let models: [ModelEntry]
-    var runtime = "claude"
-    var defaultLabel = "Inherit"
-    var defaultDetail: String? = nil
-    var onSetWindow: ((String, Int) -> Void)? = nil
-    var body: some View {
-        let selected = models.first { $0.id == selection.model && ($0.provider ?? "") == selection.provider }
-        VStack(alignment: .leading, spacing: Space.formGap) {
-            ALabelled("Model") { ModelPopup(model: $selection.model, models: models, runtime: runtime, defaultLabel: defaultLabel, provider: $selection.provider, defaultDetail: defaultDetail) }
-            ALabelled("Effort") { EffortControl(effort: $selection.effort, efforts: selected?.efforts ?? [], defaultLabel: defaultLabel == "Keep current" ? "Keep" : "Default") }
-            VStack(alignment: .leading, spacing: Space.x4) {
-                AField("Context", text: $selection.context, placeholder: defaultLabel == "Keep current" ? "70% · 700K" : "70% · 700K · auto", mono: true,
-                       info: "Refresh the conversation at this many tokens, or at this share of the model's window. “auto” lets the runtime compact on its own.")
-                WindowCaption(model: selected, onSet: onSetWindow.map { set in { set(selection.model, $0) } })
-                if runtime == "codex", selection.context.isEmpty {
-                    Text("Codex compacts on its own").textStyle(.caption).foregroundStyle(P.text2)
-                }
-            }
-        }
-        .onChange(of: selection.model) { _, value in
-            if let model = models.first(where: { $0.id == value && ($0.provider ?? "") == selection.provider }), !selection.effort.isEmpty,
-               model.efforts?.contains(selection.effort) == false { selection.effort = "" }
-        }
-    }
-}
-
-// MARK: Sheet
-
-/// Model & context (`narrow`, ⌥⌘,) for one unit: the controls plus "Applies". Host defaults live in Settings →
-/// Defaults, where Host › Defaults… goes directly; this sheet never opens without a unit.
-struct ModelPickers: View {
-    @Environment(AirshipStore.self) var store
-    @Environment(\.dismiss) var dismiss
-    let host: String
-    let unit: Unit
-    @State private var selection = ModelSelection()
-    @State private var original = ModelSelection()
-    @State private var models: [ModelEntry] = []
-    @State private var busy = false
-    @State private var loaded = false
-    @State private var apply = "idle"
-    @State private var error: Envelope?
-    private var runtime: String { unit.runtime ?? "claude" }
-    private var changed: Bool { !selection.changedFlags(from: original).isEmpty }
-
-    var body: some View {
-        ASheet("Model & context · \(unit.displayName)", subtitle: "\(unit.displayName) · \(store.label(host))", width: .narrow, busy: busy, onCancel: { dismiss() }) {
-            if !loaded {
-                LoadingBlock(inset: false)
-            } else {
-                ModelControls(selection: $selection, models: models, runtime: runtime, defaultLabel: "Keep current")
-                APopup(label: "Applies", value: ModelApply.label(apply), items: ModelApply.options.map { o in AMenuItem(o.label, id: o.id) { apply = o.id } }, selected: apply,
-                       info: "Restarts on the same conversation. Context applies \(runtime == "codex" ? "at restart" : "now") for \(RuntimeName.label(runtime)).")
-                if let error {
-                    ErrorBlock(message: error.error?.message ?? "Could not apply", hint: error.error?.hint,
-                               command: "airship " + Shell.join(CLIArgs.full(selection.unitArgv(unit.commandTarget, apply: apply, previous: original), host: host)))
-                }
-            }
-        } footer: {
-            ASheetActions(primary: "Apply", disabled: busy || !changed, loading: busy, disabledReason: "Nothing changed yet",
-                          onCancel: { dismiss() }, onPrimary: { Task { await save() } })
-        }
-        .task {
-            let (roster, _) = await store.roster(host)
-            models = roster.hosts?.first(where: { $0.id == host })?.runtimes?[runtime]?.models ?? []
-            selection = ModelSelection(model: unit.model ?? "", effort: unit.effort ?? "", context: unit.ctx_limit.map(String.init) ?? "", provider: unit.provider ?? "")
-            original = selection
-            loaded = true
-        }
-    }
-    private func save() async {
-        guard changed, !busy else { return }
-        busy = true
-        let e = await store.action(selection.unitArgv(unit.commandTarget, apply: apply, previous: original), host: host)
-        busy = false
-        if e.succeeded { dismiss() } else { error = e }
-    }
-}
-
-enum ModelApply {
-    static let options: [(id: String, label: String)] = [("idle", "At next idle"), ("next-restart", "At next restart"), ("now", "Now")]
-    static func label(_ id: String) -> String { options.first { $0.id == id }?.label ?? id }
-}
-
 // MARK: Settings → Defaults
 
 /// The usual choices stay visible; role, host, context and framework details share one disclosure.
@@ -258,7 +166,6 @@ struct DefaultsSettings: View {
     @State private var frameworks = FrameworkList()
     @State private var loaded = false
     @State private var saving = false
-    @State private var rememberedRuntime = ""
     @State private var failure: Envelope?
     @State private var failedArgs: [String] = []
 
@@ -296,16 +203,6 @@ struct DefaultsSettings: View {
                         HStack(spacing: Space.x8) {
                             APopup(value: scope.isEmpty ? "All hosts" : store.label(scope), items: [AMenuItem("All hosts", id: "") { scope = "" }] + store.hosts.map { h in AMenuItem(store.label(h), id: h) { scope = h; host = h } }, selected: scope, size: .sm)
                             APopup(value: role.capitalized, items: ["orchestrator", "agent", "lane", "default"].map { r in AMenuItem(r.capitalized, id: r) { role = r } }, selected: role, size: .sm)
-                        }
-                        if !scope.isEmpty {
-                            APopup(label: "Runtime on this host", value: rememberedRuntime.isEmpty ? "Use default" : RuntimeName.label(rememberedRuntime),
-                                   items: ([""] + ["claude", "codex"]).map { rt in AMenuItem(rt.isEmpty ? "Use default" : RuntimeName.label(rt), id: rt) {
-                                       rememberedRuntime = rt
-                                       if !store.mock {
-                                           if rt.isEmpty { store.sessionPreferences.removeObject(forKey: "newRuntime." + scope) }
-                                           else { store.sessionPreferences.set(rt, forKey: "newRuntime." + scope) }
-                                       }
-                                   } }, selected: rememberedRuntime, size: .sm)
                         }
                         if scope.isEmpty, role != "default" {
                             APopup(label: "Runtime", value: RuntimeName.label(config?["defaults"]?[role + "_runtime"]?.string ?? defaults.role_runtimes?[role] ?? ""), items: ["claude", "codex"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: [role]) } } }, size: .sm)
@@ -346,7 +243,6 @@ struct DefaultsSettings: View {
         .onChange(of: store.settingsOverridesOpen) { _, value in
             if value { overrides = true; store.settingsOverridesOpen = false }
         }
-        .onChange(of: scope) { _, value in rememberedRuntime = store.mock ? "" : store.sessionPreferences.string(forKey: "newRuntime." + value) ?? "" }
     }
     private var runtimeItems: [AMenuItem] {
         ["claude", "codex"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: ["orchestrator", "agent", "lane"]) } } }

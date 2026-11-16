@@ -6,6 +6,7 @@ struct UnitWorkspace: View {
     let term: TermTarget
     private var terminalMode: Bool { store.showsTerminal(term) }
     private var unit: Unit? { store.unitForDisplay(term) }
+    private var dialogBlocked: Blocked? { unit?.blocked.flatMap { $0.kind == "limit" ? nil : $0 } }
     var body: some View {
         Group {
             if terminalMode { TerminalPane(term: term) }
@@ -21,20 +22,16 @@ struct UnitWorkspace: View {
                 await store.chat.showHit(hit, target: term, store: store)
                 return
             }
-            ensureSession()
             guard !Task.isCancelled, store.terminal?.id == term.id, !terminalMode, store.chatVisible else { return }
             guard unit?.isCommand != true else { store.chat.close(); return }
             await store.chat.open(term, store: store, restarting: false)
-            await store.chat.readDialog(term, blocked: unit?.blocked, store: store)
+            await store.chat.readDialog(term, blocked: dialogBlocked, store: store)
         }
-        .task(id: unit?.blocked?.fingerprint) {
+        .task(id: dialogBlocked?.fingerprint) {
             guard !terminalMode, store.historyHit == nil else { return }
-            await store.chat.readDialog(term, blocked: unit?.blocked, store: store)
+            await store.chat.readDialog(term, blocked: dialogBlocked, store: store)
         }
         .onDisappear { if store.terminal?.id == term.id { store.chat.close() } }
-    }
-    private func ensureSession() {
-        store.ensureSession(term)
     }
 }
 
@@ -221,6 +218,9 @@ struct ChatPane: View {
                 Task { await commands.load(term, identity: commandIdentity, store: store, refresh: true) }
             })
         }
+        if let unit, let blocked = unit.blocked, blocked.kind == "limit" {
+            LimitCard(term: term, unit: unit, blocked: blocked)
+        }
         ForEach(proposals, id: \.1.id) { host, decision in
             DecisionCard(host: host, decision: decision, current: proposals.first?.1.id == decision.id && chat.dialog == nil)
         }
@@ -312,7 +312,7 @@ struct ChatPane: View {
     private func dock(prompt: CGFloat, noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             FileTransferFeedback(target: term)
-            if !proposals.isEmpty || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.unavailable != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
+            if !proposals.isEmpty || unit?.blocked?.kind == "limit" || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.unavailable != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
                         .padding(3)
@@ -340,7 +340,9 @@ struct ChatPane: View {
                     AIconButton("paperclip", size: .md, help: Shortcuts.find(.attachFiles).noKeyReason ?? "Attach files or images") {
                         chat.chooseAttachments(target: term, store: store)
                     }.padding(.leading, 10).padding(.bottom, 10)
-                    if let session = store.sessions[term.id] { SessionBar(session: session, composer: true).frame(maxWidth: .infinity, alignment: .leading) }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        if let unit { UnitComposerBar(term: term, unit: unit).padding(.vertical, Space.x2) }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.bottom, 10)
                     if activity == "working" || chat.interrupting {
                         AButton("Interrupt", kind: .secondary, size: .sm, key: Shortcuts.key(.interruptTurn), loading: chat.interrupting, help: unit?.interrupt_supported == false ? "Turn interruption is unavailable for this unit; open Terminal" : "Interrupt this turn; keep the conversation") { chat.interrupt(term, store: store) }
                             .disabled(chat.interrupting || unit?.interrupt_supported == false)

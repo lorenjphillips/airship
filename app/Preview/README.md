@@ -31,10 +31,10 @@ High-contrast captures append `-high.png`. Normal captures retain their old name
 
 Tour screens: `tour-sidebar`, `tour-new`, `tour-palette`, `tour-terminal`, `tour-details`, `tour-appearance`, `tour-invitation`, `tour-live-terminal`. `settings-appearance-sync` covers the opt-in OS pair controls. The first six tour screens use zero units; all are purely in-app. `settings-self-test` shows partial results and a failure hint without executing the CLI test. For keyboard QA, `AIRSHIP_KEYS=cmd+t,return,return,esc` exercises the actual Help shortcut and tour navigation. `AIRSHIP_PREVIEW_TRACE=1` writes a JSON sidecar with effective appearance, tour state and mock CLI calls for each screenshot.
 
-New-session screens: `session-fresh` (expanded bar), `session-popover` (runtime chooser using the real menu content), `session-running` (collapsed Codex session), `session-failure` (inline failure and retries), `session-lane` (role/ref only), `settings-defaults`, and `settings-overrides` (the host scope disclosed). The old create-sheet, Models and Framework previews are removed. Terminal output is a labeled synthetic example; all new-session actions guard mock mode before start/stop. Render with:
+New-thread screens: `session-fresh` (composer with the three chips and recents), `project-finder-recent`, `project-finder-query`, `project-finder-machine`, `project-finder-path` and `project-finder-empty` (the Where finder), `session-popover` (agent and account finder), `model-finder`, `session-failure` (inline failure with safe retry), `session-draft-starting`, `session-lane`, `session-limit` (usage-limit card), `settings-accounts`, `settings-defaults`, and `settings-overrides`. Mock mode reads synthetic launch options, projects and accounts and writes nothing durable. Render with:
 
 ```sh
-Preview/render-all.sh --no-build --screens session-fresh,session-popover,session-running,session-failure,session-lane,settings-defaults --contrasts normal,high /path/to/out
+Preview/render-all.sh --no-build --screens session-fresh,project-finder-query,session-popover,model-finder,session-failure,session-limit,settings-accounts --contrasts normal,high /path/to/out
 ```
 
 

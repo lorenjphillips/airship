@@ -33,3 +33,7 @@ struct ModelDisplay {
         return title.isEmpty ? "Custom model" : title
     }
 }
+
+enum RuntimeName {
+    static func label(_ runtime: String) -> String { runtime == "claude" ? "Claude Code" : runtime == "codex" ? "Codex" : runtime.capitalized }
+}

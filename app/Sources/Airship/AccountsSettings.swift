@@ -1,0 +1,216 @@
+import SwiftUI
+
+struct AccountsSettings: View {
+    @Environment(AirshipStore.self) private var store
+    @State private var host = ""
+    @State private var hostOpen = false
+    @State private var busy: String?
+    @State private var failure: Envelope?
+    @State private var command = ""
+    @State private var runtime = "claude"
+    @State private var name = ""
+
+    private var accounts: [RuntimeAccount] { store.launchCatalog.snapshot.accounts[host] ?? [] }
+    private var runtimes: [String] {
+        var seen = Set<String>()
+        return (["claude", "codex"] + accounts.compactMap(\.runtime)).filter { seen.insert($0).inserted }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: Space.x20) {
+            HStack(spacing: Space.x8) {
+                Text("Machine").textStyle(.small).foregroundStyle(P.text2)
+                SessionChip(value: host.isEmpty ? "This Mac" : store.label(host), editable: store.hosts.count > 1, help: "Accounts live on each machine", symbol: "desktopcomputer") { hostOpen.toggle() }
+                    .popover(isPresented: $hostOpen, arrowEdge: .bottom) {
+                        AFinder(placeholder: "Machine", width: Space.scaled(260), sections: { state in
+                            [FinderSection(id: "hosts", items: FinderState.filter(store.hosts.map { FinderItem(id: $0, title: store.label($0), icon: .symbol("desktopcomputer"), checked: $0 == host) }, query: state.query))]
+                        }, onSelect: { item, _ in host = item.id; hostOpen = false; reload() }, onClose: { hostOpen = false })
+                    }
+                Spacer()
+                if store.launchCatalog.refreshing { ASpinner(size: 10, color: P.text3) }
+                AButton("Refresh", kind: .quiet, size: .sm, help: "Read sign-in state and usage again") { reload() }
+            }
+            ForEach(runtimes, id: \.self) { runtime in
+                VStack(alignment: .leading, spacing: Space.x8) {
+                    HStack(spacing: Space.x6) {
+                        ProviderLogo(brand: ComposerLabels.brand(runtime))
+                        Text(RuntimeName.label(runtime)).textStyle(.heading).foregroundStyle(P.text)
+                    }
+                    let rows = accounts.filter { $0.runtime == runtime }
+                    if rows.isEmpty {
+                        Text("No accounts reported on this machine.").textStyle(.small).foregroundStyle(P.text3)
+                    }
+                    ForEach(rows) { account in row(account) }
+                }
+            }
+            Hairline()
+            VStack(alignment: .leading, spacing: Space.x8) {
+                Text("Add account").textStyle(.heading).foregroundStyle(P.text)
+                HStack(alignment: .center, spacing: Space.x8) {
+                    ASegmented([ASegment("claude", "Claude Code"), ASegment("codex", "Codex")], selection: $runtime, size: .sm).frame(width: Space.scaled(200))
+                    AField(text: $name, placeholder: "name, such as work", mono: true, onSubmit: add).frame(maxWidth: Space.scaled(200))
+                    AButton("Add", kind: .primary, size: .sm, loading: busy == "add", help: "Create a separate sign-in for this agent on " + store.label(host), action: add)
+                        .disabled(!AccountCommands.validName(name) || busy != nil)
+                }
+                Text("Each account is its own sign-in. Add one, then sign in from its row. Lowercase letters, digits and dashes.").textStyle(.caption).foregroundStyle(P.text3)
+            }
+            if let failure {
+                ErrorBlock(message: failure.error?.message ?? "Account command failed", hint: failure.error?.hint, command: command)
+            }
+        }
+        .task {
+            if host.isEmpty { host = store.inventory.first(where: \.isLocal)?.id ?? store.hosts.first ?? "" }
+            reload()
+        }
+    }
+
+    private func row(_ account: RuntimeAccount) -> some View {
+        let id = account.id ?? ""
+        let exhausted = account.exhausted()
+        return VStack(alignment: .leading, spacing: Space.x6) {
+            HStack(spacing: Space.x8) {
+                Text(account.displayName).textStyle(.bodyMedium).foregroundStyle(P.text)
+                if account.default == true { AChip("Default") }
+                if account.signed_in == false { AChip("Signed out", tone: .warn) }
+                if exhausted { AChip(ComposerLabels.reset(account.exhausted_until) ?? "Limit reached", tone: .bad) }
+                Spacer(minLength: Space.x8)
+                AButton(account.signed_in == false ? "Sign in" : "Sign in again", kind: account.signed_in == false ? .primary : .quiet, size: .sm, loading: busy == "sign-in:" + id,
+                        help: "Open this account's sign-in in a terminal") { signIn(account) }
+                if account.default != true {
+                    AButton("Make default", kind: .quiet, size: .sm, loading: busy == "default:" + id, help: "Use for new threads on this machine") { run(AccountCommands.makeDefault(id), tag: "default:" + id) }
+                }
+                if account.home != nil {
+                    AButton("Remove", kind: .destructive, size: .sm, loading: busy == "rm:" + id, help: "Remove this account and its sign-in from this machine") { run(AccountCommands.remove(id), tag: "rm:" + id) }
+                }
+            }
+            if !account.identity.isEmpty { Text(account.identity).textStyle(.caption).foregroundStyle(P.text2).textSelection(.enabled) }
+            ForEach(Array((account.windows ?? []).enumerated()), id: \.offset) { _, window in
+                HStack(spacing: Space.x8) {
+                    Text(window.id ?? "window").textStyle(.caption).foregroundStyle(P.text3).frame(width: Space.scaled(28), alignment: .leading)
+                    FinderMeter(value: window.used_percent ?? 0)
+                    Text("\(Int((window.used_percent ?? 0).rounded()))%").textStyle(.caption).foregroundStyle(P.text2)
+                    if let reset = ComposerLabels.reset(window.resets_at) { Text(reset).textStyle(.caption).foregroundStyle(P.text3) }
+                }
+            }
+        }
+        .padding(Space.x12)
+        .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+        .stroked(P.border, radius: Radius.r3)
+        .disabled(busy != nil)
+    }
+
+    private func reload() { store.refreshLaunchCatalog(force: true) }
+
+    private func add() {
+        guard AccountCommands.validName(name) else { return }
+        let args = AccountCommands.add(runtime: runtime, name: name)
+        run(args, tag: "add") { name = "" }
+    }
+
+    private func run(_ args: [String], tag: String, done: @escaping () -> Void = {}) {
+        guard busy == nil, !host.isEmpty else { return }
+        busy = tag; failure = nil
+        let target = host
+        Task {
+            let result = await store.cli.run(args, host: target)
+            command = "airship " + Shell.join(CLIArgs.full(args, host: target))
+            busy = nil
+            if result.succeeded { done(); reload() } else { failure = result }
+        }
+    }
+
+    private func signIn(_ account: RuntimeAccount) {
+        guard busy == nil, let id = account.id, !host.isEmpty else { return }
+        busy = "sign-in:" + id; failure = nil
+        let target = host
+        Task {
+            let args = AccountCommands.signIn(id)
+            let result = await store.cli.run(args, host: target, timeout: 60)
+            command = "airship " + Shell.join(CLIArgs.full(args, host: target))
+            busy = nil
+            guard result.succeeded, let unit = result.data?["unit"]?.string, !unit.isEmpty else {
+                failure = result.succeeded ? .local("sign_in_response", "The sign-in terminal did not report its name", hint: "Refresh, then open it from the sidebar.") : result
+                return
+            }
+            store.openSignIn(host: target, unit: unit)
+        }
+    }
+}
+
+@MainActor extension AirshipStore {
+    func openSignIn(host: String, unit: String) {
+        refresh()
+        settingsOpen = false
+        if !mock { ShellSettingsWindow.shared.set(open: false, store: self); ShellState.shared.mainWindow?.makeKeyAndOrderFront(nil) }
+        terminalModes[host + "|" + unit] = true
+        ShellState.shared.selection = .unit(host: host, name: unit)
+        ShellState.shared.terminalAutofocus = true
+        openTerminal(host, unit, title: "Sign in")
+    }
+}
+
+struct LimitCard: View {
+    @Environment(AirshipStore.self) private var store
+    let term: TermTarget
+    let unit: Unit
+    let blocked: Blocked
+    @State private var busy = false
+    @State private var others = false
+    @State private var waiting: String?
+    @State private var failure: Envelope?
+
+    private var runtime: String { unit.runtime ?? "" }
+    private var account: String { blocked.account ?? unit.account ?? "" }
+    private var key: String { account + "|" + String(blocked.until ?? 0) }
+
+    var body: some View {
+        let snapshot = store.launchCatalog.snapshot
+        let alternative = LaunchResolver.alternative(to: account, runtime: runtime, host: term.host, snapshot: snapshot)
+        let multiple = LaunchResolver.multipleAccounts(snapshot, host: term.host, runtime: runtime)
+        if waiting != key {
+            VStack(alignment: .leading, spacing: Space.x8) {
+                HStack(spacing: Space.x8) {
+                    Image(systemName: "hourglass").foregroundStyle(P.warnFg)
+                    Text(LimitNotice.title(runtime: runtime, account: account, multiple: multiple)).textStyle(.bodyMedium).foregroundStyle(P.text)
+                }
+                Text(LimitNotice.detail(until: blocked.until, alternative: alternative)).textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
+                HStack(spacing: Space.x8) {
+                    if let alternative, let id = alternative.id {
+                        AButton("Continue on " + alternative.displayName, kind: .primary, size: .sm, loading: busy, help: "Restart this conversation under the other account") { switchTo(id) }
+                    }
+                    if snapshot.accounts(host: term.host, runtime: runtime).count > 2 {
+                        AButton("Other account…", kind: .secondary, size: .sm) { others.toggle() }
+                            .popover(isPresented: $others, arrowEdge: .top) {
+                                AgentFinder(host: term.host, runtime: runtime, selected: (runtime, account), choose: { _, next, _ in others = false; switchTo(next) }, close: { others = false })
+                            }
+                    }
+                    if alternative == nil {
+                        AButton("Accounts…", kind: .secondary, size: .sm, help: "Add or sign in to another account") { store.settingsTab = "Accounts"; store.settingsOpen = true }
+                    }
+                    AButton("Wait", kind: .quiet, size: .sm, help: "Hide this until the limit changes") { waiting = key }
+                }.disabled(busy || !store.canMutate(term.host))
+                if let failure {
+                    ErrorBlock(message: failure.error?.message ?? "Could not switch account", hint: failure.error?.hint,
+                               command: "airship " + Shell.join(CLIArgs.full(UnitAccount.restartArgv(unit, account: account), host: term.host)))
+                }
+            }
+            .padding(Space.cardPad)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(P.warnSoft, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+            .accessibilityElement(children: .contain)
+        }
+    }
+
+    private func switchTo(_ next: String) {
+        guard !busy, AccountID.name(next) != AccountID.name(account) else { return }
+        busy = true; failure = nil
+        Task {
+            let result = await store.action(UnitAccount.restartArgv(unit, account: next), host: term.host, silent: true)
+            busy = false
+            if result.succeeded {
+                store.setToast(Toast(message: "Continuing on " + AccountID.name(next), error: false))
+                store.refreshLaunchCatalog(force: true)
+            } else { failure = result }
+        }
+    }
+}

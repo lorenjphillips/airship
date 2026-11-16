@@ -151,13 +151,10 @@ final class TranscriptTests: XCTestCase {
         XCTAssertNotNil(store.chat.unavailable)
         XCTAssertFalse(cli.calls.contains { $0.contains("--follow") })
         store.terminalModes[target.id] = false
-        let fresh = SessionLaunch(CreateState(host: "studio")); fresh.target = target
-        store.sessions[target.id] = fresh
         await store.chat.open(target, store: store)
         XCTAssertEqual(store.terminalModes[target.id], false, "a fresh idle session keeps its composer")
         XCTAssertTrue(store.chat.history.items.isEmpty)
         XCTAssertNotNil(store.chat.unavailable)
-        fresh.markSubmitted(); fresh.pendingText = "First message"
         await store.chat.open(target, store: store)
         XCTAssertNotNil(store.chat.unavailable, "Missing first transcript is explicit and does not hide the composer")
         XCTAssertFalse(store.chat.ended)

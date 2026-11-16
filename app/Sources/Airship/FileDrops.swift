@@ -56,6 +56,7 @@ struct FileTransfer: Equatable {
     init(store: AirshipStore) { self.store = store }
 
     func entered(_ pasteboard: NSPasteboard) -> NSDragOperation {
+        if let draft = store?.pendingSession, draft.editable, pasteboard.availableType(from: [.fileURL, FileDropDecoder.selectionType]) != nil { return .copy }
         guard let store, let target = store.terminal, FileDropDecoder.accepts(pasteboard), store.acceptsFileDrop(target) else { return [] }
         store.hoverFileDrop(target.id)
         return .copy
@@ -66,6 +67,7 @@ struct FileTransfer: Equatable {
     func perform(_ pasteboard: NSPasteboard) -> Bool {
         guard let store else { return false }
         store.hoverFileDrop(nil)
+        if let draft = store.pendingSession, draft.editable { return stage(pasteboard, in: draft) }
         guard let target = store.terminal, store.acceptsFileDrop(target) else { return false }
         let files = FileDropDecoder.read(pasteboard)
         guard !files.isEmpty else { return false }
@@ -87,7 +89,16 @@ struct FileTransfer: Equatable {
         }
     }
 
+    private func stage(_ pasteboard: NSPasteboard, in draft: ThreadDraft) -> Bool {
+        let urls = FileDropDecoder.read(pasteboard).urls
+        draft.attach(urls)
+        return !urls.isEmpty
+    }
+
     func attach(_ pasteboard: NSPasteboard) -> Bool {
+        if let draft = store?.pendingSession, draft.editable {
+            return pasteboard.availableType(from: [.fileURL]) != nil && stage(pasteboard, in: draft)
+        }
         guard let store, let target = store.terminal, !store.showsTerminal(target), store.canCompose(target),
               pasteboard.availableType(from: [.fileURL]) != nil || pasteboard.availableType(from: [.string]) == nil else { return false }
         let files = FileDropDecoder.read(pasteboard)

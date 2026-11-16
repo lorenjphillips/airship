@@ -171,7 +171,7 @@ enum CLIArgs {
         if args.contains(where: { ["--repair", "--canary", "--live"].contains($0.split(separator: "=", maxSplits: 1).first.map(String.init) ?? "") }) { return false }
         let head = args.prefix(2).joined(separator: " ")
         if ["status", "doctor", "version"].contains(args.first ?? "") { return true }
-        return ["host ls", "framework describe", "framework ls", "models ls", "models defaults", "config get", "service status"].contains(head)
+        return ["host ls", "framework describe", "framework ls", "models ls", "models defaults", "config get", "service status", "accounts ls"].contains(head)
     }
 
     static func connectionFailure(_ envelope: Envelope) -> Bool {
@@ -213,7 +213,7 @@ enum CLIArgs {
     /// `args` plus `--host <h>` (unless already given) and `--json`.
     static func full(_ args: [String], host: String?) -> [String] {
         // Option values may themselves look like globals or the argv separator.
-        let valued: Set<String> = ["--accepts", "--access", "--app", "--apply", "--around", "--as", "--asker", "--attach", "--attach-range", "--attachment", "--attempt", "--base", "--base-url", "--before", "--block", "--branch", "--cap", "--carry", "--choose", "--code", "--confirm", "--context", "--conversation-revision", "--ctx-limit", "--cwd", "--dest-down", "--effort", "--emulate", "--evacuate-target", "--extends", "--extra-path", "--file", "--fingerprint", "--for", "--format", "--framework", "--full", "--header", "--heavy-slots", "--host", "--https-origin", "--ids", "--interval", "--key", "--launch-id", "--label", "--last-message", "--leave", "--limit", "--lines", "--message", "--min-disk-gb", "--min-free-pct", "--model", "--name", "--note", "--only", "--option", "--parallel", "--parent", "--permissions", "--port", "--prompt", "--prompt-file", "--provider", "--question", "--rec", "--rename", "--render", "--resume", "--revision", "--role", "--runtime", "--session", "--set", "--slots", "--ssh", "--state", "--status", "--statusline-command", "--tag", "--tags", "--tail", "--text", "--tier", "--timeout", "--to", "--unattended", "--unit", "--until", "--wait", "--weight", "--when", "--wire-api"]
+        let valued: Set<String> = ["--accepts", "--access", "--account", "--request-id", "--path", "--prefix", "--app", "--apply", "--around", "--as", "--asker", "--attach", "--attach-range", "--attachment", "--attempt", "--base", "--base-url", "--before", "--block", "--branch", "--cap", "--carry", "--choose", "--code", "--confirm", "--context", "--conversation-revision", "--ctx-limit", "--cwd", "--dest-down", "--effort", "--emulate", "--evacuate-target", "--extends", "--extra-path", "--file", "--fingerprint", "--for", "--format", "--framework", "--full", "--header", "--heavy-slots", "--host", "--https-origin", "--ids", "--interval", "--key", "--launch-id", "--label", "--last-message", "--leave", "--limit", "--lines", "--message", "--min-disk-gb", "--min-free-pct", "--model", "--name", "--note", "--only", "--option", "--parallel", "--parent", "--permissions", "--port", "--prompt", "--prompt-file", "--provider", "--question", "--rec", "--rename", "--render", "--resume", "--revision", "--role", "--runtime", "--session", "--set", "--slots", "--ssh", "--state", "--status", "--statusline-command", "--tag", "--tags", "--tail", "--text", "--tier", "--timeout", "--to", "--unattended", "--unit", "--until", "--wait", "--weight", "--when", "--wire-api"]
         var options: [String] = [], tail: [String] = []
         var hasHost = false, hasJSON = false, i = 0
         while i < args.count {
@@ -471,14 +471,14 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
 /// Synthetic fixtures (app/Fixtures). Times are stored as negative "seconds ago" so renders look live.
 enum Fixtures {
     static let timeKeys: Set<String> = ["observed_at", "resets_at", "ts", "since", "created", "started", "closed", "changed_at", "activity_since",
-                                        "updated", "moved_at", "self_heal_at", "roster_at", "cooldown_until", "answered", "delivered_at"]
+                                        "updated", "moved_at", "self_heal_at", "roster_at", "cooldown_until", "answered", "delivered_at", "last_used"]
 
     static func relativize(_ v: JSONValue, now: Double = Date().timeIntervalSince1970) -> JSONValue {
         switch v {
         case .object(let o):
             var out: [String: JSONValue] = [:]
             for (k, x) in o {
-                if k == "resets_at", case .number(let n) = x, abs(n) < 604800 { out[k] = .number((now + n).rounded()) }
+                if ["resets_at", "exhausted_until", "until"].contains(k), case .number(let n) = x, abs(n) < 604800 { out[k] = .number((now + n).rounded()) }
                 else if timeKeys.contains(k), case .number(let n) = x, n < 0 { out[k] = .number((now + n).rounded()) }
                 else { out[k] = relativize(x, now: now) }
             }

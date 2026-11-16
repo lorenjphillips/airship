@@ -86,7 +86,7 @@ final class NativeChecks {
         try drafts()
         try compile("programmatic", sources: sources(["Model", "ProgrammaticSessions"]) + [labels, harness("ProgrammaticHarness")])
         try compile("composer", sources: sources(["ComposerCommand"]) + [harness("ComposerCommandsHarness")])
-        try compile("project-folders", sources: protocolSources + sources(["ProjectFolders"]) + [labels, harness("ProjectFoldersHarness")])
+        try compile("launch", sources: protocolSources + sources(["ModelDisplay", "ProjectFolders", "FuzzyMatch", "LaunchOptions", "LaunchTarget", "ProjectIndex", "ComposerRows", "DesignSystem/FinderState"]) + [labels, harness("LaunchHarness")], arguments: [work.appendingPathComponent("launch-options.json").path])
         try compile("zoom", sources: sources(["DesignSystem/Zoom"]) + [harness("ZoomHarness")])
         try compile("notifications", sources: sources(["Model", "Notifier"]) + [labels, harness("NotificationPersistenceHarness")], arguments: [work.appendingPathComponent("ledger.json").path])
         try compile("icons", sources: sources(["DesignSystem/AppIconAssets", "DesignSystem/AppIconManager"]) + [harness("IconHarness")])

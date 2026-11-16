@@ -118,7 +118,7 @@ enum ShortcutMenu: String, CaseIterable {
 
 enum ShortcutID: String, CaseIterable {
     // Global
-    case chatMode, palette, shortcuts, settings, new, newOrchestrator, newLane, newAgent, addHost, reconnect, close, closeWindow, toggleTerminal, toggleExplorer
+    case chatMode, palette, shortcuts, settings, new, pickWhere, pickAgent, pickModel, addHost, reconnect, close, closeWindow, toggleTerminal, toggleExplorer
     case findNext, findPrevious, findClose, historySearch, savedDrafts
     case filter, focusList, focusTerminal, unitN, hostN, nextUnit, previousUnit, nextDecision, previousDecision, acceptAll, copyCommand
     case fontBigger, fontSmaller, fontReset, escape, undoAction, tour, appearance, snoozeEvacuate
@@ -193,6 +193,9 @@ enum Shortcuts {
         Shortcut(id: .copyLastReply, title: "Copy Last Reply", chord: Chord("C", [.control, .shift, .command]), scope: .chat, menu: .edit),
         Shortcut(id: .sessionNext, title: "Next Session Chip", chord: Chord("]", [.shift, .command]), scope: .chat, menu: .go),
         Shortcut(id: .sessionPrevious, title: "Previous Session Chip", chord: Chord("[", [.shift, .command]), scope: .chat, menu: .go),
+        Shortcut(id: .pickWhere, title: "Choose Project", chord: Chord("P"), scope: .chat, bindsInMenu: false),
+        Shortcut(id: .pickAgent, title: "Choose Agent", chord: Chord("A", [.control, .command]), scope: .chat, bindsInMenu: false),
+        Shortcut(id: .pickModel, title: "Choose Model", chord: Chord("M", [.shift, .command]), scope: .chat, bindsInMenu: false),
         Shortcut(id: .controlActivate, title: "Activate Focused Control", chord: Chord("␣", []), scope: .controls, alternates: ["⏎"], bindsInMenu: false),
         Shortcut(id: .controlMenu, title: "Navigate Open Menu", chord: Chord("↓", []), scope: .controls, alternates: ["↑", "⎋ closes"], bindsInMenu: false),
         Shortcut(id: .tourNext, title: "Next Tour Step", chord: Chord("⏎", []), scope: .tour, alternates: ["→"], bindsInMenu: false),
@@ -214,10 +217,7 @@ enum Shortcuts {
         Shortcut(id: .palette, title: "Search", chord: Chord("K"), scope: .global, menu: .go),
         Shortcut(id: .shortcuts, title: "Keyboard Shortcuts", chord: Chord("/"), scope: .global, menu: .help),
         Shortcut(id: .settings, title: "Settings…", chord: Chord(","), scope: .global, menu: .app),
-        Shortcut(id: .new, title: "New Orchestrator", chord: Chord("N"), scope: .global, menu: .file),
-        Shortcut(id: .newOrchestrator, title: "New Orchestrator (alt)", chord: Chord("N", [.shift, .command]), scope: .global, menu: .file),
-        Shortcut(id: .newLane, title: "New Lane", chord: Chord("N", [.control, .command]), scope: .global, menu: .file),
-        Shortcut(id: .newAgent, title: "New Agent", chord: Chord("N", [.option, .command]), scope: .global, menu: .file),
+        Shortcut(id: .new, title: "New Thread", chord: Chord("N"), scope: .global, menu: .file),
         Shortcut(id: .addHost, title: "Add Machine…", chord: Chord("N", [.option, .shift, .command]), scope: .global, menu: .file),
         Shortcut(id: .close, title: "Close", chord: Chord("W"), scope: .global, menu: .file),
         Shortcut(id: .closeWindow, title: "Close Window", chord: Chord("W", [.shift, .command]), scope: .global, menu: .file),
@@ -248,7 +248,7 @@ enum Shortcuts {
         Shortcut(id: .openTerminal, title: "Open Terminal", chord: Chord("⏎", []), scope: .list, menu: .unit, alternates: ["⌘O"], menuChord: Chord("O")),
         Shortcut(id: .sendMessage, title: "Send Message…", chord: Chord("⏎"), scope: .list, menu: .unit),
         Shortcut(id: .details, title: "Details", chord: Chord("␣", []), scope: .list, menu: .unit, alternates: ["⌘I"], menuChord: Chord("I")),
-        Shortcut(id: .modelContext, title: "Model & Context…", chord: Chord(",", [.option, .command]), scope: .list, menu: .unit),
+        Shortcut(id: .modelContext, title: "Model…", chord: Chord(",", [.option, .command]), scope: .list, menu: .unit),
         Shortcut(id: .refreshContext, title: "Refresh Context", chord: Chord("R", [.option, .command]), scope: .list, menu: .unit),
         Shortcut(id: .autoNudges, title: "Auto Nudges", chord: Chord("A", [.option, .command]), scope: .list, menu: .unit),
         Shortcut(id: .restart, title: "Restart", chord: Chord("R", [.control, .command]), scope: .list, menu: .unit),
@@ -314,13 +314,13 @@ enum Shortcuts {
 
     /// App navigation that deliberately crosses terminal focus. Everything else passes through.
     static let terminalAppActions: Set<ShortcutID> = [
-        .palette, .shortcuts, .settings, .new, .newOrchestrator, .newLane, .newAgent, .addHost,
+        .palette, .shortcuts, .settings, .new, .addHost,
         .close, .closeWindow, .reconnect, .toggleTerminal, .chatMode, .toggleExplorer, .focusComposer,
         .historySearch, .focusList, .focusTerminal, .unitN, .hostN, .nextUnit, .previousUnit,
         .tour, .appearance, .fontBigger, .fontSmaller, .fontReset,
     ]
     static var composerReturn: Chord { Chord(find(.chatSend).alternates[0], []) }
-    static let chatCommands: [ShortcutID] = [.interruptTurn, .chatSend, .chatLatest, .chatEarlier, .toolToggle, .copyLastReply, .sessionNext, .sessionPrevious]
+    static let chatCommands: [ShortcutID] = [.interruptTurn, .chatSend, .chatLatest, .chatEarlier, .toolToggle, .copyLastReply, .sessionNext, .sessionPrevious, .pickWhere, .pickAgent, .pickModel]
 
     /// ⌘.: the system's Cancel. Sheets, the palette, toasts, armed confirms and the selection all treat it as ⎋.
     static let cancelChord = Chord(".")

@@ -1,0 +1,120 @@
+import Foundation
+
+enum ComposerLabels {
+    static func place(cwd: String, host: String) -> String { clipped(ProjectPath.name(cwd), 26) + " · " + clipped(host, 18) }
+
+    static func clipped(_ text: String, _ limit: Int) -> String {
+        guard text.count > limit, limit > 4 else { return text }
+        let head = (limit - 1) / 2, tail = limit - 1 - head
+        return text.prefix(head) + "…" + text.suffix(tail)
+    }
+
+    static func agent(runtime: String, account: String, multiple: Bool) -> String {
+        let name = runtime.isEmpty ? "Agent" : RuntimeName.label(runtime)
+        let label = AccountID.name(account)
+        return multiple && !label.isEmpty ? name + " · " + clipped(label, 18) : name
+    }
+
+    static func model(_ id: String, effort: String, agent: LaunchAgent?) -> String {
+        let name = clipped(id.isEmpty ? "Default model" : agent?.model(id)?.name ?? ModelDisplay.readable(id), 28)
+        return effort.isEmpty ? name : name + " · " + effort.capitalized
+    }
+
+    static func brand(_ runtime: String) -> String? { runtime == "claude" ? "anthropic" : runtime == "codex" ? "openai" : nil }
+
+    static func reset(_ time: Double?) -> String? {
+        guard let time, time > 0 else { return nil }
+        let formatter = DateFormatter()
+        let date = Date(timeIntervalSince1970: time)
+        formatter.dateFormat = Calendar.current.isDateInToday(date) ? "HH:mm" : "EEE HH:mm"
+        return "resets " + formatter.string(from: date)
+    }
+}
+
+enum AgentRows {
+    static func items(host: String, snapshot: LaunchSnapshot, runtime only: String? = nil, selected: (runtime: String, account: String), now: Double = Date().timeIntervalSince1970) -> [FinderItem] {
+        let agents = (snapshot.host(host)?.agents ?? []).filter { only == nil || $0.runtime == only }
+        return agents.map { agent in
+            let runtime = agent.runtime ?? "", account = agent.account ?? ""
+            let multiple = LaunchResolver.multipleAccounts(snapshot, host: host, runtime: runtime)
+            let record = snapshot.account(host: host, id: account)
+            let exhausted = record?.exhausted(at: now) == true
+            let status = agent.installed == false ? nil : agent.signed_in == false ? "Signed out" : exhausted ? ComposerLabels.reset(record?.exhausted_until) ?? "Limit reached" : nil
+            let identity = record?.identity ?? ""
+            return FinderItem(id: runtime + "|" + account, title: ComposerLabels.agent(runtime: runtime, account: account, multiple: multiple),
+                              subtitle: !identity.isEmpty ? identity : agent.version.map { "v" + $0 }, detail: status, icon: .brand(ComposerLabels.brand(runtime)),
+                              checked: runtime == selected.runtime && (AccountID.name(account) == AccountID.name(selected.account) || !multiple),
+                              disabledReason: agent.installed == false ? "Not installed" : nil,
+                              meter: record?.windows?.isEmpty == false ? record?.usedPercent : nil)
+        }
+    }
+
+    static func parse(_ id: String) -> (runtime: String, account: String) {
+        guard let bar = id.firstIndex(of: "|") else { return (id, "") }
+        return (String(id[..<bar]), String(id[id.index(after: bar)...]))
+    }
+}
+
+enum ModelRows {
+    static func items(agent: LaunchAgent?, selected: String, effort: String, defaultTitle: String, query: String) -> [FinderItem] {
+        let models = agent?.models ?? []
+        let brand = ComposerLabels.brand(agent?.runtime ?? "")
+        let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
+        let fallback = agent?.default_model.flatMap { id in id.isEmpty ? nil : agent?.model(id)?.name ?? ModelDisplay.readable(id) }
+        var rows = [FinderItem(id: "", title: defaultTitle, subtitle: fallback, icon: .brand(brand), checked: selected.isEmpty)]
+        rows += models.filter { $0.id != nil && (searching || $0.hidden != true || $0.id == selected) }.map { model in
+            FinderItem(id: model.id ?? "", title: model.name, subtitle: model.name == model.id ? nil : model.id,
+                       detail: model.id == selected && !effort.isEmpty ? effort.capitalized : nil, icon: .brand(brand), checked: model.id == selected, monoSubtitle: true)
+        }
+        if !selected.isEmpty, agent?.model(selected) == nil {
+            rows.append(FinderItem(id: selected, title: ModelDisplay.readable(selected), subtitle: selected, icon: .brand(brand), checked: true, monoSubtitle: true))
+        }
+        guard searching else { return rows }
+        let typed = query.trimmingCharacters(in: .whitespaces)
+        var matches = FinderState.filter(rows, query: typed)
+        if !typed.contains(" "), !rows.contains(where: { $0.id == typed }) {
+            matches.append(FinderItem(id: typed, title: "Use " + typed, subtitle: "custom model id", icon: .symbol("plus")))
+        }
+        return matches
+    }
+
+    static func efforts(agent: LaunchAgent?, model: String) -> [String] {
+        let id = model.isEmpty ? agent?.default_model ?? "" : model
+        return agent?.model(id)?.efforts ?? []
+    }
+
+    static func step(_ effort: String, by delta: Int, efforts: [String]) -> String {
+        let options = [""] + efforts
+        let index = options.firstIndex(of: effort) ?? 0
+        return options[(index + delta + options.count) % options.count]
+    }
+}
+
+enum UnitAccount {
+    static func restartArgv(_ unit: Unit, account: String) -> [String] {
+        ["restart", unit.commandTarget, "--account", AccountID.name(account)]
+    }
+}
+
+enum AccountCommands {
+    static func add(runtime: String, name: String) -> [String] { ["accounts", "add", runtime, name] }
+    static func makeDefault(_ id: String) -> [String] { ["accounts", "default", id] }
+    static func remove(_ id: String) -> [String] { ["accounts", "rm", id] }
+    static func signIn(_ id: String) -> [String] { ["accounts", "sign-in", id] }
+
+    static func validName(_ name: String) -> Bool {
+        !name.isEmpty && name.count <= 32 && name.allSatisfy { ($0.isLowercase && $0.isLetter && $0.isASCII) || ($0.isNumber && $0.isASCII) || $0 == "-" } && name.first != "-"
+    }
+}
+
+enum LimitNotice {
+    static func title(runtime: String, account: String, multiple: Bool) -> String {
+        ComposerLabels.agent(runtime: runtime, account: account, multiple: multiple) + " reached its usage limit"
+    }
+
+    static func detail(until: Double?, alternative: RuntimeAccount?) -> String {
+        let reset = ComposerLabels.reset(until).map { $0.prefix(1).uppercased() + $0.dropFirst() + "." }
+        if let alternative { return [reset, "Continue the same conversation on " + alternative.displayName + ", or wait."].compactMap { $0 }.joined(separator: " ") }
+        return [reset, "No other signed-in account has capacity on this machine."].compactMap { $0 }.joined(separator: " ")
+    }
+}

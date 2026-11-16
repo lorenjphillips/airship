@@ -1,0 +1,40 @@
+{
+  "command": "folders",
+  "data": {
+    "entries": [
+      {
+        "name": "Documents",
+        "path": "/home/you/Documents",
+        "repository": false,
+        "symlink": false
+      },
+      {
+        "name": "Projects",
+        "path": "/home/you/Projects",
+        "repository": false,
+        "symlink": false
+      },
+      {
+        "name": "Prototypes",
+        "path": "/home/you/Prototypes",
+        "repository": true,
+        "symlink": false
+      },
+      {
+        "name": "work",
+        "path": "/home/you/work",
+        "repository": false,
+        "symlink": false
+      }
+    ],
+    "home": "/home/you",
+    "host": "studio",
+    "parent": "/home",
+    "path": "/home/you",
+    "truncated": false
+  },
+  "host": "studio",
+  "ok": true,
+  "schema": "airship/v1",
+  "warnings": []
+}

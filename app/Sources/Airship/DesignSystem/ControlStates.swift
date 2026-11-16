@@ -25,7 +25,7 @@ struct ControlStatesPreview: View {
     }
     @ViewBuilder private func sample(_ row: String) -> some View {
         switch row {
-        case "Project folder": ProjectFolderRow(folder: ProjectFolder(name: "Example app", path: "/workspace/example", repository: true)) {}
+        case "Project folder": SessionChip(value: "Example app · Studio", help: "Project folder and machine", symbol: "folder") {}
         case "Zoom": AStepper(value: .constant(Double(ZoomState.shared.level)), range: -2...4, format: { _ in ZoomState.shared.percentage })
         case "Take over": AButton("Take over", kind: .secondary, size: .sm) {}
         case "Interrupt": AButton("Interrupt", kind: .secondary, size: .sm, help: Shortcuts.help("Interrupt turn", .interruptTurn)) {}

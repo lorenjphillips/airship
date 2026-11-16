@@ -34,7 +34,7 @@ struct QueuedAnswer: Codable, Equatable {
 }
 
 enum AppSheet: Identifiable {
-    case removeHost(String), permissions(String), permissionUndo(String, String), models(String, Unit), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, historySearch, savedDrafts, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
+    case removeHost(String), permissions(String), permissionUndo(String, String), addHost, hostHealth(String), move(PendingMove), evacuate(String), details(String), checks([Check]), shortcuts, historySearch, savedDrafts, send(String, Unit), rename(String, Unit), adopt(String, OtherPane)
     var id: String { String(describing: self) }
 }
 
@@ -107,10 +107,8 @@ enum ConnectionPhase: String {
     var writtenFiles: [String] = []
     var framework = FrameworkDescribe()
     var frameworkList = FrameworkList()
-    var launchQueued = false
-    var pendingSession: SessionLaunch?
-    var sessions: [String: SessionLaunch] = [:]
-    var ownedSessions: [String: SessionLaunch] = [:]
+    var pendingSession: ThreadDraft?
+    let launchCatalog: LaunchCatalog
     var terminal: TermTarget? {
         willSet { if terminal?.id != newValue?.id { laneDetails.invalidate(); fileDropHover = nil } }
     }
@@ -158,7 +156,7 @@ enum ConnectionPhase: String {
         return target.id + "|" + (unit?.takeoverIdentity ?? "unknown")
     }
     func canCompose(_ target: TermTarget) -> Bool {
-        guard let unit = unitForDisplay(target) else { return historyHit == nil && sessions[target.id]?.submitted == false }
+        guard let unit = unitForDisplay(target) else { return false }
         return unit.allowsComposition(takenOver: takenOver.contains(takeoverKey(target)))
     }
     func canSend(_ target: TermTarget) -> Bool {
@@ -231,6 +229,7 @@ enum ConnectionPhase: String {
         fixtures = mock ? Fixtures.directory(env: env) : nil
         cli = runner ?? (mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey))))
         answers = AnswerQueue(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("queued-answers.json"))
+        launchCatalog = LaunchCatalog(cache: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("launch-options.json"))
         notifier = Notifier(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock && runner == nil)
         snapshots = SnapshotCache(directory: mock ? nil : snapshotDirectory ?? (runner != nil ? nil : AirshipPaths.support.appendingPathComponent("Snapshots", isDirectory: true)))
         frameTable.onChange = { [weak self] _ in self?.refreshStale(); self?.rebuildRows() }
@@ -449,6 +448,7 @@ enum ConnectionPhase: String {
             localHost = hosts.first(where: \.isLocal)?.id ?? localHost
             if changed { feed?.restart() }
             for id in hosts.compactMap(\.id) where lastSeen[id] == nil { lastSeen[id] = Date() }
+            if changed, launchCatalog.requested { refreshLaunchCatalog(force: true) }
         } else if !e.succeeded, report { show(e, args: ["host", "ls"]) }
         return e
     }
@@ -514,9 +514,6 @@ enum ConnectionPhase: String {
                 if historyUnits[id] != current { historyUnits[id] = current; reloadHistory(id) }
             }
             if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
-            for unit in visible.units ?? [] {
-                if unit.activity == "idle" { sessions[id + "|" + unit.displayName]?.record("idle.observed") }
-            }
             // A completed choose is newer than any frame already in flight.
             for key in Array(clearedDialogs.keys) where key.hasPrefix(id + "|") {
                 let target = String(key.dropFirst(id.count + 1))
@@ -541,11 +538,10 @@ enum ConnectionPhase: String {
                 }
                 if let unit = visible.units?.first(where: { $0.displayName == target.target && ($0.unit_id == nil || previous?.unit_id == nil || $0.unit_id == previous?.unit_id) }) ?? previous {
                     if previous?.conversationBinding != unit.conversationBinding {
-                        laneDetails.invalidate(); cancelDraftReads(sessions[target.id]); chat.invalidateProjection()
+                        laneDetails.invalidate(); chat.invalidateProjection()
                     }
                     selectedUnit = (target.id, unit)
                     retainedUnits[target.id] = unit
-                    selectSession(target, unit: unit)
                 }
             }
             let changed = frames[id] != visible
@@ -556,6 +552,7 @@ enum ConnectionPhase: String {
                 chat.observeQueue(queue, target: target)
             }
             feedState(true)
+            if feedsEnabled, !launchCatalog.requested, visible.reachable != false { refreshLaunchCatalog() }
             if visible.reachable != false { connectionRecovered(id) }
             if reconnected, visible.reachable != false, visible.error == nil, let target = terminal, target.host == id {
                 chat.reconnect(target, store: self)
@@ -584,7 +581,6 @@ enum ConnectionPhase: String {
                 laneDetails.invalidate()
                 chat.close(); chat.ended = true
             }
-            if pendingSession?.state.host == id { cancelDraftReads(pendingSession) }
         case .resync:
             frameTimes.removeAll()
             lastSeen.removeAll()
@@ -667,21 +663,19 @@ enum ConnectionPhase: String {
         let previous = terminal.flatMap { unitForDisplay($0) }
         let next = unit ?? self.unit(host, target) ?? retainedUnits[id]
         if terminal?.id != id || previous?.conversationBinding != next?.conversationBinding {
-            if let prior = terminal { cancelDraftReads(sessions[prior.id]) }
             laneDetails.invalidate(); chat.invalidateProjection()
         }
         if historyHit?.host != host || historyHit?.unit != target { historyHit = nil }
         if terminal?.id != id { selectedUnit = nil }
         if let next { selectedUnit = (id, next); retainedUnits[id] = next }
-        selectSession(destination, unit: next)
         if destination.isPane { terminalModes[id] = true }
         chat.selectDraft(destination, store: self)
         saveNewDraft(pendingSession)
-        cancelDraftReads(pendingSession); pendingSession = nil
+        pendingSession = nil
         terminal = destination
         if terminals.peek(id)?.ended != false { endedTerminals.remove(id) }
     }
-    func closeTerminal() { saveNewDraft(pendingSession); cancelDraftReads(pendingSession); if let target = terminal { cancelDraftReads(sessions[target.id]) }; historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
+    func closeTerminal() { saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     /// The open unit's folder when it runs on this Mac; the Explorer marks it.
     var terminalFolder: String? {
@@ -689,7 +683,7 @@ enum ConnectionPhase: String {
         return unit(t.host, t.target)?.dir
     }
     func newAgent(in dir: String) {
-        beginNew("agent", host: inventory.first(where: \.isLocal)?.id ?? "local", folder: dir)
+        beginNew(host: inventory.first(where: \.isLocal)?.id ?? "local", folder: dir)
     }
     func revealDecision(_ id: String) { focusedDecision = id; if !mock { NSApp.activate(ignoringOtherApps: true) } }
     func focus(host: String, unit: String?) { if let unit { openTerminal(host, unit) }; NSApp.activate(ignoringOtherApps: true) }
@@ -773,5 +767,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); cancelDraftReads(pendingSession); for session in sessions.values { cancelDraftReads(session) }; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
 }

@@ -288,6 +288,8 @@ struct Blocked: Codable, Equatable {
     var fingerprint: String?
     var since: Double?
     var source: String?
+    var until: Double?
+    var account: String?
 
     var kindLabel: String {
         switch kind {
@@ -412,6 +414,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var unit_id: String?
     var launch_id: String?
     var conversation_revision: UInt64?
+    var account: String?
     var conversationBinding: ConversationBinding { ConversationBinding(unitID: unit_id, launchID: launch_id, revision: conversation_revision) }
     var commandTarget: String { unit_id ?? displayName }
 

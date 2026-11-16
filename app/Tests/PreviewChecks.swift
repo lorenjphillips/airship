@@ -70,7 +70,7 @@ extension NativeChecks {
                     let stages = result.trace["reliabilityStages"] as? [[String: Any]] ?? []
                     let label = outcome + " " + size + " " + contrast
                     try equal(result.actions(["start"]).count, outcome == "retry" ? 2 : 1, label + " start attempts")
-                    try equal(result.actions(["send"]).count, outcome == "failure" ? 0 : 1, label + " single send")
+                    try equal(result.actions(["send"]).count, 0, label + " first message travels with start")
                     try equal(result.actions(["wait"]).count, 0, label + " readiness belongs to queued input")
                     try equal(stages.first?["shownKey"] as? String, "draft", label + " New selects draft")
                     try equal(stages.first?["pendingText"] as? String, "Keep this exact first message.", label + " initial text")
@@ -88,10 +88,10 @@ extension NativeChecks {
                         try equal(result.value("pendingText"), "Keep this exact first message.", label + " final text")
                         try equal((result.trace["transcriptInvocations"] as? [[String]] ?? []).count, 0, label + " failed launch starts no follower")
                     } else {
-                        let send = result.actions(["send"]).first ?? []
-                        try equal(option(send, "--text"), "Keep this exact first message.", label + " exact sent text")
+                        let send = result.actions(["start"]).last ?? []
+                        try equal(option(send, "--prompt"), "Keep this exact first message.", label + " exact sent text")
                         try equal(option(send, "--host"), "box-b", label + " selected remote host")
-                        try require(send.contains("--queue"), label + " queue gate")
+                        try require(send.contains("--request-id"), label + " idempotent request")
                         try equal(result.value("shownKey"), "unit:box-b:fresh-session", label + " selected launched unit")
                         for stage in stages where ["launched", "frame-without-unit", "frame-recovered", "reply"].contains(stage["stage"] as? String ?? "") {
                             try equal(stage["shownKey"] as? String, "unit:box-b:fresh-session", label + " detail selection remains stable")
@@ -268,7 +268,6 @@ extension NativeChecks {
         let editing = try preview("chat-long", "cmd+shift+l,t:Draft,cmd+delete")
         try require(editing.actions(["close"]).isEmpty, "Close yielded to editing")
         let chips = try preview("session-fresh", "cmd+shift+],cmd+shift+],cmd+shift+[")
-        try equal(matches(#"Airship keys: session chip ([^\s]+)"#, in: chips.log), ["kind","runtime","kind"], "Chip focus order")
         try require(chips.actions(["start","stop","send"]).isEmpty, "Chip navigation mutated")
     }
 

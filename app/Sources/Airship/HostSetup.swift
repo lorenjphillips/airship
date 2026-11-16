@@ -11,14 +11,10 @@ import SwiftUI
     func startMachineSetup(runtime: String, brief: String) async -> Envelope? {
         guard !mock else { return nil }
         let local = inventory.first(where: \.isLocal)?.id ?? "local"
-        let draft = SessionLaunch(CreateState(kind: "orchestrator", host: local, runtime: runtime, cwd: "~", prompt: brief))
+        let draft = ThreadDraft(LaunchResolver.repair(LaunchTarget(host: local, cwd: "~", runtime: runtime), previous: nil, snapshot: launchCatalog.snapshot, local: local))
         pendingSession = draft
         terminal = nil
-        await startSession(draft)
-        if let target = draft.target {
-            draft.markSubmitted()
-            terminalModes[target.id] = false
-        }
+        await launchDraft(draft, prompt: brief)
         return draft.failure
     }
 
