@@ -239,6 +239,16 @@ pub fn run(
     execute(&plan)
 }
 
+const REMOTE_ATTACH_OPTIONS: [&str; 7] = [
+    "BatchMode=yes",
+    "ConnectTimeout=10",
+    "ServerAliveInterval=15",
+    "ServerAliveCountMax=3",
+    "ControlMaster=auto",
+    "ControlPath=~/.ssh/airship-%C",
+    "ControlPersist=120",
+];
+
 fn remote_plan(host: &Value, target: &str, nest: bool, shell: bool) -> Result<Value, ErrorRecord> {
     let alias = host["ssh"]
         .as_str()
@@ -259,9 +269,12 @@ fn remote_plan(host: &Value, target: &str, nest: bool, shell: bool) -> Result<Va
     if shell {
         remote.push_str(" --shell");
     }
-    Ok(
-        json!({"argv":["ssh","-t","-o","BatchMode=yes","-o","ConnectTimeout=10","--",alias,remote],"env":{}}),
-    )
+    let mut argv = vec!["ssh", "-t"];
+    for option in REMOTE_ATTACH_OPTIONS {
+        argv.extend(["-o", option]);
+    }
+    argv.extend(["--", alias, remote.as_str()]);
+    Ok(json!({"argv":argv,"env":{}}))
 }
 
 fn execute(plan: &Value) -> Result<Value, ErrorRecord> {
@@ -498,9 +511,22 @@ mod tests {
             .ok_or_else(|| error("internal", "missing argv"))?;
         assert_eq!(argv[0], "ssh");
         assert_eq!(argv[1], "-t");
-        assert_eq!(argv[6], "--");
-        assert_eq!(argv[7], "fixture-peer");
-        let command = argv[8].as_str().unwrap_or("");
+        let options: Vec<_> = argv[2..argv.len() - 3]
+            .chunks(2)
+            .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+            .collect();
+        assert!(options.iter().all(|(flag, _)| *flag == Some("-o")));
+        for expected in [
+            "BatchMode=yes",
+            "ServerAliveInterval=15",
+            "ControlMaster=auto",
+            "ControlPersist=120",
+        ] {
+            assert!(options.iter().any(|(_, value)| *value == Some(expected)));
+        }
+        assert_eq!(argv[argv.len() - 3], "--");
+        assert_eq!(argv[argv.len() - 2], "fixture-peer");
+        let command = argv[argv.len() - 1].as_str().unwrap_or("");
         assert!(command.contains("infocmp \"$TERM\"") && command.contains("TERM=xterm-256color"));
         assert!(command.ends_with("'unit'\\''quoted' --nest --shell"));
         assert!(remote_plan(&json!({"ssh":"-bad"}), "fixture", false, false).is_err());
