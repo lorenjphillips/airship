@@ -82,7 +82,7 @@ struct AccountsSettings: View {
                     AButton("Make default", kind: .quiet, size: .sm, loading: busy == "default:" + id, help: "Use for new threads on this machine") { run(AccountCommands.makeDefault(id), tag: "default:" + id) }
                 }
                 if account.home != nil {
-                    AButton("Remove", kind: .destructive, size: .sm, loading: busy == "rm:" + id, help: "Remove this account and its sign-in from this machine") { removing = id; failure = nil; failed = nil }
+                    AButton("Remove", kind: .quiet, size: .sm, loading: busy == "rm:" + id, help: "Remove this account and its sign-in from this machine") { removing = id; failure = nil; failed = nil }
                 }
             }
             if removing == id {
