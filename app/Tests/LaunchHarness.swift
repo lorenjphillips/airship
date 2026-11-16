@@ -34,16 +34,16 @@ import Foundation
                        last: LaunchLast(cwd: "/home/you/Projects/example-app", runtime: "claude", account: "claude:team", model: "alpha-small", effort: "low")),
             LaunchHost(host: "box-a", reachable: true, accepts: ["agent", "lane"], capacity: LaunchCapacity(slots: 2, used: 2),
                        agents: [agent("codex", "default"), agent("claude", "default", signedIn: false)],
-                       last: LaunchLast(cwd: "/home/builder/work/service", runtime: "codex", account: "codex:default", model: "alpha-large", effort: "medium")),
+                       last: LaunchLast(cwd: "/home/alice/work/service", runtime: "codex", account: "codex:default", model: "alpha-large", effort: "medium")),
             LaunchHost(host: "box-b", reachable: false),
         ]
         snapshot.projects = [
             ProjectEntry(host: "studio", path: "/home/you/Projects/example-app", name: "example-app", repository: true, branch: "main", last_used: now - 3600, uses: 9,
                          last: LaunchLast(runtime: "codex", account: "codex:default", model: "alpha-small", effort: "medium")),
             ProjectEntry(host: "studio", path: "/home/you/Projects/airframe", name: "airframe", repository: true, branch: "main", last_used: now - 86400 * 40, uses: 30),
-            ProjectEntry(host: "box-a", path: "/home/builder/work/service", name: "service", repository: true, branch: "main", last_used: now - 7200, uses: 2),
-            ProjectEntry(host: "box-a", path: "/home/builder/work/airship", name: "airship", repository: true, branch: "main"),
-            ProjectEntry(host: "box-b", path: "/home/builder/work/app-server", name: "app-server", repository: true, last_used: now - 100, uses: 1),
+            ProjectEntry(host: "box-a", path: "/home/alice/work/service", name: "service", repository: true, branch: "main", last_used: now - 7200, uses: 2),
+            ProjectEntry(host: "box-a", path: "/home/alice/work/airship", name: "airship", repository: true, branch: "main"),
+            ProjectEntry(host: "box-b", path: "/home/alice/work/app-server", name: "app-server", repository: true, last_used: now - 100, uses: 1),
         ]
         snapshot.accounts = ["studio": [
             RuntimeAccount(id: "claude:default", runtime: "claude", name: "default", home: nil, default: true, signed_in: true, email: "person@example.com", plan: "max",
@@ -78,12 +78,12 @@ import Foundation
         let labels = ["studio": "Studio", "box-a": "Box A", "box-b": "Box B"]
         let index = ProjectIndex(projects: base.projects, labels: labels, now: now)
         check(index.search("air").first?.name == "airframe", "A used project outranks an unused one with a similar name")
-        check(index.search("box-a air").first?.path == "/home/builder/work/airship", "The machine label narrows a query")
+        check(index.search("box-a air").first?.path == "/home/alice/work/airship", "The machine label narrows a query")
         check(index.search("air", host: "box-a").map(\.host) == ["box-a"], "A machine filter excludes other machines")
         check(index.search("zzz").isEmpty && index.search("  ").isEmpty, "No match and blank queries return nothing")
         check(index.recents(limit: 3).map(\.name) == ["example-app", "airframe", "service"], "Recents rank by decayed use")
         check(index.recents(host: "studio").map(\.name) == ["example-app", "airframe"], "Recents filter by machine")
-        check(index.all(host: "box-a", excluding: ["/home/builder/work/service"]).map(\.name) == ["airship"], "Machine listing skips shown recents")
+        check(index.all(host: "box-a", excluding: ["/home/alice/work/service"]).map(\.name) == ["airship"], "Machine listing skips shown recents")
         check(ProjectIndex.frecency(uses: 4, lastUsed: now - 14 * 86400, now: now) == 2, "Use counts halve every fourteen days")
         check(ProjectIndex.frecency(uses: 4, lastUsed: nil, now: now) == 0, "Never-used projects have no recency")
 
@@ -105,7 +105,7 @@ import Foundation
         check(slowest < 6, "Searching 6000 projects takes a few milliseconds (slowest \(slowest) ms)")
         check(big.search("service-4821-component").first?.name == "service-4821-component", "An exact name wins among 6000")
 
-        check(ProjectPath.abbreviated("/home/you/Projects/app") == "~/Projects/app" && ProjectPath.abbreviated("/Users/example") == "~", "Home folders abbreviate")
+        check(ProjectPath.abbreviated("/home/you/Projects/app") == "~/Projects/app" && ProjectPath.abbreviated("/Users/you") == "~", "Home folders abbreviate")
         check(ProjectPath.abbreviated("/srv/data") == "/srv/data" && ProjectPath.abbreviated("") == "~", "Other paths stay absolute")
         check(ProjectPath.name("/home/you/Projects/app") == "app" && ProjectPath.name("~") == "Home", "Folder names come from the last component")
         check(ProjectPath.looksLikePath("~/wo") && ProjectPath.looksLikePath("/srv") && !ProjectPath.looksLikePath("air"), "Path queries start with a slash or tilde")
@@ -115,7 +115,7 @@ import Foundation
 
         let initial = LaunchResolver.initial(snapshot: base, local: "studio")
         check(initial == LaunchTarget(host: "studio", cwd: "/home/you/Projects/example-app", runtime: "claude", account: "claude:team", model: "alpha-small", effort: "low"), "A first draft restores the local machine's last configuration whole")
-        var remembered = base; remembered.last = LaunchTarget(host: "box-a", cwd: "/home/builder/work/service", runtime: "codex", account: "codex:default", model: "alpha-small", effort: "medium")
+        var remembered = base; remembered.last = LaunchTarget(host: "box-a", cwd: "/home/alice/work/service", runtime: "codex", account: "codex:default", model: "alpha-small", effort: "medium")
         check(LaunchResolver.initial(snapshot: remembered, local: "studio") == remembered.last, "The last used configuration is restored whole")
         let inherited = LaunchResolver.initial(snapshot: remembered, local: "studio", inherit: ("studio", "/home/you/Projects/example-app"))
         check(inherited.host == "studio" && inherited.runtime == "codex" && inherited.model == "alpha-small" && inherited.effort == "medium", "A thread's folder brings that project's last agent and model")
@@ -127,9 +127,9 @@ import Foundation
         func repair(_ target: LaunchTarget, from previous: LaunchTarget?) -> LaunchTarget { LaunchResolver.repair(target, previous: previous, snapshot: base, local: "studio", now: now) }
         let start = LaunchTarget(host: "studio", cwd: "/home/you/Projects/example-app", runtime: "claude", account: "claude:team", model: "alpha-small", effort: "low")
         check(repair(start, from: start) == start, "A valid target is unchanged")
-        var moved = start; moved.host = "box-a"; moved.cwd = "/home/builder/work/service"
+        var moved = start; moved.host = "box-a"; moved.cwd = "/home/alice/work/service"
         let onRemote = repair(moved, from: start)
-        check(onRemote.runtime == "codex" && onRemote.account == "codex:default" && onRemote.model == "alpha-small" && onRemote.cwd == "/home/builder/work/service", "Changing machine keeps the folder and model and moves off an agent that is signed out there")
+        check(onRemote.runtime == "codex" && onRemote.account == "codex:default" && onRemote.model == "alpha-small" && onRemote.cwd == "/home/alice/work/service", "Changing machine keeps the folder and model and moves off an agent that is signed out there")
         var both = base; both.hosts[1].agents = [agent("codex", "default"), agent("claude", "default")]
         let kept = LaunchResolver.repair(moved, previous: start, snapshot: both, local: "studio", now: now)
         check(kept.runtime == "claude" && kept.account == "claude:default", "Changing machine keeps a runtime that is usable there")
@@ -150,7 +150,7 @@ import Foundation
         check(repair(exhausted, from: start).account == "claude:default", "An explicit account choice is kept even when exhausted")
         var blank = LaunchTarget(host: "box-a"); blank.runtime = "claude"
         let filled = repair(blank, from: nil)
-        check(filled.cwd == "/home/builder/work/service" && filled.runtime == "codex" && filled.account == "codex:default", "Blank fields fill from the machine's last use and a signed-in agent")
+        check(filled.cwd == "/home/alice/work/service" && filled.runtime == "codex" && filled.account == "codex:default", "Blank fields fill from the machine's last use and a signed-in agent")
         check(LaunchResolver.effectiveModel(LaunchTarget(), agent: agent("codex", "default")) == "alpha-large" && LaunchResolver.effectiveEffort(LaunchTarget(effort: "low"), agent: agent("codex", "default")) == "low", "Empty choices display the agent defaults")
 
         check(LaunchResolver.issue(start, snapshot: base) == nil, "A healthy target has no issue")
@@ -176,7 +176,7 @@ import Foundation
         merged.merge(hosts: [LaunchHost(host: "studio", reachable: false, error: CLIError(code: "unreachable", message: "down")), LaunchHost(host: "box-a", reachable: true, agents: [agent("codex", "default")])])
         check(merged.host("studio")?.agents?.count == 3 && merged.host("studio")?.isReachable == false, "An unreachable machine keeps its cached agents")
         check(merged.host("box-a")?.agents?.count == 1 && merged.host("box-b") == nil, "Answering machines replace their rows and removed machines disappear")
-        merged.merge(projects: [ProjectEntry(host: "box-a", path: "/home/builder/new", name: "new")], answered: ["box-a"])
+        merged.merge(projects: [ProjectEntry(host: "box-a", path: "/home/alice/new", name: "new")], answered: ["box-a"])
         check(merged.projects.filter { $0.host == "box-a" }.map(\.name) == ["new"] && merged.projects.contains { $0.host == "studio" }, "Projects refresh per answering machine")
 
         let cache = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : NSTemporaryDirectory() + "launch-harness-\(UUID().uuidString).json")

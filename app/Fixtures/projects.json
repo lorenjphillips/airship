@@ -85,7 +85,7 @@
         },
         "last_used": -3600,
         "name": "service",
-        "path": "/home/builder/work/service",
+        "path": "/home/alice/work/service",
         "repository": true,
         "uses": 9
       },
@@ -100,7 +100,7 @@
         },
         "last_used": -260000,
         "name": "example-app",
-        "path": "/home/builder/work/example-app",
+        "path": "/home/alice/work/example-app",
         "repository": true,
         "uses": 2
       },
@@ -109,7 +109,7 @@
         "host": "box-a",
         "last_used": null,
         "name": "data-pipeline",
-        "path": "/home/builder/work/data-pipeline",
+        "path": "/home/alice/work/data-pipeline",
         "repository": true,
         "uses": 0
       },
@@ -124,7 +124,7 @@
         },
         "last_used": -172800,
         "name": "app-server",
-        "path": "/home/builder/work/app-server",
+        "path": "/home/alice/work/app-server",
         "repository": true,
         "uses": 4
       },
@@ -133,7 +133,7 @@
         "host": "box-b",
         "last_used": null,
         "name": "experiments",
-        "path": "/home/builder/work/experiments",
+        "path": "/home/alice/work/experiments",
         "repository": false,
         "uses": 0
       }

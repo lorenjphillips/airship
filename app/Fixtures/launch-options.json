@@ -279,7 +279,7 @@
         "host": "box-a",
         "last": {
           "account": "claude:default",
-          "cwd": "/home/builder/work/service",
+          "cwd": "/home/alice/work/service",
           "effort": "medium",
           "model": "example-model-fast",
           "runtime": "claude"
