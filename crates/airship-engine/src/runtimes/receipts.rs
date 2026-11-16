@@ -469,6 +469,32 @@ mod tests {
         Ok(())
     }
     #[test]
+    fn supplied_codex_0169_submission_passes_but_context_metadata_closes_receipts() {
+        let submitted = json!({"timestamp":"2026-01-01T00:00:00Z","ordinal":11,"type":"response_item","payload":{"type":"message","id":"msg-fixture","role":"user","content":[{"type":"input_text","text":"describe the synthetic garden"}],"internal_chat_message_metadata_passthrough":{"turn_id":"turn-fixture","create_time":1767225600.0,"content_item_kinds":["user.text"],"content_item_metadata":[{"provenance":{"type":"user"}}]}},"metadata":{"history_sequence":7,"sampled_through_sequence":0,"retained_source":{"id":{"message_id":"msg-fixture","turn_id":"turn-fixture","role":"user"},"revision":"retained-fixture","complete":true},"client_authored":false,"user_input_order":0,"mcp_attribution":{"status":"none"}}});
+        assert_eq!(submitted_user(&submitted), Ok(true));
+        let mut context = submitted.clone();
+        context["payload"]["internal_chat_message_metadata_passthrough"]["content_item_kinds"] =
+            json!(["agents_md.instructions"]);
+        context["metadata"] = json!({"client_authored":false,"mcp_attribution":{"status":"none"}});
+        assert_eq!(submitted_user(&context), Ok(false));
+        for (key, value) in [
+            ("history_sequence", json!(7)),
+            ("sampled_through_sequence", json!(0)),
+            (
+                "retained_source",
+                submitted["metadata"]["retained_source"].clone(),
+            ),
+        ] {
+            let mut extended = context.clone();
+            extended["metadata"][key] = value;
+            assert_eq!(
+                submitted_user(&extended),
+                Err(ReceiptIssue::UnsupportedRecord),
+                "{key}"
+            );
+        }
+    }
+    #[test]
     fn native_metadata_prefix_does_not_close_first_input_attribution()
     -> Result<(), Box<dyn std::error::Error>> {
         use std::io::Write;
