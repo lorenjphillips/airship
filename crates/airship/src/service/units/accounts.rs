@@ -39,7 +39,19 @@ pub(super) async fn account_switch(
         &mut spec.launch.env,
     )?;
     let to = adapter.config_home(&spec.launch.env);
-    if account.id == previous || from == to || dry_run {
+    if account.id == previous || from == to {
+        return Ok(());
+    }
+    if super::super::runtime_cmds::signed_out(service, adapter, &account).await {
+        return Err(error(
+            "invalid_value",
+            format!(
+                "{} is not signed in; run `airship accounts sign-in {}` first. The unit keeps running under {previous}",
+                account.id, account.id
+            ),
+        ));
+    }
+    if dry_run {
         return Ok(());
     }
     let Some(session) = origin.session.clone() else {
@@ -59,7 +71,10 @@ pub(super) async fn account_switch(
     {
         return Err(error(
             "invalid_value",
-            format!("the conversation was not found under {previous}; the unit keeps its account"),
+            format!(
+                "the conversation was not found under {previous}, so it cannot continue under {}; the unit keeps running under {previous}",
+                account.id
+            ),
         ));
     }
     Ok(())

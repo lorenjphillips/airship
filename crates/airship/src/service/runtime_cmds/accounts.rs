@@ -159,6 +159,14 @@ async fn identity(
     }
 }
 
+pub(in crate::service) async fn signed_out(
+    service: &Service,
+    adapter: ReadAdapter,
+    account: &Account,
+) -> bool {
+    identity(service, adapter, account, false).await.signed_in == Some(false)
+}
+
 pub(in crate::service) async fn launch_accounts(
     service: &Service,
     runtime: &str,
