@@ -586,7 +586,11 @@ fn item_tool(item: &Value) -> Option<Value> {
             let changes = item["changes"].as_object()?;
             let mut diff = String::new();
             for (path, change) in changes {
-                let target = change["move_path"].as_str().unwrap_or(path);
+                let target = change["move_path"]
+                    .as_str()
+                    .unwrap_or(path)
+                    .trim_start_matches('/');
+                let path = path.trim_start_matches('/');
                 let body = |sign: char| {
                     let content = change["content"].as_str().unwrap_or_default();
                     let lines = content.lines().count();

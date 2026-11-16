@@ -1039,7 +1039,7 @@ fn codex_completed_items_carry_diffs_searches_and_images() {
     assert_eq!(tool["title"], "2 files: notes.txt, lib.rs");
     assert_eq!(
         tool["result"]["diff"],
-        "--- /dev/null\n+++ b//fixture/notes.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n--- a//fixture/src/lib.rs\n+++ b//fixture/src/lib.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n"
+        "--- /dev/null\n+++ b/fixture/notes.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n--- a/fixture/src/lib.rs\n+++ b/fixture/src/lib.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n"
     );
     let search = parser.feed(&item(json!({"type":"Extension","kind":"web.search","id":"search-1","query":"synthetic query","action":{"type":"search"},"results":[{"type":"text_result","title":"First result"}]})), 2);
     let tool = search[0].tool.as_ref().unwrap_or(&Value::Null);
