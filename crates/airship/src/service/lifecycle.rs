@@ -232,7 +232,7 @@ pub(crate) async fn run_inner(
                     let moving = background.moves(&periodic_service).await;
                     let urgent = units::reconcile(&periodic_service).await;
                     let delivering = background.delivery(&periodic_service).await;
-                    let _ = config::notify(&periodic_service).await;
+                    let _ = background.notices(&periodic_service).await;
                     let tagging = background.tags(&periodic_service).await;
                     busy = [moving, urgent, delivering, tagging]
                         .into_iter()

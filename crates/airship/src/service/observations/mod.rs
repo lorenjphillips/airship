@@ -473,6 +473,7 @@ struct Discovery {
 
 enum Sample<T> {
     Current(T),
+    Verifying(Reader),
     Retry(Box<(Option<Reader>, Discovery, ErrorRecord)>),
 }
 
@@ -604,6 +605,18 @@ fn deferred(
         usage: None,
         offset: state["offset"].as_u64().unwrap_or(0),
     }
+}
+
+fn settled(previous: &Value, turn: &airship_engine::runtimes::ReadTurn) -> bool {
+    previous["complete"] == true
+        && previous["degraded"].is_null()
+        && turn.events.is_empty()
+        && !turn.reset
+        && !turn.continuation
+        && !turn.reconciliation
+        && previous["offset"] == json!(turn.offset)
+        && serde_json::to_value(&turn.observation)
+            .is_ok_and(|observation| observation == previous["observation"])
 }
 
 fn defer_discovery(

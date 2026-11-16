@@ -13,6 +13,7 @@ pub(super) struct Background {
     moves_swept: Option<tokio::time::Instant>,
     delivery: Option<(u64, bool)>,
     tags: Option<(u64, bool)>,
+    notices: Option<u64>,
 }
 
 async fn pending(
@@ -88,6 +89,16 @@ impl Background {
         Ok(pending)
     }
 
+    pub(super) async fn notices(&mut self, service: &Service) -> Result<(), ErrorRecord> {
+        let revision = super::units::background_revision(service).await?;
+        if self.notices == Some(revision) {
+            return Ok(());
+        }
+        super::config::notify(service).await?;
+        self.notices = Some(revision);
+        Ok(())
+    }
+
     pub(super) async fn tags(&mut self, service: &Service) -> Result<bool, ErrorRecord> {
         let pending = pending(
             service,
@@ -111,6 +122,7 @@ fn sweep_due(swept: Option<tokio::time::Instant>) -> bool {
 #[derive(Default)]
 pub(super) struct Stable {
     eligible: Option<(u64, Option<Snapshot>)>,
+    unleased: Option<u64>,
     roots_revision: Option<u64>,
     pub(super) panes: Option<(std::time::Instant, Arc<Vec<Pane>>, u64)>,
 }
@@ -155,22 +167,25 @@ impl Stable {
         let Some((_, Some(snapshot))) = &self.eligible else {
             return Ok(false);
         };
-        let DbReply::Moves(airship_engine::moves::Reply::Records(records)) =
-            launcher.writer.submit_blocking(DbRequest::Moves(
-                airship_engine::moves::Request::List { active_only: true },
-            ))?
-        else {
-            return Err(storage::Error::Closed);
-        };
-        if records.iter().any(|record| {
-            snapshot
-                .units
-                .iter()
-                .any(|unit| unit.id == record.binding.unit)
-                && (!record.state.terminal()
-                    || airship_engine::moves::rollback::quarantined(record))
-        }) {
-            return Ok(false);
+        if self.unleased != Some(revision) {
+            let DbReply::Moves(airship_engine::moves::Reply::Records(records)) =
+                launcher.writer.submit_blocking(DbRequest::Moves(
+                    airship_engine::moves::Request::List { active_only: true },
+                ))?
+            else {
+                return Err(storage::Error::Closed);
+            };
+            if records.iter().any(|record| {
+                snapshot
+                    .units
+                    .iter()
+                    .any(|unit| unit.id == record.binding.unit)
+                    && (!record.state.terminal()
+                        || airship_engine::moves::rollback::quarantined(record))
+            }) {
+                return Ok(false);
+            }
+            self.unleased = Some(revision);
         }
         let live: Vec<_> = snapshot
             .units

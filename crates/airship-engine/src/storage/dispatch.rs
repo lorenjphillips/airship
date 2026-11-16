@@ -276,9 +276,10 @@ impl Database {
                     )
                     .map(DbReply::Transport)
                 })();
-                self.rename_pending = crate::transport::rename::pending_target(self.paths.home())
-                    .map_or(true, |target| target.is_some());
                 if changed {
+                    self.rename_pending =
+                        crate::transport::rename::pending_target(self.paths.home())
+                            .map_or(true, |target| target.is_some());
                     for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
                         subscriber.invalidate();
                     }

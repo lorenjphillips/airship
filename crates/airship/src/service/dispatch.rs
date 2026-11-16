@@ -594,7 +594,9 @@ async fn dispatch_inner(
         }
         CommandId::Status => {
             session_cmds::watched_notifications(service).await?;
-            if invocation.options.get("client").and_then(Value::as_str) == Some("app") {
+            if invocation.options.get("client").and_then(Value::as_str) == Some("app")
+                && status_memo::app_seen_due(&service.home)
+            {
                 airship_engine::notifications::request(
                     &service.writer,
                     airship_engine::notifications::Request::AppSeen,
@@ -602,9 +604,7 @@ async fn dispatch_inner(
                 .await
                 .map_err(storage_error)?;
             }
-            let status = service.status().await?;
-            let mut host =
-                delivery::host_status(service, &status, flag(invocation, "brief")).await?;
+            let mut host = status_memo::host(service, flag(invocation, "brief")).await?;
             if flag(invocation, "no_history")
                 && let Some(rows) = host.as_object_mut().and_then(|host| host.remove("history"))
             {
