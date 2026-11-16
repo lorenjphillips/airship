@@ -222,9 +222,15 @@ impl Registry {
         if self.default.get(&account.runtime) == Some(&account.id) {
             self.default.remove(&account.runtime);
         }
-        if directory.starts_with(home.join("accounts"))
-            && fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir())
-        {
+        let parent = home.join("accounts").join(&account.runtime);
+        let owned = valid_name(&account.name)
+            && valid_name(&account.runtime)
+            && *directory == parent.join(&account.name)
+            && fs::canonicalize(home).is_ok_and(|root| {
+                fs::canonicalize(&parent)
+                    .is_ok_and(|actual| actual == root.join("accounts").join(&account.runtime))
+            });
+        if owned && fs::symlink_metadata(directory).is_ok_and(|metadata| metadata.is_dir()) {
             fs::remove_dir_all(directory).map_err(io)?;
         }
         Ok(account)
@@ -415,7 +421,7 @@ impl ReadAdapter {
                 let relative = source
                     .strip_prefix(from)
                     .map_err(|_| error("internal", "rollout path left its home"))?;
-                copy_file(&source, &to.join(relative))?;
+                copy_rollout(&source, &to.join(relative))?;
                 Ok(true)
             }
         }
@@ -526,6 +532,64 @@ fn copy_file(source: &Path, target: &Path) -> Result<(), AdapterError> {
         .map_err(io)?;
     let staged = parent.join(format!(".airship-carry-{}", std::process::id()));
     let copied = fs::copy(source, &staged).and_then(|_| fs::rename(&staged, target));
+    if copied.is_err() {
+        let _ = fs::remove_file(&staged);
+    }
+    copied.map_err(io)
+}
+
+fn copy_rollout(source: &Path, target: &Path) -> Result<(), AdapterError> {
+    use std::io::{BufRead, Write};
+    let parent = target
+        .parent()
+        .ok_or_else(|| error("internal", "session target has no directory"))?;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+        .map_err(io)?;
+    let staged = parent.join(format!(".airship-carry-{}", std::process::id()));
+    let copied = (|| {
+        let mut reader = std::io::BufReader::new(fs::File::open(source)?);
+        let mut writer = std::io::BufWriter::new(
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&staged)?,
+        );
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            if reader.read_until(b'\n', &mut line)? == 0 {
+                break;
+            }
+            let needle = b"\"rate_limits\"";
+            let record = line
+                .windows(needle.len())
+                .any(|window| window == needle)
+                .then(|| serde_json::from_slice::<Value>(&line).ok())
+                .flatten()
+                .filter(|record| {
+                    record["type"] == "event_msg"
+                        && record["payload"]["type"] == "token_count"
+                        && !record["payload"]["rate_limits"].is_null()
+                });
+            match record {
+                Some(mut record) => {
+                    record["payload"]["rate_limits"] = Value::Null;
+                    serde_json::to_writer(&mut writer, &record)?;
+                    if line.ends_with(b"\n") {
+                        writer.write_all(b"\n")?;
+                    }
+                }
+                None => writer.write_all(&line)?,
+            }
+        }
+        writer.flush()?;
+        fs::rename(&staged, target)
+    })();
     if copied.is_err() {
         let _ = fs::remove_file(&staged);
     }

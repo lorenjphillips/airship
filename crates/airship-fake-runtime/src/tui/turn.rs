@@ -253,6 +253,26 @@ impl Tui {
                     }
                 }
                 "@reply" => self.state["last_message"] = json!(arg),
+                "@usage" => {
+                    let (percent, seconds) = arg
+                        .split_once(' ')
+                        .and_then(|(percent, seconds)| {
+                            Some((percent.parse::<f64>().ok()?, seconds.parse::<u64>().ok()?))
+                        })
+                        .filter(|(percent, _)| (0.0..=100.0).contains(percent))
+                        .ok_or_else(|| io::Error::other("invalid usage directive"))?;
+                    let resets_at = SystemTime::now()
+                        .duration_since(UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_secs()
+                        .saturating_add(seconds);
+                    if self.emulation == Emulation::Codex {
+                        let reached = (percent >= 100.0).then_some("primary_rate_limit_reached");
+                        self.event("event_msg", json!({"type":"token_count","info":null,"rate_limits":{"limit_id":"codex","plan_type":"synthetic","rate_limit_reached_type":reached,"primary":{"used_percent":percent,"window_minutes":300,"resets_at":resets_at}}}))?;
+                    } else {
+                        self.hook("StatusLine", json!({"subscription_type":"synthetic","rate_limits":{"five_hour":{"used_percentage":percent,"resets_at":resets_at}}}))?;
+                    }
+                }
                 "@tokens" => {
                     self.state["tokens"] = json!(arg.parse::<u64>().map_err(io::Error::other)?)
                 }

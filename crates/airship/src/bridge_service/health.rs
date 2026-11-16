@@ -32,6 +32,14 @@ pub(in crate::service) fn record(home: &Path, host: &str, failure: Option<&Error
     peer.failure = failure.cloned();
 }
 
+pub(in crate::service) fn reached_since(home: &Path, host: &str, since: u64) -> bool {
+    PEERS.lock().is_ok_and(|peers| {
+        peers
+            .get(&(home.to_owned(), host.to_owned()))
+            .is_some_and(|peer| peer.reachable && peer.checked >= since)
+    })
+}
+
 pub(in crate::service) fn observe<T>(
     home: &Path,
     host: &str,

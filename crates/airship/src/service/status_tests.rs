@@ -199,6 +199,80 @@ async fn status_subscription_shared_units(
 }
 
 #[test]
+fn unchanged_status_is_reused_until_the_store_changes() -> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(engine_units::new_launch_id()?);
+    std::fs::create_dir(&root)?;
+    let outcome = memo_fixture(&root);
+    std::fs::remove_dir_all(root)?;
+    outcome
+}
+
+fn memo_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
+    let uid = std::fs::metadata(root)?.uid();
+    let paths = Paths::resolve(&root.join("home"), uid)?;
+    let writer = Arc::new(Writer::open(
+        paths,
+        "fixture-host".into(),
+        Arc::new(SystemClock),
+        DecisionLimits::default(),
+    )?);
+    let runtime = crate::client::runtime().map_err(|e| io::Error::other(e.message))?;
+    runtime.block_on(async {
+        let (stop, _) = watch::channel(false);
+        let service = Service {
+            writer,
+            home: root.join("home"),
+            host: "fixture-host".into(),
+            uid,
+            roots: Default::default(),
+            units: None,
+            generation: String::new(),
+            stop,
+            ingress: Arc::new(Semaphore::new(1024)),
+            jobs: Default::default(),
+            tick_gate: Default::default(),
+            maintenance: false.into(),
+            maintenance_owner: false,
+            identity_maintenance: false.into(),
+            upgrade_maintenance: false.into(),
+            connections: Default::default(),
+            uninstall: Default::default(),
+        };
+        let builds = std::sync::atomic::AtomicUsize::new(0);
+        let build = || async {
+            Ok(json!({"build": builds.fetch_add(1, std::sync::atomic::Ordering::Relaxed)}))
+        };
+        let message = |failure: ErrorRecord| io::Error::other(failure.message);
+        for _ in 0..3 {
+            let host = status_memo::reuse(&service, false, build)
+                .await
+                .map_err(message)?;
+            assert_eq!(host["build"], 0);
+        }
+        let brief = status_memo::reuse(&service, true, build)
+            .await
+            .map_err(message)?;
+        assert_eq!(brief["build"], 1);
+        airship_engine::notifications::request(
+            &service.writer,
+            airship_engine::notifications::Request::AppSeen,
+        )
+        .await?;
+        let rebuilt = status_memo::reuse(&service, false, build)
+            .await
+            .map_err(message)?;
+        assert_eq!(rebuilt["build"], 2);
+        let reused = status_memo::reuse(&service, false, build)
+            .await
+            .map_err(message)?;
+        assert_eq!(reused["build"], 2);
+        assert!(status_memo::app_seen_due(&service.home));
+        assert!(!status_memo::app_seen_due(&service.home));
+        Ok(())
+    })
+}
+
+#[test]
 fn oversized_status_is_an_explicit_failure() {
     let mut host = empty_host("fixture-host", vec![], false);
     host["units"] = json!([{"last_message":"x".repeat(256 * 1024)}]);

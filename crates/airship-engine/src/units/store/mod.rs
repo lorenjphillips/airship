@@ -361,28 +361,24 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             unit.conversation_revision,
             None,
         )?;
-        if thread && unit.spec.runner.is_none() {
-            let cwd = unit
-                .spec
+        if thread {
+            let spec = &unit.spec;
+            let cwd = spec
                 .worktree
                 .as_ref()
-                .map_or(std::path::Path::new(&unit.spec.cwd), |intent| {
-                    intent.source()
-                });
+                .map_or(std::path::Path::new(&spec.cwd), |intent| intent.source());
+            let recent = spec.runner.is_none().then(|| crate::projects::Recent {
+                cwd: cwd.display().to_string(),
+                runtime: spec.runtime.clone(),
+                account: crate::runtimes::accounts::of(&spec.runtime, &spec.launch.env),
+                model: spec.model.clone(),
+                effort: spec.effort.clone(),
+                uses: 1,
+                last_used: now,
+            });
             crate::projects::record(
                 &transaction,
-                &crate::projects::Recent {
-                    cwd: cwd.display().to_string(),
-                    runtime: unit.spec.runtime.clone(),
-                    account: crate::runtimes::accounts::of(
-                        &unit.spec.runtime,
-                        &unit.spec.launch.env,
-                    ),
-                    model: unit.spec.model.clone(),
-                    effort: unit.spec.effort.clone(),
-                    uses: 1,
-                    last_used: now,
-                },
+                recent.as_ref(),
                 launch_request.as_deref(),
                 &operation_id,
                 now,

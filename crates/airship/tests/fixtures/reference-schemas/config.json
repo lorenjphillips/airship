@@ -67,6 +67,7 @@
         "desktop": {
           "enum": [
             "auto",
+            "app",
             true,
             false
           ]

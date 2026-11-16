@@ -116,14 +116,24 @@ impl Tui {
         fs::write(&input_path, serde_json::to_vec(&payload)?)?;
         let mut response = None;
         let mut successful = 0u64;
-        for command in self.settings["hooks"][event]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
-            .filter(|hook| hook["type"] == "command")
-            .filter_map(|hook| hook["command"].as_str())
-        {
+        let commands: Vec<String> = if event == "StatusLine" {
+            self.settings["statusLine"]["command"]
+                .as_str()
+                .map(String::from)
+                .into_iter()
+                .collect()
+        } else {
+            self.settings["hooks"][event]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .flat_map(|group| group["hooks"].as_array().into_iter().flatten())
+                .filter(|hook| hook["type"] == "command")
+                .filter_map(|hook| hook["command"].as_str())
+                .map(String::from)
+                .collect()
+        };
+        for command in &commands {
             let output = File::create(&output_path)?;
             let Ok(mut child) = Command::new("/bin/sh")
                 .args(["-c", command])

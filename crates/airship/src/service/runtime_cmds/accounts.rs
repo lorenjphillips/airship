@@ -159,6 +159,14 @@ async fn identity(
     }
 }
 
+pub(in crate::service) async fn signed_out(
+    service: &Service,
+    adapter: ReadAdapter,
+    account: &Account,
+) -> bool {
+    identity(service, adapter, account, false).await.signed_in == Some(false)
+}
+
 pub(in crate::service) async fn launch_accounts(
     service: &Service,
     runtime: &str,
@@ -302,7 +310,6 @@ async fn users(service: &Service, account: &Account) -> Result<Vec<String>, Erro
         .iter()
         .filter(|unit| {
             unit.closed.is_none()
-                && unit.phase != "stopped"
                 && unit.spec.runtime == account.runtime
                 && !plain::is_plain(&unit.spec)
                 && engine_accounts::of(&unit.spec.runtime, &unit.spec.launch.env) == account.id
@@ -491,7 +498,11 @@ pub async fn accounts(
             if !users.is_empty() {
                 return Err(error(
                     "busy",
-                    format!("account {} is used by {}", account.id, users.join(", ")),
+                    format!(
+                        "account {} is still used by {}; close those units or move them with `airship restart <unit> --account <other>` first",
+                        account.id,
+                        users.join(", ")
+                    ),
                 ));
             }
             registry

@@ -9,17 +9,28 @@ pub struct Fixture {
     pub root: PathBuf,
     pub children: Vec<Child>,
     tick: &'static str,
+    environment: Vec<(String, String)>,
 }
 
 impl Fixture {
     pub fn start(label: &str, tick: &'static str) -> Result<Self, Box<dyn std::error::Error>> {
+        Self::start_with(label, tick, |_| Ok(Vec::new()))
+    }
+
+    pub fn start_with(
+        label: &str,
+        tick: &'static str,
+        prepare: impl FnOnce(&std::path::Path) -> std::io::Result<Vec<(String, String)>>,
+    ) -> Result<Self, Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!("as-{label}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("work"))?;
+        let environment = prepare(&root)?;
         let mut fixture = Self {
             root,
             children: Vec::new(),
             tick,
+            environment,
         };
         fixture.spawn(&["service", "run"], Stdio::null())?;
         let started = Instant::now();
@@ -44,6 +55,7 @@ impl Fixture {
             .env("AIRSHIP_TEST_NO_SERVICES", "1")
             .env("AIRSHIP_TEST", "1")
             .env("AIRSHIP_TICK_MS", self.tick)
+            .envs(self.environment.iter().map(|(key, value)| (key, value)))
             .stdin(Stdio::null())
             .stderr(Stdio::null());
         command

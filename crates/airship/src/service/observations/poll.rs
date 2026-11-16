@@ -436,6 +436,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 .filter(|opened| opened.path == Path::new(&path))
                 .cloned()
                 .collect();
+            let settled = settled(&previous, &turn);
             pending.next = 0;
             pending.tree_ready = false;
             pending.verification = Some(Verification {
@@ -449,6 +450,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             *discovery
                 .lock()
                 .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
+            if settled {
+                return Ok(Sample::Verifying(reader));
+            }
             return Ok(Sample::Current((
                 reader,
                 deferred(&saved, &previous, adapter, &frame),
@@ -513,6 +517,15 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     .and_then(|result| result);
     let (reader, mut turn, exit, dead, binding, activity_at) = match result {
         Ok(Sample::Current(result)) => result,
+        Ok(Sample::Verifying(reader)) => {
+            readers.insert(unit.launch_id.clone(), reader);
+            drop(readers);
+            if let Ok(mut files) = context.observers.files.lock() {
+                files.followup(&unit.launch_id, true, true);
+            }
+            context.observers.changed.notify_one();
+            return Ok(());
+        }
         Ok(Sample::Retry(retry)) => {
             let (reader, pending, failure) = *retry;
             if let Some(reader) = reader {

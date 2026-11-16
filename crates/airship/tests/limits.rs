@@ -1,0 +1,111 @@
+mod support;
+
+use serde_json::Value;
+use std::{
+    path::Path,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use support::Fixture;
+
+fn unit(fixture: &Fixture) -> Option<Value> {
+    fixture.run(&["ls"])?["data"]["units"]
+        .as_array()?
+        .iter()
+        .find(|unit| unit["name"] == "probe")
+        .cloned()
+}
+
+fn fake_codex(root: &Path) -> std::io::Result<Vec<(String, String)>> {
+    use std::os::unix::fs::PermissionsExt;
+    let root = &root.canonicalize()?;
+    for directory in ["bin", "stub", "user"] {
+        std::fs::create_dir_all(root.join(directory))?;
+    }
+    let shim = root.join("bin/codex");
+    std::fs::write(
+        &shim,
+        format!(
+            "#!/bin/sh\nAIRSHIP_STUB_UNIT_DIR='{}' exec '{}' _stub-tui --emulate codex \"$@\"\n",
+            root.join("stub").display(),
+            env!("CARGO_BIN_EXE_airship")
+        ),
+    )?;
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755))?;
+    let path = std::env::var("PATH").unwrap_or_default();
+    Ok(vec![
+        (
+            "PATH".into(),
+            format!("{}:{path}", root.join("bin").display()),
+        ),
+        ("HOME".into(), root.join("user").display().to_string()),
+    ])
+}
+
+fn limited(fixture: &Fixture, runtime: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let work = fixture.root.join("work");
+    let work = work.to_str().ok_or("temporary path is not text")?;
+    let began = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs() as i64;
+    let reply = fixture
+        .run(&[
+            "start",
+            "probe",
+            "--runtime",
+            runtime,
+            "--cwd",
+            work,
+            "--prompt",
+            "@usage 100 3600\n@reply You've hit your session limit",
+        ])
+        .ok_or("start produced no envelope")?;
+    assert_eq!(reply["ok"], true, "{}", reply["error"]);
+    let started = Instant::now();
+    let row = loop {
+        let row = unit(fixture).unwrap_or_default();
+        if row["blocked"]["kind"] == "limit"
+            && row["blocked"]["until"].is_i64()
+            && row["activity"] == "needs_you"
+        {
+            break row;
+        }
+        if started.elapsed() > Duration::from_secs(30) {
+            return Err(format!("unit was not blocked by its limit: {row}").into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    let account = row["account"].as_str().ok_or("unit account missing")?;
+    assert_eq!(account, format!("{runtime}:default"));
+    assert_eq!(row["blocked"]["account"], account);
+    let until = row["blocked"]["until"]
+        .as_i64()
+        .ok_or("limit reset missing")?;
+    assert!((began + 3590..=began + 3660).contains(&until), "{until}");
+    let accounts = fixture
+        .run(&["accounts", "ls"])
+        .ok_or("accounts unavailable")?;
+    let listed = accounts["data"]["accounts"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == account))
+        .ok_or_else(|| format!("account missing: {accounts}"))?;
+    assert_eq!(listed["exhausted_until"], until, "{listed}");
+    Ok(())
+}
+
+#[test]
+fn claude_usage_limit_blocks_the_unit_and_marks_its_account_exhausted()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::start("limit", "50")?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    limited(&fixture, "stub")
+}
+
+#[test]
+fn codex_rate_limit_record_blocks_the_unit_and_marks_its_account_exhausted()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::start_with("cxlimit", "50", fake_codex)?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    limited(&fixture, "codex")
+}

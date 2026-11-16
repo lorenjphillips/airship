@@ -67,12 +67,13 @@ impl Default for Limits {
 
 pub(crate) fn record(
     connection: &Connection,
-    recent: &Recent,
+    recent: Option<&Recent>,
     request: Option<&str>,
     operation: &str,
     now: u64,
 ) -> Result<()> {
-    if !recent.cwd.is_empty() && recent.cwd.len() <= 4096 {
+    if let Some(recent) = recent.filter(|recent| !recent.cwd.is_empty() && recent.cwd.len() <= 4096)
+    {
         connection.execute(
             "INSERT INTO launch_recents VALUES(?1,?2,?3,?4,?5,1,?6) ON CONFLICT(cwd) DO UPDATE SET runtime=excluded.runtime,account=excluded.account,model=excluded.model,effort=excluded.effort,uses=uses+1,last_used=excluded.last_used",
             params![recent.cwd, recent.runtime, recent.account, recent.model, recent.effort, db(now)?],

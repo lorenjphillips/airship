@@ -102,6 +102,33 @@ fn registry_adds_selects_defaults_and_removes_named_homes() -> TestResult {
     assert!(registry.remove(&home.0, "codex:default").is_err());
     registry.remove(&home.0, "codex:work")?;
     assert!(!directory.exists());
+    let kept = home.0.join("accounts/codex/kept");
+    fs::create_dir_all(&kept)?;
+    for (name, path) in [
+        ("escape", home.0.join("accounts/codex/escape/../kept")),
+        ("kept", home.0.join("accounts/codex")),
+    ] {
+        registry.accounts.push(Account {
+            id: id("codex", name),
+            runtime: "codex".into(),
+            name: name.into(),
+            home: Some(path),
+        });
+        registry.remove(&home.0, &id("codex", name))?;
+        assert!(kept.is_dir(), "{name}");
+    }
+    let outside = home.0.join("outside");
+    fs::create_dir_all(outside.join("linked"))?;
+    fs::remove_dir_all(home.0.join("accounts/codex"))?;
+    std::os::unix::fs::symlink(&outside, home.0.join("accounts/codex"))?;
+    registry.accounts.push(Account {
+        id: id("codex", "linked"),
+        runtime: "codex".into(),
+        name: "linked".into(),
+        home: Some(home.0.join("accounts/codex/linked")),
+    });
+    registry.remove(&home.0, "codex:linked")?;
+    assert!(outside.join("linked").is_dir());
     assert!(shared.join("config.toml").exists());
     let registry = registry.with_runtimes(["codex"]);
     assert_eq!(registry.select("codex", None)?.id, "codex:default");
@@ -288,8 +315,13 @@ fn codex_rollout_is_copied_to_the_same_relative_path_and_usage_is_read() -> Test
     )?);
     assert!(ReadAdapter::Codex.carry_session(&from, &to, Path::new("/synthetic"), session)?);
     assert!(to.join("sessions/2026/11/15").join(&name).is_file());
+    assert_eq!(ReadAdapter::Codex.recent_usage(&to), None);
+    let carried = fs::read_to_string(to.join("sessions/2026/11/15").join(&name))?;
+    assert_eq!(carried.lines().count(), 2);
+    assert_eq!(carried.lines().next(), rollout.lines().next());
+    assert!(carried.ends_with('\n'));
     let usage = ReadAdapter::Codex
-        .recent_usage(&to)
+        .recent_usage(&from)
         .ok_or("usage missing")?;
     assert_eq!(usage["plan"], "pro");
     assert_eq!(usage["limit_until"], 4102444800.0);

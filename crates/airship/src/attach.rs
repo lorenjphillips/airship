@@ -1,6 +1,11 @@
 use crate::{client, service::error};
 use airship_protocol::{ipc::Invocation, public::ErrorRecord};
 use serde_json::{Value, json};
+mod sharing;
+use sharing::{
+    REMOTE_ATTACH_OPTIONS, REMOTE_SHARING_OPTIONS, control_directory, master_usable, ssh_answers,
+    without_sharing,
+};
 use std::{
     io::{self, IsTerminal, Write},
     os::unix::process::CommandExt,
@@ -216,8 +221,15 @@ pub fn run(
         if dry_run {
             return Ok(remote);
         }
-        let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        return if control_directory(user_home.as_deref()) {
+        let user_home = nix::unistd::User::from_uid(nix::unistd::Uid::current())
+            .ok()
+            .flatten()
+            .map(|user| user.dir)
+            .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from));
+        let alias = document.raw["hosts"][host]["ssh"]
+            .as_str()
+            .unwrap_or_default();
+        return if control_directory(user_home.as_deref()) && master_usable(alias, &ssh_answers) {
             execute(&remote)
         } else {
             execute(&without_sharing(&remote))
@@ -241,57 +253,6 @@ pub fn run(
         return Ok(plan);
     }
     execute(&plan)
-}
-
-const REMOTE_ATTACH_OPTIONS: [&str; 5] = [
-    "BatchMode=yes",
-    "ConnectTimeout=5",
-    "ServerAliveInterval=5",
-    "ServerAliveCountMax=3",
-    "TCPKeepAlive=yes",
-];
-
-const REMOTE_SHARING_OPTIONS: [&str; 3] = [
-    "ControlMaster=auto",
-    "ControlPath=~/.ssh/airship-%C",
-    "ControlPersist=120",
-];
-
-fn control_directory(user_home: Option<&Path>) -> bool {
-    use std::os::unix::fs::DirBuilderExt;
-    let Some(directory) = user_home
-        .filter(|home| home.is_absolute())
-        .map(|home| home.join(".ssh"))
-    else {
-        return false;
-    };
-    if directory.is_dir() {
-        return true;
-    }
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)
-        .is_ok()
-        && directory.is_dir()
-}
-
-fn without_sharing(plan: &Value) -> Value {
-    let mut kept = Vec::new();
-    let mut values = plan["argv"].as_array().into_iter().flatten().peekable();
-    while let Some(value) = values.next() {
-        let shared = value == "-o"
-            && values.peek().is_some_and(|next| {
-                next.as_str()
-                    .is_some_and(|option| REMOTE_SHARING_OPTIONS.contains(&option))
-            });
-        if shared {
-            values.next();
-        } else {
-            kept.push(value.clone());
-        }
-    }
-    json!({"argv":kept,"env":plan["env"]})
 }
 
 fn remote_plan(host: &Value, target: &str, nest: bool, shell: bool) -> Result<Value, ErrorRecord> {
@@ -610,6 +571,25 @@ mod tests {
         assert!(control_directory(Some(&root)));
         std::fs::write(root.join("blocked"), b"")?;
         assert!(!control_directory(Some(&root.join("blocked"))));
+        let sealed = root.join("sealed");
+        std::fs::create_dir_all(sealed.join(".ssh"))?;
+        std::fs::set_permissions(sealed.join(".ssh"), std::fs::Permissions::from_mode(0o500))?;
+        assert!(!control_directory(Some(&sealed)));
+        std::fs::set_permissions(sealed.join(".ssh"), std::fs::Permissions::from_mode(0o700))?;
+        let calls = std::cell::RefCell::new(Vec::new());
+        let scripted = |replies: &'static [bool]| {
+            calls.borrow_mut().clear();
+            master_usable("fixture-peer", &|arguments: &[&str]| {
+                let mut calls = calls.borrow_mut();
+                calls.push(arguments[..2].join(" "));
+                replies[calls.len() - 1]
+            })
+        };
+        assert!(scripted(&[false]));
+        assert_eq!(*calls.borrow(), ["-O check"]);
+        assert!(scripted(&[true, true]));
+        assert!(!scripted(&[true, false, true]));
+        assert_eq!(*calls.borrow(), ["-O check", "-o BatchMode=yes", "-O exit"]);
         assert!(!control_directory(None));
         assert!(!control_directory(Some(Path::new("relative"))));
         let Ok(shared) = remote_plan(&json!({"ssh":"fixture-peer"}), "unit", false, false) else {

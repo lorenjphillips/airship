@@ -341,7 +341,6 @@ impl FileWatches {
             }
         }
         let current = tokio::time::Instant::now();
-        let waiting = |launch: &String| self.retry.get(launch).is_some_and(|at| *at > current);
         let order = || (0..units.len()).map(|offset| (start + offset) % units.len());
         let index = pending
             .and_then(|pending| units.iter().position(|unit| &unit.launch_id == pending))
@@ -362,8 +361,7 @@ impl FileWatches {
             .or_else(|| {
                 order().find(|index| {
                     let launch = &units[*index].launch_id;
-                    !waiting(launch)
-                        && self.attention.contains(launch)
+                    self.attention.contains(launch)
                         && self
                             .checked
                             .get(launch)
@@ -377,17 +375,16 @@ impl FileWatches {
                     let watched = transcript
                         .and_then(|path| watch_root(path))
                         .is_some_and(|root| self.roots.contains(root));
-                    !waiting(&unit.launch_id)
-                        && self.checked.get(&unit.launch_id).is_none_or(|last| {
-                            last.elapsed()
-                                >= Duration::from_secs(
-                                    if watched && !self.attention.contains(&unit.launch_id) {
-                                        30
-                                    } else {
-                                        1
-                                    },
-                                )
-                        })
+                    self.checked.get(&unit.launch_id).is_none_or(|last| {
+                        last.elapsed()
+                            >= Duration::from_secs(
+                                if watched && !self.attention.contains(&unit.launch_id) {
+                                    30
+                                } else {
+                                    1
+                                },
+                            )
+                    })
                 })
             })?;
         self.retry.remove(&units[index].launch_id);
@@ -473,6 +470,7 @@ struct Discovery {
 
 enum Sample<T> {
     Current(T),
+    Verifying(Reader),
     Retry(Box<(Option<Reader>, Discovery, ErrorRecord)>),
 }
 
@@ -604,6 +602,17 @@ fn deferred(
         usage: None,
         offset: state["offset"].as_u64().unwrap_or(0),
     }
+}
+
+fn settled(previous: &Value, turn: &airship_engine::runtimes::ReadTurn) -> bool {
+    previous["complete"] == true
+        && previous["degraded"].is_null()
+        && !turn.reset
+        && !turn.continuation
+        && !turn.reconciliation
+        && previous["offset"] == json!(turn.offset)
+        && serde_json::to_value(&turn.observation)
+            .is_ok_and(|observation| observation == previous["observation"])
 }
 
 fn defer_discovery(

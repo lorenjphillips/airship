@@ -137,6 +137,27 @@ fn accounts_select_the_runtime_home_for_new_units() -> TestResult {
         .ok_or("account in use was removed")?;
         assert_eq!(busy.code, "busy");
         assert!(directory.is_dir());
+        units::request(
+            &service.writer,
+            Request::Transition {
+                unit: defaulted.id.clone(),
+                operation: defaulted.operation_id.clone(),
+                phase: "stopped".into(),
+                diagnostic: None,
+            },
+        )
+        .await?;
+        let stopped = accounts(
+            &service,
+            &mut caller,
+            command(CommandId::AccountsRm, json!({"id":"claude:work"})),
+        )
+        .await
+        .err()
+        .ok_or("account of a stopped unit was removed")?;
+        assert_eq!(stopped.code, "busy");
+        assert!(stopped.message.contains("defaulted"));
+        assert!(directory.is_dir());
         accounts(
             &service,
             &mut caller,
@@ -164,7 +185,15 @@ fn accounts_select_the_runtime_home_for_new_units() -> TestResult {
 fn restart_account_switch_carries_the_conversation_between_homes() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;
-        let service = account_service(&fixture.0).await?;
+        let mut service = account_service(&fixture.0).await?;
+        let context = service.units.as_mut().ok_or("unit context missing")?;
+        context.runtimes.insert(
+            "codex".into(),
+            Arc::new(airship_engine::runtimes::codex::Codex::default()),
+        );
+        context
+            .read_adapters
+            .insert("codex".into(), ReadAdapter::Codex);
         let (mut caller, _origin, _destination) =
             delegated(&fixture.0, true, Default::default()).await?;
         accounts(
@@ -216,6 +245,12 @@ fn restart_account_switch_carries_the_conversation_between_homes() -> TestResult
             std::fs::read_to_string(after.join(&transcript))?,
             "{\"type\":\"user\"}\n"
         );
+        let tail = "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n{\"type\":\"user\"}\n";
+        std::fs::write(before.join(&transcript), tail)?;
+        super::super::accounts::carry_stopped(&service, unit, &spec)
+            .await
+            .map_err(failure)?;
+        assert_eq!(std::fs::read_to_string(after.join(&transcript))?, tail);
         std::fs::write(
             after.join(&transcript),
             "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",
@@ -239,6 +274,29 @@ fn restart_account_switch_carries_the_conversation_between_homes() -> TestResult
             .ok_or("unknown account accepted")?;
         assert_eq!(refused.code, "invalid_value");
         assert_eq!(ReadAdapter::Claude.config_home(&spec.launch.env), restored);
+        accounts(
+            &service,
+            &mut caller,
+            command(
+                CommandId::AccountsAdd,
+                json!({"runtime":"codex","name":"spare"}),
+            ),
+        )
+        .await
+        .map_err(failure)?;
+        let mut other = unit.spec.clone();
+        other.runtime = "codex".into();
+        let signed_out = account_switch(&service, &mut other, &origin, "spare", false)
+            .await
+            .err()
+            .ok_or("signed-out account accepted")?;
+        assert_eq!(signed_out.code, "invalid_value");
+        assert!(
+            signed_out.message.contains("codex:spare is not signed in"),
+            "{}",
+            signed_out.message
+        );
+        assert!(signed_out.message.contains("keeps running under"));
         Ok(())
     })
 }

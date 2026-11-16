@@ -332,24 +332,25 @@ pub fn read(
             (result, before, false)
         }
         Window::After(token, count) => {
-            match parts::<2>(token, &scope).filter(|[emitted, resume]| {
+            let delta = match parts::<2>(token, &scope).filter(|[emitted, resume]| {
                 resume <= emitted && *emitted <= length && length - emitted <= LARGEST / 2
             }) {
-                Some([emitted, resume]) => {
-                    let result = scan(
-                        &file,
-                        session,
-                        Range {
-                            start: resume,
-                            emit: emitted,
-                            limit: u64::MAX,
-                            stop: u64::MAX,
-                            only: None,
-                        },
-                        feed(),
-                    )?;
-                    (result, None, false)
-                }
+                Some([emitted, resume]) => Some(scan(
+                    &file,
+                    session,
+                    Range {
+                        start: resume,
+                        emit: emitted,
+                        limit: u64::MAX,
+                        stop: u64::MAX,
+                        only: None,
+                    },
+                    feed(),
+                )?),
+                None => None,
+            };
+            match delta.filter(|result| result.events.len() <= count.max(1)) {
+                Some(result) => (result, None, false),
                 None => {
                     reset = true;
                     let (result, before) = backwards(
@@ -561,6 +562,30 @@ mod tests {
         let fresh = fixture.read(Window::After(&cursor, 50))?.page();
         assert_eq!(fresh["reset"], true);
         assert_eq!(texts(&fresh), ["replacement"]);
+        Ok(())
+    }
+
+    #[test]
+    fn delta_larger_than_the_requested_count_resets_to_one_page() -> Result<()> {
+        let fixture = Fixture::new()?;
+        fixture.append(&[user(0, "first")])?;
+        let latest = fixture.read(Window::Tail(50))?.page();
+        let cursor = latest["cursor"].as_str().ok_or(Error::NotFound)?.to_owned();
+        let burst: Vec<_> = (1..8)
+            .map(|index| user(index, &format!("m{index}")))
+            .collect();
+        fixture.append(&burst[..3])?;
+        let within = fixture.read(Window::After(&cursor, 3))?.page();
+        assert!(within.get("reset").is_none());
+        assert_eq!(texts(&within), ["m1", "m2", "m3"]);
+        fixture.append(&burst[3..])?;
+        let flooded = fixture.read(Window::After(&cursor, 3))?.page();
+        assert_eq!(flooded["reset"], true);
+        assert_eq!(texts(&flooded), ["m5", "m6", "m7"]);
+        assert!(flooded["before"].is_string());
+        let next = flooded["cursor"].as_str().ok_or(Error::NotFound)?;
+        let idle = fixture.read(Window::After(next, 3))?.page();
+        assert_eq!(idle["events"].as_array().map(Vec::len), Some(0));
         Ok(())
     }
 

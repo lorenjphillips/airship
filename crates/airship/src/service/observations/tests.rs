@@ -248,6 +248,39 @@ fn discovery_continuation_observes_current_screen() -> Result<(), Box<dyn std::e
 }
 
 #[test]
+fn unchanged_reread_keeps_the_settled_projection_during_verification()
+-> Result<(), Box<dyn std::error::Error>> {
+    let unit = units()?.remove(0);
+    let previous = json!({
+        "complete": true, "degraded": null, "offset": 64,
+        "observation": {"activity":"idle","reason":"","since":7,"blocked":null,"draft":"",
+            "turn_active":false,"session_id":"session","transcript":"/fixture/rollout.jsonl",
+            "ctx_tokens":12,"last_message":"done","model_seen":"synthetic-model"},
+    });
+    let mut turn = deferred(
+        &unit,
+        &previous,
+        airship_engine::runtimes::ReadAdapter::Codex,
+        "",
+    );
+    turn.observation = serde_json::from_value(previous["observation"].clone())?;
+    turn.continuation = false;
+    turn.complete = true;
+    turn.offset = 64;
+    assert!(settled(&previous, &turn));
+    turn.offset = 96;
+    assert!(!settled(&previous, &turn));
+    turn.offset = 64;
+    turn.observation.activity = "working".into();
+    assert!(!settled(&previous, &turn));
+    turn.observation.activity = "idle".into();
+    let mut unverified = previous.clone();
+    unverified["complete"] = json!(false);
+    assert!(!settled(&unverified, &turn));
+    Ok(())
+}
+
+#[test]
 fn shared_pane_snapshot_does_not_extend_fallback_deadline() -> Result<(), Box<dyn std::error::Error>>
 {
     let units = units()?;
@@ -299,6 +332,34 @@ fn blocked_screen_is_polled_before_watched_transcript_deadline()
         units[0].launch_id.clone(),
         tokio::time::Instant::now() - Duration::from_secs(2),
     );
+    assert_eq!(files.select(&live, 0, None), None);
+    Ok(())
+}
+
+#[test]
+fn stalled_reconciliation_keeps_the_one_second_screen_poll()
+-> Result<(), Box<dyn std::error::Error>> {
+    let units = units()?;
+    let live = vec![&units[0]];
+    let launch = units[0].launch_id.clone();
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher = None;
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    for _ in 0..8 {
+        files.followup(&launch, true, false);
+    }
+    assert!(
+        files
+            .retry
+            .get(&launch)
+            .is_some_and(|at| *at > tokio::time::Instant::now() + Duration::from_secs(4))
+    );
+    assert_eq!(files.select(&live, 0, None), None);
+    files.checked.insert(
+        launch.clone(),
+        tokio::time::Instant::now() - Duration::from_secs(1),
+    );
+    assert_eq!(files.select(&live, 0, None), Some(0));
     assert_eq!(files.select(&live, 0, None), None);
     Ok(())
 }

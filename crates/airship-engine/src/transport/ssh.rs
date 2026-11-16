@@ -114,6 +114,20 @@ impl ChannelPool {
     }
 }
 
+pub const HANDSHAKE: Duration = Duration::from_secs(8);
+
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> AuthenticatedChannel<S> {
+    pub async fn connect(
+        stream: S,
+        identity: &ServiceIdentity,
+        trust: &TrustStore,
+        peer: &HostHome,
+        pool: &ChannelPool,
+    ) -> Result<Self> {
+        Self::connect_within(stream, identity, trust, peer, pool, Duration::from_secs(2)).await
+    }
+}
+
 pub struct SshRoute {
     pub executable: PathBuf,
     pub alias: String,
@@ -166,6 +180,19 @@ impl SshRoute {
         pool: &ChannelPool,
         bulk: bool,
     ) -> Result<MultiplexedChannel> {
+        self.connect_persistent_within(identity, trust, peer, pool, bulk, HANDSHAKE)
+            .await
+    }
+
+    pub async fn connect_persistent_within(
+        &self,
+        identity: &ServiceIdentity,
+        trust: &TrustStore,
+        peer: &HostHome,
+        pool: &ChannelPool,
+        bulk: bool,
+        handshake: Duration,
+    ) -> Result<MultiplexedChannel> {
         pool.reset_after_sleep().await;
         let entry = {
             let mut peers = pool.peers.peers.lock().await;
@@ -184,7 +211,10 @@ impl SshRoute {
                 })
                 .clone()
         };
-        let mut bridge = entry.lock().await;
+        let Ok(mut bridge) = tokio::time::timeout(Duration::from_millis(250), entry.lock()).await
+        else {
+            return Err(Error::Unreachable("connection attempt in progress".into()));
+        };
         if let Some(channel) = bridge.channel.take() {
             if channel.revalidate().is_ok() {
                 bridge.channel = Some(channel.clone());
@@ -213,8 +243,10 @@ impl SshRoute {
         let result = async {
             let mut stream = self.spawn_in_home(Path::new(&peer.home))?;
             stream.diagnostics = diagnostics.clone();
-            let channel =
-                AuthenticatedChannel::connect(stream, identity, trust, peer, pool).await?;
+            let channel = AuthenticatedChannel::connect_within(
+                stream, identity, trust, peer, pool, handshake,
+            )
+            .await?;
             if bulk {
                 channel.multiplex_bulk(pool)
             } else {

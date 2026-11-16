@@ -60,3 +60,26 @@ fn conversation_state_does_not_scan_the_job_history() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn runner_start_records_its_request_without_a_recent_project() -> Result<()> {
+    let mut connection = database()?;
+    let mut request = begin_request("runner")?;
+    let specification = request.spec.as_mut().ok_or(Error::Closed)?;
+    specification.runner = Some(Runner {
+        argv: vec!["/fixture/runner".into()],
+        directory: "/fixture".into(),
+        specification: serde_json::json!({}),
+        login_shell: None,
+        failure: None,
+    });
+    request.payload = serde_json::json!({"command":"start","arguments":{"name":"runner","request_id":"0f8fad5b-d9cb-469f-a165-70867728950e"}});
+    apply(&mut connection, Request::Begin(Box::new(request)), 1000)?;
+    let recorded: (i64, i64) = connection.query_row(
+        "SELECT (SELECT count(*) FROM launch_requests),(SELECT count(*) FROM launch_recents)",
+        [],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!(recorded, (1, 0));
+    Ok(())
+}

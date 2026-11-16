@@ -1,6 +1,8 @@
 use inbound::revalidate;
+mod deadline;
 pub(super) mod health;
 mod inbound;
+use deadline::{REPORT_DEADLINE, fanout_deadline, within_deadline};
 pub(super) use inbound::inbound;
 
 use super::*;
@@ -150,9 +152,12 @@ async fn connect_with_context(
     context: Context,
     bulk: bool,
 ) -> Result<transport::MultiplexedChannel, ErrorRecord> {
-    let connected = async {
-        let peer = context.trust.enrollment(host).map_err(failure)?;
-        ssh(&service.home, host, &peer)?
+    let home = service.home.clone();
+    let host = host.to_owned();
+    let peer = context.trust.enrollment(&host).map_err(failure)?;
+    let route = ssh(&home, &host, &peer)?;
+    tokio::spawn(async move {
+        let connected = route
             .connect_persistent(
                 &context.identity,
                 &context.trust,
@@ -161,45 +166,11 @@ async fn connect_with_context(
                 bulk,
             )
             .await
-            .map_err(failure)
-    }
-    .await;
-    health::observe(&service.home, host, connected)
-}
-
-const FANOUT_DEADLINE: Duration = Duration::from_secs(3);
-const REPORT_DEADLINE: Duration = Duration::from_secs(8);
-
-fn fanout_deadline(spec: &catalog::CommandSpec, invocation: &Invocation) -> Option<Duration> {
-    if spec.effect_for(&invocation.arguments) != catalog::Effect::Read {
-        return None;
-    }
-    Some(match spec.id {
-        CommandId::Search | CommandId::Doctor | CommandId::FrameworkValidate => REPORT_DEADLINE,
-        _ => FANOUT_DEADLINE,
+            .map_err(failure);
+        health::observe(&home, &host, connected)
     })
-}
-
-async fn within_deadline(
-    service: &Service,
-    host: &str,
-    deadline: Option<Duration>,
-    request: impl std::future::Future<Output = Result<Envelope, ErrorRecord>>,
-) -> Result<Envelope, ErrorRecord> {
-    let Some(deadline) = deadline.filter(|_| host != service.host) else {
-        return request.await;
-    };
-    match tokio::time::timeout(deadline, request).await {
-        Ok(result) => result,
-        Err(_) => {
-            let failure = error(
-                "unreachable",
-                format!("host did not answer within {} s", deadline.as_secs()),
-            );
-            health::record(&service.home, host, Some(&failure));
-            Err(failure)
-        }
-    }
+    .await
+    .map_err(|_| error("internal", "peer connection worker failed"))?
 }
 
 fn bulk_request(invocation: &Invocation, body: Option<&str>) -> bool {
@@ -716,7 +687,7 @@ async fn fanout(
                     .await
                     .unwrap_or_else(|_| Err(error("timeout", "search host deadline exceeded")))
             } else {
-                within_deadline(&service, &host, deadline, result).await
+                within_deadline(&service.home, &service.host, &host, deadline, result).await
             };
             (host, result)
         });

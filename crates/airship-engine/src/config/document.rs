@@ -638,10 +638,10 @@ pub fn validate(raw: &Value) -> Result<(), ErrorRecord> {
 
 fn validate_shape(key: &str, value: &Value, expected: &Value) -> Result<(), ErrorRecord> {
     if key.ends_with(".notify.desktop") || key == "notify.desktop" {
-        return if value == "auto" || value.is_boolean() {
+        return if value == "auto" || value == "app" || value.is_boolean() {
             Ok(())
         } else {
-            Err(invalid_key(key, "must be auto or boolean"))
+            Err(invalid_key(key, "must be auto, app or boolean"))
         };
     }
     if key.ends_with(".min_disk_gb") {
@@ -683,11 +683,11 @@ fn validate_shape(key: &str, value: &Value, expected: &Value) -> Result<(), Erro
 fn validate_notify(value: &Value, key: &str) -> Result<(), ErrorRecord> {
     if value
         .get("desktop")
-        .is_some_and(|value| value != "auto" && !value.is_boolean())
+        .is_some_and(|value| value != "auto" && value != "app" && !value.is_boolean())
     {
         return Err(invalid_key(
             &format!("{key}.desktop"),
-            "must be auto or boolean",
+            "must be auto, app or boolean",
         ));
     }
     if value.get("command").is_some_and(|value| {
