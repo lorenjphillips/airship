@@ -47,12 +47,12 @@ enum BrandMark {
         }
     }
 
-    static func path(in rect: CGRect, variant: Variant = .standard, flipped: Bool = false) -> CGPath {
+    static func path(in rect: CGRect, variant: Variant = .standard, flipped: Bool = false, module: Int? = nil) -> CGPath {
         let scale = min(rect.width, rect.height) / 24
         var t = CGAffineTransform(translationX: rect.minX + (rect.width - 24 * scale) / 2, y: rect.minY + (rect.height - 24 * scale) / 2)
         if flipped { t = t.translatedBy(x: 0, y: 24 * scale).scaledBy(x: scale, y: -scale) } else { t = t.scaledBy(x: scale, y: scale) }
         let path = CGMutablePath()
-        for poly in polygons(variant) {
+        for (index, poly) in polygons(variant).enumerated() where module == nil || module == index {
             let n = poly.points.count
             let start = midpoint(poly.points[n - 1], poly.points[0])
             path.move(to: start, transform: t)
@@ -114,13 +114,14 @@ enum BrandWordmark {
 struct BrandMarkShape: Shape {
     var variant: BrandMark.Variant? = nil
     var tight = false
+    var module: Int? = nil
     func path(in rect: CGRect) -> Path {
         let v = variant ?? (min(rect.width, rect.height) <= 16 ? .small : .standard)
-        guard tight else { return Path(BrandMark.path(in: rect, variant: v)) }
+        guard tight else { return Path(BrandMark.path(in: rect, variant: v, module: module)) }
         let b = BrandMark.bounds(v)
         let scale = min(rect.width / b.width, rect.height / b.height)
         let canvas = CGRect(x: rect.midX - (b.midX) * scale, y: rect.midY - b.midY * scale, width: 24 * scale, height: 24 * scale)
-        return Path(BrandMark.path(in: canvas, variant: v))
+        return Path(BrandMark.path(in: canvas, variant: v, module: module))
     }
 }
 

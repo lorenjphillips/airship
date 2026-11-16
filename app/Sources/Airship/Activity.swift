@@ -88,49 +88,21 @@ struct ActivityInfo {
 
 struct StatusGlyph: View {
     let info: ActivityInfo
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var working: Bool { info.staleNote == nil && [.working, .starting, .refreshing].contains(info.activity) }
 
     var body: some View {
         Group {
-            if working && !reduceMotion && !Motion.reduced {
-                PulseDot(color: NSColor(info.activity.color))
+            if working {
+                WorkingMark(height: 9, color: info.activity.color)
             } else {
-                Circle().fill(info.activity.color).opacity(info.staleNote != nil ? 0.45 : 1)
+                Circle().fill(info.activity.color).opacity(info.staleNote != nil ? 0.45 : 1).frame(width: 6, height: 6)
             }
         }
-        .frame(width: 6, height: 6)
         .frame(width: 16, height: 16)
         .contentShape(Rectangle())
         .help(info.tooltip)
         .accessibilityLabel(info.tooltip)
     }
-}
-
-private struct PulseDot: NSViewRepresentable {
-    let color: NSColor
-
-    final class Dot: NSView {
-        var color: NSColor = .clear { didSet { needsDisplay = true } }
-        override func draw(_ dirtyRect: NSRect) { color.setFill(); NSBezierPath(ovalIn: bounds).fill() }
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            guard window != nil, let layer, layer.animation(forKey: "pulse") == nil else { return }
-            let a = CABasicAnimation(keyPath: "opacity")
-            a.fromValue = 1; a.toValue = 0.5; a.duration = 1.6
-            a.autoreverses = true; a.repeatCount = .infinity
-            a.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            a.isRemovedOnCompletion = false
-            layer.add(a, forKey: "pulse")
-        }
-    }
-
-    func makeNSView(context: Context) -> Dot {
-        let v = Dot()
-        v.wantsLayer = true
-        return v
-    }
-    func updateNSView(_ v: Dot, context: Context) { v.color = color }
 }
 
 enum Fmt {

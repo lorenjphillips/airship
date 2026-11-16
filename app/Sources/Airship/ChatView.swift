@@ -323,7 +323,7 @@ struct ChatPane: View {
             if chat.sending { Text("Requesting acceptance…").textStyle(.caption).foregroundStyle(P.text3) }
             if working {
                 HStack(spacing: 6) {
-                    Circle().fill(P.accent).frame(width: 5, height: 5)
+                    WorkingMark()
                     Text(activity == "working" ? "Working" : activity == "starting" ? "Starting" : "Refreshing context").textStyle(.caption).foregroundStyle(P.text3)
                     Spacer()
 
