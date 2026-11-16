@@ -159,6 +159,49 @@ async fn identity(
     }
 }
 
+pub(in crate::service) async fn launch_accounts(
+    service: &Service,
+    runtime: &str,
+    adapter: ReadAdapter,
+) -> Result<Vec<(Account, bool, Option<bool>)>, ErrorRecord> {
+    let registry = Registry::load(&service.home)
+        .map_err(failure)?
+        .with_runtimes([runtime]);
+    let mut listed = Vec::new();
+    for account in registry
+        .accounts
+        .iter()
+        .filter(|account| account.runtime == runtime)
+    {
+        let stored = match account.home.clone() {
+            Some(directory) => {
+                tokio::task::spawn_blocking(move || adapter.stored_identity(&directory))
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|identity| identity.signed_in)
+            }
+            None => None,
+        };
+        let signed_in = match stored {
+            Some(signed_in) => Some(signed_in),
+            None => runtime_cache(
+                service,
+                roster::CacheRequest::Get {
+                    key: format!("account:{}", account.id),
+                    version: None,
+                    max_age: u64::MAX,
+                },
+            )
+            .await?
+            .and_then(|saved| serde_json::from_value::<Identity>(saved).ok())
+            .and_then(|identity| identity.signed_in),
+        };
+        listed.push((account.clone(), registry.is_default(account), signed_in));
+    }
+    Ok(listed)
+}
+
 async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecord> {
     let adapters = adapters(service)?;
     let registry = registry(service, &adapters)?;

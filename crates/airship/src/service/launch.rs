@@ -14,10 +14,6 @@ const HISTORY: usize = 300;
 
 static SCAN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn accounts(runtime: &str) -> Vec<String> {
-    vec![format!("{runtime}:default")]
-}
-
 async fn cache(service: &Service, request: CacheRequest) -> Result<Option<Value>, ErrorRecord> {
     match service
         .writer
@@ -213,10 +209,18 @@ pub(super) async fn options(service: &Service) -> DispatchResult {
                     "default_effort": model.default_effort, "hidden": model.hidden})
             })
             .collect();
-        for account in accounts(runtime) {
+        for (account, default, identity) in
+            runtime_cmds::launch_accounts(service, runtime, *adapter).await?
+        {
+            let signed_in = if account.home.is_none() && tools["logged_in"].is_boolean() {
+                tools["logged_in"].clone()
+            } else {
+                json!(identity)
+            };
             agents.push(json!({
-                "runtime": runtime, "account": account, "label": label(runtime),
-                "installed": tools["installed"], "signed_in": tools["logged_in"],
+                "runtime": runtime, "account": account.id, "default": default,
+                "label": label(runtime),
+                "installed": tools["installed"], "signed_in": signed_in,
                 "version": tools["version"], "default_model": defaults["model"],
                 "default_effort": defaults["effort"], "models": rows,
             }));

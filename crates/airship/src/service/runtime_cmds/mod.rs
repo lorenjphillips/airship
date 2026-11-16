@@ -24,6 +24,7 @@ pub use sign_in::sign_in;
 mod accounts;
 pub use accounts::accounts;
 pub(super) use accounts::apply_selection;
+pub(super) use accounts::launch_accounts;
 mod execution;
 pub(super) use execution::provider_execution;
 use execution::provider_execution_identity;

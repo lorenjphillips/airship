@@ -165,11 +165,6 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             reply => return Ok(reply),
         }
     }
-    let launch_account = request
-        .payload
-        .pointer("/arguments/account")
-        .and_then(Value::as_str)
-        .map(String::from);
     let thread = request.payload["command"] == "start";
     request.key.validate(now)?;
     super::move_hooks::admit(&transaction, &request.name, now)?;
@@ -379,15 +374,10 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
                 &crate::projects::Recent {
                     cwd: cwd.display().to_string(),
                     runtime: unit.spec.runtime.clone(),
-                    account: launch_account
-                        .map(|name| {
-                            if name.contains(':') {
-                                name
-                            } else {
-                                format!("{}:{name}", unit.spec.runtime)
-                            }
-                        })
-                        .unwrap_or_else(|| format!("{}:default", unit.spec.runtime)),
+                    account: crate::runtimes::accounts::of(
+                        &unit.spec.runtime,
+                        &unit.spec.launch.env,
+                    ),
                     model: unit.spec.model.clone(),
                     effort: unit.spec.effort.clone(),
                     uses: 1,

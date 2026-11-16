@@ -1,6 +1,10 @@
 use super::start_tests::{Fixture, TestResult, failure, invocation, request_key, run, service};
 use super::*;
-use airship_engine::runtimes::{ReadAdapter, roster};
+use airship_engine::runtimes::{
+    ReadAdapter,
+    accounts::{self, Account, Identity, Registry},
+    roster,
+};
 
 async fn recents(service: &Service) -> TestResult<Vec<airship_engine::projects::Recent>> {
     match units::request(&service.writer, Request::Recents).await? {
@@ -20,6 +24,41 @@ fn operator(service: &Service) -> TestResult<VerifiedCaller> {
         &NativeProcessInspector,
         &scope(&service.host, service.uid, &[]),
     )?)
+}
+
+fn register(
+    service: &Service,
+    root: &Path,
+    runtime: &str,
+    names: &[&str],
+    default: Option<&str>,
+) -> TestResult<Vec<PathBuf>> {
+    let mut registry = Registry::load(&service.home).map_err(|failure| failure.message)?;
+    let mut homes = Vec::new();
+    for name in names {
+        let home = root.join("accounts").join(runtime).join(name);
+        std::fs::create_dir_all(&home)?;
+        registry
+            .accounts
+            .retain(|account| account.id != accounts::id(runtime, name));
+        registry.accounts.push(Account {
+            id: accounts::id(runtime, name),
+            runtime: runtime.into(),
+            name: (*name).into(),
+            home: Some(home.clone()),
+        });
+        homes.push(home);
+    }
+    match default {
+        Some(name) => registry
+            .default
+            .insert(runtime.into(), accounts::id(runtime, name)),
+        None => registry.default.remove(runtime),
+    };
+    registry
+        .save(&service.home)
+        .map_err(|failure| failure.message)?;
+    Ok(homes)
 }
 
 fn start(root: &Path, name: &str, request: Option<&str>) -> Invocation {
@@ -73,6 +112,7 @@ fn start_records_recents_and_repeated_request_ids_return_the_first_unit() -> Tes
         assert_eq!(saved[0].account, "stub:default");
         assert_eq!(saved[0].uses, 1);
 
+        register(&service, &fixture.0, "stub", &["work", "spare"], None)?;
         let mut second = start(&fixture.0, "second", None);
         second.arguments.insert("account".into(), json!("work"));
         dispatch(&service, &mut caller, &second, Some(request_key()?))
@@ -82,6 +122,34 @@ fn start_records_recents_and_repeated_request_ids_return_the_first_unit() -> Tes
         assert_eq!(saved.len(), 1);
         assert_eq!(saved[0].uses, 2);
         assert_eq!(saved[0].account, "stub:work");
+
+        register(
+            &service,
+            &fixture.0,
+            "stub",
+            &["work", "spare"],
+            Some("spare"),
+        )?;
+        dispatch(
+            &service,
+            &mut caller,
+            &start(&fixture.0, "defaulted", None),
+            Some(request_key()?),
+        )
+        .await
+        .map_err(failure)?;
+        let saved = recents(&service).await?;
+        assert_eq!(saved[0].uses, 3);
+        assert_eq!(saved[0].account, "stub:spare");
+        let mut missing = start(&fixture.0, "absent", None);
+        missing.arguments.insert("account".into(), json!("nowhere"));
+        let refused = dispatch(&service, &mut caller, &missing, Some(request_key()?))
+            .await
+            .err()
+            .ok_or("unknown account accepted")?;
+        assert_eq!(refused.code, "invalid_value");
+        assert_eq!(recents(&service).await?[0].uses, 3);
+        register(&service, &fixture.0, "stub", &["work", "spare"], None)?;
 
         let refused = dispatch(
             &service,
@@ -98,8 +166,8 @@ fn start_records_recents_and_repeated_request_ids_return_the_first_unit() -> Tes
         dispatch(&service, &mut caller, &dry, Some(request_key()?))
             .await
             .map_err(failure)?;
-        assert_eq!(snapshot(&service).await.map_err(failure)?.units.len(), 2);
-        assert_eq!(recents(&service).await?[0].uses, 2);
+        assert_eq!(snapshot(&service).await.map_err(failure)?.units.len(), 3);
+        assert_eq!(recents(&service).await?[0].uses, 3);
         Ok(())
     })
 }
@@ -234,7 +302,10 @@ fn launch_options_come_from_saved_rosters_and_host_state() -> TestResult {
         assert_eq!(host["roster_at"], 1_700_000_000u64);
         assert_eq!(host["last"]["cwd"], json!(fixture.0.canonicalize()?));
         assert_eq!(host["last"]["runtime"], "stub");
+        assert_eq!(host["last"]["account"], "stub:default");
         let agent = &host["agents"][0];
+        assert_eq!(agent["account"], "codex:default");
+        assert_eq!(agent["default"], true);
         assert_eq!(agent["label"], "Codex");
         assert_eq!(agent["installed"], true);
         assert_eq!(agent["signed_in"], true);
@@ -244,6 +315,72 @@ fn launch_options_come_from_saved_rosters_and_host_state() -> TestResult {
             agent["models"],
             json!([{"id": "sample-model", "label": "Sample", "efforts": ["low", "high"],
                 "default_effort": "high", "hidden": false}])
+        );
+
+        let homes = register(
+            &service,
+            &fixture.0,
+            "codex",
+            &["work", "spare", "probed"],
+            Some("work"),
+        )?;
+        std::fs::write(
+            homes[0].join("auth.json"),
+            json!({"OPENAI_API_KEY": "synthetic", "tokens": null}).to_string(),
+        )?;
+        std::fs::write(homes[2].join("auth.json"), "not json")?;
+        service
+            .writer
+            .submit(DbRequest::RuntimeCache(roster::CacheRequest::Put {
+                key: "account:codex:probed".into(),
+                version: String::new(),
+                data: serde_json::to_value(Identity {
+                    signed_in: Some(true),
+                    email: None,
+                    plan: None,
+                })?,
+            }))
+            .await?;
+        let (data, _) = super::super::launch::options(&service)
+            .await
+            .map_err(failure)?;
+        let agents: Vec<_> = data["hosts"][0]["agents"]
+            .as_array()
+            .ok_or("agents missing")?
+            .iter()
+            .filter(|agent| agent["runtime"] == "codex")
+            .map(|agent| {
+                (
+                    agent["account"].as_str().unwrap_or_default(),
+                    agent["default"].as_bool(),
+                    agent["signed_in"].as_bool(),
+                    agent["default_model"].as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            agents,
+            [
+                (
+                    "codex:default",
+                    Some(false),
+                    Some(true),
+                    Some("sample-model")
+                ),
+                (
+                    "codex:probed",
+                    Some(false),
+                    Some(true),
+                    Some("sample-model")
+                ),
+                (
+                    "codex:spare",
+                    Some(false),
+                    Some(false),
+                    Some("sample-model")
+                ),
+                ("codex:work", Some(true), Some(true), Some("sample-model")),
+            ]
         );
         Ok(())
     })
