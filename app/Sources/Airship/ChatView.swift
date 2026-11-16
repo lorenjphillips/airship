@@ -137,9 +137,10 @@ struct ChatPane: View {
                     if phase == .idle && atBottom && chat.contextSession == nil { chat.history.follow() }
                 }
                 .onScrollGeometryChange(for: ChatScrollGeometry.self) { geometry in
-                    ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50)
+                    ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50, outside: geometry.contentSize.height > 0 && geometry.visibleRect.minY >= geometry.contentSize.height)
                 } action: { old, new in
                     atBottom = new.bottom
+                    if new.outside, let last = chat.history.items.last { position.scrollTo(id: last.id, anchor: .bottom) }
                     if userScrolling && new.offset < old.offset - 2 && !new.bottom { chat.history.browse() }
                     if userScrolling && new.top && !old.top && chat.history.browsing { page() }
                 }
@@ -407,7 +408,7 @@ private struct ChatRevisionObserver: View {
     var body: some View { Color.clear.onChange(of: history.revision) { _, _ in action() } }
 }
 
-private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool }
+private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool; var outside: Bool }
 
 struct ChatEventRow: View, Equatable {
     @Environment(AirshipStore.self) private var store
