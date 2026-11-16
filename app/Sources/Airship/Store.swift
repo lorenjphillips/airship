@@ -107,11 +107,12 @@ enum ConnectionPhase: String {
     }
     static let terminalModesKey = "threadTerminalModes"
     private let durableModes: Bool
+    private let terminalFirst: Bool
     func showsTerminal(_ target: TermTarget) -> Bool {
         if target.isPane { return true }
         if let hit = historyHit, hit.host == target.host, hit.unit == target.target { return false }
         if let chosen = terminalModes[target.id] { return chosen }
-        guard let unit = unitForDisplay(target) else { return true }
+        guard terminalFirst, let unit = unitForDisplay(target) else { return terminalFirst }
         return !(unit.isCommand || unit.isFinished && unit.isProgrammatic)
     }
     private func persistTerminalModes() {
@@ -144,7 +145,7 @@ enum ConnectionPhase: String {
     func canSend(_ target: TermTarget) -> Bool {
         canMutate(target.host) && units.contains { $0.0 == target.host && $0.1.displayName == target.target && $0.1.unit_id == unitForDisplay(target)?.unit_id }
     }
-    var chatVisible = true
+    var chatVisible = true { didSet { if oldValue != chatVisible { laneDetails.invalidate() } } }
     let historySearch = HistorySearch()
     var historyHit: HistoryHit? { didSet { if oldValue?.id != historyHit?.id { laneDetails.invalidate() } } }
     var findPreview: String?
@@ -197,7 +198,9 @@ enum ConnectionPhase: String {
 
     init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard, feedsEnabled: Bool? = nil) {
         sessionPreferences = preferences
-        durableModes = env["AIRSHIP_MOCK"] != "1" && (runner == nil || preferences !== UserDefaults.standard)
+        terminalFirst = (env["AIRSHIP_THREAD_MODE"] ?? ProcessInfo.processInfo.environment["AIRSHIP_THREAD_MODE"]) != "chat"
+        durableModes = env["AIRSHIP_MOCK"] != "1" && (env["AIRSHIP_PREVIEW"] ?? ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"]) != "1"
+            && (runner == nil || preferences !== UserDefaults.standard)
         if durableModes, let saved = preferences.dictionary(forKey: Self.terminalModesKey) as? [String: Bool] { terminalModes = saved }
         movesEnabled = env["AIRSHIP_MOVES"] == "1" || (env["AIRSHIP_MOCK"] != "1" && runner == nil && preferences.bool(forKey: "movesEnabled"))
         self.feedsEnabled = feedsEnabled ?? (runner == nil)

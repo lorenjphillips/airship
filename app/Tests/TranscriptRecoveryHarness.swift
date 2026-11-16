@@ -80,12 +80,11 @@ import Foundation
                 try await until { children().allSatisfy { kill($0, 0) != 0 } }
             }
             try FileManager.default.removeItem(at: loss)
-            for method in ["latest", "earlier", "full-event", "full-page", "hit"] {
+            for method in ["earlier", "full-event", "full-page", "hit"] {
                 await store.chat.open(target, store: store)
                 try await until { store.chat.history.items.contains { $0.id == "original" } }
                 let reading = Task {
                     switch method {
-                    case "latest": await store.chat.latest(target, store: store)
                     case "earlier": await store.chat.earlier(target, store: store)
                     case "hit": await store.chat.showHit(HistoryHit(host: "box-a", unit: unit.unit_id!, session_id: unit.session_id!, event_id: "original", snippet: "Original reply"), target: target, store: store)
                     default: await store.chat.full(TranscriptEvent(id: "original"), target: target, store: store)

@@ -399,7 +399,7 @@ import Foundation
             readingStore.chat.inputs = [retained]
             await readingStore.chat.open(target, store: readingStore)
             try await until("Original reader owns its native history", { readingStore.chat.history.items.contains { $0.id == "first-reply" } })
-            let heldPage = Task { await readingStore.chat.latest(target, store: readingStore) }
+            let heldPage = Task { await readingStore.chat.full(TranscriptEvent(id: "held-read"), target: target, store: readingStore) }
             try await until("Old page is suspended before explicit replacement selection", { runner.transcriptPending != nil })
             readingStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [replacement]), ts: nil))
             readingStore.openTerminal(target.host, target.target)
@@ -447,7 +447,7 @@ import Foundation
             let generationBytes = try JSONSerialization.data(withJSONObject: generationPage)
             try generationBytes.write(to: generationRunner.transcript)
             try await until("Generation zero binds real history", { generationStore.chat.history.items.contains { $0.id == "generation-reply" } })
-            let heldGenerationPage = Task { await generationStore.chat.latest(target, store: generationStore) }
+            let heldGenerationPage = Task { await generationStore.chat.full(TranscriptEvent(id: "held-read"), target: target, store: generationStore) }
             try await until("Generation page is held across authenticated clear", { generationRunner.transcriptPending != nil })
             generationStore.chat.send(target, store: generationStore)
             try await until("Original generation send response remains suspended", { generationRunner.pending != nil })
@@ -1047,76 +1047,60 @@ import Foundation
             terminalStore.openTerminal("box-a", "terminal-shared")
             let terminalTarget = terminalStore.terminal!
             let originalAttachment = terminalStore.terminalAttachment(terminalTarget)
-            var releasedAttachment = false
-            let oldAttachToken = terminalStore.terminalReader.begin { releasedAttachment = true }
-            let oldAttachRead = Task { await terminalStore.terminalReader.read(originalAttachment, token: oldAttachToken, runner: terminalRunner) }
-            try await until("Old attachment plan read is suspended", { terminalRunner.attachPending != nil })
-            check(terminalRunner.calls.last == ["attach", terminalOriginal.unit_id!, "--dry-run"], "Managed attachment resolves the captured immutable unit")
+            check(originalAttachment.arguments == ["attach", terminalOriginal.unit_id!, "--host", "box-a"], "Managed attachment resolves the captured immutable unit without a plan read")
             let terminalGeneration = terminalStore.termGeneration
             terminalStore.frames["box-a"]?.units = [terminalReplacement]
             terminalStore.openTerminal("box-a", "terminal-shared")
-            check(terminalStore.termGeneration != terminalGeneration, "Explicit same-name owner selection invalidates Terminal attachment synchronously")
-            check(releasedAttachment && !terminalStore.terminalReader.owns(oldAttachToken) && !terminalStore.ownsTerminalAttachment(originalAttachment), "Replacement synchronously releases the old surface and held attachment ownership")
-            terminalRunner.attachPending?.resume(returning: .success(.object(["argv": .array([.string("/synthetic/old-attach")])]))); terminalRunner.attachPending = nil
-            let oldAttachResult = await oldAttachRead.value
-            check(oldAttachResult == nil && terminalRunner.attachCancelled == 1, "Late old attachment result is rejected and its owned CLI task cancelled")
             let replacementAttachment = terminalStore.terminalAttachment(terminalTarget)
-            let replacementToken = terminalStore.terminalReader.begin()
-            terminalStore.terminalReader.cancel(oldAttachToken)
-            check(terminalStore.terminalReader.owns(replacementToken), "Late old dismantle cannot cancel a new attachment owner")
+            check(replacementAttachment != originalAttachment && replacementAttachment.selector == terminalReplacement.unit_id && replacementAttachment.key == originalAttachment.key, "Explicit same-name owner selection replaces the Terminal attachment under the same thread")
             terminalReplacement.session_id = "late-terminal-native"
             terminalStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [terminalReplacement]), ts: nil))
-            check(terminalStore.terminalAttachment(terminalTarget) == replacementAttachment && terminalStore.terminalReader.owns(replacementToken), "First native ID binding preserves the Terminal process and held read")
+            check(terminalStore.terminalAttachment(terminalTarget) == replacementAttachment, "First native ID binding preserves the Terminal process")
             terminalReplacement.conversation_revision = 3
             terminalStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [terminalReplacement]), ts: nil))
-            check(terminalStore.terminalAttachment(terminalTarget) == replacementAttachment && terminalStore.terminalReader.owns(replacementToken), "Same-process clear preserves Terminal continuity independently of Chat history")
+            check(terminalStore.terminalAttachment(terminalTarget) == replacementAttachment, "Same-process clear preserves Terminal continuity independently of Chat history")
+            terminalStore.visibility(false); terminalStore.visibility(true)
+            terminalStore.terminalModes[terminalTarget.id] = false; terminalStore.terminalModes[terminalTarget.id] = true
+            check(terminalStore.termGeneration == terminalGeneration && terminalStore.terminalAttachment(terminalTarget) == replacementAttachment, "Hide, unhide and mode toggles never rebuild the Terminal")
             terminalReplacement.launch_id = "new-terminal-launch"
             terminalStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [terminalReplacement]), ts: nil))
-            check(!terminalStore.terminalReader.owns(replacementToken) && terminalStore.terminalAttachment(terminalTarget) != replacementAttachment, "Launch change synchronously invalidates the prior attachment process")
-            let reconnectAttachment = terminalStore.terminalAttachment(terminalTarget)
+            check(terminalStore.terminalAttachment(terminalTarget) != replacementAttachment, "Launch change replaces the prior attachment process")
             terminalStore.reconnectTerminal()
-            check(terminalStore.terminalAttachment(terminalTarget).selector == terminalReplacement.unit_id && !terminalStore.ownsTerminalAttachment(reconnectAttachment), "Reconnect retains immutable target and invalidates prior attachment work")
+            check(terminalStore.terminalAttachment(terminalTarget).selector == terminalReplacement.unit_id && terminalStore.termGeneration == terminalGeneration + 1, "Reconnect retains the immutable target and rebuilds once")
             let rawTarget = TermTarget(host: "box-a", target: "%41", title: "Raw")
-            check(TerminalAttachment(target: rawTarget, unit: terminalReplacement, generation: 0).arguments == ["attach", "%41", "--dry-run"], "Raw pane routing remains compatible")
+            check(TerminalAttachment(target: rawTarget, unit: terminalReplacement).arguments == ["attach", "%41", "--host", "box-a"], "Raw pane routing remains compatible")
             let shellTarget = TermTarget(host: "box-a", target: terminalOriginal.unit_id!, title: terminalOriginal.displayName, isShell: true)
-            check(TerminalAttachment(target: shellTarget, generation: 0).arguments == ["attach", terminalOriginal.unit_id!, "--shell", "--dry-run"], "Independent shell retains its captured managed selector")
-            var retiredOnFeedError = false
-            let surfaceToken = terminalStore.terminalReader.begin { retiredOnFeedError = true }
-            let feedErrorAttachment = terminalStore.terminalAttachment(terminalTarget)
+            check(TerminalAttachment(target: shellTarget).arguments == ["attach", terminalOriginal.unit_id!, "--shell", "--host", "box-a"], "Independent shell retains its captured managed selector")
             for reachable in [true, false] {
-                let pendingPlan = Task { await terminalStore.terminalReader.read(feedErrorAttachment, token: surfaceToken, runner: terminalRunner) }
-                try await until("Attachment read is suspended before a feed error", { terminalRunner.attachPending != nil })
                 terminalStore.apply(.hostError(id: "box-a", error: BriefError(code: "offline", message: "Synthetic feed error", reachable: reachable), ts: nil))
-                terminalRunner.attachPending?.resume(returning: .success()); terminalRunner.attachPending = nil
-                let latePlan = await pendingPlan.value
-                check(terminalStore.terminalReader.owns(surfaceToken) && !retiredOnFeedError && terminalStore.terminalAttachment(terminalTarget) == feedErrorAttachment, "Feed error does not retire an existing native surface or schedule an attachment loop")
-                check(latePlan == nil && terminalStore.termEnded, "Feed error cancels a pending plan and offers explicit reconnect")
-                terminalStore.termEnded = false
-                terminalStore.apply(.hostError(id: "box-a", error: BriefError(code: "busy", message: "Synthetic metadata error", reachable: reachable), ts: nil))
-                check(!terminalStore.termEnded && !retiredOnFeedError, "A feed error without pending plan leaves the established Terminal transport in control of exit")
+                check(!terminalStore.termEnded, "A feed error leaves the established Terminal transport in control of exit")
+                terminalStore.terminalEnded(terminalTarget.id, lifetime: 60)
+                check(terminalStore.termEnded, "An attach that ends while its host is unreachable offers Reconnect without a retry loop")
                 terminalStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [terminalReplacement]), ts: nil))
-                check(terminalStore.terminalAttachment(terminalTarget) == feedErrorAttachment && !retiredOnFeedError, "Feed recovery preserves established Terminal identity")
+                check(!terminalStore.termEnded, "Feed recovery reattaches an ended Terminal")
             }
-            let finalToken = terminalStore.terminalReader.begin()
+            check(terminalRunner.calls.allSatisfy { $0.first != "attach" }, "Terminal attachment never spawns a plan read")
             terminalStore.shutdown()
-            check(!terminalStore.terminalReader.owns(finalToken), "Shutdown releases attachment ownership")
+            check(terminalStore.terminals.keys.isEmpty, "Shutdown releases every cached surface")
 
             let moveRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             let moveStore = AirshipStore(env: [:], runner: moveRunner, preferences: prefs)
             let moveOriginal = Unit(name: "move-owner", role: "orchestrator", runtime: runtime, activity: "idle", unit_id: "move-original-" + runtime, launch_id: "move-launch")
             var moveReplacement = moveOriginal; moveReplacement.unit_id = "move-replacement-" + runtime
             moveStore.frames = ["box-a": HostStatus(id: "box-a", reachable: true, units: [moveOriginal]), "box-b": HostStatus(id: "box-b", reachable: true, units: [])]
+            check(!Palette.commands(moveStore).contains { $0.id == "move-box-a:move-owner" } && !ShellActions.enabled(.move, moveStore), "Move entry points stay off until moves are switched on")
+            moveStore.movesEnabled = true
             let capturedMove = Palette.commands(moveStore).first { $0.id == "move-box-a:move-owner" }!
             moveStore.frames["box-a"]?.units = [moveReplacement]
             capturedMove.run()
             guard case .move(let capturedPending) = moveStore.sheet else { preconditionFailure("Captured Move opens its sheet") }
-            let draggedSource = MoveSource.decode(capturedPending.source.payload)!
+            let draggedSource = capturedPending.source
             var moveState = MoveSheetState(pending: PendingMove(source: draggedSource, to: "box-b"))
             let moveRequest = moveState.request
             let moveCheckID = moveState.beginCheck()
             let moveCheck = Task { await moveRunner.run(moveRequest.arguments(check: true), host: nil) }
             try await until("Captured Move preflight is suspended", { moveRunner.movePending != nil })
-            check(moveRunner.calls.last?.prefix(3) == ["move", "check", "box-a:" + moveOriginal.unit_id!], "Held Move preflight retains immutable source through captured menu and drag serialization")
+            check(moveRunner.calls.last?.prefix(3) == ["move", "check", "box-a:" + moveOriginal.unit_id!], "Held Move preflight retains immutable source through the captured menu")
             moveStore.frames["box-a"]?.units = []
             let moveReport = MoveReport(verdict: "ok", checks: [])
             moveRunner.movePending?.resume(returning: .success(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(moveReport)))); moveRunner.movePending = nil
@@ -1128,14 +1112,7 @@ import Foundation
             check(moveRunner.calls.last?.prefix(2) == ["move", "box-a:" + moveOriginal.unit_id!], "Final Move dispatch retains the same original immutable source")
             moveRunner.movePending?.resume(returning: .success()); moveRunner.movePending = nil
             _ = await finalMove.value
-            moveStore.startDrag(draggedSource)
-            try await until("Dragged original Move source checks destinations", { moveRunner.movePending != nil })
-            check(moveRunner.calls.last == ["move", "check", "box-a:" + moveOriginal.unit_id!, "--to", "all"], "Host drag preflight also preserves immutable source ownership")
             moveStore.shutdown()
-            let moveToast = moveStore.toast?.message
-            moveRunner.movePending?.resume(returning: .local("late_move_check", "Late failed preflight")); moveRunner.movePending = nil
-            try await until("Shutdown cancels the owned drag preflight", { moveRunner.cancelledMoves == 1 })
-            check(moveStore.toast?.message == moveToast && moveStore.dropChecks.isEmpty, "Late drag preflight cannot publish after shutdown")
 
             let actionRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             actionRunner.namespace = "action-"; actionRunner.holdActions = true
@@ -1229,7 +1206,7 @@ import Foundation
             lossStore.chat.draftAttachments = [nextFile]
             lossStore.chat.inputs = [ConversationInput(text: "Original unknown input", command: ["send", lossRunner.unitID], operationID: "loss-original", unitID: lossRunner.unitID, launchID: lossRunner.launchID, conversationRevision: 0, phase: .unknown)]
             let lossInput = lossStore.chat.inputs[0]
-            let heldLossPage = Task { await lossStore.chat.latest(lossTarget, store: lossStore) }
+            let heldLossPage = Task { await lossStore.chat.full(TranscriptEvent(id: "held-read"), target: lossTarget, store: lossStore) }
             try await until("Optional tail read is held before stream loss", { lossRunner.transcriptPending != nil })
             let damaged = #"{"schema":"airship/v1","event":{"type":"transcript","data":{"text":"Missing required identity"}}}"# + "\n" + #"{"schema":"airship/v1","event":{"type":"transcript","data":{"id":"after-loss","kind":"assistant","text":"Later reply"}}}"# + "\n"
             try Data(damaged.utf8).write(to: lossRunner.directory.appendingPathComponent("stream-loss"))
