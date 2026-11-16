@@ -165,6 +165,7 @@ pub enum Request {
         client: Option<LaunchRoot>,
     },
     ExpireAccepted,
+    RetireJobs,
     BindSession {
         unit: String,
         launch: String,
@@ -380,7 +381,8 @@ impl Request {
             | Self::Read
             | Self::View
             | Self::VerificationRoots
-            | Self::ExpireAccepted => 0,
+            | Self::ExpireAccepted
+            | Self::RetireJobs => 0,
             Self::ReadStopEvidence { launch } => launch.len(),
             Self::StopEvidence { launch, evidence } => {
                 launch.len() + serde_json::to_vec(evidence)?.len()

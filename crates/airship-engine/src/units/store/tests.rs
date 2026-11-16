@@ -1940,3 +1940,63 @@ fn close_archives_unsettled_queue_without_retargeting_or_confirming_it() -> Resu
     }
     Ok(())
 }
+
+#[test]
+fn superseded_jobs_are_retired_and_runnable_jobs_are_kept() -> Result<()> {
+    let mut connection = database()?;
+    let mut operations = Vec::new();
+    for name in ["orphan", "runnable", "inert"] {
+        let mut request = begin_request(name)?;
+        request.slots = 3;
+        request.heavy_slots = 3;
+        let Reply::Accepted { unit, .. } =
+            apply(&mut connection, Request::Begin(Box::new(request)), 1000)?
+        else {
+            return Err(Error::Closed);
+        };
+        if name != "inert" {
+            apply(
+                &mut connection,
+                Request::JobPhase {
+                    operation: unit.operation_id.clone(),
+                    from: "accepted".into(),
+                    phase: "ready".into(),
+                },
+                1001,
+            )?;
+        }
+        operations.push((unit.id, unit.operation_id));
+    }
+    connection.execute(
+        "UPDATE units SET operation_id='op-later' WHERE id=?1",
+        [&operations[0].0],
+    )?;
+    apply(&mut connection, Request::RetireJobs, 1002)?;
+    let phase = |connection: &Connection, operation: &str| -> Result<(String, String, String)> {
+        Ok(connection.query_row(
+            "SELECT j.phase,o.phase,o.outcome FROM unit_jobs j JOIN operations o ON o.id=j.operation WHERE j.operation=?1",
+            [operation],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )?)
+    };
+    assert_eq!(
+        phase(&connection, &operations[0].1)?,
+        ("cancelled".into(), "failed".into(), "not_attempted".into())
+    );
+    assert_eq!(phase(&connection, &operations[1].1)?.0, "ready");
+    assert_eq!(phase(&connection, &operations[2].1)?.0, "accepted");
+    let events = |connection: &Connection| -> Result<u64> {
+        Ok(connection.query_row("SELECT count(*) FROM events", [], |row| unsigned(row, 0))?)
+    };
+    let before = events(&connection)?;
+    apply(&mut connection, Request::RetireJobs, 1003)?;
+    assert_eq!(events(&connection)?, before);
+    assert_eq!(phase(&connection, &operations[1].1)?.0, "ready");
+    let pending: u64 = connection.query_row(
+        "SELECT count(*) FROM operations WHERE id=?1 AND (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown')",
+        [&operations[0].1],
+        |row| unsigned(row, 0),
+    )?;
+    assert_eq!(pending, 0);
+    Ok(())
+}
