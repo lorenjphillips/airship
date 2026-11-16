@@ -188,12 +188,16 @@ pub(super) fn publish_unknown(
     }) else {
         return Ok(false);
     };
-    let error = Some(uncertain_error(attempt, reason));
-    if message.status == "delivery_unknown" && message.error == error {
+    if message.status == "delivery_unknown"
+        && message
+            .error
+            .as_ref()
+            .is_some_and(|error| error["code"] == "operation_outcome_unknown")
+    {
         return Ok(false);
     }
     message.status = "delivery_unknown".into();
-    message.error = error;
+    message.error = Some(uncertain_error(attempt, reason));
     tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
     save_queue(tx, &mut queue, now)?;
     Ok(true)
