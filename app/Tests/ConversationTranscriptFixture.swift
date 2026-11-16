@@ -20,20 +20,22 @@ import Foundation
             guard FileManager.default.fileExists(atPath: transcript.path) else { return nil }
             return try JSONSerialization.jsonObject(with: Data(contentsOf: transcript)) as? [String: Any]
         }
-        if !CommandLine.arguments.contains("--follow") {
-            var missing = ["session_id": expected as Any? ?? NSNull(), "events": [], "reason": expected == nil ? "session_unknown" : "transcript_missing"] as [String: Any]
-            if let bytes = try? Data(contentsOf: directory.appendingPathComponent("identity.json")), let identity = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] {
-                for key in ["unit_id", "launch_id", "conversation_revision", "session_id"] { missing[key] = identity[key] }
-                missing["reason"] = identity["session_id"] is String ? "transcript_missing" : "session_unknown"
-            }
-            let data = try page() ?? missing
-            try emit(["schema": "airship/v1", "ok": true, "data": data]); return
+        var missing = ["session_id": expected as Any? ?? NSNull(), "events": [], "reason": expected == nil ? "session_unknown" : "transcript_missing"] as [String: Any]
+        if let bytes = try? Data(contentsOf: directory.appendingPathComponent("identity.json")), let identity = try JSONSerialization.jsonObject(with: bytes) as? [String: Any] {
+            for key in ["unit_id", "launch_id", "conversation_revision", "session_id"] { missing[key] = identity[key] }
+            missing["reason"] = identity["session_id"] is String ? "transcript_missing" : "session_unknown"
         }
+        let first = try page()
+        try emit(["schema": "airship/v1", "ok": true, "data": first ?? missing])
+        if !CommandLine.arguments.contains("--follow") { return }
         let ended = DispatchSemaphore(value: 0)
         DispatchQueue.global().async { _ = FileHandle.standardInput.readDataToEndOfFile(); ended.signal() }
         var seen: [String: Data] = [:]
-        var bound = FileManager.default.fileExists(atPath: transcript.path)
-        var ownership = try page().map { data in ["unit_id", "launch_id", "conversation_revision", "session_id"].map { String(describing: data[$0] ?? "") } }
+        for event in first?["events"] as? [[String: Any]] ?? [] {
+            if let id = event["id"] as? String { seen[id] = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys]) }
+        }
+        var bound = first != nil
+        var ownership = first.map { data in ["unit_id", "launch_id", "conversation_revision", "session_id"].map { String(describing: data[$0] ?? "") } }
         let deadline = Date().addingTimeInterval(25)
         while Date() < deadline, ended.wait(timeout: .now() + 0.02) == .timedOut {
             if let damaged = try? Data(contentsOf: directory.appendingPathComponent("stream-loss")) {
@@ -54,9 +56,7 @@ import Foundation
                 guard let id = event["id"] as? String else { continue }
                 let encoded = try JSONSerialization.data(withJSONObject: event, options: [.sortedKeys])
                 if seen[id] != encoded {
-                    var owned = event
-                    for key in ["unit_id", "launch_id", "conversation_revision", "session_id"] { owned[key] = data[key] }
-                    try emit(["schema": "airship/v1", "event": ["type": "transcript", "data": owned]])
+                    try emit(["schema": "airship/v1", "event": ["type": "transcript", "data": event]])
                     seen[id] = encoded
                 }
             }

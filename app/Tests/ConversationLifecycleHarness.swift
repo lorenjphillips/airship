@@ -137,7 +137,7 @@ import Foundation
             check(!store.launchBusy && !runner.calls.contains { $0.first == "wait" }, "New is released before input acceptance")
             check(store.chat.draft.isEmpty && store.chat.inputs.last?.phase == .submitting && store.chat.inputs.last?.text == exact, "Local request has exact text and is not accepted yet")
             await store.chat.open(target, store: store)
-            try await until("Missing transcript starts exactly one follower", { runner.callsOnDisk().count == 2 })
+            try await until("Missing transcript starts exactly one follower", { runner.callsOnDisk().count == 1 })
             try await until("Expected first transcript absence is a neutral waiting state", { store.chat.awaitingFirstTranscript })
             check(store.chat.history.items.isEmpty, "Expected native ID is not a conversation")
             store.chat.draft = "Next draft edited during acceptance"
@@ -147,7 +147,7 @@ import Foundation
             for _ in 0..<20 { store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: []), ts: nil)) }
             await store.chat.open(target, store: store, restarting: false)
             check(store.canCompose(target) && !store.canSend(target) && store.chat.sessionIdentity(target, store: store) == identity, "Missing feed rows retain selection, editing and expected identity")
-            check(runner.callsOnDisk().count == 2, "Repeated missing frames never spin readers")
+            check(runner.callsOnDisk().count == 1, "Repeated missing frames never spin readers")
             runner.pending?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("message-1"), "status": .string("pending")])))
             runner.pending = nil; await sending.value
             check(store.chat.inputs.last?.phase == .queued && store.chat.draft == "Next draft edited during acceptance" && store.chat.draftAttachments == [nextFile], "Accepted first message preserves next text and attachments")
@@ -428,7 +428,7 @@ import Foundation
             generationStore.frames[target.host] = HostStatus(id: target.host, reachable: true, units: [generationUnit])
             generationStore.openTerminal(target.host, target.target)
             await generationStore.chat.open(target, store: generationStore)
-            try await until("Fresh generation has no transcript and owns one follower", { generationRunner.callsOnDisk().count == 2 && generationStore.chat.awaitingFirstTranscript })
+            try await until("Fresh generation has no transcript and owns one follower", { generationRunner.callsOnDisk().count == 1 && generationStore.chat.awaitingFirstTranscript })
             generationStore.chat.draft = "Generation zero input\n\tKeep spaces  "
             generationStore.chat.send(target, store: generationStore)
             try await until("Generation zero send is suspended", { generationRunner.pending != nil })
@@ -442,7 +442,7 @@ import Foundation
             generationUnit.queue = MessageQueue(revision: 1, messages: [QueuedMessage(id: "generation-message", text: "Generation zero input\n\tKeep spaces  ", status: "pending", operation: "generation-operation", conversation_revision: 0)])
             generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [generationUnit]), ts: nil))
             await generationStore.chat.open(target, store: generationStore, restarting: false)
-            check(generationRunner.callsOnDisk().count == 2 && generationStore.chat.inputs.last?.id == generationInputID && generationStore.chat.projectionIdentity(target, store: generationStore) == beforeBinding && generationStore.chat.draft == "Next generation draft\t  ", "First native ID leaves revision, follower, accepted identity and next edits stable")
+            check(generationRunner.callsOnDisk().count == 1 && generationStore.chat.inputs.last?.id == generationInputID && generationStore.chat.projectionIdentity(target, store: generationStore) == beforeBinding && generationStore.chat.draft == "Next generation draft\t  ", "First native ID leaves revision, follower, accepted identity and next edits stable")
             let generationPage: [String: Any] = ["unit_id": generationRunner.unitID, "launch_id": generationRunner.launchID, "conversation_revision": 0, "session_id": generationRunner.session, "events": [["id": "generation-reply", "kind": "assistant", "text": "Original reply"]]]
             let generationBytes = try JSONSerialization.data(withJSONObject: generationPage)
             try generationBytes.write(to: generationRunner.transcript)
@@ -1224,7 +1224,7 @@ import Foundation
             let lossPageBytes = try JSONSerialization.data(withJSONObject: lossPage)
             try lossPageBytes.write(to: lossRunner.transcript)
             await lossStore.chat.open(lossTarget, store: lossStore)
-            try await until("Loss test reads its original page and single follower", { lossStore.chat.history.items.contains { $0.id == "before-loss" } && lossRunner.callsOnDisk().count == 2 })
+            try await until("Loss test reads its original page and single follower", { lossStore.chat.history.items.contains { $0.id == "before-loss" } && lossRunner.callsOnDisk().count == 1 })
             lossStore.chat.draft = "Next ordinary text\n\t  "
             lossStore.chat.draftAttachments = [nextFile]
             lossStore.chat.inputs = [ConversationInput(text: "Original unknown input", command: ["send", lossRunner.unitID], operationID: "loss-original", unitID: lossRunner.unitID, launchID: lossRunner.launchID, conversationRevision: 0, phase: .unknown)]
@@ -1241,10 +1241,10 @@ import Foundation
             try await until("Stream loss retires every original owned child", { lossRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })
             lossStore.chat.reconnect(lossTarget, store: lossStore)
             try await Task.sleep(for: .milliseconds(100))
-            check(lossRunner.callsOnDisk().count == 2 && lossRunner.calls.filter { $0.first == "send" }.isEmpty, "Loss does not trigger automatic follower retries or input replay")
+            check(lossRunner.callsOnDisk().count == 1 && lossRunner.calls.filter { $0.first == "send" }.isEmpty, "Loss does not trigger automatic follower retries or input replay")
             try FileManager.default.removeItem(at: lossRunner.directory.appendingPathComponent("stream-loss"))
             await lossStore.chat.open(lossTarget, store: lossStore)
-            try await until("Explicit reconnect reloads authoritative history with one new follower", { lossStore.chat.failure == nil && lossStore.chat.history.items.contains { $0.id == "before-loss" } && lossRunner.callsOnDisk().count == 4 })
+            try await until("Explicit reconnect reloads authoritative history with one new follower", { lossStore.chat.failure == nil && lossStore.chat.history.items.contains { $0.id == "before-loss" } && lossRunner.callsOnDisk().count == 2 })
             check(lossStore.chat.inputs.first?.id == lossInput.id && lossStore.chat.inputs.first?.phase == .unknown && lossStore.chat.draft == "Next ordinary text\n\t  ", "Explicit history resync never retries or rewrites input")
             lossStore.shutdown()
             try await until("Loss recovery shutdown releases all owned children", { lossRunner.callsOnDisk().allSatisfy { row in guard let pid = row["pid"] as? Int32 else { return false }; return kill(pid, 0) != 0 } })

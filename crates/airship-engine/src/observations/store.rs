@@ -527,6 +527,7 @@ mod tests {
                 truncated: false,
                 model: None,
                 tool: None,
+                attachments: None,
             }],
             retain: Some(vec!["event".into()]),
             reset: false,
@@ -645,6 +646,7 @@ mod tests {
                     truncated: false,
                     model: None,
                     tool: None,
+                    attachments: None,
                 });
                 *retain = Some(vec!["event".into(), "later".into()]);
             }

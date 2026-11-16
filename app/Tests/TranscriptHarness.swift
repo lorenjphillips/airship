@@ -76,20 +76,22 @@ final class PreparationHeartbeat: @unchecked Sendable {
         var pageBytes = try JSONEncoder().encode(pageEnvelope); pageBytes.append(10)
         try pageBytes.write(to: pageFile)
         let eventLine = #"{"schema":"airship/v1","event":{"type":"transcript","data":{"id":"live","kind":"assistant","text":"Live"}}}"#
-        let ownedBody = "#!/bin/sh\nprintf '%s %s\\n' \"$$\" \"$*\" >> " + Shell.q(ownedCalls.path) + "\ncase \"$*\" in *--follow*) printf '%s\\n' " + Shell.q(eventLine) + "; while IFS= read -r line; do :; done ;; *) /bin/cat " + Shell.q(pageFile.path) + ";; esac\n"
+        let ownedBody = "#!/bin/sh\nprintf '%s %s\\n' \"$$\" \"$*\" >> " + Shell.q(ownedCalls.path) + "\n/bin/cat " + Shell.q(pageFile.path) + "\nprintf '%s\\n' " + Shell.q(eventLine) + "\nwhile IFS= read -r line; do :; done\n"
         try ownedBody.write(to: owned, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: owned.path)
         var gotPage = false, gotLive = false
         let owner = Transcript(path: owned.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), loadTail: true) { lines in
-            for line in lines { if case .page(let page) = line { gotPage = page.events?.count == 200 && page.events?.first?.text?.count == 8192 }; if case .event = line { gotLive = true } }
+            for line in lines { if case .page(let page) = line { gotPage = page.events?.count == 200 && page.events?.first?.text?.count == 8192 }; if case .event = line { gotLive = gotPage } }
         }
         owner.start()
         for _ in 0..<50 { if gotPage && gotLive { break }; try await Task.sleep(nanoseconds: 20_000_000) }
-        precondition(gotPage && gotLive, "initial tail did not transition to follow")
+        precondition(gotPage && gotLive, "follower did not deliver its page before live events")
         let calls = try String(contentsOf: ownedCalls, encoding: .utf8).split(separator: "\n")
-        precondition(calls.count == 2 && !calls[0].contains("--follow") && calls[1].contains("--follow"))
-        let firstPID = Int32(calls[0].split(separator: " ")[0])!, livePID = Int32(calls[1].split(separator: " ")[0])!
-        precondition(kill(firstPID, 0) == -1 && kill(livePID, 0) == 0, "tail and follow overlapped")
+        precondition(calls.count == 1 && calls[0].contains("--tail 200 --follow"), "one process owns the page and the live tail")
+        let livePID = Int32(calls[0].split(separator: " ")[0])!
+        precondition(kill(livePID, 0) == 0, "follower ended after its page")
+        var identified = TranscriptEvent(id: "same", kind: "assistant", text: "Same"); identified.session_id = "session"; identified.launch_id = "launch"
+        precondition(identified == TranscriptEvent(id: "same", kind: "assistant", text: "Same"), "per-read identity must not redraw an unchanged row")
         owner.stop(); try await Task.sleep(nanoseconds: 1_100_000_000)
         precondition(kill(livePID, 0) == -1)
         let loading = dir.appendingPathComponent("loading"), loadingPID = dir.appendingPathComponent("loading-pid")
@@ -224,7 +226,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
             reader.stop()
         }
         if lossFailures != 0 { throw NSError(domain: "TranscriptLoss", code: lossFailures) }
-        print("Owned 1.6 MB initial page transitions without overlap; close during initial load also ends its process.")
+        print("One follower delivered a 1.6 MB page and then live events; close during initial load also ends its process.")
         print("Eight immediate-exit streams retained their final reset before EOF.")
         print(String(format: "Follower close: process ended; idle CPU %.4f s / 0.5 s; transcript regressions passed", idle))
     }

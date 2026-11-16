@@ -104,7 +104,7 @@ extension NativeChecks {
                         try equal(result.value("chatFailure"), "", label + " transcript success")
                         try equal(result.value("draft"), "", label + " submitted text clears")
                         let followers = result.trace["transcriptInvocations"] as? [[String]] ?? []
-                        try equal(followers.filter { !$0.contains("--follow") }.count, 1, label + " one initial transcript tail")
+                        try equal(followers.filter { !$0.contains("--follow") }.count, 0, label + " no separate transcript tail")
                         try equal(followers.filter { $0.contains("--follow") }.count, 1, label + " one transcript follower")
                     }
                     let views = result.trace["views"] as? [[String: Any]] ?? []

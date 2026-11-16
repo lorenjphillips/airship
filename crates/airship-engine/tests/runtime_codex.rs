@@ -921,3 +921,149 @@ fn codex_decoded_identity_rejects_changed_source_and_session() -> Result {
     assert!(reader.parser.state.session_id.is_none());
     Ok(())
 }
+
+fn item(item: Value) -> Value {
+    json!({"type":"event_msg","timestamp":"2000-01-01T00:00:00Z","payload":{"type":"item_completed","item":item}})
+}
+fn script_call(call: &str, input: &str) -> Value {
+    json!({"type":"response_item","payload":{"type":"custom_tool_call","id":format!("record-{call}"),"call_id":call,"name":"exec","status":"completed","input":input}})
+}
+fn script_output(call: &str, body: &str) -> Value {
+    json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":call,"output":[{"type":"input_text","text":"Script completed\nWall time 0.2 seconds\nOutput:\n"},{"type":"input_text","text":body}]}})
+}
+fn command(id: &str, command: &str, exit: i64) -> Value {
+    item(
+        json!({"type":"CommandExecution","id":id,"command":["/bin/sh","-lc",command],"cwd":"/fixture","parsed_cmd":[{"type":"unknown","cmd":command}],"status":if exit == 0 {"completed"} else {"failed"},"aggregated_output":format!("ran {command}"),"exit_code":exit}),
+    )
+}
+
+#[test]
+fn codex_user_rows_keep_only_what_the_person_typed() {
+    let mut parser = transcript::Parser::for_transcript(SID);
+    parser.feed(&meta(SID, std::path::Path::new("/fixture")), 0);
+    let injected = parser.feed(&json!({"type":"response_item","payload":{"type":"message","id":"context","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /fixture\nfollow the guide"},{"type":"input_text","text":"<environment_context>\n<cwd>/fixture</cwd>\n</environment_context>"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["agents_md.instructions","environments.environment_context"]}}}), 1);
+    assert!(injected.is_empty());
+    let legacy = parser.feed(&json!({"type":"response_item","payload":{"type":"message","id":"legacy","role":"user","content":[{"type":"input_text","text":"<environment_context>\n<cwd>/fixture</cwd>\n</environment_context>"}]}}), 2);
+    assert!(legacy.is_empty());
+    let mixed = parser.feed(&json!({"type":"response_item","payload":{"type":"message","id":"mixed","role":"user","content":[{"type":"input_text","text":"# AGENTS.md instructions for /fixture"},{"type":"input_text","text":"ship the fix"},{"type":"input_image","image_url":"data:image/png;base64,AAAA"}],"internal_chat_message_metadata_passthrough":{"content_item_kinds":["agents_md.instructions","user.text","user.image"]}}}), 3);
+    assert_eq!(mixed.len(), 1);
+    assert_eq!(mixed[0].kind, "user");
+    assert_eq!(mixed[0].text.trim_end(), "ship the fix");
+    assert_eq!(
+        mixed[0]
+            .attachments
+            .as_ref()
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+    let plain = parser.feed(&json!({"type":"response_item","payload":{"type":"message","id":"plain","role":"user","content":[{"type":"input_text","text":"hello"}]}}), 4);
+    assert_eq!(plain[0].text, "hello");
+    let silent = parser.feed(&json!({"type":"response_item","payload":{"type":"message","id":"silent","role":"assistant","content":[{"type":"output_text","text":" "}]}}), 5);
+    assert!(silent.is_empty());
+}
+
+#[test]
+fn codex_script_calls_become_the_commands_they_ran() {
+    let mut parser = transcript::Parser::for_transcript(SID);
+    parser.feed(&meta(SID, std::path::Path::new("/fixture")), 0);
+    let running = parser.feed(
+        &script_call(
+            "call-a",
+            "text(await tools.exec_command({cmd:\"git status --short\"}))",
+        ),
+        1,
+    );
+    let tool = running[0].tool.as_ref().unwrap_or(&Value::Null);
+    assert_eq!(tool["title"], "git status --short");
+    assert_eq!(tool["category"], "shell");
+    assert_eq!(tool["status"], "running");
+    let done = parser.feed(&command("exec-1", "git status --short", 0), 2);
+    assert_eq!(done[0].id, running[0].id);
+    let tool = done[0].tool.as_ref().unwrap_or(&Value::Null);
+    assert_eq!(tool["name"], "exec_command");
+    assert_eq!(tool["title"], "git status --short");
+    assert_eq!(tool["status"], "ok");
+    assert_eq!(tool["result"]["text"], "ran git status --short");
+    assert_eq!(tool["result"]["exit"], 0);
+    assert!(parser.feed(&script_output("call-a", "{}"), 3).is_empty());
+
+    let fanned = parser.feed(
+        &script_call(
+            "call-b",
+            "await Promise.all([tools.exec_command({cmd:'make check'}),tools.exec_command({cmd:'make lint'})])",
+        ),
+        4,
+    );
+    let first = parser.feed(&command("exec-2", "make check", 2), 5);
+    let second = parser.feed(&command("exec-3", "make lint", 0), 6);
+    assert_eq!(first[0].id, fanned[0].id);
+    assert_ne!(second[0].id, fanned[0].id);
+    assert_eq!(
+        first[0].tool.as_ref().unwrap_or(&Value::Null)["status"],
+        "error"
+    );
+    assert!(parser.feed(&script_output("call-b", "{}"), 7).is_empty());
+
+    let typed = parser.feed(
+        &script_call(
+            "call-c",
+            "text(await tools.write_stdin({session_id:7,chars:\"q\\n\"}))",
+        ),
+        8,
+    );
+    assert_eq!(
+        typed[0].tool.as_ref().unwrap_or(&Value::Null)["title"],
+        "q\n"
+    );
+    let settled = parser.feed(
+        &script_output("call-c", "{\"output\":\"quit\",\"exit_code\":0}"),
+        9,
+    );
+    assert_eq!(settled[0].id, typed[0].id);
+    let tool = settled[0].tool.as_ref().unwrap_or(&Value::Null);
+    assert_eq!(tool["status"], "ok");
+    assert_eq!(tool["result"]["text"], "quit");
+    let late = parser.feed(&command("exec-4", "printf late", 0), 10);
+    assert_eq!(late[0].id, typed[0].id);
+    assert_eq!(parser.call_count(), 0);
+}
+
+#[test]
+fn codex_completed_items_carry_diffs_searches_and_images() {
+    let mut parser = transcript::Parser::for_transcript(SID);
+    parser.feed(&meta(SID, std::path::Path::new("/fixture")), 0);
+    let change = parser.feed(&item(json!({"type":"FileChange","id":"change-1","status":"completed","changes":{"/fixture/src/lib.rs":{"type":"update","unified_diff":"@@ -1,1 +1,1 @@\n-old\n+new\n","move_path":null},"/fixture/notes.txt":{"type":"add","content":"one\ntwo\n"}}})), 1);
+    let tool = change[0].tool.as_ref().unwrap_or(&Value::Null);
+    assert_eq!(tool["category"], "edit");
+    assert_eq!(tool["title"], "2 files: notes.txt, lib.rs");
+    assert_eq!(
+        tool["result"]["diff"],
+        "--- /dev/null\n+++ b/fixture/notes.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n--- a/fixture/src/lib.rs\n+++ b/fixture/src/lib.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n"
+    );
+    let search = parser.feed(&item(json!({"type":"Extension","kind":"web.search","id":"search-1","query":"synthetic query","action":{"type":"search"},"results":[{"type":"text_result","title":"First result"}]})), 2);
+    let tool = search[0].tool.as_ref().unwrap_or(&Value::Null);
+    assert_eq!(tool["category"], "web");
+    assert_eq!(tool["title"], "synthetic query");
+    assert_eq!(tool["result"]["text"], "First result");
+    let image = parser.feed(
+        &item(json!({"type":"ImageView","id":"image-1","path":"/fixture/shot.png"})),
+        3,
+    );
+    assert_eq!(
+        image[0].tool.as_ref().unwrap_or(&Value::Null)["title"],
+        "/fixture/shot.png"
+    );
+    for ignored in [
+        "Reasoning",
+        "AgentMessage",
+        "UserMessage",
+        "ContextCompaction",
+    ] {
+        assert!(
+            parser
+                .feed(&item(json!({"type":ignored,"id":"ignored"})), 4)
+                .is_empty()
+        );
+    }
+}

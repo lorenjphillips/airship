@@ -259,6 +259,10 @@
       "/$defs/data_transcript/properties/launch_id": {
         "type": "string"
       },
+      "/$defs/data_transcript/properties/reset": {
+        "type": "boolean",
+        "description": "Present and true when an --after cursor no longer matches the source and the events are a fresh latest page."
+      },
       "/$defs/transcript_event/properties/unit_id": {
         "type": "string"
       },

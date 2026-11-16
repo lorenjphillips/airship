@@ -53,6 +53,10 @@
             "null"
           ]
         },
+        "reset": {
+          "type": "boolean",
+          "description": "Present and true when an --after cursor no longer matches the source and the events are a fresh latest page."
+        },
         "reason": {
           "type": "string",
           "enum": [

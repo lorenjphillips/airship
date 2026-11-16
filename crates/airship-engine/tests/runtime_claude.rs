@@ -913,3 +913,37 @@ fn harness_records_render_as_notices() {
         assert_eq!(parse(record), expected);
     }
 }
+
+#[test]
+fn claude_rows_skip_empty_blocks_and_keep_images() {
+    let mut parser = transcript::Parser::for_transcript("session");
+    let reply = parser.feed(&json!({"type":"assistant","uuid":"reply","message":{"model":"fixture-model","content":[{"type":"thinking","thinking":"","signature":"sealed"},{"type":"text","text":"  "},{"type":"thinking","thinking":"Compare both paths."},{"type":"text","text":"Done."}]}}), 0);
+    let kinds: Vec<_> = reply.iter().map(|event| event.kind.as_str()).collect();
+    assert_eq!(kinds, ["thinking", "assistant"]);
+    assert_eq!(reply[0].text, "Compare both paths.");
+    let shot = parser.feed(&json!({"type":"user","uuid":"shot","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAAAAAA"}}]}}), 1);
+    assert_eq!(shot.len(), 1);
+    assert_eq!(shot[0].kind, "user");
+    assert!(shot[0].text.is_empty());
+    let attachments = shot[0]
+        .attachments
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    assert_eq!(attachments[0]["kind"], "image");
+    assert_eq!(attachments[0]["size"], 6);
+    let both = parser.feed(&json!({"type":"user","uuid":"both","message":{"content":[{"type":"text","text":"<system-reminder>\nhidden context\n</system-reminder>\nlook at this"},{"type":"image","source":{"type":"base64","data":"AAAA"}},{"type":"image","source":{"type":"base64","data":"AAAA"}}]}}), 2);
+    assert_eq!(both.len(), 1);
+    assert_eq!(both[0].text, "look at this");
+    assert_eq!(
+        both[0]
+            .attachments
+            .as_ref()
+            .and_then(Value::as_array)
+            .map(Vec::len),
+        Some(2)
+    );
+    let reminder = parser.feed(&json!({"type":"user","uuid":"reminder","message":{"content":[{"type":"text","text":"<system-reminder>only context</system-reminder>"}]}}), 3);
+    assert!(reminder.is_empty());
+}
