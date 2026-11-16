@@ -444,3 +444,126 @@ fn remote_served_resolver_keeps_origin_and_cannot_gain_local_write_authority() -
     assert!(check_scope(&connection, &local).is_err());
     Ok(())
 }
+
+fn finish(connection: &mut Connection, cache: &mut RootCache, id: &str, now: u64) -> Result<()> {
+    cache.apply(
+        connection,
+        Request::Begin(intent(id, "status.collect")),
+        now,
+    )?;
+    cache.apply(
+        connection,
+        Request::Bind {
+            job: id.into(),
+            root: root(),
+        },
+        now,
+    )?;
+    cache.apply(
+        connection,
+        Request::Complete {
+            job: id.into(),
+            response: None,
+            failure: None,
+            logs: vec![],
+        },
+        now,
+    )?;
+    Ok(())
+}
+
+#[test]
+fn settled_roots_are_decoded_once_and_running_roots_are_never_cached() -> Result<()> {
+    let mut connection = database()?;
+    let mut cache = RootCache::default();
+    finish(&mut connection, &mut cache, "first", 1000)?;
+    let Reply::Roots(first) = cache.apply(&mut connection, Request::Roots, 1001)? else {
+        return Err(Error::Closed);
+    };
+    let Reply::Roots(second) = cache.apply(&mut connection, Request::Roots, 5000)? else {
+        return Err(Error::Closed);
+    };
+    assert!(Arc::ptr_eq(&first, &second));
+    assert_eq!(cache.hits, 1);
+    assert!(first.iter().all(|root| !root.active));
+
+    cache.apply(
+        &mut connection,
+        Request::Begin(intent("second", "status.collect")),
+        1002,
+    )?;
+    cache.apply(
+        &mut connection,
+        Request::Bind {
+            job: "second".into(),
+            root: root(),
+        },
+        1002,
+    )?;
+    let Reply::Roots(running) = cache.apply(&mut connection, Request::Roots, 1003)? else {
+        return Err(Error::Closed);
+    };
+    assert!(running.iter().any(|root| root.active));
+    let Reply::Roots(expired) = cache.apply(&mut connection, Request::Roots, 1061)? else {
+        return Err(Error::Closed);
+    };
+    assert!(expired.iter().all(|root| !root.active));
+    assert_eq!(cache.hits, 1);
+
+    cache.apply(
+        &mut connection,
+        Request::Complete {
+            job: "second".into(),
+            response: None,
+            failure: None,
+            logs: vec![],
+        },
+        1004,
+    )?;
+    let Reply::Roots(settled) = cache.apply(&mut connection, Request::Roots, 1005)? else {
+        return Err(Error::Closed);
+    };
+    assert_eq!(settled.len(), 2);
+    assert!(settled.iter().all(|root| !root.active));
+    cache.apply(&mut connection, Request::Roots, 1006)?;
+    assert_eq!(cache.hits, 2);
+    Ok(())
+}
+
+fn count(connection: &Connection, table: &str) -> Result<u64> {
+    Ok(
+        connection.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            unsigned(row, 0)
+        })?,
+    )
+}
+
+#[test]
+fn finished_jobs_are_pruned_so_new_hooks_keep_starting() -> Result<()> {
+    let mut connection = database()?;
+    let mut cache = RootCache::default();
+    connection.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10000) INSERT INTO framework_jobs SELECT 'old-'||i,'fixture@1','tick.check','fixture','{\"framework_label\":\"fixture\",\"served\":null}','completed',?1,7,900,i/100,i/100 FROM n",
+        [serde_json::to_string(&root())?],
+    )?;
+    connection.execute(
+        "INSERT INTO framework_logs SELECT id,'[]' FROM framework_jobs",
+        [],
+    )?;
+    finish(&mut connection, &mut cache, "fresh", 1000)?;
+    assert_eq!(count(&connection, "framework_jobs")?, RETAINED_JOBS + 1);
+    assert_eq!(count(&connection, "framework_logs")?, RETAINED_JOBS + 1);
+    cache.apply(&mut connection, Request::Recover, 1001)?;
+    assert_eq!(count(&connection, "framework_jobs")?, RETAINED_JOBS);
+    let kept: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM framework_jobs WHERE id='fresh') AND EXISTS(SELECT 1 FROM framework_jobs WHERE id='old-10000') AND NOT EXISTS(SELECT 1 FROM framework_jobs WHERE id='old-1')",
+        [],
+        |row| row.get(0),
+    )?;
+    assert!(kept);
+    let Reply::Roots(roots) = cache.apply(&mut connection, Request::Roots, 1002)? else {
+        return Err(Error::Closed);
+    };
+    assert_eq!(roots.len() as u64, RETAINED_JOBS);
+    Ok(())
+}

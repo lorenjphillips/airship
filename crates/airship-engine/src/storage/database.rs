@@ -115,6 +115,8 @@ impl Database {
             uncertain_commit: None,
             unit_snapshot: None,
             observation_commits: Default::default(),
+            helper_roots: Default::default(),
+            read_memo: Default::default(),
             rename_pending,
             uninstall_pending,
             release_owner: false,

@@ -4,6 +4,9 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde_json::Value;
+use std::sync::Arc;
+
+const RETAINED_JOBS: u64 = 512;
 
 pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS framework_jobs(id TEXT PRIMARY KEY,framework TEXT NOT NULL,hook TEXT NOT NULL,hook_id TEXT NOT NULL,scope TEXT NOT NULL,phase TEXT NOT NULL,root TEXT,policy_revision INTEGER NOT NULL,deadline INTEGER NOT NULL,created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL);
@@ -65,7 +68,7 @@ pub enum Request {
 pub enum Reply {
     Due(bool),
     Policy(u64),
-    Roots(Vec<HelperRoot>),
+    Roots(Arc<Vec<HelperRoot>>),
     Cached {
         state: Value,
         result: Value,
@@ -181,6 +184,99 @@ fn remote_scope(connection: &Connection, scope: &CallbackScope) -> Result<bool> 
     )?;
     Ok(origin != &host)
 }
+fn roots(connection: &Connection, now: u64) -> Result<(Vec<HelperRoot>, bool)> {
+    let mut statement = connection.prepare("SELECT id,scope,phase,root,policy_revision,deadline FROM framework_jobs WHERE root IS NOT NULL LIMIT 10001")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            unsigned(row, 4)?,
+            unsigned(row, 5)?,
+        ))
+    })?;
+    let (policy, floor): (u64, u64) = connection.query_row(
+        "SELECT policy_revision,clock_floor FROM meta WHERE singleton=1",
+        [],
+        |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
+    )?;
+    let now = now.max(floor);
+    let mut roots = Vec::new();
+    let mut settled = true;
+    for row in rows {
+        if roots.len() >= 10000 {
+            return Err(Error::StoreBusy);
+        }
+        let (job_id, scope, phase, root, revision, deadline) = row?;
+        let scope: CallbackScope = serde_json::from_str(&scope)?;
+        let root: LaunchRoot = serde_json::from_str(&root)?;
+        let managed = root.managed()?;
+        let running = phase == "running";
+        settled &= !running;
+        roots.push(HelperRoot {
+            job_id,
+            process: managed.process,
+            restrictions: managed.restrictions,
+            active: running
+                && policy == revision
+                && now <= deadline
+                && check_scope(connection, &scope).is_ok(),
+            scope,
+        });
+    }
+    Ok((roots, settled))
+}
+
+#[derive(Default)]
+pub(crate) struct RootCache {
+    settled: Option<Arc<Vec<HelperRoot>>>,
+    #[cfg(test)]
+    pub(crate) hits: usize,
+}
+
+impl RootCache {
+    pub(crate) fn apply(
+        &mut self,
+        connection: &mut Connection,
+        request: Request,
+        now: u64,
+    ) -> Result<Reply> {
+        if !matches!(request, Request::Roots) {
+            if request.changes_state() {
+                self.settled = None;
+            }
+            return apply(connection, request, now);
+        }
+        if let Some(saved) = &self.settled {
+            #[cfg(test)]
+            {
+                self.hits += 1;
+            }
+            return Ok(Reply::Roots(saved.clone()));
+        }
+        let (roots, settled) = roots(connection, now)?;
+        let roots = Arc::new(roots);
+        if settled {
+            self.settled = Some(roots.clone());
+        }
+        Ok(Reply::Roots(roots))
+    }
+}
+
+fn prune(transaction: &Transaction<'_>) -> Result<()> {
+    const STALE: &str = "SELECT id FROM framework_jobs WHERE phase NOT IN ('intent','running') ORDER BY created_at DESC,id DESC LIMIT -1 OFFSET ?1";
+    transaction.execute(
+        &format!("DELETE FROM framework_logs WHERE job IN ({STALE})"),
+        [db(RETAINED_JOBS)?],
+    )?;
+    transaction.execute(
+        &format!("DELETE FROM framework_jobs WHERE id IN ({STALE})"),
+        [db(RETAINED_JOBS)?],
+    )?;
+    Ok(())
+}
+
 pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
         Request::Due {
@@ -218,46 +314,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             [],
             |row| unsigned(row, 0),
         )?)),
-        Request::Roots => {
-            let mut statement = connection.prepare("SELECT id,scope,phase,root,policy_revision,deadline FROM framework_jobs WHERE root IS NOT NULL LIMIT 10001")?;
-            let rows = statement.query_map([], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    unsigned(row, 4)?,
-                    unsigned(row, 5)?,
-                ))
-            })?;
-            let (policy, floor): (u64, u64) = connection.query_row(
-                "SELECT policy_revision,clock_floor FROM meta WHERE singleton=1",
-                [],
-                |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)),
-            )?;
-            let now = now.max(floor);
-            let mut roots = Vec::new();
-            for row in rows {
-                if roots.len() >= 10000 {
-                    return Err(Error::StoreBusy);
-                }
-                let (job_id, scope, phase, root, revision, deadline) = row?;
-                let scope: CallbackScope = serde_json::from_str(&scope)?;
-                let root: LaunchRoot = serde_json::from_str(&root)?;
-                let managed = root.managed()?;
-                roots.push(HelperRoot {
-                    job_id,
-                    process: managed.process,
-                    restrictions: managed.restrictions,
-                    active: phase == "running"
-                        && policy == revision
-                        && now <= deadline
-                        && check_scope(connection, &scope).is_ok(),
-                    scope,
-                });
-            }
-            Ok(Reply::Roots(roots))
-        }
+        Request::Roots => roots(connection, now).map(|(roots, _)| Reply::Roots(Arc::new(roots))),
         Request::Cached {
             framework,
             hook,
@@ -330,10 +387,16 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     if existing {
                         return Err(Error::IdempotencyConflict("helper_job"));
                     }
-                    let count: u64 =
+                    let mut count: u64 =
                         tx.query_row("SELECT count(*) FROM framework_jobs", [], |row| {
                             unsigned(row, 0)
                         })?;
+                    if count > RETAINED_JOBS + 64 {
+                        prune(&tx)?;
+                        count = tx.query_row("SELECT count(*) FROM framework_jobs", [], |row| {
+                            unsigned(row, 0)
+                        })?;
+                    }
                     if count >= 10000 {
                         return Err(Error::StoreBusy);
                     }
@@ -442,6 +505,7 @@ pub(crate) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                         )?;
                         event(&tx, &job, "unknown", now)?;
                     }
+                    prune(&tx)?;
                 }
                 _ => return Err(Error::InvalidRequest("framework_request")),
             }
