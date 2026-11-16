@@ -181,6 +181,8 @@ impl Codex {
             "check_for_update_on_startup",
             Value::Bool(false),
         );
+        plan.argv
+            .extend(crate::runtimes::ReadAdapter::Codex.account_arguments(&spec.env));
         if let Some((window, limit)) = size_window(&self.context)? {
             config(&mut plan.argv, "model_context_window", window.into());
             config(

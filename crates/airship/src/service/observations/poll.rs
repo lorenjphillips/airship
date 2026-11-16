@@ -709,6 +709,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     projection.data["diagnostic"] = json!(turn.diagnostic);
     projection.data["offset"] = json!(turn.offset);
     projection.data["tokens"] = json!(turn.tokens);
+    if let Some(usage) = turn.usage.take() {
+        projection.data["usage"] = usage;
+    }
     projection.data["exit"] = json!(exit);
     if dead && projection.data["finished"].is_null() {
         projection.data["finished"] = json!(now());

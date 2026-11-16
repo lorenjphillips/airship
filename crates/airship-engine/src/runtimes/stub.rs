@@ -110,10 +110,12 @@ impl Runtime for Stub {
         ] {
             environment.insert(key.into(), directory.join(suffix).display().to_string());
         }
-        environment.insert(
-            "CLAUDE_CONFIG_DIR".into(),
-            directory.join("runtime").display().to_string(),
-        );
+        if !environment.contains_key(super::accounts::VARIABLE) {
+            environment.insert(
+                "CLAUDE_CONFIG_DIR".into(),
+                directory.join("runtime").display().to_string(),
+            );
+        }
     }
     fn launch(&self, spec: &LaunchSpec) -> Result<LaunchPlan, AdapterError> {
         self.plan(spec, false)

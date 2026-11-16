@@ -258,6 +258,10 @@ async fn dispatch_inner(
             | CommandId::InternalProviderExec
             | CommandId::RuntimesSignIn
             | CommandId::InternalSignIn
+            | CommandId::AccountsAdd
+            | CommandId::AccountsDefault
+            | CommandId::AccountsRm
+            | CommandId::AccountsSignIn
             | CommandId::Send
             | CommandId::QueueEdit
             | CommandId::QueueCancel
@@ -430,6 +434,16 @@ async fn dispatch_inner(
         CommandId::RuntimesSignInStatus | CommandId::RuntimesSignIn | CommandId::InternalSignIn
     ) {
         return runtime_cmds::sign_in(service, caller, invocation, key).await;
+    }
+    if matches!(
+        invocation.command,
+        CommandId::AccountsLs
+            | CommandId::AccountsAdd
+            | CommandId::AccountsDefault
+            | CommandId::AccountsRm
+            | CommandId::AccountsSignIn
+    ) {
+        return runtime_cmds::accounts(service, caller, invocation, key).await;
     }
     if matches!(
         invocation.command,

@@ -678,6 +678,11 @@ fn dispatch(
         | CommandId::RuntimesLs
         | CommandId::RuntimesSignInStatus
         | CommandId::RuntimesSignIn
+        | CommandId::AccountsLs
+        | CommandId::AccountsAdd
+        | CommandId::AccountsDefault
+        | CommandId::AccountsRm
+        | CommandId::AccountsSignIn
         | CommandId::InternalSignIn
         | CommandId::InternalRuntimeHelper
         | CommandId::ModelsLs

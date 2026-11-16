@@ -4,6 +4,8 @@ use resolution::resolve;
 mod commands;
 pub use commands::dispatch;
 use commands::launch_id;
+mod accounts;
+use accounts::account_switch;
 mod jobs;
 pub(super) use jobs::execute_job;
 pub use jobs::run_job;

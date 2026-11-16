@@ -320,6 +320,11 @@ pub fn public_unit(unit: &Unit) -> Value {
     value["conversation_revision"] = serde_json::json!(unit.conversation_revision);
     if crate::runtimes::roster::no_runtime(&unit.spec.runtime) {
         value["runtime"] = Value::Null;
+    } else if !plain::is_plain(&unit.spec) {
+        value["account"] = Value::String(crate::runtimes::accounts::of(
+            &unit.spec.runtime,
+            &unit.spec.launch.env,
+        ));
     }
     let extra = serde_json::json!({"framework":{"chips":[],"data":{}},"server":"airship","socket":unit.spec.socket,"target":format!("{}:0",unit.name),"pane_id":unit.pane,"process_kind":if plain::is_plain(&unit.spec){"command"}else if unit.spec.runner.is_some(){"runner"}else{"session"},"may_ask":unit.spec.capabilities.contains("ask")&&!unit.spec.oneshot,"blocked":null,"since":null,"last_message":"","ctx_tokens":null,"ctx_window":null,"window_source":null,"ctx_limit_source":null,"model_source":null,"model_warning":null,"result":null,"caps_reason":null,"refresh":{"phase":"","cooldown_until":null},"move":null,"pane":unit.pane,"launch_id":unit.launch_id});
     if let (Value::Object(base), Value::Object(extra)) = (&mut value, extra) {

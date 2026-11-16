@@ -149,6 +149,10 @@ impl ReadAdapter {
                     }
                     return Some(data);
                 }
+                let limited = event == "StopFailure"
+                    && [&payload["error_type"], &payload["error"]]
+                        .into_iter()
+                        .any(|kind| kind == "rate_limit");
                 let state = match event {
                     "SessionStart" | "Stop" | "StopFailure" => "idle",
                     "UserPromptSubmit" => "working",
@@ -178,7 +182,11 @@ impl ReadAdapter {
                 {
                     data["notify_type"] = serde_json::json!(notification);
                 }
+                if limited {
+                    data["limit"] = serde_json::json!({"at":now});
+                }
                 if event == "UserPromptSubmit" {
+                    data["limit"] = Value::Null;
                     data["notify_type"] = serde_json::json!("");
                     data["blocked"] = Value::Null;
                     data["submitted_at"] = serde_json::json!(now);
@@ -189,6 +197,11 @@ impl ReadAdapter {
                         .filter(|message| message.len() <= 16384)
                     {
                         data["last_message"] = serde_json::json!(message);
+                        if matches!(event, "Stop" | "StopFailure" | "Notification")
+                            && claude::usage::limit_message(message)
+                        {
+                            data["limit"] = serde_json::json!({"at":now});
+                        }
                         break;
                     }
                 }
@@ -513,6 +526,7 @@ impl Reader {
                     diagnostic,
                     window: None,
                     tokens: complete.then(|| reader.parser.usage.tokens()).flatten(),
+                    usage: None,
                     offset: reader.offset,
                 }
             }
@@ -688,6 +702,8 @@ impl Reader {
                         complete.then_some(reader.parser.state.window).flatten()
                     },
                     tokens: complete.then_some(reader.parser.usage.tokens).flatten(),
+                    usage: (complete && !reader.parser.usage.windows.is_empty())
+                        .then(|| reader.parser.usage.public()),
                     offset,
                 }
             }

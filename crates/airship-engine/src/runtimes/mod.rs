@@ -1,6 +1,7 @@
 pub use read::SourceStamp;
 mod read;
 
+pub mod accounts;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
@@ -292,6 +293,7 @@ pub struct ReadTurn {
     pub diagnostic: Option<String>,
     pub window: Option<u64>,
     pub tokens: Option<u64>,
+    pub usage: Option<Value>,
     pub offset: u64,
 }
 
