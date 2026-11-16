@@ -160,6 +160,10 @@ impl Database {
             }
             DbRequest::Moves(request) => {
                 let changed = request.changes_state();
+                let listing = match &request {
+                    crate::moves::Request::List { active_only } => Some(usize::from(*active_only)),
+                    _ => None,
+                };
                 let result = (|| {
                     self.reconcile_commit()?;
                     self.checkpoint_if_due(4 * 1024 * 1024)?;
@@ -167,8 +171,30 @@ impl Database {
                     {
                         return Err(Error::StoreBusy);
                     }
-                    crate::moves::store::apply(&mut self.connection, request, self.clock.now())
-                        .map(DbReply::Moves)
+                    let revision = self.connection.total_changes();
+                    if let Some(slot) = listing
+                        && let Some((_, records)) = self.read_memo.moves[slot]
+                            .as_ref()
+                            .filter(|(saved, _)| *saved == revision)
+                    {
+                        #[cfg(test)]
+                        {
+                            self.read_memo.hits += 1;
+                        }
+                        return Ok(DbReply::Moves(crate::moves::Reply::Records(
+                            records.clone(),
+                        )));
+                    }
+                    let reply = crate::moves::store::apply(
+                        &mut self.connection,
+                        request,
+                        self.clock.now(),
+                    )?;
+                    if let (Some(slot), crate::moves::Reply::Records(records)) = (listing, &reply) {
+                        self.read_memo.moves[slot] =
+                            Some((self.connection.total_changes(), records.clone()));
+                    }
+                    Ok(DbReply::Moves(reply))
                 })();
                 if changed && result.is_ok() {
                     for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
@@ -179,6 +205,11 @@ impl Database {
             }
             DbRequest::Delivery(request) => {
                 let changes_state = request.changes_state();
+                let listing = match &request {
+                    crate::delivery::Request::PendingUnits => Some(0),
+                    crate::delivery::Request::WorkUnits => Some(1),
+                    _ => None,
+                };
                 let before = self.connection.total_changes();
                 let sequence = cursor(&self.connection).map(|value| value.0.seq);
                 let result = (|| {
@@ -188,8 +219,32 @@ impl Database {
                     {
                         return Err(Error::StoreBusy);
                     }
-                    crate::delivery::store::apply(&mut self.connection, request, self.clock.now())
-                        .map(DbReply::Delivery)
+                    let revision = self.connection.total_changes();
+                    if let Some(slot) = listing
+                        && let Some((_, units)) = self.read_memo.delivery[slot]
+                            .as_ref()
+                            .filter(|(saved, _)| *saved == revision)
+                    {
+                        #[cfg(test)]
+                        {
+                            self.read_memo.hits += 1;
+                        }
+                        return Ok(DbReply::Delivery(crate::delivery::Reply::PendingUnits(
+                            units.clone(),
+                        )));
+                    }
+                    let reply = crate::delivery::store::apply(
+                        &mut self.connection,
+                        request,
+                        self.clock.now(),
+                    )?;
+                    if let (Some(slot), crate::delivery::Reply::PendingUnits(units)) =
+                        (listing, &reply)
+                    {
+                        self.read_memo.delivery[slot] =
+                            Some((self.connection.total_changes(), units.clone()));
+                    }
+                    Ok(DbReply::Delivery(reply))
                 })();
                 if changes_state && result.is_ok() && self.connection.total_changes() != before {
                     self.publish_since(sequence);
@@ -239,7 +294,8 @@ impl Database {
                     {
                         return Err(Error::StoreBusy);
                     }
-                    crate::framework::jobs::apply(&mut self.connection, request, self.clock.now())
+                    self.helper_roots
+                        .apply(&mut self.connection, request, self.clock.now())
                         .map(DbReply::Framework)
                 })();
                 if changed && result.is_ok() {

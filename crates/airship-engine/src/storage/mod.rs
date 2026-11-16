@@ -545,12 +545,22 @@ struct Database {
     uncertain_commit: Option<(String, String)>,
     unit_snapshot: Option<(u64, crate::units::Snapshot)>,
     observation_commits: crate::observations::store::CommitCache,
+    helper_roots: crate::framework::jobs::RootCache,
+    read_memo: ReadMemo,
     rename_pending: bool,
     uninstall_pending: bool,
     release_owner: bool,
     _owner: OwnerLock,
     #[cfg(test)]
     fault: Fault,
+}
+
+#[derive(Default)]
+struct ReadMemo {
+    moves: [Option<(u64, Vec<crate::moves::Record>)>; 2],
+    delivery: [Option<(u64, Vec<String>)>; 2],
+    #[cfg(test)]
+    hits: usize,
 }
 
 fn configure(connection: &Connection, writable: bool) -> Result<()> {
@@ -692,5 +702,7 @@ enum Fault {
     DropPublish,
 }
 
+#[cfg(test)]
+mod memo_tests;
 #[cfg(test)]
 mod tests;

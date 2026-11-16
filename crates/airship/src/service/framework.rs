@@ -9,7 +9,7 @@ use airship_engine::{
 };
 use std::{collections::BTreeMap, ffi::OsString};
 
-pub(super) async fn roots(service: &Service) -> Result<Vec<HelperRoot>, ErrorRecord> {
+pub(super) async fn roots(service: &Service) -> Result<Arc<Vec<HelperRoot>>, ErrorRecord> {
     match jobs::request(&service.writer, jobs::Request::Roots)
         .await
         .map_err(storage_error)?

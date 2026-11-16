@@ -272,7 +272,7 @@ pub fn read_helper_roots(
         crate::framework::jobs::Request::Roots,
         SystemClock.now(),
     )? {
-        crate::framework::jobs::Reply::Roots(roots) => Ok(roots),
+        crate::framework::jobs::Reply::Roots(roots) => Ok(std::sync::Arc::unwrap_or_clone(roots)),
         _ => Err(Error::Closed),
     }
 }
