@@ -25,7 +25,7 @@ pub fn require_available(connection: &Connection, unit: &str) -> Result<()> {
 
 pub(crate) fn unsettled_delivery(connection: &Connection, unit: &str) -> Result<bool> {
     Ok(connection.query_row(
-        "SELECT EXISTS(SELECT 1 FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE q.unit=?1 AND json_extract(m.value,'$.status')<>'delivered') OR EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' AND (coalesce(json_type(payload,'$.move_step'),'')<>'object' OR coalesce(json_extract(payload,'$.receipt_closed'),0)<>1))",
+        "SELECT EXISTS(SELECT 1 FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE q.unit=?1 AND json_extract(m.value,'$.status') IN ('pending','delivering')) OR EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' AND json_extract(payload,'$.message') IS NULL AND (coalesce(json_type(payload,'$.move_step'),'')<>'object' OR coalesce(json_extract(payload,'$.receipt_closed'),0)<>1))",
         [unit], |row| row.get(0),
     )?)
 }

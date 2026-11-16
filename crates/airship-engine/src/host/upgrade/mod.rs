@@ -84,7 +84,11 @@ fn digest(value: &str) -> bool {
 }
 
 fn blocked(connection: &Connection, except: &str) -> storage::Result<()> {
-    let uncertain: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM operations WHERE id<>?1 AND (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown'))", [except], |r| r.get(0))?;
+    let uncertain: bool = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM active_operations WHERE id<>?1)",
+        [except],
+        |r| r.get(0),
+    )?;
     if uncertain {
         return Err(storage::Error::InvalidRequest(
             "upgrade_uncertain_operations",

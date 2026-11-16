@@ -27,7 +27,7 @@ pub(super) fn intent_with_move(
         }
     }
     let reserved = matches!(intent.channel.as_str(), "terminal" | "tick" | "draft");
-    if tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_attempts WHERE unit=?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' AND json_extract(payload,'$.input_stage')='reserved')", [&fence.unit], |row| row.get::<_,bool>(0))? {
+    if tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_pending_attempts WHERE unit=?1 AND json_extract(payload,'$.input_stage')='reserved')", [&fence.unit], |row| row.get::<_,bool>(0))? {
         return Ok(Reply::Attempt(None));
     }
     if (move_step.is_none() && crate::units::move_hooks::lease(&tx, &fence.unit)?.is_some())
@@ -157,7 +157,7 @@ pub(super) fn intent_with_move(
         )
     };
     let unknown: u64 = tx.query_row(
-        "SELECT count(*) FROM delivery_attempts WHERE unit=?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted'",
+        "SELECT count(*) FROM delivery_pending_attempts WHERE unit=?1",
         [&fence.unit],
         |row| unsigned(row, 0),
     )?;
@@ -207,6 +207,7 @@ pub(super) fn intent_with_move(
         first_input,
         receipt_rule: intent.receipt_rule,
         receipt_closed: false,
+        receipt_cursor: None,
         submit_intended: false,
         input_stage: reserved.then_some(InputStage::Reserved),
         receipt_diagnostic: None,

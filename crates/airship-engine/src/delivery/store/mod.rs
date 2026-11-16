@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS delivery_jobs(operation TEXT PRIMARY KEY REFERENCES o
 CREATE TABLE IF NOT EXISTS delivery_attempts(id TEXT PRIMARY KEY,unit TEXT NOT NULL REFERENCES units(id),launch TEXT NOT NULL REFERENCES unit_launches(id),payload TEXT NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_receipt_owners(unit TEXT PRIMARY KEY REFERENCES units(id),attempt TEXT NOT NULL REFERENCES delivery_attempts(id),submit_seen INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS delivery_native_receipts(unit TEXT NOT NULL,session TEXT NOT NULL,native_id TEXT NOT NULL,attempt TEXT NOT NULL REFERENCES delivery_attempts(id),PRIMARY KEY(unit,session,native_id));
+CREATE VIEW IF NOT EXISTS delivery_pending_attempts AS SELECT a.rowid AS position,a.* FROM delivery_attempts a WHERE a.confirmed=0 AND coalesce(json_extract(a.payload,'$.input_stage'),'')<>'not_attempted' AND (json_extract(a.payload,'$.message') IS NULL OR EXISTS(SELECT 1 FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE q.unit=a.unit AND json_extract(m.value,'$.id')=json_extract(a.payload,'$.message') AND json_extract(m.value,'$.status') IN ('delivering','delivery_unknown')));
 CREATE INDEX IF NOT EXISTS delivery_attempt_unit ON delivery_attempts(unit,created_at,id);
 CREATE TABLE IF NOT EXISTS delivery_links(decision TEXT PRIMARY KEY REFERENCES decisions(id),attempt TEXT NOT NULL REFERENCES delivery_attempts(id));
 CREATE TABLE IF NOT EXISTS delivery_receipts(attempt TEXT PRIMARY KEY REFERENCES delivery_attempts(id),unit TEXT NOT NULL,session TEXT NOT NULL,payload TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -94,7 +95,7 @@ pub(crate) fn queue(db: &Connection, unit: &str) -> Result<Queue> {
 }
 fn save_queue(tx: &Transaction<'_>, queue: &mut Queue, now: u64) -> Result<()> {
     queue.revision = queue.revision.checked_add(1).ok_or(Error::StoreBusy)?;
-    let delivered: Vec<String> = queue
+    let mut delivered: Vec<String> = queue
         .messages
         .iter()
         .rev()
@@ -102,6 +103,15 @@ fn save_queue(tx: &Transaction<'_>, queue: &mut Queue, now: u64) -> Result<()> {
         .skip(20)
         .map(|message| message.id.clone())
         .collect();
+    delivered.extend(
+        queue
+            .messages
+            .iter()
+            .rev()
+            .filter(|message| message.status == "delivery_unknown")
+            .skip(20)
+            .map(|message| message.id.clone()),
+    );
     queue
         .messages
         .retain(|message| !delivered.contains(&message.id));
@@ -109,7 +119,9 @@ fn save_queue(tx: &Transaction<'_>, queue: &mut Queue, now: u64) -> Result<()> {
     event(tx, "queue.changed", &queue.unit, queue.revision, now)
 }
 fn attempts(db: &Connection, unit: &str) -> Result<Vec<Attempt>> {
-    let mut statement = db.prepare("SELECT payload FROM delivery_attempts WHERE unit=?1 AND confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' ORDER BY rowid LIMIT 201")?;
+    let mut statement = db.prepare(
+        "SELECT payload FROM delivery_pending_attempts WHERE unit=?1 ORDER BY position LIMIT 201",
+    )?;
     let mut result = Vec::new();
     let mut bytes = 0;
     for row in statement.query_map([unit], |row| row.get::<_, String>(0))? {

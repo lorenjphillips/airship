@@ -33,6 +33,7 @@
           "type": "string"
         },
         "status": {
+          "description": "Uncertain delivery does not block input, can be dismissed with queue cancel, and resolves when native evidence arrives. It is never replayed.",
           "enum": [
             "pending",
             "delivering",

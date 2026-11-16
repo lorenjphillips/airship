@@ -906,7 +906,8 @@ mod receipt_tests {
     }
 
     #[test]
-    fn receipt_reader_refuses_partial_multiblock_input() -> Result<(), Box<dyn std::error::Error>> {
+    fn receipt_reader_combines_complete_multiblock_input() -> Result<(), Box<dyn std::error::Error>>
+    {
         let root = std::env::temp_dir().join(crate::operations::random_hex(12)?);
         std::fs::create_dir(&root)?;
         let path = root.join("native.jsonl");
@@ -920,10 +921,9 @@ mod receipt_tests {
             offset: 0,
         };
         let events = ReadAdapter::Claude.receipt_events(&source, "session")?;
-        assert!(
-            events.events.iter().all(|entry| entry.event.kind != "user"),
-            "one block of a larger input was eligible for confirmation"
-        );
+        let expected = "matched first block\ndifferent remainder";
+        assert_eq!(events.events.len(), 1);
+        assert_eq!(events.events[0].event.text, expected);
         std::fs::remove_dir_all(root)?;
         Ok(())
     }

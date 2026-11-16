@@ -279,7 +279,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
     if result["result"] == "unconfirmed" {
         return Err(error(
             "not_submitted",
-            "native input outcome is unknown; inspect Terminal and the operation before sending anything else",
+            "Delivery is not confirmed yet. Airship will keep checking; you can continue or dismiss the queue entry. This input will not be sent again.",
         ));
     }
     Ok(result)

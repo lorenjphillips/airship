@@ -68,6 +68,7 @@ pub(crate) fn confirm_clear(
     message.control_receipt = Some(receipt.clone());
     tx.execute("UPDATE operations SET phase='succeeded',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3",params![integer(now)?,json!({"unit":boundary.unit,"result":"sent","operation_id":message.operation,"message_id":id,"status":"delivered","control_receipt":receipt}).to_string(),message.operation])?;
     attempt.confirmed = true;
+    attempt.receipt_closed = false;
     attempt.receipt_diagnostic = None;
     attempt.control_receipt = Some(receipt);
     tx.execute(
@@ -180,13 +181,13 @@ pub(super) fn receipt_diagnostic(
     now: u64,
 ) -> Result<bool> {
     if attempt.confirmed
-        || attempt.receipt_closed
-        || attempt.receipt_diagnostic.as_deref() == Some(reason) && !terminal
+        || attempt.receipt_diagnostic.as_deref() == Some(reason)
+            && (!terminal || attempt.receipt_closed)
     {
         return Ok(false);
     }
     attempt.receipt_diagnostic = Some(reason.into());
-    attempt.receipt_closed = terminal;
+    attempt.receipt_closed |= terminal;
     let published_unknown = if terminal {
         tx.execute(
             "DELETE FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2",
@@ -207,9 +208,7 @@ pub(super) fn receipt_diagnostic(
             .iter_mut()
             .find(|message| &message.id == id && message.status == "delivery_unknown")
         {
-            message.error = Some(
-                json!({"kind":"not_ready","code":"not_submitted","message":reason,"hint":"Input will not be replayed. Inspect the native conversation before taking further action.","details":{"attempt_id":attempt.id,"receipt_closed":terminal}}),
-            );
+            message.error = Some(reservation::uncertain_error(attempt, reason));
             save_queue(tx, &mut queue, now)?;
         }
     }
@@ -243,11 +242,6 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
     };
     let mut attempt: Attempt = serde_json::from_str(&payload)?;
     let current:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id=?3 AND closed IS NULL)",params![attempt.fence.unit,attempt.fence.launch,attempt.fence.session],|row|row.get(0))?;
-    let owner = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2)",
-        params![attempt.fence.unit, attempt.id],
-        |row| row.get::<_, bool>(0),
-    )?;
     let source = match (&attempt.source, &evidence.source) {
         (Some(saved), Some(observed)) => {
             saved.path == observed.path
@@ -258,7 +252,7 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
         _ => false,
     };
     if attempt.confirmed
-        || attempt.receipt_closed
+        || attempt.receipt_closed && (attempt.message.is_none() || attempt.control.is_some())
         || attempt.channel == "draft"
         || !current
         || !attempt.belongs_to(crate::units::conversation::revision(
@@ -274,14 +268,30 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
     {
         return Ok(Reply::Updated(false));
     }
+    if attempt.message.is_some() {
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM delivery_pending_attempts WHERE id=?1)",
+            [&attempt.id],
+            |row| row.get(0),
+        )?;
+        if !active {
+            return Ok(Reply::Updated(false));
+        }
+    }
     let consumed: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM delivery_native_receipts WHERE unit=?1 AND session=?2 AND native_id=?3)", params![attempt.fence.unit,evidence.session,evidence.native_id], |row| row.get(0))?;
-    if !attempt.effect_intended() || !owner {
-        let reason = if !attempt.effect_intended() {
-            "Native input has no persisted attempt effect boundary"
-        } else {
-            "Native input receipt attribution has no active owner"
-        };
-        receipt_diagnostic(&tx, &mut attempt, reason, true, now)?;
+    let owner: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2)",
+        params![attempt.fence.unit, attempt.id],
+        |row| row.get(0),
+    )?;
+    if !attempt.effect_intended() || attempt.message.is_none() && !owner {
+        receipt_diagnostic(
+            &tx,
+            &mut attempt,
+            "No matching input submission was recorded",
+            true,
+            now,
+        )?;
         tx.commit()?;
         return Ok(Reply::Updated(false));
     }
@@ -302,18 +312,16 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
         || evidence.ts + 1.0 < attempt.created_at as f64
         || attempt.baseline.contains(&evidence.native_id)
     {
-        let reason = if consumed {
-            "Native user event already belongs to another input attempt"
-        } else if attempt.baseline.contains(&evidence.native_id)
-            || !evidence.ts.is_finite()
-            || evidence.ts + 1.0 < attempt.created_at as f64
-        {
-            "First native user event does not follow the input attempt"
-        } else {
-            "First native user event differs from the attempted input"
-        };
-        receipt_diagnostic(&tx, &mut attempt, reason, true, now)?;
-        tx.commit()?;
+        if attempt.message.is_none() {
+            receipt_diagnostic(
+                &tx,
+                &mut attempt,
+                "Native input does not match this delivery",
+                true,
+                now,
+            )?;
+            tx.commit()?;
+        }
         return Ok(Reply::Updated(false));
     }
     tx.execute(
@@ -330,6 +338,7 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
         params![attempt.fence.unit, attempt.id],
     )?;
     attempt.confirmed = true;
+    attempt.receipt_closed = false;
     attempt.receipt_diagnostic = None;
     tx.execute(
         "UPDATE delivery_attempts SET payload=?1,confirmed=1 WHERE id=?2",

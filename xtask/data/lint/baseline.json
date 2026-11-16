@@ -23,13 +23,13 @@
     "app/Sources/Airship/TerminalPane.swift": 1
   },
   "file-size": {
-    "app/Sources/Airship/ChatSession.swift": 742,
+    "app/Sources/Airship/ChatSession.swift": 740,
     "app/Sources/Airship/Model.swift": 946,
     "app/Sources/Airship/PreviewWindow.swift": 1023,
     "app/Sources/Airship/Store.swift": 761,
     "crates/airship-engine/src/config/document.rs": 829,
     "crates/airship-engine/src/config/write.rs": 950,
-    "crates/airship-engine/src/delivery/store/tests.rs": 2807,
+    "crates/airship-engine/src/delivery/store/tests.rs": 2793,
     "crates/airship-engine/src/framework/publish.rs": 1027,
     "crates/airship-engine/src/identity/tests.rs": 1526,
     "crates/airship-engine/src/install/manager.rs": 893,

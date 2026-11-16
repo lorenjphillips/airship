@@ -558,17 +558,17 @@ fn display_equivalent_whitespace_is_not_a_native_receipt() -> Result<()> {
             if text == original {
                 "delivered"
             } else {
-                "delivery_unknown"
+                "delivering"
             }
         );
-        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(confirmed(&mut db, evidence(&attempt))?, text != original);
         assert_eq!(queue(&db, "unit")?.messages[0].text, original);
     }
     Ok(())
 }
 
 #[test]
-fn future_unknown_ownership_blocks_current_input() -> Result<()> {
+fn future_unknown_ownership_does_not_block_current_input() -> Result<()> {
     let mut db = database()?;
     enqueue(&mut db, "future unknown")?;
     let mut retained = queue(&db, "unit")?;
@@ -578,12 +578,12 @@ fn future_unknown_ownership_blocks_current_input() -> Result<()> {
     save_queue(&tx, &mut retained, 1000)?;
     tx.commit()?;
     let current = enqueue(&mut db, "current input")?;
-    assert!(begin(&mut db, Some(current), "terminal")?.is_none());
+    assert!(begin(&mut db, Some(current), "terminal")?.is_some());
     let saved = queue(&db, "unit")?;
     assert_eq!(saved.messages[0].conversation_revision, Some(1));
     assert_eq!(saved.messages[0].status, "delivery_unknown");
-    assert_eq!(saved.messages[1].status, "pending");
-    assert!(attempts(&db, "unit")?.is_empty());
+    assert_eq!(saved.messages[1].status, "delivering");
+    assert_eq!(attempts(&db, "unit")?.len(), 1);
     Ok(())
 }
 
@@ -850,10 +850,10 @@ fn terminal_receipt_failure_ends_grace_immediately() -> Result<()> {
         saved.messages[0]
             .error
             .as_ref()
-            .map(|value| &value["message"]),
+            .map(|value| &value["details"]["reason"]),
         Some(&json!("unrelated native input"))
     );
-    assert!(!confirmed(&mut db, evidence(&attempt))?);
+    assert!(confirmed(&mut db, evidence(&attempt))?);
     Ok(())
 }
 
@@ -1264,8 +1264,8 @@ fn first_input_requires_ready_launch_and_binds_only_observed_receipt() -> Result
             let mut old = evidence(&attempt);
             old.ts = 998.0;
             assert!(!confirmed(&mut db, old)?);
-            assert!(!confirmed(&mut db, evidence(&attempt))?);
-            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+            assert!(confirmed(&mut db, evidence(&attempt))?);
+            assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
             continue;
         }
         let mut wrong = evidence(&attempt);
@@ -1360,16 +1360,8 @@ fn receipts_reject_partial_assistant_old_offset_wrong_identity_and_launch() -> R
         value.source = None;
         cases.push(value);
         assert!(!confirmed(&mut db, cases.remove(index))?);
-        let closes = matches!(index, 0 | 2);
-        assert_eq!(confirmed(&mut db, evidence(&attempt))?, !closes);
-        assert_eq!(
-            queue(&db, "unit")?.messages[0].status,
-            if closes {
-                "delivery_unknown"
-            } else {
-                "delivered"
-            }
-        );
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
         assert!(!confirmed(&mut db, evidence(&attempt))?);
     }
     Ok(())
@@ -1401,7 +1393,7 @@ fn native_attempt(db: &mut Connection, text: &str) -> Result<Attempt> {
     Ok(attempt)
 }
 #[test]
-fn native_receipt_first_mismatch_closes_the_persisted_window() -> Result<()> {
+fn native_receipt_mismatch_does_not_prevent_later_confirmation() -> Result<()> {
     let mut db = database()?;
     let attempt = native_attempt(&mut db, "intended text")?;
     let mut first = evidence(&attempt);
@@ -1412,8 +1404,8 @@ fn native_receipt_first_mismatch_closes_the_persisted_window() -> Result<()> {
     let mut later = evidence(&attempt);
     later.native_id = "native-later".into();
     later.source.as_mut().ok_or(Error::NotFound)?.offset = 200;
-    assert!(!confirmed(&mut db, later)?);
-    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+    assert!(confirmed(&mut db, later)?);
+    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
     Ok(())
 }
 #[test]
@@ -1530,7 +1522,7 @@ fn receipt_diagnostics_are_visible_idempotent_and_do_not_replay() -> Result<()> 
     assert_eq!(saved.messages[0].status, "delivery_unknown");
     assert_eq!(saved.messages[0].text, "original input");
     assert_eq!(
-        saved.messages[0].error.as_ref().ok_or(Error::NotFound)?["message"],
+        saved.messages[0].error.as_ref().ok_or(Error::NotFound)?["details"]["reason"],
         "Native receipt source is unavailable (PermissionDenied)"
     );
     assert!(begin(&mut db, attempt.message.clone(), "terminal")?.is_none());
@@ -1539,40 +1531,27 @@ fn receipt_diagnostics_are_visible_idempotent_and_do_not_replay() -> Result<()> 
     Ok(())
 }
 #[test]
-fn terminal_receipt_limit_stays_closed_across_schema_reopen() -> Result<()> {
+fn legacy_closed_receipt_recovers_after_schema_reopen() -> Result<()> {
     let mut db = database()?;
     let attempt = native_attempt(&mut db, "original input")?;
     apply(
         &mut db,
         Request::ReceiptIssue {
             attempt: attempt.id.clone(),
-            reason: "Native receipt exceeds the 1024-record inspection limit".into(),
+            reason: "Legacy parser refused a new format".into(),
             terminal: true,
         },
         1001,
     )?;
     db.execute_batch(SCHEMA)?;
-    assert!(!confirmed(&mut db, evidence(&attempt))?);
-    assert!(matches!(
-        apply(
-            &mut db,
-            Request::ReceiptIssue {
-                attempt: attempt.id.clone(),
-                reason: "later temporary error".into(),
-                terminal: false
-            },
-            1002
-        )?,
-        Reply::Updated(false)
-    ));
-    let saved = queue(&db, "unit")?;
-    assert_eq!(saved.messages[0].status, "delivery_unknown");
-    assert_eq!(
-        saved.messages[0].error.as_ref().ok_or(Error::NotFound)?["details"]["receipt_closed"],
-        true
-    );
+    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+    assert!(attempts(&db, "unit")?[0].can_reconcile());
+    assert!(confirmed(&mut db, evidence(&attempt))?);
+    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
+    assert!(queue(&db, "unit")?.messages[0].error.is_none());
     Ok(())
 }
+
 #[test]
 fn existing_confirmed_queue_backfills_native_event_consumption() -> Result<()> {
     let mut db = database()?;
@@ -1606,11 +1585,12 @@ fn native_receipt_event_cannot_settle_two_equivalent_attempts() -> Result<()> {
     duplicate.native_id = "one-native-event".into();
     duplicate.text = "a b".into();
     assert!(!confirmed(&mut db, duplicate)?);
+    expire_receipt(&mut db, &second)?;
     assert_eq!(queue(&db, "unit")?.messages[1].status, "delivery_unknown");
     Ok(())
 }
 #[test]
-fn native_receipt_own_submit_keeps_window_and_later_submit_closes_it() -> Result<()> {
+fn later_submit_does_not_close_message_receipt() -> Result<()> {
     for submits in [1, 2] {
         let mut db = database()?;
         let attempt = native_attempt(&mut db, "owned input")?;
@@ -1623,22 +1603,22 @@ fn native_receipt_own_submit_keeps_window_and_later_submit_closes_it() -> Result
                 1000,
             )?;
         }
-        assert_eq!(confirmed(&mut db, evidence(&attempt))?, submits == 1);
+        assert!(confirmed(&mut db, evidence(&attempt))?);
     }
     Ok(())
 }
 
 #[test]
-fn newer_hook_context_closes_a_native_receipt_window() -> Result<()> {
+fn newer_hook_context_keeps_message_receipt_recoverable() -> Result<()> {
     let mut db = database()?;
     let first = native_attempt(&mut db, "prior native input")?;
     insert_decision(&db, "d-new-context")?;
     answer(&mut db, "d-new-context")?;
     let second = begin(&mut db, None, "Stop")?.ok_or(Error::NotFound)?;
     assert_eq!(second.receipt_rule, ReceiptRule::Exact);
-    assert!(!confirmed(&mut db, evidence(&first))?);
+    assert!(confirmed(&mut db, evidence(&first))?);
     assert!(confirmed(&mut db, evidence(&second))?);
-    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+    assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
     Ok(())
 }
 fn exact_hook_attempt(db: &mut Connection, channel: &str) -> Result<Attempt> {
@@ -1648,7 +1628,7 @@ fn exact_hook_attempt(db: &mut Connection, channel: &str) -> Result<Attempt> {
 }
 
 #[test]
-fn exact_terminal_receipt_requires_owner_even_after_submit_intent() -> Result<()> {
+fn submitted_message_receipt_survives_owner_replacement() -> Result<()> {
     for channel in ["terminal", "tick"] {
         let mut db = database()?;
         let id = enqueue(&mut db, "exact submitted input")?;
@@ -1656,8 +1636,8 @@ fn exact_terminal_receipt_requires_owner_even_after_submit_intent() -> Result<()
         submit(&mut db, &attempt)?;
         db.execute("DELETE FROM delivery_receipt_owners WHERE unit='unit'", [])?;
         db.execute_batch(SCHEMA)?;
-        assert!(!confirmed(&mut db, evidence(&attempt))?);
-        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
+        assert!(confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(queue(&db, "unit")?.messages[0].status, "delivered");
     }
     Ok(())
 }
@@ -1825,7 +1805,10 @@ fn legacy_receipt_without_rule_stays_exact_after_schema_reopen() -> Result<()> {
         let mut observed = evidence(&attempt);
         observed.text = text.into();
         assert_eq!(confirmed(&mut db, observed)?, text == attempt.text);
-        assert!(!confirmed(&mut db, evidence(&attempt))?);
+        assert_eq!(
+            confirmed(&mut db, evidence(&attempt))?,
+            text != attempt.text
+        );
     }
     Ok(())
 }
@@ -1893,12 +1876,12 @@ fn old_baseline_and_superseded_generic_tokens_cannot_confirm() -> Result<()> {
     generic.token = Some(first.id.clone());
     generic.source = None;
     assert!(!confirmed(&mut db, generic)?);
-    assert!(!confirmed(&mut db, evidence(&first))?);
+    assert!(confirmed(&mut db, evidence(&first))?);
     assert!(confirmed(&mut db, evidence(&second))?);
     Ok(())
 }
 #[test]
-fn fifo_unknown_head_blocks_outbox_but_not_new_answers() -> Result<()> {
+fn uncertain_head_allows_later_input_after_priority_answers() -> Result<()> {
     let mut db = database()?;
     let first = enqueue(&mut db, "first")?;
     let second = enqueue(&mut db, "second")?;
@@ -1912,7 +1895,7 @@ fn fifo_unknown_head_blocks_outbox_but_not_new_answers() -> Result<()> {
     assert_eq!(priority.decisions, vec!["d-priority"]);
     assert!(!confirmed(&mut db, evidence(&unknown))?);
     assert!(confirmed(&mut db, evidence(&priority))?);
-    assert!(begin(&mut db, Some(second), "terminal")?.is_none());
+    assert!(begin(&mut db, Some(second), "terminal")?.is_some());
     assert_eq!(queue(&db, "unit")?.messages[0].status, "delivery_unknown");
     Ok(())
 }
@@ -2292,7 +2275,7 @@ fn native_inputs_and_control_keys_supersede_generic_submit_tokens() -> Result<()
     generic.source = None;
     generic.token = Some(prior.id.clone());
     assert!(!confirmed(&mut db, generic)?);
-    assert!(!confirmed(&mut db, evidence(&prior))?);
+    assert!(confirmed(&mut db, evidence(&prior))?);
     Ok(())
 }
 #[test]
@@ -2805,3 +2788,6 @@ fn typed_proposals_cannot_be_accepted_by_generic_answers() -> Result<()> {
     Ok(())
 }
 include!("move_tests.rs");
+
+#[path = "queue_tests.rs"]
+mod queue_tests;

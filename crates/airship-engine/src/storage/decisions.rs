@@ -70,7 +70,11 @@ impl Database {
             [&request.generation],
             |row| unsigned(row, 0),
         )?;
-        let nonterminal: u64 = transaction.query_row("SELECT count(*) FROM operations WHERE generation=?1 AND (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown')", [&request.generation], |row| unsigned(row,0))?;
+        let nonterminal: u64 = transaction.query_row(
+            "SELECT count(*) FROM active_operations WHERE generation=?1",
+            [&request.generation],
+            |row| unsigned(row, 0),
+        )?;
         if operations >= 180000 || nonterminal >= 1024 {
             return Err(Error::StoreBusy);
         }
@@ -267,8 +271,9 @@ impl Database {
             |row| unsigned(row, 0),
         )?;
         let nonterminal: u64 = transaction.query_row(
-            "SELECT count(*) FROM operations WHERE generation=?1 AND (phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown')",
-            [&generation], |row| unsigned(row, 0),
+            "SELECT count(*) FROM active_operations WHERE generation=?1",
+            [&generation],
+            |row| unsigned(row, 0),
         )?;
         if operations >= 180000 || nonterminal >= 1024 {
             return Err(Error::StoreBusy);

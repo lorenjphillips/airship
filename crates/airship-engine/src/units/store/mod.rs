@@ -179,7 +179,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
     let count: u64 = transaction.query_row("SELECT count(*) FROM operations", [], |row| {
         unsigned(row, 0)
     })?;
-    let pending:u64 = transaction.query_row("SELECT count(*) FROM operations WHERE phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown'",[],|row|unsigned(row,0))?;
+    let pending = crate::storage::active_operation_count(&transaction)?;
     if count >= 180000 || pending >= 1024 {
         return Err(Error::StoreBusy);
     }

@@ -1925,12 +1925,12 @@ fn close_archives_unsettled_queue_without_retargeting_or_confirming_it() -> Resu
             1003,
         )?;
         let snapshot = snapshot(&connection)?;
-        assert_eq!(snapshot.units[0].id, unit.id);
         assert_eq!(snapshot.units[0].session_id, unit.session_id);
         assert_eq!(snapshot.units[0].launch_id, unit.launch_id);
         assert_eq!(snapshot.units[0].phase, "closed");
-        assert_eq!(snapshot.history[0].record["unit_id"], unit.id);
-        assert_eq!(snapshot.history[0].record["delivery_unsettled"], true);
+        let record = &snapshot.history[0].record;
+        assert_eq!(record["unit_id"], unit.id);
+        assert_eq!(record["delivery_unsettled"], status == "pending");
         let saved: String =
             connection.query_row("SELECT payload FROM delivery_queues", [], |row| row.get(0))?;
         assert_eq!(saved, payload);

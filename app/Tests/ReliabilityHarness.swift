@@ -384,7 +384,7 @@ import Foundation
             store.chat.observeQueue(MessageQueue(revision: 9, messages: [row]), target: target)
             row.status = "pending"
             store.chat.observeQueue(MessageQueue(revision: 10, messages: [row]), target: target)
-            check(!store.chat.canSubmit(target, store: store) && store.chat.inputs[0].phase == .unknown)
+            check(store.chat.canSubmit(target, store: store) && store.chat.inputs[0].phase == .unknown)
             row.status = "delivered"; row.native_event_id = "native-user"; row.session_id = "native-session"
             store.chat.observeQueue(MessageQueue(revision: 11, messages: [row]), target: target)
             check(store.chat.canSubmit(target, store: store) && store.chat.inputs[0].nativeEventID == "native-user")

@@ -1,0 +1,153 @@
+use super::*;
+
+#[test]
+fn uncertain_input_allows_next_send_and_recovers_from_late_transcript() -> Result<()> {
+    use std::{fs, os::unix::fs::MetadataExt};
+    let mut db = database()?;
+    let path = std::env::temp_dir().join(format!("airship-late-receipt-{}", random_hex(12)?));
+    fs::write(&path, b"{}\n")?;
+    let metadata = fs::metadata(&path)?;
+    let mut first = native_attempt(&mut db, "first garden request")?;
+    first.source = Some(Source {
+        path: path.display().to_string(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        offset: metadata.len(),
+    });
+    let stored = first.source.clone().ok_or(Error::NotFound)?;
+    db.execute(
+        "UPDATE delivery_attempts SET payload=json_set(payload,'$.source',json(?1)) WHERE id=?2",
+        params![serde_json::to_string(&stored)?, first.id],
+    )?;
+    expire_receipt(&mut db, &first)?;
+    assert!(!crate::units::move_hooks::unsettled_delivery(&db, "unit")?);
+    let next = enqueue(&mut db, "second garden request")?;
+    assert_eq!(
+        queue(&db, "unit")?
+            .next_message(0)
+            .map(|message| &message.id),
+        Some(&next)
+    );
+    let second = begin(&mut db, Some(next), "terminal")?.ok_or(Error::NotFound)?;
+    submit(&mut db, &second)?;
+    assert!(matches!(
+        apply(&mut db, Request::InputAttempt(first.id.clone()), 1001)?,
+        Reply::Attempt(None)
+    ));
+    let record = json!({"type":"user","sessionId":"session","uuid":"late-first","timestamp":"1970-01-01T00:16:41Z","message":{"role":"user","content":"first garden request"}});
+    fs::write(
+        &path,
+        format!("{{}}\n{{\"type\":\"future-runtime-event\"}}\n{record}\n"),
+    )?;
+    let read = crate::runtimes::ReadAdapter::Claude.receipt_events(&stored, "session")?;
+    let entry = read.events.into_iter().next().ok_or(Error::NotFound)?;
+    let mut late = evidence(&first);
+    late.native_id = entry.event.id;
+    late.ts = entry.event.ts;
+    late.text = entry.event.text;
+    late.source = Some(entry.source);
+    assert!(confirmed(&mut db, late)?);
+    assert!(confirmed(&mut db, evidence(&second))?);
+    assert!(
+        queue(&db, "unit")?
+            .messages
+            .iter()
+            .all(|message| message.status == "delivered" && message.error.is_none())
+    );
+    assert!(attempts(&db, "unit")?.is_empty());
+    fs::remove_file(path)?;
+    Ok(())
+}
+
+#[test]
+fn dismissing_uncertain_input_stops_receipts_without_claiming_delivery() -> Result<()> {
+    let mut db = database()?;
+    let attempt = native_attempt(&mut db, "uncertain garden request")?;
+    expire_receipt(&mut db, &attempt)?;
+    let saved = queue(&db, "unit")?;
+    mutate(
+        &mut db,
+        Action::Cancel {
+            unit: "unit".into(),
+            revision: saved.revision,
+            id: saved.messages[0].id.clone(),
+        },
+        false,
+    )?;
+    assert!(queue(&db, "unit")?.messages.is_empty());
+    assert!(attempts(&db, "unit")?.is_empty());
+    assert!(!confirmed(&mut db, evidence(&attempt))?);
+    let (phase, outcome): (String, String) = db.query_row(
+        "SELECT phase,outcome FROM operations WHERE id=?1",
+        [&saved.messages[0].operation],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    assert_eq!((phase.as_str(), outcome.as_str()), ("cancelled", "unknown"));
+    assert!(matches!(
+        apply(&mut db, Request::PasteIntent(attempt.id.clone()), 1002)?,
+        Reply::Updated(false)
+    ));
+    assert!(matches!(
+        apply(&mut db, Request::SubmitIntent(attempt.id), 1002)?,
+        Reply::Updated(false)
+    ));
+    Ok(())
+}
+
+#[test]
+fn uncertain_retention_does_not_exhaust_send_capacity() -> Result<()> {
+    let mut db = database()?;
+    for _ in 0..25 {
+        let attempt = native_attempt(&mut db, "synthetic garden input")?;
+        expire_receipt(&mut db, &attempt)?;
+    }
+    assert_eq!(queue(&db, "unit")?.messages.len(), 20);
+    assert_eq!(attempts(&db, "unit")?.len(), 20);
+    assert!(!crate::units::move_hooks::unsettled_delivery(&db, "unit")?);
+    let next = enqueue(&mut db, "next garden input")?;
+    assert!(begin(&mut db, Some(next), "terminal")?.is_some());
+    Ok(())
+}
+
+#[test]
+fn recovery_explains_existing_uncertain_entries_once() -> Result<()> {
+    let mut db = database()?;
+    let attempt = native_attempt(&mut db, "garden receipt")?;
+    expire_receipt(&mut db, &attempt)?;
+    let mut saved = queue(&db, "unit")?;
+    saved.messages[0].error = Some(
+        json!({"code":"not_submitted","message":"Native receipt contains an unsupported whole-message representation","details":{"receipt_closed":true}}),
+    );
+    let tx = db.transaction()?;
+    save_queue(&tx, &mut saved, 1002)?;
+    tx.commit()?;
+    reservation::recover(&mut db, 1003)?;
+    let recovered = queue(&db, "unit")?;
+    assert_eq!(recovered.messages[0].status, "delivery_unknown");
+    assert_eq!(
+        recovered.messages[0]
+            .error
+            .as_ref()
+            .and_then(|error| error["code"].as_str()),
+        Some("operation_outcome_unknown")
+    );
+    assert!(recovered.revision > saved.revision);
+    reservation::recover(&mut db, 1004)?;
+    assert_eq!(queue(&db, "unit")?.revision, recovered.revision);
+    assert!(confirmed(&mut db, evidence(&attempt))?);
+    Ok(())
+}
+
+#[test]
+fn uncertain_operations_do_not_consume_active_capacity() -> Result<()> {
+    let mut db = database()?;
+    let attempt = native_attempt(&mut db, "garden status")?;
+    expire_receipt(&mut db, &attempt)?;
+    let operation = queue(&db, "unit")?.messages[0].operation.clone();
+    db.execute("WITH RECURSIVE numbers(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM numbers WHERE n<1024) INSERT INTO operations SELECT generation,id||n,request_key||n,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,deadline,policy_revision FROM operations,numbers WHERE id=?1", [&operation])?;
+    assert_eq!(storage::active_operation_count(&db)?, 0);
+    let next = enqueue(&mut db, "next garden status")?;
+    assert!(begin(&mut db, Some(next), "terminal")?.is_some());
+    assert_eq!(storage::active_operation_count(&db)?, 1);
+    Ok(())
+}

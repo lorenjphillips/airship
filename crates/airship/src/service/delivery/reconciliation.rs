@@ -36,7 +36,7 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
     let projection = observations::projection(service, unit).await?;
     let adapter = adapter(service, unit)?;
     for attempt in attempts(service, &unit.id).await? {
-        if attempt.receipt_closed
+        if !attempt.can_reconcile()
             || attempt.fence.launch != unit.launch_id
             || attempt.fence.session != unit.session_id
             || !attempt.belongs_to(unit.conversation_revision)
@@ -61,9 +61,14 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
             continue;
         };
         let session = unit.session_id.clone().unwrap_or_default();
-        let read = tokio::task::spawn_blocking(move || adapter.receipt_events(&source, &session))
-            .await
-            .map_err(|_| error("internal", "receipt reader failed"))?;
+        let cursor = attempt.receipt_cursor.unwrap_or(delivery::ReceiptCursor {
+            offset: source.offset,
+            skipping: false,
+        });
+        let read =
+            tokio::task::spawn_blocking(move || adapter.receipt_page(&source, &session, cursor))
+                .await
+                .map_err(|_| error("internal", "receipt reader failed"))?;
         let read = match read {
             Ok(read) => read,
             Err(failure) => {
@@ -83,9 +88,15 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
             }
         };
         let mut handled = false;
-        if let Some(entry) = read.events.into_iter().next() {
+        for entry in read.events {
+            if attempt.message.is_some()
+                && attempt.control.is_none()
+                && !attempt.receipt_matches(&entry.event.text, entry.body_v1.as_deref())
+            {
+                continue;
+            }
             let event = entry.event;
-            request(
+            let confirmed = request(
                 service,
                 Request::Confirm(Box::new(Evidence {
                     attempt: attempt.id.clone(),
@@ -102,15 +113,28 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
                 })),
             )
             .await?;
-            handled = true;
+            if matches!(confirmed, Reply::Updated(true)) {
+                handled = true;
+                break;
+            }
         }
         if !handled && let Some(issue) = read.issue {
             request(
                 service,
                 Request::ReceiptIssue {
-                    attempt: attempt.id,
+                    attempt: attempt.id.clone(),
                     reason: issue.reason().into(),
-                    terminal: issue.terminal(),
+                    terminal: false,
+                },
+            )
+            .await?;
+        }
+        if !handled && let Some(cursor) = read.cursor {
+            request(
+                service,
+                Request::ReceiptProgress {
+                    attempt: attempt.id,
+                    cursor,
                 },
             )
             .await?;
