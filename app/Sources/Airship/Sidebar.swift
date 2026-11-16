@@ -187,7 +187,7 @@ struct SidebarHostSection: View {
 
     @ViewBuilder private func notices(_ status: HostStatus?) -> some View {
         if store.feedUp, store.isStale(host), status != nil {
-            TimelineView(.periodic(from: .now, by: 5)) { c in
+            TimelineView(.periodic(from: .now, by: 30)) { c in
                 Label("Not reporting · \(Fmt.elapsed(since: store.lastSeen[host]?.timeIntervalSince1970, now: c.date))", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(P.warnFg).lineLimit(1)
             }
@@ -376,7 +376,7 @@ struct UnitSidebarRow: View {
     private var age: String? {
         guard let since = unit.since, ["working", "idle", "asked", "starting", "refreshing"].contains(unit.activity ?? "") else { return nil }
         let s = Fmt.elapsed(since: since)
-        return s.isEmpty ? nil : s
+        return s.isEmpty ? nil : s.split(separator: " ").first.map(String.init)
     }
 
     private var tooltip: String {

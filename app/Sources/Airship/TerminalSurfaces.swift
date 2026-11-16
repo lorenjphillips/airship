@@ -44,15 +44,16 @@ import GhosttyTerminal
     func releaseAll() { release { _ in true } }
 }
 
-@MainActor final class AttachedTerminal: NSObject, CachedTerminal, TerminalSurfaceClipboardConfirmationDelegate {
+@MainActor final class AttachedTerminal: NSObject, CachedTerminal, TerminalSurfaceClipboardConfirmationDelegate, TerminalSurfaceLifecycleDelegate {
     let attachment: TerminalAttachment
     let view: AirshipGhosttyView
     private(set) var ended = false
     var onEnded: ((TimeInterval) -> Void)?
     private let started = Date()
     private let exitMarker = FileManager.default.temporaryDirectory.appendingPathComponent("airship-term-\(UUID().uuidString)")
-    private var exitTimer: Timer?
+    private var exitWatch: DispatchSourceFileSystemObject?
     private var session: InMemoryTerminalSession?
+    private weak var surface: TerminalSurface?
     private var fontSize: Double
     private var themeRevision = ThemeState.shared.revision
 
@@ -78,11 +79,7 @@ import GhosttyTerminal
                 command: attachment.command(cli: cli, exitMarker: exitMarker.path),
                 waitAfterCommand: true
             )
-            let marker = exitMarker.path
-            exitTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-                guard FileManager.default.fileExists(atPath: marker) else { return }
-                MainActor.assumeIsolated { self?.finish() }
-            }
+            watchExit()
         }
         view.controller = AirshipTerminal.controller(fontSize: fontSize)
     }
@@ -94,9 +91,20 @@ import GhosttyTerminal
         onEnded?(Date().timeIntervalSince(started))
     }
 
+    private func watchExit() {
+        FileManager.default.createFile(atPath: exitMarker.path, contents: nil)
+        let descriptor = open(exitMarker.path, O_EVTONLY)
+        guard descriptor >= 0 else { return }
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.attrib, .write, .extend, .delete, .rename], queue: .main)
+        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.finish() } }
+        source.setCancelHandler { Darwin.close(descriptor) }
+        source.resume()
+        exitWatch = source
+    }
+
     private func stopWatching() {
-        exitTimer?.invalidate()
-        exitTimer = nil
+        exitWatch?.cancel()
+        exitWatch = nil
         try? FileManager.default.removeItem(at: exitMarker)
     }
 
@@ -125,6 +133,14 @@ import GhosttyTerminal
         view.delegate = nil
         view.controller = nil
         view.removeFromSuperview()
+    }
+
+    func terminalDidAttachSurface(_ surface: TerminalSurface) { self.surface = surface }
+    func terminalDidDetachSurface() { surface = nil }
+
+    func screenText() -> String {
+        guard let surface, view.performBindingAction("select_all") else { return "" }
+        return surface.readSelection() ?? ""
     }
 
     func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {

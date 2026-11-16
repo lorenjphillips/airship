@@ -69,8 +69,9 @@ struct ExplorerPane: View {
                 FileTransferFeedback(target: term).padding(.horizontal, 16).padding(.vertical, 8)
             }
         }
-        .task(id: listingContext) {
+        .task(id: "\(store.explorerOpen)|\(showHidden)|\(root)|\(cwd ?? "")") {
             guard !Task.isCancelled else { return }
+            guard store.explorerOpen else { listings.stop(); return }
             syncListings()
             while !Task.isCancelled {
                 listings.refresh()
@@ -213,7 +214,7 @@ final class ExplorerListings {
             let entries = await Task.detached(priority: .utility) {
                 list(path, context.hidden, context.cwd)
             }.value
-            if self.context == context, self.wanted[path] == token {
+            if self.context == context, self.wanted[path] == token, self.children[path] != entries {
                 self.children[path] = entries
                 self.revision &+= 1
             }

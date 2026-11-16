@@ -27,6 +27,10 @@ struct TerminalPane: View {
             if let unit = store.unitForDisplay(term), let blocked = unit.blocked, blocked.kind == "limit" {
                 LimitCard(term: term, unit: unit, blocked: blocked).padding(Space.x12)
             }
+            if let unit = store.unitForDisplay(term), let blocked = unit.blocked, !blocked.terminalOnly, blocked.kind != "limit",
+               blocked.fingerprint != nil, blocked.options?.isEmpty == false {
+                TerminalDialogBar(term: term, unit: unit, blocked: blocked).id(blocked.fingerprint)
+            }
             if store.endedTerminals.contains(term.id) {
                 HStack(spacing: 8) {
                     Image(systemName: "bolt.horizontal.circle").foregroundStyle(P.warnFg)

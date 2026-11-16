@@ -251,11 +251,8 @@ struct UnitComposerBar: View {
     private func apply(_ flags: [String], now: Bool, done: String) {
         busy = true
         Task {
-            let result = await store.action(["set", unit.commandTarget] + flags + ["--apply", now ? "now" : "idle"], host: term.host, silent: true)
+            await store.applyUnitSetting(flags, unit: unit, host: term.host, now: now, done: done)
             busy = false
-            if result.succeeded, store.message(of: result).isEmpty {
-                store.setToast(Toast(message: done + (now ? " now" : " from the next turn"), error: false))
-            }
         }
     }
 
@@ -272,4 +269,14 @@ struct UnitComposerBar: View {
     }
 
     private func refocus() { NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil) }
+}
+
+extension AirshipStore {
+    @discardableResult func applyUnitSetting(_ flags: [String], unit: Unit, host: String, now: Bool, done: String) async -> Envelope {
+        let result = await action(["set", unit.displayName] + flags + ["--apply", now ? "now" : "idle"], host: host, silent: true)
+        if result.succeeded, message(of: result).isEmpty {
+            setToast(Toast(message: done + (now ? " now" : " from the next turn"), error: false))
+        }
+        return result
+    }
 }

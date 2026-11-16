@@ -25,7 +25,7 @@ struct AirshipApp: App {
     var body: some Scene {
         WindowGroup("Airship") {
             RootView().environment(store)
-                .task { delegate.store = store; delegate.install(); await store.launch(); PreviewWindow.showIfRequested(store: store) }
+                .task { delegate.store = store; delegate.install(); LiveCheck.begin(store); await store.launch(); PreviewWindow.showIfRequested(store: store) }
         }
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1180, height: 760)
@@ -236,12 +236,17 @@ struct ShellMenus: Commands {
             }
         }
         monitor.start(queue: DispatchQueue(label: "airship.network")); network = monitor
-        healthTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
+        var ticks = 0
+        let timer = Timer(timeInterval: 5, repeats: true) { _ in
             MainActor.assumeIsolated {
-                if EvacuateOfferPolicy.battery(PowerWatch.powerState()) { PowerWatch.offer("Battery at 15% or less", store: store) }
+                ticks += 1
+                if ticks % 12 == 1, EvacuateOfferPolicy.battery(PowerWatch.powerState()) { PowerWatch.offer("Battery at 15% or less", store: store) }
                 store.updateHealth()
             }
         }
+        timer.tolerance = 2
+        RunLoop.main.add(timer, forMode: .common)
+        healthTimer = timer
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -359,7 +364,7 @@ struct RootView: View {
         guard !store.mock, store.pendingSession == nil, let target = store.terminal, let unit = store.unitForDisplay(target),
               store.canMutate(target.host), !name.isEmpty, name != unit.displayName else { return }
         let host = target.host
-        Task { await store.action(["rename", unit.commandTarget, name], host: host, silent: true) }
+        Task { await store.rename(unit, host: host, to: name) }
     }
 
     static func sidebarTable(in view: NSView?) -> NSTableView? {
@@ -387,14 +392,6 @@ struct RootView: View {
 struct ShellToolbar: ToolbarContent {
     @Environment(AirshipStore.self) private var store
 
-    @ToolbarContentBuilder private var sessionControls: some ToolbarContent {
-        if let draft = store.pendingSession, draft.opened == nil {
-            ToolbarItem(placement: .primaryAction) {
-                DraftModeControl(session: draft)
-            }.airshipToolbarChrome()
-        }
-    }
-
     @ToolbarContentBuilder private var activeSessionControls: some ToolbarContent {
         let shell = ShellState.shared
         if let target = store.terminal {
@@ -421,7 +418,6 @@ struct ShellToolbar: ToolbarContent {
     }
 
     var body: some ToolbarContent {
-        sessionControls
         activeSessionControls
         ToolbarItem(placement: .primaryAction) {
             AButton("New", kind: toolbarButtonKind, size: .md, help: Shortcuts.help("New thread", .new)) {
@@ -538,17 +534,5 @@ struct ShellWindowAccessor: NSViewRepresentable {
 
     func windowWillClose(_ notification: Notification) {
         store?.settingsOpen = false
-    }
-}
-
-private struct DraftModeControl: View {
-    @Environment(AirshipStore.self) private var store
-    let session: ThreadDraft
-    var body: some View {
-        ASegmented(["Terminal", "Chat"], selection: Binding(get: { "Chat" }, set: { value in
-            if value == "Terminal" { Task { await store.launchDraft(session, terminal: true) } }
-        }), size: .sm)
-            .frame(width: Space.scaled(172)).disabled(session.busy)
-            .help(Shortcuts.help("Start this session in Terminal", .chatMode))
     }
 }

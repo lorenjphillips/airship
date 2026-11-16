@@ -366,8 +366,9 @@ private struct ControlBoundary: ViewModifier {
 }
 
 extension EnvironmentValues {
+    private static let previewContrast = ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
     var aIncreasedContrast: Bool {
-        colorSchemeContrast == .increased || ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
+        colorSchemeContrast == .increased || Self.previewContrast
     }
 }
 
