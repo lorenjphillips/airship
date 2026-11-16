@@ -190,11 +190,15 @@ extension NSAttributedString.Key {
     }
 
     private func code(language: String, text: String, indent: CGFloat, containers: [NSTextBlock]) {
-        let block = box(indent: indent)
-        block.backgroundColor = P.nsColor("inset")
+        let table = NSTextTable()
+        table.numberOfColumns = 1
+        table.layoutAlgorithm = .automaticLayoutAlgorithm
+        let block = RoundedTextBlock(table: table, startingRow: 0, rowSpan: 1, startingColumn: 0, columnSpan: 1)
+        if indent > 0 { block.setWidth(indent, type: .absoluteValueType, for: .margin, edge: .minX) }
+        block.backgroundColor = P.nsColor("surface")
         block.setBorderColor(P.nsColor("border"))
         block.setWidth(1, type: .absoluteValueType, for: .border)
-        block.setWidth(Space.scaled(10), type: .absoluteValueType, for: .padding)
+        block.setWidth(Space.scaled(12), type: .absoluteValueType, for: .padding)
         let caption = NSFont.systemFont(ofSize: Space.scaled(11))
         let header = NSMutableAttributedString(string: language.isEmpty ? "code" : language, attributes: [.font: caption, .foregroundColor: P.nsColor("text3")])
         header.append(NSAttributedString(string: "    ", attributes: [.font: caption]))
@@ -242,10 +246,19 @@ extension NSAttributedString.Key {
     }
 }
 
+final class RoundedTextBlock: NSTextTableBlock {
+    override func drawBackground(withFrame frame: NSRect, in controlView: NSView, characterRange: NSRange, layoutManager: NSLayoutManager) {
+        let path = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5), xRadius: Radius.r3, yRadius: Radius.r3)
+        if let backgroundColor { backgroundColor.setFill(); path.fill() }
+        if let border = borderColor(for: .minX) { border.setStroke(); path.lineWidth = 1; path.stroke() }
+    }
+}
+
 struct MessageText: NSViewRepresentable {
     let text: NSAttributedString
     var query = ""
     var active: Int?
+    var hugs = false
 
     func makeNSView(context: Context) -> MessageTextView {
         let storage = NSTextStorage(), layout = NSLayoutManager()
@@ -276,13 +289,15 @@ struct MessageText: NSViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
         guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        return CGSize(width: width, height: nsView.height(for: width))
+        let height = nsView.height(for: width)
+        return CGSize(width: hugs ? min(width, nsView.naturalWidth) : width, height: height)
     }
 }
 
 final class MessageTextView: NSTextView, NSTextViewDelegate {
     private var shown: NSAttributedString?
     private var measured: (width: CGFloat, height: CGFloat)?
+    private(set) var naturalWidth: CGFloat = 0
     private var marked: (query: String, active: Int?) = ("", nil)
 
     func show(_ text: NSAttributedString) {
@@ -299,7 +314,9 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
         let inner = max(1, width - 2 * textContainerInset.width)
         if textContainer.size.width != inner { textContainer.size = NSSize(width: inner, height: .greatestFiniteMagnitude) }
         layoutManager.ensureLayout(for: textContainer)
-        let height = ceil(layoutManager.usedRect(for: textContainer).height)
+        let used = layoutManager.usedRect(for: textContainer)
+        let height = ceil(used.height)
+        naturalWidth = ceil(used.maxX) + 2 * textContainerInset.width + 1
         measured = (width, height)
         return height
     }

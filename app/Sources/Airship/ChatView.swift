@@ -98,19 +98,18 @@ struct ChatPane: View {
                                 Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
                             }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
                         }
+                        let gaps = ChatRhythm.gaps(chat.history.items)
                         ForEach(chat.history.items) { item in
                             ChatEventRow(item: item, expanded: chat.history.expanded.contains(item.id) != (store.chatPreviewExpanded && item.event.tool?.category == "edit"), findQuery: chat.find.open ? chat.find.query : "", currentMatch: chat.find.open && chat.find.current?.event == item.id ? chat.find.current?.range : nil, onToggle: { toggle(item.id) }) {
                                 Task { await chat.full(item.event, target: term, store: store) }
-                            }.equatable().padding(.bottom, Space.scaled(item.event.kind == "tool" ? 6 : item.event.kind == "thinking" ? 8 : 24)).id(item.id)
+                            }.equatable().padding(.bottom, gaps[item.id] ?? Space.scaled(18)).id(item.id)
                         }
                         if let notice = chat.interruptNotice {
                             ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice")
                         }
                         ForEach(chat.visibleInputs(unit)) { input in
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text(input.queuedText ?? input.text).textStyle(.body).foregroundStyle(P.text2).textSelection(.enabled)
-                                if !input.attachments.isEmpty { Text(input.attachments.map(\.name).joined(separator: ", ")).textStyle(.caption).foregroundStyle(P.text3) }
-                                Text(chat.inputLabel(input)).textStyle(.caption).foregroundStyle(P.text3)
+                            VStack(alignment: .trailing, spacing: 6) {
+                                PendingInputRow(text: input.queuedText ?? input.text, attachments: input.attachments.map(\.name), label: chat.inputLabel(input))
                                 if input.fenced && input.phase != .submitting {
                                     AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {
                                         Task { await chat.inspectInput(input, target: term, store: store) }
@@ -426,11 +425,11 @@ struct ChatEventRow: View, Equatable {
                     Spacer(minLength: 64)
                     VStack(alignment: .leading, spacing: 6) {
                         if !text.isEmpty {
-                            MessageText(text: MessageRender.plain(text), query: findQuery, active: activeOccurrence)
+                            MessageText(text: MessageRender.plain(text), query: findQuery, active: activeOccurrence, hugs: true)
                         }
                         if let attachments = item.event.attachments, !attachments.isEmpty { SentAttachments(items: attachments) }
-                    }.padding(.horizontal, 16).padding(.vertical, 12)
-                        .background(P.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous)).stroked(P.border, radius: 14)
+                    }.padding(.horizontal, 14).padding(.vertical, 10)
+                        .background(P.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
             case "thinking":
                 VStack(alignment: .leading, spacing: 8) {
@@ -490,9 +489,12 @@ struct ChatEventRow: View, Equatable {
                     Image(systemName: toolGlyph).font(.appSystem(size: 12)).foregroundStyle(P.text3).frame(width: 16)
                     Text(fieldHighlight(toolTitle, offset: 0)).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 4)
-                    Text(toolStatus).textStyle(.caption).foregroundStyle(item.event.tool?.status == "error" ? P.badFg : P.text3)
-                    GlyphView(glyph: expanded ? .chevronDown : .chevronRight, size: .sm).foregroundStyle(P.text3)
-                }.padding(.horizontal, 12).frame(height: Space.scaled(36)).contentShape(Rectangle())
+                    if item.event.tool?.status == "running" { ASpinner(size: 10, color: P.text3) }
+                    if item.event.tool?.status != "ok" {
+                        Text(toolStatus).textStyle(.caption).foregroundStyle(item.event.tool?.status == "error" ? P.badFg : P.text3)
+                    }
+                    GlyphView(glyph: expanded ? .chevronDown : .chevronRight, size: .sm, color: P.text3)
+                }.padding(.horizontal, 12).frame(height: Space.scaled(32)).contentShape(Rectangle())
             }.buttonStyle(AChatToolStyle()).accessibilityLabel("\(item.event.tool?.title ?? "Tool") · \(toolStatus)").accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .focused($toolFocused).focusEffectDisabled().focusRing(toolFocused)
             .help(Shortcuts.help(toolTitle + "; Space when focused", .toolToggle))
@@ -516,8 +518,8 @@ struct ChatEventRow: View, Equatable {
                     }.padding(.horizontal, 12).padding(.vertical, 4)
                 }.background(P.inset).hairline(.top)
             }
-        }.background(P.surface, in: RoundedRectangle(cornerRadius: 8)).stroked(P.border, radius: 8)
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+        }.background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous)).stroked(P.border, radius: Radius.r3)
+            .clipShape(RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
     }
     @ViewBuilder private func detail(_ content: NSAttributedString, lines: Int) -> some View {
         let body = MessageText(text: content, query: findQuery).padding(12)
