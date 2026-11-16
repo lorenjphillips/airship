@@ -86,6 +86,30 @@ private final class SlowListings: @unchecked Sendable {
             FileEntry.list(root.path, hidden: false, keep: root.appendingPathComponent(".hidden/inner").path)
         }.value
         precondition(entries.map(\.name) == [".hidden", "b-dir", "a.txt"])
+        let folders = (0..<100).map { "/synthetic/tree/dir-\($0)" }
+        let tree = ExplorerListings { path, _, _ in
+            if path == "/synthetic/tree" { return folders.map { FileEntry(name: ($0 as NSString).lastPathComponent, path: $0, isDir: true) } }
+            return (0..<200).map { FileEntry(name: "file-\($0)", path: path + "/file-\($0)", isDir: false) }
+        }
+        let context = ExplorerListings.Context(root: "/synthetic/tree", hidden: false, cwd: nil)
+        tree.configure(context, directories: [context.root] + folders)
+        try await until { tree.rows.count == 20100 }
+        let identities = tree.rows.map(\.id)
+        precondition(Set(identities).count == identities.count)
+        precondition(tree.rows.filter { $0.depth == 0 }.count == 100)
+        precondition(tree.rows.filter { $0.depth == 1 }.count == 20000)
+        let revision = tree.revision
+        tree.refresh()
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(tree.revision == revision && tree.rows.map(\.id) == identities, "unchanged refresh rebuilt rows")
+        tree.configure(context, directories: [context.root])
+        precondition(tree.rows.count == 100 && tree.rows.allSatisfy { $0.depth == 0 })
+        tree.configure(context, directories: [context.root] + folders)
+        try await until { tree.rows.map(\.id) == identities }
+        let cached = tree.children
+        tree.configure(.init(root: context.root, hidden: true, cwd: folders[0]), directories: [context.root] + folders)
+        precondition(tree.children == cached && tree.rows.map(\.id) == identities, "same-root context refresh blanked cached rows")
+        tree.stop()
         print("Explorer listing checks passed: responsive actor, single flight, context/expansion fences, stop, Finder ordering")
     }
 }

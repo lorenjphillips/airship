@@ -50,12 +50,22 @@ struct SessionTree {
             return rows.sorted { (ranks[$0.roleName, default: 3], $0.displayName) < (ranks[$1.roleName, default: 3], $1.displayName) }
         }
         if let matching { return ordered(units.filter(matching)).map { Row(unit: $0, depth: 0, childCount: 0) } }
-        func visit(_ unit: Unit, depth: Int) -> [Row] {
-            let children = ordered(units.filter { links[$0.displayName] == unit.displayName })
-            return [Row(unit: unit, depth: depth, childCount: children.count)] +
-                (expanded.contains(host + ":" + unit.displayName) ? children.flatMap { visit($0, depth: depth + 1) } : [])
+        var children: [String: [Unit]] = [:]
+        var roots: [Unit] = []
+        for unit in units {
+            if let parent = links[unit.displayName] { children[parent, default: []].append(unit) }
+            else { roots.append(unit) }
         }
-        return ordered(units.filter { links[$0.displayName] == nil }).flatMap { visit($0, depth: 0) }
+        var result: [Row] = []
+        func visit(_ unit: Unit, depth: Int) {
+            let nested = children[unit.displayName] ?? []
+            result.append(Row(unit: unit, depth: depth, childCount: nested.count))
+            if expanded.contains(host + ":" + unit.displayName) {
+                for child in ordered(nested) { visit(child, depth: depth + 1) }
+            }
+        }
+        for root in ordered(roots) { visit(root, depth: 0) }
+        return result
     }
 }
 
