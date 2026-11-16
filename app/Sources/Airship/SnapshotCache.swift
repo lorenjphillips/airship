@@ -14,9 +14,20 @@ struct CachedSnapshot {
 
 final class SnapshotCache: @unchecked Sendable {
     static let delay: TimeInterval = 1.5
+    static let hostDelay: TimeInterval = 20
+    static let refresh: TimeInterval = 600
     private let directory: URL?
     private let queue = DispatchQueue(label: "airship.snapshots", qos: .utility)
     private var pending: [String: DispatchWorkItem] = [:]
+    private var encoders: [String: () throws -> Data?] = [:]
+    private var kept: [String: (content: HostStatus, at: Date)] = [:]
+    private(set) var writes = 0
+
+    static func durable(_ status: HostStatus) -> HostStatus {
+        var value = FrameDiff.content(status)
+        value.metrics = nil
+        return value
+    }
 
     init(directory: URL?) { self.directory = directory }
 
@@ -44,12 +55,21 @@ final class SnapshotCache: @unchecked Sendable {
     }
 
     func save(host: String, status: HostStatus, at date: Date = Date()) {
-        let snapshot = HostSnapshot(saved: date.timeIntervalSince1970, status: status)
-        schedule(Self.fileName(host)) { try JSONEncoder().encode(snapshot) }
+        guard let directory else { return }
+        let name = Self.fileName(host)
+        queue.async {
+            let content = Self.durable(status)
+            if let last = self.kept[name], last.content == content, date.timeIntervalSince(last.at) < Self.refresh { return }
+            self.kept[name] = (content, date)
+            let snapshot = HostSnapshot(saved: date.timeIntervalSince1970, status: status)
+            self.enqueue(name, in: directory, after: Self.hostDelay) { try JSONEncoder().encode(snapshot) }
+        }
     }
 
     func remove(host: String) {
-        schedule(Self.fileName(host)) { nil }
+        let name = Self.fileName(host)
+        queue.async { self.kept.removeValue(forKey: name) }
+        schedule(name) { nil }
     }
 
     func flush() {
@@ -62,21 +82,26 @@ final class SnapshotCache: @unchecked Sendable {
 
     private func schedule(_ name: String, _ encode: @escaping () throws -> Data?) {
         guard let directory else { return }
-        queue.async {
-            self.pending[name]?.cancel()
-            let work = DispatchWorkItem { [weak self] in
-                self?.pending.removeValue(forKey: name)
-                let url = directory.appendingPathComponent(name)
-                do {
-                    guard let data = try encode() else { try? FileManager.default.removeItem(at: url); return }
-                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                    try data.write(to: url, options: .atomic)
-                } catch {
-                    NSLog("Airship: snapshot write failed: \(error.localizedDescription)")
-                }
+        queue.async { self.enqueue(name, in: directory, after: Self.delay, encode) }
+    }
+
+    private func enqueue(_ name: String, in directory: URL, after delay: TimeInterval, _ encode: @escaping () throws -> Data?) {
+        encoders[name] = encode
+        guard pending[name] == nil else { return }
+        let work = DispatchWorkItem { [weak self] in
+            guard let self, let encode = self.encoders.removeValue(forKey: name) else { return }
+            self.pending.removeValue(forKey: name)
+            let url = directory.appendingPathComponent(name)
+            do {
+                guard let data = try encode() else { try? FileManager.default.removeItem(at: url); return }
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                try data.write(to: url, options: .atomic)
+                self.writes += 1
+            } catch {
+                NSLog("Airship: snapshot write failed: \(error.localizedDescription)")
             }
-            self.pending[name] = work
-            self.queue.asyncAfter(deadline: .now() + Self.delay, execute: work)
         }
+        pending[name] = work
+        queue.asyncAfter(deadline: .now() + delay, execute: work)
     }
 }
