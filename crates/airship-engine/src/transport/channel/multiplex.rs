@@ -235,6 +235,10 @@ impl MultiplexedChannel {
         &self.0.capabilities
     }
 
+    pub fn close(&self) {
+        self.0.authority.close();
+    }
+
     pub fn revalidate(&self) -> Result<()> {
         self.0.authority.check_binding(&self.0.binding, true)
     }

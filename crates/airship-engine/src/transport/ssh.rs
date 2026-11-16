@@ -9,9 +9,9 @@ use std::{
     path::{Path, PathBuf},
     pin::Pin,
     process::Stdio,
-    sync::Arc,
+    sync::{Arc, Mutex as StdMutex},
     task::{Context, Poll},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
@@ -19,12 +19,19 @@ use tokio::{
     sync::Mutex,
 };
 
-pub(crate) type PeerBridges = Mutex<BTreeMap<(HostHome, bool), Arc<Mutex<PeerBridge>>>>;
+type PeerKey = (HostHome, bool);
 
-pub(crate) struct PeerBridge {
+#[derive(Default)]
+pub(crate) struct PeerBridges {
+    peers: Mutex<BTreeMap<PeerKey, Arc<Mutex<PeerBridge>>>>,
+    clock: StdMutex<Option<(tokio::time::Instant, SystemTime)>>,
+}
+
+struct PeerBridge {
     channel: Option<MultiplexedChannel>,
     backoff: ReconnectBackoff,
     connected: tokio::time::Instant,
+    failure: Option<String>,
 }
 
 struct ReconnectBackoff {
@@ -44,10 +51,66 @@ impl ReconnectBackoff {
         let mut random = [0; 8];
         let _ = getrandom::fill(&mut random);
         let jitter = Duration::from_millis(u64::from_le_bytes(random) % 251);
-        let delay = (Duration::from_secs(2u64.pow(self.failures.min(5))) + jitter)
-            .min(Duration::from_secs(30));
+        let delay = (Duration::from_secs(2u64.pow(self.failures.min(4))) + jitter)
+            .min(Duration::from_secs(15));
         self.failures = self.failures.saturating_add(1);
         self.next = tokio::time::Instant::now() + delay;
+    }
+
+    fn remaining(&self) -> Option<Duration> {
+        let remaining = self
+            .next
+            .saturating_duration_since(tokio::time::Instant::now());
+        (!remaining.is_zero()).then_some(remaining)
+    }
+}
+
+fn slept(
+    previous: (tokio::time::Instant, SystemTime),
+    current: (tokio::time::Instant, SystemTime),
+) -> bool {
+    let awake = current.0.saturating_duration_since(previous.0);
+    current
+        .1
+        .duration_since(previous.1)
+        .is_ok_and(|wall| wall.saturating_sub(awake) >= Duration::from_secs(20))
+}
+
+fn unreachable(failure: Error, diagnostics: &Diagnostics) -> Error {
+    match failure {
+        Error::Authentication | Error::Deadline | Error::Io(_) | Error::Codec => {
+            let cause = failure.to_string();
+            let detail = diagnostics.last_line().unwrap_or(cause);
+            Error::Unreachable(detail)
+        }
+        other => other,
+    }
+}
+
+impl ChannelPool {
+    pub async fn reset_peers(&self) {
+        let peers: Vec<_> = self.peers.peers.lock().await.values().cloned().collect();
+        for peer in peers {
+            if let Ok(mut bridge) = peer.try_lock() {
+                if let Some(channel) = bridge.channel.take() {
+                    channel.close();
+                }
+                bridge.backoff = ReconnectBackoff::default();
+            }
+        }
+    }
+
+    async fn reset_after_sleep(&self) {
+        let current = (tokio::time::Instant::now(), SystemTime::now());
+        let woke = match self.peers.clock.lock() {
+            Ok(mut clock) => clock
+                .replace(current)
+                .is_some_and(|previous| slept(previous, current)),
+            Err(_) => false,
+        };
+        if woke {
+            self.reset_peers().await;
+        }
     }
 }
 
@@ -63,6 +126,35 @@ pub struct SshStream {
     input: ChildStdin,
     output: ChildStdout,
     errors: ChildStderr,
+    diagnostics: Diagnostics,
+}
+
+#[derive(Clone, Default)]
+struct Diagnostics(Arc<StdMutex<Vec<u8>>>);
+
+impl Diagnostics {
+    fn record(&self, bytes: &[u8]) {
+        if let Ok(mut tail) = self.0.lock() {
+            tail.extend_from_slice(bytes);
+            let excess = tail.len().saturating_sub(1024);
+            tail.drain(..excess);
+        }
+    }
+
+    fn last_line(&self) -> Option<String> {
+        let tail = self.0.lock().ok()?;
+        String::from_utf8_lossy(&tail)
+            .lines()
+            .rev()
+            .map(|line| {
+                line.chars()
+                    .filter(|character| !character.is_control())
+                    .take(200)
+                    .collect::<String>()
+            })
+            .find(|line| !line.trim().is_empty())
+            .map(|line| line.trim().to_owned())
+    }
 }
 
 impl SshRoute {
@@ -74,8 +166,9 @@ impl SshRoute {
         pool: &ChannelPool,
         bulk: bool,
     ) -> Result<MultiplexedChannel> {
+        pool.reset_after_sleep().await;
         let entry = {
-            let mut peers = pool.peers.lock().await;
+            let mut peers = pool.peers.peers.lock().await;
             if peers.len() >= 128 && !peers.contains_key(&(peer.clone(), bulk)) {
                 return Err(Error::Capacity);
             }
@@ -86,24 +179,40 @@ impl SshRoute {
                         channel: None,
                         backoff: ReconnectBackoff::default(),
                         connected: tokio::time::Instant::now(),
+                        failure: None,
                     }))
                 })
                 .clone()
         };
         let mut bridge = entry.lock().await;
-        if let Some(channel) = bridge.channel.as_ref() {
+        if let Some(channel) = bridge.channel.take() {
             if channel.revalidate().is_ok() {
-                return Ok(channel.clone());
+                bridge.channel = Some(channel.clone());
+                return Ok(channel);
             }
-            bridge.channel = None;
+            channel.close();
             if bridge.connected.elapsed() >= Duration::from_secs(30) {
-                bridge.backoff.failures = 0;
+                bridge.backoff = ReconnectBackoff::default();
+            } else if bridge.backoff.failures == 0 {
+                bridge.backoff.failures = 1;
+            } else {
+                bridge.failure = Some("connection dropped repeatedly".into());
+                bridge.backoff.failed();
             }
-            bridge.backoff.failed();
         }
-        tokio::time::sleep_until(bridge.backoff.next).await;
+        if let Some(remaining) = bridge.backoff.remaining() {
+            return Err(Error::Unreachable(format!(
+                "{}; next attempt in {} s",
+                bridge.failure.as_deref().unwrap_or("connection failed"),
+                remaining.as_secs().max(1)
+            )));
+        }
+        let failures = bridge.backoff.failures;
+        bridge.backoff.failed();
+        let diagnostics = Diagnostics::default();
         let result = async {
-            let stream = self.spawn_in_home(Path::new(&peer.home))?;
+            let mut stream = self.spawn_in_home(Path::new(&peer.home))?;
+            stream.diagnostics = diagnostics.clone();
             let channel =
                 AuthenticatedChannel::connect(stream, identity, trust, peer, pool).await?;
             if bulk {
@@ -116,12 +225,23 @@ impl SshRoute {
         match result {
             Ok(channel) => {
                 bridge.connected = tokio::time::Instant::now();
+                bridge.backoff = ReconnectBackoff {
+                    failures,
+                    next: bridge.connected,
+                };
+                bridge.failure = None;
                 bridge.channel = Some(channel.clone());
                 Ok(channel)
             }
-            Err(error) => {
+            Err(failure) => {
+                bridge.backoff.failures = failures;
                 bridge.backoff.failed();
-                Err(error)
+                let failure = unreachable(failure, &diagnostics);
+                bridge.failure = Some(match &failure {
+                    Error::Unreachable(detail) => detail.clone(),
+                    other => other.to_string(),
+                });
+                Err(failure)
             }
         }
     }
@@ -173,7 +293,17 @@ impl SshRoute {
                 "-o",
                 "BatchMode=yes",
                 "-o",
-                "ConnectTimeout=10",
+                "ConnectTimeout=5",
+                "-o",
+                "ServerAliveInterval=5",
+                "-o",
+                "ServerAliveCountMax=2",
+                "-o",
+                "TCPKeepAlive=yes",
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlPath=none",
                 "-T",
                 "--",
                 &self.alias,
@@ -192,6 +322,7 @@ impl SshRoute {
             input,
             output,
             errors,
+            diagnostics: Diagnostics::default(),
         })
     }
 }
@@ -202,7 +333,9 @@ impl SshStream {
         for _ in 0..16 {
             let mut buffer = ReadBuf::new(&mut bytes);
             match Pin::new(&mut self.errors).poll_read(cx, &mut buffer) {
-                Poll::Ready(Ok(())) if !buffer.filled().is_empty() => {}
+                Poll::Ready(Ok(())) if !buffer.filled().is_empty() => {
+                    self.diagnostics.record(buffer.filled());
+                }
                 _ => return,
             }
         }
@@ -241,16 +374,20 @@ impl AsyncWrite for SshStream {
 }
 
 #[cfg(test)]
+#[path = "ssh_reconnect_tests.rs"]
+mod reconnect_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]
     fn reconnect_backoff_grows_and_is_bounded() {
         let mut backoff = ReconnectBackoff::default();
-        for expected in [1000, 2000, 4000, 8000, 16000, 30000, 30000] {
+        for expected in [1000, 2000, 4000, 8000, 15000, 15000] {
             let before = tokio::time::Instant::now();
             backoff.failed();
             let delay = backoff.next.saturating_duration_since(before);
-            assert!(delay >= Duration::from_millis(expected));
+            assert!(delay >= Duration::from_millis(expected.min(14900)));
             assert!(delay < Duration::from_millis(expected + 251));
         }
     }
