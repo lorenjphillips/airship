@@ -600,7 +600,7 @@ enum ConnectionPhase: String {
         let blockedOthers = hosts.reduce(0) { $0 + (frames[$1]?.other ?? []).filter { $0.runtime != nil && $0.blocked != nil }.count }
         let n = decisions.filter { $0.1.status == "open" || $0.1.isDeliveryUnknown }.count + units.filter { $0.1.blocked != nil }.count + blockedOthers
         if !mock { NSApp.dockTile.badgeLabel = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil }
-        for host in hosts { notifier.unreachable(host, duration: isStale(host) ? now.timeIntervalSince(lastSeen[host] ?? now) : 0) }
+        for host in hosts { notifier.unreachable(host, stale: isStale(host), seen: lastSeen[host], now: now) }
     }
 
     @discardableResult func action(_ args: [String], host: String? = nil, silent: Bool = false) async -> Envelope {
@@ -746,7 +746,7 @@ enum ConnectionPhase: String {
     }
     func wake() {
         laneDetails.invalidate()
-        updateHealth()
+        notifier.settle(); updateHealth()
         releaseBackgroundTerminals()
         resumeAfterWake = true
         if feed == nil { recoverConnection() } else { feed?.restart() }
