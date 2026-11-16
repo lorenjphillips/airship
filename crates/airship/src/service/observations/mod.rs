@@ -610,7 +610,6 @@ fn deferred(
 fn settled(previous: &Value, turn: &airship_engine::runtimes::ReadTurn) -> bool {
     previous["complete"] == true
         && previous["degraded"].is_null()
-        && turn.events.is_empty()
         && !turn.reset
         && !turn.continuation
         && !turn.reconciliation
