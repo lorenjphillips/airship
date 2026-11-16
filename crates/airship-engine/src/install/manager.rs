@@ -422,8 +422,6 @@ pub fn definition(
     }
 }
 
-/// Service managers start jobs with a bare PATH, which would hide tmux and the runtimes.
-/// Fixed for a given user so that a definition's digest stays reproducible.
 fn service_path() -> String {
     let mut entries = Vec::new();
     if let Some(home) = std::env::var_os("HOME") {
