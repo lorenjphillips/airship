@@ -397,22 +397,21 @@ struct ShellToolbar: ToolbarContent {
         let shell = ShellState.shared
         if let target = store.terminal {
             ToolbarItem(placement: .primaryAction) {
-                HStack(spacing: 6) {
+                HStack(spacing: Space.x8) {
+                    let unit = store.unit(target.host, target.target)
+                    if let unit, store.showsTerminal(target), unit.activity == "working", unit.interrupt_supported != false, store.canMutate(target.host) {
+                        AButton("Interrupt", kind: toolbarButtonKind, size: .md, help: "Interrupt this turn; keep the conversation") { store.perform(["interrupt", unit.commandTarget], host: target.host) }
+                    }
                     if !target.isPane {
-                        ASegmented(["Terminal", "Chat"], selection: Binding(get: { store.showsTerminal(target) ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: compactToolbarSize)
-                            .frame(width: Space.scaled(AWindowChrome.usesNativeSurfaces ? 172 : 148)).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
+                        ASegmented(["Terminal", "Chat"], selection: Binding(get: { store.showsTerminal(target) ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: .md)
+                            .frame(width: Space.scaled(AWindowChrome.usesNativeSurfaces ? 172 : 160)).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
                     }
-                    if let u = store.unit(target.host, target.target) {
-                        ChatUnitMenu(term: target, unit: u).tourAnchor(.details)
-                        if store.showsTerminal(target) {
-                            AButton("Stop", kind: .destructive, size: compactToolbarSize, key: Shortcuts.key(.stop), prominentKey: true, help: "Stop; Restart resumes this unit") { UnitActions.stop(target.host, u, store) }
-                        }
-                    }
+                    if let unit { ChatUnitMenu(term: target, unit: unit).tourAnchor(.details) }
                 }
             }.airshipToolbarChrome()
         } else if store.terminal == nil, shell.page == .needsYou, ShellActions.recommendations(store).count >= 2 {
             ToolbarItem(placement: .primaryAction) {
-                AButton("Accept all (\(ShellActions.recommendations(store).count))", kind: toolbarButtonKind, size: compactToolbarSize,
+                AButton("Accept all (\(ShellActions.recommendations(store).count))", kind: toolbarButtonKind, size: .md,
                         help: Shortcuts.help("Accept every recommendation", .acceptAll)) { ShellActions.perform(.acceptAll, store) }
             }.airshipToolbarChrome()
         }
@@ -434,7 +433,6 @@ struct ShellToolbar: ToolbarContent {
         }
     }
 
-    private var compactToolbarSize: AButtonSize { AWindowChrome.usesNativeSurfaces ? .md : .sm }
     private var toolbarButtonKind: AButtonKind { AWindowChrome.usesNativeSurfaces ? .quiet : .secondary }
 }
 

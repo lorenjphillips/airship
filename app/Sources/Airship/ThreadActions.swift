@@ -64,6 +64,17 @@ extension AirshipStore {
     }
 }
 
+struct ANoticeBar: ViewModifier {
+    var tone: Tone = .warn
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, Space.x12).padding(.vertical, Space.x8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(P.tone(tone).soft, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+            .padding(.horizontal, Space.x12).padding(.top, Space.x4).padding(.bottom, Space.x4)
+    }
+}
+
 struct TerminalDialogBar: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
@@ -88,9 +99,7 @@ struct TerminalDialogBar: View {
                     .disabled(busy)
             }
         }
-        .padding(.horizontal, 16).padding(.vertical, 8)
-        .background(P.warnSoft)
-        .hairline(.bottom)
+        .modifier(ANoticeBar())
         .accessibilityElement(children: .contain)
         .accessibilityLabel(blocked.kindLabel)
     }

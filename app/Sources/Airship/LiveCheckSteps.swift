@@ -61,6 +61,7 @@ extension LiveCheck {
         let pane = await paneShown(first)
         record("terminal.local.content", ok: pane.ms != nil, ms: pane.ms.map { _ in (now - start) * 1000 }, budget: 2500,
                detail: pane.ms != nil ? "surface shows the pane (\"" + pane.marker + "\" also in airship peek)" : "surface never showed pane text such as \"" + pane.marker + "\"")
+        await clearSelection()
         snapshot("terminal")
         let original = attached(first)
         start = now

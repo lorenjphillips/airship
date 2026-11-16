@@ -68,10 +68,12 @@ struct TerminalPalette {
     let selection: UInt32
     let ansi: [UInt32]
 
-    var configuration: TerminalConfiguration {
+    var configuration: TerminalConfiguration { configuration(selection: true) }
+
+    func configuration(selection shown: Bool) -> TerminalConfiguration {
         func h(_ value: UInt32) -> String { String(format: "%06X", value) }
         var c = TerminalConfiguration().background(h(background)).foreground(h(foreground))
-            .cursorColor(h(cursor)).selectionBackground(h(selection)).selectionForeground(h(foreground))
+            .cursorColor(h(cursor)).selectionBackground(shown ? h(selection) : "cell-background").selectionForeground(shown ? h(foreground) : "cell-foreground")
         for (i, value) in ansi.enumerated() { c = c.palette(i, color: h(value)) }
         return c
     }

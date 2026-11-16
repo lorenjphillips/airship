@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import GhosttyTerminal
 
 struct LiveStep: Codable {
     var name: String
@@ -199,6 +200,14 @@ struct LiveConfig {
 
     func assistantSaid(_ text: String) -> Bool {
         store.chat.history.items.contains { $0.event.kind == "assistant" && ($0.event.text ?? "").contains(text) }
+    }
+
+    func clearSelection() async {
+        guard config.shots != nil, let target = store.terminal, store.showsTerminal(target), let terminal = store.terminals.peek(target.id) else { return }
+        let state = ThemeState.shared
+        terminal.view.controller?.setTheme(TerminalTheme(light: state.resolved(dark: false).terminal.configuration(selection: false),
+                                                         dark: state.resolved(dark: true).terminal.configuration(selection: false)))
+        await pause(0.25)
     }
 
     func snapshot(_ name: String) {
