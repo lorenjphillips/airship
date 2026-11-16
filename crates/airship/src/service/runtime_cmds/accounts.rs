@@ -162,18 +162,26 @@ async fn identity(
 async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecord> {
     let adapters = adapters(service)?;
     let registry = registry(service, &adapters)?;
-    let observed = airship_engine::sessions::request(
-        &service.writer,
-        airship_engine::sessions::Request::Usage {
-            host: service.host.clone(),
-        },
-    )
-    .await
-    .unwrap_or(Value::Null);
-    let observed = observed["hosts"][0]["accounts"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
+    let mut observed: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for unit in units::snapshot(service).await?.units.iter().filter(|unit| {
+        unit.closed.is_none()
+            && !plain::is_plain(&unit.spec)
+            && adapters.contains_key(&unit.spec.runtime)
+    }) {
+        let usage = super::super::observations::projection(service, unit)
+            .await?
+            .data["usage"]
+            .take();
+        if usage.is_object() {
+            observed
+                .entry(engine_accounts::of(
+                    &unit.spec.runtime,
+                    &unit.spec.launch.env,
+                ))
+                .or_default()
+                .push(usage);
+        }
+    }
     let now = now() as f64;
     let identities = gather(
         registry
@@ -194,7 +202,9 @@ async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecor
         .filter(|account| adapters.contains_key(&account.runtime))
         .zip(identities)
     {
-        let adapter = adapters[&account.runtime];
+        let Some(adapter) = adapters.get(&account.runtime).copied() else {
+            continue;
+        };
         let directory = account_home(account, adapter);
         let recent = tokio::task::spawn_blocking(move || adapter.recent_usage(&directory))
             .await
@@ -203,9 +213,13 @@ async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecor
         let usage = recent.unwrap_or_else(|| {
             let mut windows: Vec<Value> = Vec::new();
             let mut plan = Value::Null;
-            for row in observed.iter().filter(|row| row["id"] == account.id) {
+            let mut limit = None::<f64>;
+            for row in observed.get(&account.id).into_iter().flatten() {
                 if plan.is_null() {
                     plan = row["plan"].clone();
+                }
+                if let Some(until) = row["limit_until"].as_f64() {
+                    limit = Some(limit.map_or(until, |old| old.max(until)));
                 }
                 for window in row["windows"].as_array().into_iter().flatten() {
                     match windows.iter_mut().find(|old| old["id"] == window["id"]) {
@@ -220,7 +234,7 @@ async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecor
                     }
                 }
             }
-            json!({"plan":plan,"windows":windows})
+            json!({"plan":plan,"windows":windows,"limit_until":limit})
         });
         result.push(json!({
             "id": account.id,
@@ -396,7 +410,9 @@ pub async fn accounts(
             .get(text(invocation, "id"))
             .map_err(failure)?
             .clone();
-        let adapter = adapters[&account.runtime];
+        let adapter = *adapters
+            .get(&account.runtime)
+            .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
         let key = key.ok_or_else(|| error("bad_args", "mutation requires request key"))?;
         return sign_in(service, caller, invocation, key, adapter, &account).await;
     }

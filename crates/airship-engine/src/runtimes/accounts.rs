@@ -53,7 +53,7 @@ pub fn id(runtime: &str, name: &str) -> String {
 
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
-        && name.len() <= 32
+        && name.len() <= 24
         && name
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
