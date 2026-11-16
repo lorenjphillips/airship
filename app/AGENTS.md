@@ -2,12 +2,12 @@
 
 The SwiftUI app is a thin CLI client on macOS 15+. Preserve native Swift clients, Ghostty terminals, navigation, keyboard routing and accessibility. Use shared `DesignSystem/` components and theme tokens.
 
-Only `CLI.swift`, `Feed.swift` and `Transcript.swift` spawn local commands; set `AIRSHIP_CLIENT=app`. Attach terminals through `airship attach`; direct tmux access belongs only to the launchd helper. Tolerate missing and unknown protocol fields. Keep failures actionable with a message, hint and copyable command.
+Only `CLI.swift`, `Feed.swift` and `Transcript.swift` spawn local commands; set `AIRSHIP_CLIENT=app`. Threads open terminal-first: the Ghostty surface runs `airship attach` directly and surfaces are cached in `TerminalSurfaces.swift`; chat is a per-thread toggle. Direct tmux access belongs only to the launchd helper. Reads are gated per host and per kind so a slow host never starves another; show cached rows first and mark them stale. Tolerate missing and unknown protocol fields. Keep failures actionable with a message, hint and copyable command.
 
-Keep drafts and attachments bound to their original unit across asynchronous work. Never submit a drop automatically. Close transcript followers on switch, hide and shutdown. Mock mode uses synthetic fixtures and never changes CLI state or durable preferences.
+Keep drafts and attachments bound to their original unit across asynchronous work. Typing touches memory only; drafts persist debounced off the main actor and flush on switch, send and quit. File drops have one path: the decoder and `store.dropFiles(_:on:)` in `FileDrops.swift`; views only forward. Never submit a drop automatically. New sessions and pickers build on the cached `launch-options`, `projects` and `accounts ls` snapshots and never wait on a remote call to open. Close transcript followers on switch, hide and shutdown. Mock mode uses synthetic fixtures and never changes CLI state or durable preferences.
 
 No unsafe code, production unwrap/expect, stubs or added source/doc comments. Preserve third-party notices and scrub identities. Never touch live services, real runtime homes, existing sockets or installed apps in tests; never run GUI or preview tests on a contributor machine.
 
-Packaged builds require Swift 6.2+ and macOS SDK 26+. Build only with `--no-open` and a temporary `AIRSHIP_APP_DEST`. Never replace an installed app or change login services during a test.
+Keep the window structure native and controls custom from `DesignSystem/`; keep macOS 26 Liquid Glass paths compiler- and availability-gated. Packaged builds require Swift 6.2+ and macOS SDK 26+; `dev.sh` builds with any toolchain but compiles glass out below Swift 6.2. Build only with `--no-open` and a temporary `AIRSHIP_APP_DEST`. Never replace an installed app or change login services during a test.
 
 Validate repository changes with `make check`. Keep `docs/cli.md` generated from the protocol catalog.
