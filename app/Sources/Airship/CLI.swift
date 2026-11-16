@@ -126,6 +126,7 @@ enum AirshipPaths {
     }
 
     static var support: URL {
+        if let custom = ProcessInfo.processInfo.environment["AIRSHIP_APP_SUPPORT"], custom.hasPrefix("/") { return URL(fileURLWithPath: custom, isDirectory: true) }
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory() + "/Library/Application Support")
         return base.appendingPathComponent(AppIdentity.isDevelopment ? "Airship Dev" : "Airship")
