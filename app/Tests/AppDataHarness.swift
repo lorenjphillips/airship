@@ -10,6 +10,8 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
     var serviceDown = false
     var delay: UInt64 = 0
     var history: [String] = []
+    private var timeouts: [String: Int] = [:]
+    func timeOut(_ head: String, times: Int = 1) { lock.withLock { timeouts[head] = times } }
     var calls: [[String]] { lock.withLock { recorded } }
     var maxConcurrent: Int { lock.withLock { peak } }
     func heads() -> [String] { calls.map { $0.prefix(2).joined(separator: " ") } }
@@ -20,7 +22,9 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         }
         if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
         defer { lock.withLock { running -= 1 } }
-        switch args.prefix(2).joined(separator: " ") {
+        let head = args.prefix(2).joined(separator: " ")
+        if lock.withLock({ () -> Bool in guard let left = timeouts[head], left > 0 else { return false }; timeouts[head] = left - 1; return true }) { return .local("timeout", "The CLI timed out") }
+        switch head {
         case "version": return .success(.object(["version": .string(Schema.minCLI), "schema": .string(Schema.id)]))
         case "service ensure":
             lock.withLock { serviceDown = false }
@@ -101,6 +105,22 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(loaded.hosts["gone"] == nil, "Hosts outside the inventory are not restored")
         cache.remove(host: "box/b"); cache.flush()
         check(SnapshotCache(directory: dir.appendingPathComponent("Snapshots")).load().hosts["box/b"] == nil)
+        let settled = cache.writes
+        var frame = HostStatus(id: "box-a", label: "Box A", stale_s: 1, ts: 10, metrics: HostMetrics(load1: 0.5), units: [Unit(name: "worker")])
+        cache.save(host: "box-a", status: frame, at: Date(timeIntervalSince1970: 200)); cache.flush()
+        check(cache.writes == settled + 1 && SnapshotCache(directory: dir.appendingPathComponent("Snapshots")).load().hosts["box-a"]?.saved == 200)
+        for tick in 1...50 {
+            frame.ts = 10 + Double(tick) * 5; frame.stale_s = Double(tick % 3); frame.metrics = HostMetrics(load1: Double(tick))
+            cache.save(host: "box-a", status: frame, at: Date(timeIntervalSince1970: 200 + Double(tick) * 5))
+        }
+        cache.flush()
+        check(cache.writes == settled + 1, "Frames that differ only in time and load are not rewritten")
+        frame.units = [Unit(name: "worker"), Unit(name: "second")]
+        for _ in 0..<5 { cache.save(host: "box-a", status: frame, at: Date(timeIntervalSince1970: 460)) }
+        cache.flush()
+        check(cache.writes == settled + 2 && SnapshotCache(directory: dir.appendingPathComponent("Snapshots")).load().hosts["box-a"]?.status.units?.count == 2, "A changed frame is written once")
+        cache.save(host: "box-a", status: frame, at: Date(timeIntervalSince1970: 460 + SnapshotCache.refresh)); cache.flush()
+        check(cache.writes == settled + 3, "An unchanged frame refreshes its saved time only occasionally")
         let silent = SnapshotCache(directory: nil)
         silent.save(inventory: inventory); silent.flush()
         check(silent.load().inventory.isEmpty)
@@ -230,6 +250,34 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [], history: [HistoryEntry(id: "inline")]), ts: 1))
         check(store.frames["box-a"]?.history?.map(\.id) == ["inline"])
         check(runner.calls.filter { $0.first == "history" }.count == 2, "Hosts that still send history are never asked again")
+    }
+
+    @MainActor static func testTransientReadFailuresAreRetriedWithBackoff() async {
+        let runner = DataRunner(); runner.history = ["closed-1"]; runner.timeOut("history ls")
+        let store = AirshipStore(env: [:], runner: runner, feedsEnabled: true)
+        store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, units: [Unit(name: "worker", unit_id: "u1")]), ts: 1))
+        for _ in 0..<50 where runner.heads().filter({ $0 == "history ls" }).count < 1 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        check(runner.heads().filter { $0 == "history ls" }.count == 1 && store.frames["box-b"]?.history == nil, "A timed-out history read backs off before it is retried")
+        for _ in 0..<400 where store.frames["box-b"]?.history == nil { try? await Task.sleep(nanoseconds: 5_000_000) }
+        check(store.frames["box-b"]?.history?.map(\.id) == ["closed-1"] && runner.heads().filter { $0 == "history ls" }.count == 2, "The history list recovers from one timed-out read without a unit change")
+        runner.timeOut("history ls")
+        store.apply(.hostError(id: "box-b", error: BriefError(code: "unreachable", message: "offline"), ts: 2))
+        store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, units: [Unit(name: "worker", unit_id: "u1")]), ts: 3))
+        for _ in 0..<600 where runner.heads().filter({ $0 == "history ls" }).count < 4 { try? await Task.sleep(nanoseconds: 5_000_000) }
+        check(runner.heads().filter { $0 == "history ls" }.count == 4, "A host that reconnects is asked for its history again")
+        store.shutdown()
+
+        let launch = DataRunner(); launch.timeOut("version"); launch.timeOut("host ls")
+        let cold = AirshipStore(env: [:], runner: launch)
+        await cold.launch()
+        check(cold.cliVersion == Schema.minCLI && launch.heads().filter { $0 == "version" }.count == 2 && cold.connectionFailure == nil, "A timed-out version read is retried before the connection is failed")
+        check(cold.inventory.isEmpty && launch.heads().filter { $0 == "host ls" }.count == 1, "The first inventory read timed out")
+        for _ in 0..<600 where cold.inventory.isEmpty { try? await Task.sleep(nanoseconds: 5_000_000) }
+        check(cold.inventory.compactMap(\.id) == ["box-a", "box-b"] && launch.heads().filter { $0 == "host ls" }.count == 2, "Launch reads that timed out are retried without a manual reconnect")
+        try? await Task.sleep(nanoseconds: 1_300_000_000)
+        check(launch.heads().filter { $0 == "host ls" }.count == 2 && launch.heads().filter { $0 == "framework describe" }.count == 2, "A loaded launch is not read again")
+        cold.shutdown()
     }
 
     @MainActor static func testDraftsAreStoredPerConversationDebouncedAndMigrated() async throws {
@@ -367,6 +415,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         await testDeadHostNeverStarvesOtherHostsOrKinds()
         try await testSlowReadTimesOutQuicklyWithoutBlockingAnotherHost()
         try testSnapshotCacheRoundTripsPerHostAndMockWritesNothing()
+        await testTransientReadFailuresAreRetriedWithBackoff()
         try await testStoreShowsCachedSnapshotAsStaleThenLiveData()
         await testLaunchReadsRunInParallelWithoutPrechecks()
         await testUnavailableServiceIsEnsuredOnceThenReadsRepeat()
