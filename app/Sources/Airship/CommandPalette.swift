@@ -80,31 +80,17 @@ enum PaletteLayout {
         let q = s.paletteQuery.trimmingCharacters(in: .whitespacesAndNewlines)
         for role in s.framework.laneRoles where role.accepts(ref: q) {
             guard let name = role.name else { continue }
-            c.append(PaletteCommand(id: "role-\(name)", group: "Create", title: "\(name.capitalized) \(q)", subtitle: "lane", keywords: q, mark: .plus) { s.beginNew("lane"); if let draft = s.pendingSession { draft.state.role = name; draft.state.ref = q; s.saveNewDraft(draft) } })
+            c.append(PaletteCommand(id: "role-\(name)", group: "Create", title: "\(name.capitalized) \(q)", subtitle: "lane", keywords: q, mark: .plus) {
+                s.beginNew(lane: true); s.pendingSession?.lane = LaneChoice(role: name, ref: q)
+            })
         }
-        for (kind, id): (String, ShortcutID) in [("orchestrator", .newOrchestrator), ("lane", .newLane), ("agent", .newAgent)] {
-            let key = Shortcuts.key(id)
-            c.append(PaletteCommand(id: "new-\(kind)", group: "Create", title: "New \(kind)", keywords: "create start", key: key, mark: .plus) { s.beginNew(kind) })
-        }
-        if let draft = s.pendingSession, draft.target == nil, draft.editable {
-            func choice(_ chip: String, _ value: String, label: String? = nil, mutate: @escaping (inout CreateState) -> Void) {
-                c.append(PaletteCommand(id: "draft-" + chip + ":" + value, group: "Conversation", title: chip.capitalized + ": " + (label ?? value), keywords: "new draft session chip", searchOnly: true) {
-                    var next = draft.state; mutate(&next); s.editDraft(draft, next)
-                    NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
-                })
-            }
-            for kind in ["orchestrator", "agent", "lane"] { choice("kind", kind) { $0.kind = kind } }
-            for runtime in ["claude", "codex"] { choice("runtime", runtime, label: RuntimeName.label(runtime)) { $0.runtime = runtime } }
-            for host in s.hosts { choice("host", host, label: s.label(host)) { $0.host = host } }
-            var folders = [draft.state.cwd, "~"] + RecentFolders.list(host: draft.state.host, defaults: s.sessionPreferences)
-            var seen = Set<String>()
-            folders = folders.filter { s.folderAllowed($0, host: draft.state.host) && seen.insert($0).inserted }
-            for folder in folders { choice("folder", folder) { $0.cwd = folder } }
-            choice("model", "default", label: "Default") { $0.model = ModelSelection() }
-            for model in draft.roster.hosts?.first(where: { $0.id == draft.state.host })?.runtimes?[draft.state.runtime]?.models ?? [] {
-                guard let id = model.id else { continue }
-                choice("model", (model.provider ?? "") + ":" + id, label: model.label ?? id) { $0.model = ModelSelection(model: id, provider: model.provider ?? "") }
-            }
+        c.append(PaletteCommand(id: "new-thread", group: "Create", title: "New thread", keywords: "create start session agent orchestrator", key: Shortcuts.key(.new), mark: .plus) { s.beginNew() })
+        c.append(PaletteCommand(id: "new-lane", group: "Create", title: "Start as lane…", keywords: "create start framework role", mark: .plus) { s.beginNew(lane: true) })
+        let index = s.projectIndex
+        for entry in q.isEmpty ? index.recents(limit: 3) : index.search(q, limit: 5) {
+            guard let host = entry.host, let path = entry.path, s.launchCatalog.snapshot.host(host)?.isReachable != false else { continue }
+            c.append(PaletteCommand(id: "new-in-\(host):\(path)", group: "Create", title: "New thread in " + (entry.name ?? ProjectPath.name(path)),
+                                    subtitle: s.label(host) + " · " + ProjectPath.abbreviated(path), keywords: q + " project folder", mark: .plus) { s.beginNew(host: host, folder: path) })
         }
         c.append(PaletteCommand(id: "add-host", group: "Create", title: "Add machine…", keywords: "host ssh remote", key: Shortcuts.key(.addHost), mark: .plus) { s.sheet = .addHost })
         for (host, decision) in s.decisions {
@@ -127,7 +113,7 @@ enum PaletteLayout {
             c.append(PaletteCommand(id: "send-\(host):\(name)", group: "Units", title: "Send message — \(name)", subtitle: label, keywords: "message prompt", searchOnly: true, key: Shortcuts.key(.sendMessage)) { s.sheet = .send(host, unit) })
             c.append(PaletteCommand(id: "restart-\(host):\(name)", group: "Units", title: "Restart — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.restart)) { s.perform(["restart", unit.commandTarget], host: host) })
             c.append(PaletteCommand(id: "rename-\(host):\(name)", group: "Units", title: "Rename — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.rename)) { s.sheet = .rename(host, unit) })
-            c.append(PaletteCommand(id: "models-\(host):\(name)", group: "Units", title: "Model & context — \(name)", subtitle: label, keywords: "effort model context", searchOnly: true, key: Shortcuts.key(.modelContext)) { s.sheet = .models(host, unit) })
+            c.append(PaletteCommand(id: "models-\(host):\(name)", group: "Units", title: "Model — \(name)", subtitle: label, keywords: "effort model account", searchOnly: true, key: Shortcuts.key(.modelContext)) { s.showModelPicker(host, unit) })
             if unit.caps?.refresh == true {
                 c.append(PaletteCommand(id: "refresh-\(host):\(name)", group: "Units", title: "Refresh context — \(name)", subtitle: label, keywords: "handoff clear", searchOnly: true, key: Shortcuts.key(.refreshContext)) { s.perform(["refresh", unit.commandTarget], host: host) })
                 c.append(PaletteCommand(id: "auto-\(host):\(name)", group: "Units", title: "Auto nudges \(unit.auto == true ? "off" : "on") — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.autoNudges)) { s.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })

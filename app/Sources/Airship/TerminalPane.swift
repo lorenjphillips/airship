@@ -23,11 +23,13 @@ struct TerminalPane: View {
         let attachment = store.terminalAttachment(term)
         let dropOwnership = store.fileDropOwnership(term)
         VStack(spacing: 0) {
-            if let session = store.sessions[term.id] { SessionBar(session: session).zIndex(1) }
             if let unit = store.unitForDisplay(term),
                unit.blocked?.kind == "login", let runtime = unit.runtime {
                 RuntimeSignInView(host: term.host, runtime: runtime, target: unit.commandTarget, loginBlocked: true, blockedSince: unit.blocked?.since, blockedFingerprint: unit.blocked?.fingerprint)
                     .padding(Space.x12)
+            }
+            if let unit = store.unitForDisplay(term), let blocked = unit.blocked, blocked.kind == "limit" {
+                LimitCard(term: term, unit: unit, blocked: blocked).padding(Space.x12)
             }
             if store.termEnded {
                 HStack(spacing: 8) {
@@ -42,16 +44,12 @@ struct TerminalPane: View {
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             FileTransferFeedback(target: term).padding(.horizontal, 12)
-            TerminalHost(term: term, attachment: attachment, reader: store.terminalReader, runner: store.cli, isCurrent: { store.ownsTerminalAttachment(attachment) }, freshRuntime: store.sessions[term.id]?.state.runtime, underway: store.sessions[term.id]?.submitted == true, cli: store.cli.path, mock: store.mock, fontSize: fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
+            TerminalHost(term: term, attachment: attachment, reader: store.terminalReader, runner: store.cli, isCurrent: { store.ownsTerminalAttachment(attachment) }, freshRuntime: store.mock ? store.unitForDisplay(term)?.runtime : nil, underway: true, cli: store.cli.path, mock: store.mock, fontSize: fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus,
                          onEnded: { if store.ownsTerminalAttachment(attachment) { store.termEnded = true } },
                          onDrop: { urls in Task { await store.insertFiles(urls, target: term, destination: .terminal, ownership: dropOwnership) } },
-                         onSubmit: { if store.ownsTerminalAttachment(attachment) { store.sessions[term.id]?.markSubmitted() } })
+                         onSubmit: {})
                 .id(attachment.id)
                 .padding(.leading, 10).padding(.top, 6).padding(.bottom, 4)
-        }
-        .task(id: attachment.id) {
-            guard store.ownsTerminalAttachment(attachment) else { return }
-            store.ensureSession(term)
         }
         .animation(Motion.fast, value: store.termEnded)
         .background(P.sidebar)

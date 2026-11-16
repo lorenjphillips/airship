@@ -1,0 +1,134 @@
+{
+  "command": "projects",
+  "data": {
+    "projects": [
+      {
+        "account": "codex:work",
+        "branch": "main",
+        "effort": "high",
+        "host": "studio",
+        "last_used": -7200,
+        "model": "example-model",
+        "name": "example-app",
+        "path": "/home/you/Projects/example-app",
+        "repository": true,
+        "runtime": "codex",
+        "uses": 14
+      },
+      {
+        "account": "claude:default",
+        "branch": null,
+        "effort": "medium",
+        "host": "studio",
+        "last_used": -90000,
+        "model": "example-model",
+        "name": "design-notes",
+        "path": "/home/you/Projects/design-notes",
+        "repository": false,
+        "runtime": "claude",
+        "uses": 3
+      },
+      {
+        "account": "claude:team",
+        "branch": "main",
+        "effort": "low",
+        "host": "studio",
+        "last_used": -400000,
+        "model": "example-model-fast",
+        "name": "example-library",
+        "path": "/home/you/Projects/example-library",
+        "repository": true,
+        "runtime": "claude",
+        "uses": 5
+      },
+      {
+        "branch": "feature/login",
+        "host": "studio",
+        "last_used": null,
+        "name": "web-client",
+        "path": "/home/you/Projects/web-client",
+        "repository": true,
+        "uses": 0
+      },
+      {
+        "branch": "main",
+        "host": "studio",
+        "last_used": null,
+        "name": "release-scripts",
+        "path": "/home/you/Projects/tools/release-scripts",
+        "repository": true,
+        "uses": 0
+      },
+      {
+        "branch": null,
+        "host": "studio",
+        "last_used": null,
+        "name": "research",
+        "path": "/home/you/Documents/research",
+        "repository": false,
+        "uses": 0
+      },
+      {
+        "account": "claude:default",
+        "branch": "main",
+        "effort": "medium",
+        "host": "box-a",
+        "last_used": -3600,
+        "model": "example-model-fast",
+        "name": "service",
+        "path": "/home/builder/work/service",
+        "repository": true,
+        "runtime": "claude",
+        "uses": 9
+      },
+      {
+        "account": "codex:default",
+        "branch": "main",
+        "effort": "high",
+        "host": "box-a",
+        "last_used": -260000,
+        "model": "example-model",
+        "name": "example-app",
+        "path": "/home/builder/work/example-app",
+        "repository": true,
+        "runtime": "codex",
+        "uses": 2
+      },
+      {
+        "branch": "develop",
+        "host": "box-a",
+        "last_used": null,
+        "name": "data-pipeline",
+        "path": "/home/builder/work/data-pipeline",
+        "repository": true,
+        "uses": 0
+      },
+      {
+        "account": "codex:default",
+        "branch": "main",
+        "effort": "high",
+        "host": "box-b",
+        "last_used": -172800,
+        "model": "example-model",
+        "name": "app-server",
+        "path": "/home/builder/work/app-server",
+        "repository": true,
+        "runtime": "codex",
+        "uses": 4
+      },
+      {
+        "branch": null,
+        "host": "box-b",
+        "last_used": null,
+        "name": "experiments",
+        "path": "/home/builder/work/experiments",
+        "repository": false,
+        "uses": 0
+      }
+    ]
+  },
+  "host": "studio",
+  "ok": true,
+  "schema": "airship/v1",
+  "warnings": []
+}

@@ -82,7 +82,7 @@ import AppKit
         if Shortcuts.find(.settings).chord?.match(e) != nil, s.sheet == nil { ShellActions.perform(.settings, s); return nil }
         // A session chooser may become the key popover window. Adjacent-chip commands still
         // belong to its conversation, so route them before the main-window responder guard.
-        for id: ShortcutID in [.sessionNext, .sessionPrevious] {
+        for id: ShortcutID in [.sessionNext, .sessionPrevious, .pickWhere, .pickAgent, .pickModel] {
             if Shortcuts.find(id).chord?.match(e) != nil, ShellActions.enabled(id, s) {
                 ShellActions.perform(id, s); return nil
             }

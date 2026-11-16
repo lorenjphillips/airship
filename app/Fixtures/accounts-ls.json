@@ -1,0 +1,100 @@
+{
+  "command": "accounts ls",
+  "data": {
+    "accounts": [
+      {
+        "default": true,
+        "email": "person@example.com",
+        "exhausted_until": 5400,
+        "home": null,
+        "id": "claude:default",
+        "name": "default",
+        "plan": "max",
+        "runtime": "claude",
+        "signed_in": true,
+        "windows": [
+          {
+            "id": "5h",
+            "resets_at": 5400,
+            "used_percent": 100.0
+          },
+          {
+            "id": "7d",
+            "resets_at": 300000,
+            "used_percent": 61.0
+          }
+        ]
+      },
+      {
+        "default": false,
+        "email": "team@example.com",
+        "exhausted_until": null,
+        "home": "/home/you/.airship/accounts/claude-team",
+        "id": "claude:team",
+        "name": "team",
+        "plan": "team",
+        "runtime": "claude",
+        "signed_in": true,
+        "windows": [
+          {
+            "id": "5h",
+            "resets_at": 9000,
+            "used_percent": 12.0
+          }
+        ]
+      },
+      {
+        "default": false,
+        "email": "person@example.com",
+        "exhausted_until": null,
+        "home": null,
+        "id": "codex:default",
+        "name": "default",
+        "plan": "plus",
+        "runtime": "codex",
+        "signed_in": true,
+        "windows": [
+          {
+            "id": "5h",
+            "resets_at": 7200,
+            "used_percent": 78.0
+          }
+        ]
+      },
+      {
+        "default": true,
+        "email": "work@example.com",
+        "exhausted_until": null,
+        "home": "/home/you/.airship/accounts/codex-work",
+        "id": "codex:work",
+        "name": "work",
+        "plan": "pro",
+        "runtime": "codex",
+        "signed_in": true,
+        "windows": [
+          {
+            "id": "5h",
+            "resets_at": 3600,
+            "used_percent": 34.0
+          }
+        ]
+      },
+      {
+        "default": false,
+        "email": null,
+        "exhausted_until": null,
+        "home": "/home/you/.airship/accounts/codex-spare",
+        "id": "codex:spare",
+        "name": "spare",
+        "plan": null,
+        "runtime": "codex",
+        "signed_in": false,
+        "windows": []
+      }
+    ]
+  },
+  "host": "studio",
+  "ok": true,
+  "schema": "airship/v1",
+  "warnings": []
+}

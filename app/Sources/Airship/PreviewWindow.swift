@@ -72,10 +72,7 @@ import AppKit
         @MainActor func freshSession(_ s: AirshipStore, transcript: String = "transcript-empty") async {
             (s.cli as? MockCLI)?.useTranscriptFixture(transcript)
             guard let (h, u) = unit(s, "planner") else { return }
-            let draft = SessionLaunch(CreateState(kind: "orchestrator", name: u.displayName, host: h, runtime: u.runtime ?? "claude", cwd: u.dir ?? "~/src/app"))
-            let pair = await s.sessionRoster(h); draft.roster = pair.0; draft.defaults = pair.1
-            let target = TermTarget(host: h, target: u.displayName, title: u.displayName)
-            draft.target = target; s.sessions[target.id] = draft
+            await loadCatalog(s)
             let freshUnits = s.frames[h]?.units?.map { item in
                 var item = item; if item.displayName == u.displayName { item.activity = "idle"; item.last_message = nil }; return item
             }
@@ -83,25 +80,24 @@ import AppKit
             s.openTerminal(h, u.displayName)
             ShellState.shared.selection = .unit(host: h, name: u.displayName)
         }
+        @MainActor func loadCatalog(_ s: AirshipStore) async {
+            s.refreshLaunchCatalog(force: true)
+            await s.launchCatalog.settle()
+        }
         @MainActor func newDraft(_ s: AirshipStore) async {
             s.closeTerminal()
-            let draft = SessionLaunch(CreateState(kind: "orchestrator", host: firstHost(s), runtime: "claude", cwd: "/workspace/project"))
-            let pair = await s.sessionRoster(draft.state.host); draft.roster = pair.0; draft.defaults = pair.1
-            s.pendingSession = draft
+            await loadCatalog(s)
+            s.pendingSession = ThreadDraft(LaunchResolver.initial(snapshot: s.launchCatalog.snapshot, local: firstHost(s), inherit: (firstHost(s), "/workspace/project")))
             ShellState.shared.selection = nil; ShellState.shared.terminalAutofocus = true
         }
-        let folderScreens: [Screen] = ["local", "remote", "changed-host", "empty", "missing", "loading", "unreachable", "picker-cancelled"].map { state in
-            Screen(name: "project-folder-" + state, kind: .window, note: "Synthetic project folder chooser: " + state, prepare: { s in
+        let folderScreens: [Screen] = [("recent", ""), ("query", "exa"), ("machine", "box-b app"), ("path", "~/Pro"), ("empty", "qzx")].map { state, query in
+            Screen(name: "project-finder-" + state, kind: .window, note: "Project finder: " + state, prepare: { s in
                 await newDraft(s)
-                let host = ["local", "picker-cancelled"].contains(state) ? "studio" : "box-a"
-                s.pendingSession?.state.host = host
-                s.pendingSession?.state.cwd = state == "missing" ? "~/Old project" : "~"
                 s.pendingSession?.text = "Review the project without changing my draft."
-                s.pendingSession?.projects = [ProjectFolder(name: "Example app", path: "/work/projects/example", repository: true)]
             }) { s in
-                AnyView(RootView().environment(s).overlay(alignment: .topTrailing) {
+                AnyView(RootView().environment(s).overlay(alignment: .bottomLeading) {
                     if let draft = s.pendingSession {
-                        ProjectPicker(host: draft.state.host, current: draft.state.cwd, projects: draft.projects, preview: state) { _, _ in }
+                        ProjectFinder(current: draft.target, initialQuery: query, choose: { _, _, _ in }, close: {})
                             .environment(s).stroked(P.borderStrong, radius: Radius.r3).padding(Space.x12)
                     }
                 })
@@ -405,24 +401,37 @@ import AppKit
             Screen(name: "shortcuts", kind: .sheet(.wide), note: "⌘/ keyboard reference and the status legend") { s in sheet(ShortcutsSheet().environment(s)) },
             Screen(name: "permissions", kind: .sheet(.standard), note: "Permissions for a host on Asks first") { s in let h = firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
             Screen(name: "permissions-unattended", kind: .sheet(.standard), note: "Permissions for a Full Access host") { s in let h = s.hosts.first { s.permissions($0)?.mode == "unattended" } ?? firstHost(s); return sheet(PermissionsSheet(host: h, mode: s.permissions(h)?.mode).environment(s)) },
-            Screen(name: "models-unit", kind: .sheet(.narrow), note: "Model & context for one unit") { s in let (h, u) = unit(s, "planner") ?? (firstHost(s), Unit()); return sheet(ModelPickers(host: h, unit: u).environment(s)) },
+            Screen(name: "model-finder", kind: .window, note: "Model and effort finder for a thread", prepare: { s in await freshSession(s) }) { s in
+                AnyView(RootView().environment(s).overlay(alignment: .bottomLeading) {
+                    let agent = s.launchCatalog.snapshot.host(firstHost(s))?.agents?.first
+                    ModelFinder(agent: agent, model: agent?.default_model ?? "", effort: "high", choose: { _, _, _ in }, setEffort: { _ in }, close: {})
+                        .stroked(P.borderStrong, radius: Radius.r3).padding(Space.x12)
+                })
+            },
             Screen(name: "session-fresh", kind: .window, note: "Fresh orchestrator, expanded chips and native prompt", settle: 3.5, prepare: { s in await newDraft(s) }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-reliability-reply", kind: .window, note: "Synthetic first Send through native transcript", settle: 6) { s in AnyView(SessionReliabilityPreview(outcome: "reply").environment(s)) },
             Screen(name: "session-reliability-failure", kind: .window, note: "Synthetic failed first launch preserves the composer", settle: 6) { s in AnyView(SessionReliabilityPreview(outcome: "failure").environment(s)) },
             Screen(name: "session-reliability-retry", kind: .window, note: "Synthetic explicit launch retry reaches one reply", settle: 6) { s in AnyView(SessionReliabilityPreview(outcome: "retry").environment(s)) },
-            Screen(name: "session-popover", kind: .window, note: "Fresh session with runtime chooser open", settle: 3.5, prepare: { s in
-                await newDraft(s); s.pendingSession?.previewPopover = true
-            }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "session-popover", kind: .window, note: "New thread with the agent and account finder open", settle: 3.5, prepare: { s in
+                await newDraft(s)
+            }) { s in
+                AnyView(RootView().environment(s).overlay(alignment: .bottomLeading) {
+                    if let draft = s.pendingSession {
+                        AgentFinder(host: draft.target.host, selected: (draft.target.runtime, draft.target.account), choose: { _, _, _ in }, close: {})
+                            .environment(s).stroked(P.borderStrong, radius: Radius.r3).padding(Space.x12)
+                    }
+                })
+            },
             Screen(name: "session-running", kind: .window, note: "Codex session underway, collapsed session bar", settle: 3.5, prepare: { s in
-                await freshSession(s); if let t = s.terminal { s.sessions[t.id]?.state.runtime = "codex"; s.sessions[t.id]?.markSubmitted() }
+                await freshSession(s)
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-failure", kind: .window, note: "Inline no capacity failure and alternate host/runtime retries", prepare: { s in
                 await newDraft(s)
                 if let draft = s.pendingSession {
                     draft.text = "Review the project and suggest the next change."
-                    draft.command = draft.state.argv()
-                    draft.failure = .local("no_capacity", "\(draft.state.host): all 4 slots are in use",
-                                           hint: "each running session takes a slot, idle or not: raise the limit with `airship host set \(draft.state.host) --slots 8`, stop an idle unit, or try --host auto")
+                    draft.command = draft.target.argv(role: "orchestrator", requestID: draft.requestID, prompt: draft.text, multipleAccounts: false)
+                    draft.failure = .local("no_capacity", "\(draft.target.host): all 4 slots are in use",
+                                           hint: "each running session takes a slot, idle or not: raise the limit with `airship host set \(draft.target.host) --slots 8`, stop an idle unit, or pick another machine")
                 }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-starting", kind: .window, note: "First message retained during start", prepare: { s in
@@ -431,7 +440,7 @@ import AppKit
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-awaiting", kind: .window, note: "First send awaiting native transcript", prepare: { s in
                 await freshSession(s, transcript: "transcript-awaiting")
-                if let t = s.terminal { s.sessions[t.id]?.markSubmitted(); s.chat.inputs = [ConversationInput(text: "Review the project.", command: ["send", t.target, "--text", "Review the project.", "--queue"], phase: .queued)] }
+                if let t = s.terminal { s.chat.inputs = [ConversationInput(text: "Review the project.", command: ["send", t.target, "--text", "Review the project.", "--queue"], phase: .queued)] }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-unknown", kind: .window, note: "Unknown input with a separately editable next draft", prepare: { s in
                 await freshSession(s, transcript: "transcript-awaiting")
@@ -441,7 +450,6 @@ import AppKit
                     s.chat.inputs = [ConversationInput(text: "Review the project and suggest the next change.", command: ["send", target.target, "--queue"], operationID: "synthetic-operation", phase: .unknown, failure: failure)]
                     s.chat.sendFailure = failure
                     s.chat.draft = "Next draft remains editable while delivery is checked."
-                    s.sessions[target.id]?.markSubmitted()
                 }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-placed", kind: .window, note: "Native composer placement remains distinct from submission", prepare: { s in
@@ -450,20 +458,7 @@ import AppKit
                     s.chat.inputs = [ConversationInput(text: "Review this change.", command: ["send", target.target, "--draft"], messageID: "synthetic-placement", phase: .drafted)]
                     s.chat.queueOverride = MessageQueue(revision: 1, messages: [QueuedMessage(id: "synthetic-placement", text: "Review this change.", status: "delivered", draft: true)])
                     s.chat.draft = "Next draft remains editable."
-                    s.sessions[target.id]?.markSubmitted()
                 }
-            }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "session-configuration-locked", kind: .window, note: "Launched configuration preserves its original session", prepare: { s in
-                let host = "box-a", name = "test-queue"
-                s.openTerminal(host, name)
-                if let target = s.terminal { s.ensureSession(target) }
-                if let session = s.sessions[host + "|" + name] {
-                    session.submitted = false; session.expanded = true
-                    session.failure = .local("session_configuration_locked", "Started sessions keep their launch settings", hint: "Use New conversation for different settings. The original session and its draft are preserved; Stop remains available in session controls.")
-                    session.command = ["help", "start"]
-                    session.retryState = session.state; session.retryState?.cwd = "/workspace/changed"
-                }
-                s.chat.draft = "Keep this draft in the original session."
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-draft-cleared", kind: .window, note: "Previous conversation input retained after a verified clear", prepare: { s in
                 await freshSession(s, transcript: "transcript-awaiting")
@@ -478,7 +473,6 @@ import AppKit
                     failure.error?.details = .object(["operation_id": .string("synthetic-operation")])
                     s.chat.inputs = [ConversationInput(text: "Check the original plan before making changes.", command: ["send", "synthetic-unit", "--conversation-revision", "0", "--queue"], operationID: "synthetic-operation", unitID: "synthetic-unit", launchID: "synthetic-launch", conversationRevision: 0, phase: .unknown, failure: failure)]
                     s.chat.sendFailure = failure; s.chat.draft = "A separate draft for the current conversation."
-                    s.sessions[target.id]?.markSubmitted()
                 }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "conversation-saved-drafts", kind: .sheet(.wide), note: "Explicit recovery of local unsent text and attachments", prepare: { s in
@@ -492,11 +486,11 @@ import AppKit
                 } else { s.closeTerminal() }
             }) { s in AnyView(SavedDraftsSheet().environment(s)) },
             Screen(name: "session-draft-palette", kind: .window, note: "Searchable draft chip values", prepare: { s in
-                await newDraft(s); s.paletteQuery = "host:"; s.paletteOpen = true
+                await newDraft(s); s.paletteQuery = "example"; s.paletteOpen = true
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "session-lane", kind: .window, note: "Lane draft composer with optional framework role and reference", prepare: { s in
-                let draft = SessionLaunch(CreateState(kind: "lane", host: firstHost(s)))
-                draft.state.role = s.framework.laneRoles.first?.name ?? ""; draft.laneOpen = true; s.pendingSession = draft
+                await newDraft(s)
+                s.pendingSession?.lane = LaneChoice(role: s.framework.laneRoles.first?.name ?? "")
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "host-approval", kind: .page, note: "Machine proposal with health checks") { s in AnyView(DecisionCard(host: "studio", decision: HostSetupPreview.currentDecision, current: true).padding(20).environment(s)) },
             Screen(name: "chat-host-approval", kind: .window, note: "Machine proposal in its setup conversation", prepare: { s in
@@ -590,6 +584,21 @@ import AppKit
             Screen(name: "settings-general", kind: .settings, note: "Settings · General", prepare: { $0.settingsTab = "General" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-appearance", kind: .settings, note: "Settings · Appearance (theme and app icon)", prepare: { $0.settingsTab = "Appearance" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-hosts", kind: .settings, note: "Settings · Hosts", prepare: { $0.settingsTab = "Hosts" }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "settings-accounts", kind: .settings, note: "Settings · Accounts", prepare: { s in s.settingsTab = "Accounts"; await loadCatalog(s) }) { s in AnyView(SettingsView().environment(s)) },
+            Screen(name: "session-limit", kind: .window, note: "Thread whose account reached its usage limit", settle: 3.5, prepare: { s in
+                await freshSession(s)
+                guard let target = s.terminal else { return }
+                let limited = s.frames[target.host]?.units?.map { item -> Unit in
+                    var item = item
+                    if item.displayName == target.target {
+                        item.account = "claude:default"
+                        item.blocked = Blocked(kind: "limit", fingerprint: "synthetic-limit", until: Date().timeIntervalSince1970 + 5400, account: "claude:default")
+                    }
+                    return item
+                }
+                s.frames[target.host]?.units = limited
+                s.openTerminal(target.host, target.target)
+            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "settings-defaults", kind: .settings, note: "Settings · Defaults", prepare: { $0.settingsTab = "Defaults" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-overrides", kind: .settings, note: "Defaults with host overrides and framework disclosed", prepare: { s in s.settingsTab = "Defaults"; s.settingsModelHost = firstHost(s) }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "providers-empty", kind: .settings, note: "Empty providers form") { s in AnyView(ProvidersSettings(fixture: "providers-empty").environment(s)) },
@@ -1007,10 +1016,9 @@ private struct SessionReliabilityPreview: View {
         RootView().task {
             guard !started, let runner = store.cli as? SessionReliabilityRunner else { return }
             started = true
-            store.beginNew("orchestrator", host: "box-b", folder: "/workspace/project")
+            store.beginNew(host: "box-b", folder: "/workspace/project")
             guard let draft = store.pendingSession else { return }
             draft.text = "Keep this exact first message."
-            await draft.resolution?.value
             record("draft")
             try? await Task.sleep(for: .milliseconds(250))
             runner.failStart = outcome != "reply"
@@ -1018,7 +1026,7 @@ private struct SessionReliabilityPreview: View {
             await Task.yield()
             await store.launchDraft(draft)
             await launch.value
-            if draft.target == nil {
+            if draft.opened == nil {
                 record("failure")
                 guard outcome == "retry" else { return }
                 try? await Task.sleep(for: .milliseconds(250))

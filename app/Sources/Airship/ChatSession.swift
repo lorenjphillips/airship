@@ -497,7 +497,7 @@ import Observation
             && !(queue(store.unitForDisplay(target)).messages ?? []).contains(where: draftBinding.blocksInput)
             && contextSession == nil && draftTarget == target.id && !sending
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
-            && store.sessions[target.id]?.busy != true && store.chatVisible && store.terminal?.id == target.id
+            && store.chatVisible && store.terminal?.id == target.id
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
             && (!draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)))
     }
@@ -527,7 +527,6 @@ import Observation
             input.id = prior.id
             saved.inputs?.removeLast()
         }
-        store.sessionForInput(input, target: target)?.markSubmitted()
         inFlight.insert(target.id)
         saved.inputs = (saved.inputs ?? []) + [input]
         if consumesDraft && saved.text == text && (saved.attachments ?? []) == attachments { saved.text = ""; saved.attachments = [] }
@@ -544,7 +543,6 @@ import Observation
     }
 
     @discardableResult private func submit(_ input: ConversationInput, target: TermTarget, store: AirshipStore) async -> ConversationInput {
-        let session = store.sessionForInput(input, target: target)
         let scoped = input.attachments.map { URL(fileURLWithPath: $0.path) }.filter { $0.startAccessingSecurityScopedResource() }
         defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
         let (result, submittedCommand) = await submitAttachments(input, target: target, store: store)
@@ -571,7 +569,6 @@ import Observation
                 Task { await self.submit(retry, target: target, store: store) }
             }, retryLabel: "Send when ready"))
         }
-        if session?.pendingText == input.text { session?.pendingText = "" }
         store.refresh()
         return completed
     }

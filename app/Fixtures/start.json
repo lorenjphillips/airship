@@ -1,0 +1,42 @@
+{
+  "command": "start",
+  "data": {
+    "unit": {
+      "activity": "working",
+      "caps": {
+        "refresh": true
+      },
+      "ctx_limit": 280000,
+      "ctx_limit_source": "derived:70%",
+      "ctx_tokens": 92000,
+      "dir": "/home/you/src/example",
+      "effort": "high",
+      "framework": {
+        "chips": [
+          {
+            "text": "checks pass",
+            "tone": "ok"
+          }
+        ]
+      },
+      "host": "studio",
+      "id": "studio:planner",
+      "model": "example-model",
+      "name": "planner",
+      "parent": null,
+      "permissions": {
+        "matches_host": true,
+        "mode": "ask"
+      },
+      "reason": "Checking the test suite",
+      "role": "orchestrator",
+      "runtime": "claude",
+      "since": -120,
+      "started": -3600
+    }
+  },
+  "host": "studio",
+  "ok": true,
+  "schema": "airship/v1",
+  "warnings": []
+}

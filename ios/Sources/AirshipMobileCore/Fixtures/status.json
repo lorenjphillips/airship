@@ -1,32 +1,91 @@
 {
-  "schema": "airship/v1",
-  "ok": true,
-  "command": "status",
-  "host": "workshop",
-  "warnings": [],
-  "data": {
-    "hosts": [
+  "command" : "status",
+  "data" : {
+    "hosts" : [
       {
-        "id": "workshop",
-        "label": "Workshop",
-        "reachable": true,
-        "permissions": {"mode": "ask", "label": "Asks first"},
-        "capacity": {"used": 3, "slots": 6},
-        "units": [
-          {"id": "workshop:planner", "name": "planner", "host": "workshop", "role": "orchestrator", "runtime": "stub", "activity": "asked", "last_message": "Ready for your review", "permissions": {"mode": "ask"}},
-          {"id": "workshop:build-search", "name": "build-search", "host": "workshop", "role": "agent", "runtime": "stub", "activity": "working", "reason": "Checking the search changes", "permissions": {"mode": "ask"}},
-          {"id": "workshop:review-ui", "name": "review-ui", "host": "workshop", "role": "agent", "runtime": "stub", "activity": "needs_you", "reason": "Permission needed", "permissions": {"mode": "ask"}, "blocked": {"kind": "permission", "text": "A tool needs approval. Review this session on your computer."}}
+        "capacity" : {
+          "slots" : 6,
+          "used" : 3
+        },
+        "id" : "workshop",
+        "label" : "Workshop",
+        "permissions" : {
+          "label" : "Asks first",
+          "mode" : "ask"
+        },
+        "reachable" : true,
+        "units" : [
+          {
+            "activity" : "asked",
+            "host" : "workshop",
+            "id" : "workshop:planner",
+            "last_message" : "Ready for your review",
+            "name" : "planner",
+            "permissions" : {
+              "mode" : "ask"
+            },
+            "role" : "orchestrator",
+            "runtime" : "stub"
+          },
+          {
+            "activity" : "working",
+            "host" : "workshop",
+            "id" : "workshop:build-search",
+            "name" : "build-search",
+            "permissions" : {
+              "mode" : "ask"
+            },
+            "reason" : "Checking the search changes",
+            "role" : "agent",
+            "runtime" : "stub"
+          },
+          {
+            "activity" : "needs_you",
+            "blocked" : {
+              "kind" : "permission",
+              "text" : "A tool needs approval. Review this session on your computer."
+            },
+            "host" : "workshop",
+            "id" : "workshop:review-ui",
+            "name" : "review-ui",
+            "permissions" : {
+              "mode" : "ask"
+            },
+            "reason" : "Permission needed",
+            "role" : "agent",
+            "runtime" : "stub"
+          }
         ]
       },
       {
-        "id": "build-box",
-        "label": "Build box",
-        "reachable": false,
-        "stale_s": 60,
-        "permissions": {"mode": "unattended", "label": "Full Access"},
-        "error": {"code": "unreachable", "message": "Host unavailable"},
-        "units": [{"id": "build-box:build-docs", "name": "build-docs", "host": "build-box", "activity": "idle", "last_message": "Documentation checks passed"}]
+        "error" : {
+          "code" : "unreachable",
+          "message" : "Host unavailable"
+        },
+        "id" : "build-box",
+        "label" : "Build box",
+        "permissions" : {
+          "label" : "Full Access",
+          "mode" : "unattended"
+        },
+        "reachable" : false,
+        "stale_s" : 60,
+        "units" : [
+          {
+            "activity" : "idle",
+            "host" : "build-box",
+            "id" : "build-box:build-docs",
+            "last_message" : "Documentation checks passed",
+            "name" : "build-docs"
+          }
+        ]
       }
     ]
-  }
+  },
+  "host" : "workshop",
+  "ok" : true,
+  "schema" : "airship/v1",
+  "warnings" : [
+
+  ]
 }

@@ -18,7 +18,7 @@ struct SettingsView: View {
         Binding(get: { Double(ZoomState.shared.level) }, set: { ZoomState.shared.set(Int($0)) })
     }
     @AppStorage(QuitHold.defaultsKey) private var holdToQuit = true
-    static let panes = ["General", "Appearance", "Defaults", "Hosts", "Providers", "About"]
+    static let panes = ["General", "Appearance", "Defaults", "Hosts", "Accounts", "Providers", "About"]
 
     var body: some View {
         HStack(spacing: 0) {
@@ -66,6 +66,7 @@ struct SettingsView: View {
         case "General": general
         case "Appearance": appearance
         case "Hosts": HostsSettings()
+        case "Accounts": AccountsSettings()
         case "Providers": ProvidersSettings()
         case "Defaults": DefaultsSettings()
         default: about

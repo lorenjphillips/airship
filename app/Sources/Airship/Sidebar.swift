@@ -449,7 +449,7 @@ struct UnitSidebarRow: View {
                      AMenuItem(Shortcuts.find(.openShell).title) { store.openShell(host, unit.commandTarget, title: unit.displayName) },
                      AMenuItem("Send Message…", key: Shortcuts.key(.sendMessage)) { store.sheet = .send(host, unit) },
                      AMenuItem("Details", key: Shortcuts.find(.details).menuEquivalent?.description) { details = true },
-                     AMenuItem("Model & Context…", key: Shortcuts.key(.modelContext)) { store.sheet = .models(host, unit) }]
+                     AMenuItem("Model…", key: Shortcuts.key(.modelContext)) { store.showModelPicker(host, unit) }]
         if unit.caps?.refresh == true {
             items.append(AMenuItem("Refresh Context", key: Shortcuts.key(.refreshContext)) { store.perform(["refresh", unit.commandTarget], host: host) })
             items.append(AMenuItem("Auto Nudges", key: Shortcuts.key(.autoNudges), checked: unit.auto == true) { store.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
@@ -669,9 +669,8 @@ struct PaneSidebarRow: View {
 /// The kinds of unit (and a machine) the toolbar's New menu, the File menu and the empty state create.
 @MainActor enum NewMenu {
     static func items(_ store: AirshipStore) -> [AMenuItem] {
-        [AMenuItem("Orchestrator…", key: Shortcuts.key(.newOrchestrator)) { store.beginNew("orchestrator") },
-         AMenuItem("Lane…", key: Shortcuts.key(.newLane)) { store.beginNew("lane") },
-         AMenuItem("Agent…", key: Shortcuts.key(.newAgent)) { store.beginNew("agent") },
+        [AMenuItem("New thread…", key: Shortcuts.key(.new)) { store.beginNew() },
+         AMenuItem("Start as lane…") { store.beginNew(lane: true) },
          AMenuItem("Add Machine…", key: Shortcuts.key(.addHost), separatorBefore: true) { store.sheet = .addHost }]
     }
 }

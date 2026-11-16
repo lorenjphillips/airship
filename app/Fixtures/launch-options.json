@@ -1,0 +1,305 @@
+{
+  "command": "launch-options",
+  "data": {
+    "hosts": [
+      {
+        "accepts": [
+          "orchestrator",
+          "agent",
+          "lane"
+        ],
+        "agents": [
+          {
+            "account": "claude:default",
+            "default_effort": "high",
+            "default_model": "example-model",
+            "installed": true,
+            "label": "Claude Code",
+            "models": [
+              {
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "hidden": false,
+                "id": "example-model",
+                "label": "Example model"
+              },
+              {
+                "efforts": [
+                  "low",
+                  "medium"
+                ],
+                "hidden": false,
+                "id": "example-model-fast",
+                "label": "Example fast"
+              },
+              {
+                "efforts": [
+                  "medium",
+                  "high"
+                ],
+                "hidden": true,
+                "id": "example-model-preview",
+                "label": "Example preview"
+              }
+            ],
+            "runtime": "claude",
+            "signed_in": true,
+            "version": "1.0.0"
+          },
+          {
+            "account": "claude:team",
+            "default_effort": "high",
+            "default_model": "example-model",
+            "installed": true,
+            "label": "Claude Code \u00b7 team",
+            "models": [
+              {
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "hidden": false,
+                "id": "example-model",
+                "label": "Example model"
+              },
+              {
+                "efforts": [
+                  "low",
+                  "medium"
+                ],
+                "hidden": false,
+                "id": "example-model-fast",
+                "label": "Example fast"
+              },
+              {
+                "efforts": [
+                  "medium",
+                  "high"
+                ],
+                "hidden": true,
+                "id": "example-model-preview",
+                "label": "Example preview"
+              }
+            ],
+            "runtime": "claude",
+            "signed_in": true,
+            "version": "1.0.0"
+          },
+          {
+            "account": "codex:default",
+            "default_effort": "high",
+            "default_model": "example-model",
+            "installed": true,
+            "label": "Codex",
+            "models": [
+              {
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "hidden": false,
+                "id": "example-model",
+                "label": "Example model"
+              },
+              {
+                "efforts": [
+                  "low",
+                  "medium"
+                ],
+                "hidden": false,
+                "id": "example-model-fast",
+                "label": "Example fast"
+              },
+              {
+                "efforts": [
+                  "medium",
+                  "high"
+                ],
+                "hidden": true,
+                "id": "example-model-preview",
+                "label": "Example preview"
+              }
+            ],
+            "runtime": "codex",
+            "signed_in": true,
+            "version": "1.0.0"
+          },
+          {
+            "account": "codex:work",
+            "default_effort": "high",
+            "default_model": "example-model",
+            "installed": true,
+            "label": "Codex \u00b7 work",
+            "models": [
+              {
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "hidden": false,
+                "id": "example-model",
+                "label": "Example model"
+              },
+              {
+                "efforts": [
+                  "low",
+                  "medium"
+                ],
+                "hidden": false,
+                "id": "example-model-fast",
+                "label": "Example fast"
+              },
+              {
+                "efforts": [
+                  "medium",
+                  "high"
+                ],
+                "hidden": true,
+                "id": "example-model-preview",
+                "label": "Example preview"
+              }
+            ],
+            "runtime": "codex",
+            "signed_in": true,
+            "version": "1.0.0"
+          }
+        ],
+        "capacity": {
+          "slots": 8,
+          "used": 3
+        },
+        "host": "studio",
+        "last": {
+          "account": "codex:work",
+          "cwd": "/home/you/Projects/example-app",
+          "effort": "high",
+          "model": "example-model",
+          "runtime": "codex"
+        },
+        "reachable": true,
+        "roster_at": -600
+      },
+      {
+        "accepts": [
+          "agent",
+          "lane"
+        ],
+        "agents": [
+          {
+            "account": "claude:default",
+            "default_effort": "high",
+            "default_model": "example-model",
+            "installed": true,
+            "label": "Claude Code",
+            "models": [
+              {
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "hidden": false,
+                "id": "example-model",
+                "label": "Example model"
+              },
+              {
+                "efforts": [
+                  "low",
+                  "medium"
+                ],
+                "hidden": false,
+                "id": "example-model-fast",
+                "label": "Example fast"
+              },
+              {
+                "efforts": [
+                  "medium",
+                  "high"
+                ],
+                "hidden": true,
+                "id": "example-model-preview",
+                "label": "Example preview"
+              }
+            ],
+            "runtime": "claude",
+            "signed_in": true,
+            "version": "1.0.0"
+          },
+          {
+            "account": "codex:default",
+            "default_effort": "high",
+            "default_model": "example-model",
+            "installed": true,
+            "label": "Codex",
+            "models": [
+              {
+                "efforts": [
+                  "low",
+                  "medium",
+                  "high"
+                ],
+                "hidden": false,
+                "id": "example-model",
+                "label": "Example model"
+              },
+              {
+                "efforts": [
+                  "low",
+                  "medium"
+                ],
+                "hidden": false,
+                "id": "example-model-fast",
+                "label": "Example fast"
+              },
+              {
+                "efforts": [
+                  "medium",
+                  "high"
+                ],
+                "hidden": true,
+                "id": "example-model-preview",
+                "label": "Example preview"
+              }
+            ],
+            "runtime": "codex",
+            "signed_in": false,
+            "version": "1.0.0"
+          }
+        ],
+        "capacity": {
+          "slots": 4,
+          "used": 1
+        },
+        "host": "box-a",
+        "last": {
+          "account": "claude:default",
+          "cwd": "/home/builder/work/service",
+          "effort": "medium",
+          "model": "example-model-fast",
+          "runtime": "claude"
+        },
+        "reachable": true,
+        "roster_at": -900
+      },
+      {
+        "error": {
+          "code": "unreachable",
+          "kind": "transport",
+          "message": "box-b did not answer"
+        },
+        "host": "box-b",
+        "reachable": false
+      }
+    ]
+  },
+  "host": "studio",
+  "ok": true,
+  "schema": "airship/v1",
+  "warnings": []
+}

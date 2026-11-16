@@ -1,0 +1,259 @@
+import Foundation
+
+@MainActor private final class LaunchRunner: CLIRunner {
+    nonisolated let path: String? = nil
+    var calls: [[String]] = []
+    var responses: [String: Envelope] = [:]
+    func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
+        calls.append(CLIArgs.full(args, host: host))
+        let command = CLIArgs.command(args)
+        return responses[command + "|" + (host ?? "")] ?? responses[command] ?? .local("unknown_command", "unknown command " + command)
+    }
+    nonisolated func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { preconditionFailure("No detached jobs") }
+}
+
+@main struct LaunchHarness {
+    static let now: Double = 1_794_800_000
+
+    static func models() -> [LaunchModel] {
+        [LaunchModel(id: "alpha-large", label: "Alpha Large", efforts: ["low", "medium", "high"], hidden: false),
+         LaunchModel(id: "alpha-small", label: "Alpha Small", efforts: ["low", "medium"], hidden: false),
+         LaunchModel(id: "alpha-preview", label: "Alpha Preview", efforts: ["high"], hidden: true)]
+    }
+
+    static func agent(_ runtime: String, _ account: String, signedIn: Bool = true, installed: Bool = true) -> LaunchAgent {
+        LaunchAgent(runtime: runtime, account: runtime + ":" + account, label: runtime, installed: installed, signed_in: signedIn, version: "1.0.0",
+                    default_model: "alpha-large", default_effort: "high", models: models())
+    }
+
+    static func snapshot() -> LaunchSnapshot {
+        var snapshot = LaunchSnapshot()
+        snapshot.hosts = [
+            LaunchHost(host: "studio", reachable: true, accepts: ["orchestrator", "agent", "lane"], capacity: LaunchCapacity(slots: 8, used: 2),
+                       agents: [agent("claude", "default"), agent("claude", "team"), agent("codex", "default")],
+                       last: LaunchLast(cwd: "/home/you/Projects/example-app", runtime: "claude", account: "claude:team", model: "alpha-small", effort: "low")),
+            LaunchHost(host: "box-a", reachable: true, accepts: ["agent", "lane"], capacity: LaunchCapacity(slots: 2, used: 2),
+                       agents: [agent("codex", "default"), agent("claude", "default", signedIn: false)],
+                       last: LaunchLast(cwd: "/home/builder/work/service", runtime: "codex", account: "codex:default", model: "alpha-large", effort: "medium")),
+            LaunchHost(host: "box-b", reachable: false),
+        ]
+        snapshot.projects = [
+            ProjectEntry(host: "studio", path: "/home/you/Projects/example-app", name: "example-app", repository: true, branch: "main", last_used: now - 3600, uses: 9,
+                         runtime: "codex", account: "codex:default", model: "alpha-small", effort: "medium"),
+            ProjectEntry(host: "studio", path: "/home/you/Projects/airframe", name: "airframe", repository: true, branch: "main", last_used: now - 86400 * 40, uses: 30),
+            ProjectEntry(host: "box-a", path: "/home/builder/work/service", name: "service", repository: true, branch: "main", last_used: now - 7200, uses: 2),
+            ProjectEntry(host: "box-a", path: "/home/builder/work/airship", name: "airship", repository: true, branch: "main"),
+            ProjectEntry(host: "box-b", path: "/home/builder/work/app-server", name: "app-server", repository: true, last_used: now - 100, uses: 1),
+        ]
+        snapshot.accounts = ["studio": [
+            RuntimeAccount(id: "claude:default", runtime: "claude", name: "default", home: nil, default: true, signed_in: true, email: "person@example.com", plan: "max",
+                           windows: [AccountWindow(id: "5h", used_percent: 100, resets_at: now + 600)], exhausted_until: now + 600),
+            RuntimeAccount(id: "claude:team", runtime: "claude", name: "team", home: "/home/you/.airship/accounts/claude-team", default: false, signed_in: true, email: "team@example.com", plan: "team",
+                           windows: [AccountWindow(id: "5h", used_percent: 20, resets_at: now + 900)]),
+            RuntimeAccount(id: "claude:spare", runtime: "claude", name: "spare", home: "/home/you/.airship/accounts/claude-spare", default: false, signed_in: false),
+            RuntimeAccount(id: "codex:default", runtime: "codex", name: "default", home: nil, default: true, signed_in: true, plan: "plus", windows: [AccountWindow(id: "5h", used_percent: 55, resets_at: now + 900)]),
+        ]]
+        return snapshot
+    }
+
+    @MainActor static func main() async {
+        var checks = 0
+        func check(_ value: @autoclosure () -> Bool, _ message: String) { precondition(value(), message); checks += 1 }
+
+        check(FuzzyMatch.score("air", in: "airship") != nil, "Prefix matches")
+        check(FuzzyMatch.score("asp", in: "airship") != nil, "Subsequence matches")
+        check(FuzzyMatch.score("xyz", in: "airship") == nil, "Missing letters reject")
+        check(FuzzyMatch.score("airshipx", in: "airship") == nil, "A longer query rejects")
+        check(FuzzyMatch.score("AIR", in: "airship") == FuzzyMatch.score("air", in: "AirShip"), "Matching ignores case")
+        check(FuzzyMatch.score("", in: "anything") == 0, "An empty query matches everything")
+        let prefix = FuzzyMatch.score("air", in: "airship") ?? 0, scattered = FuzzyMatch.score("air", in: "data-pipeline-router") ?? 0
+        check(prefix > scattered, "A contiguous prefix outranks scattered letters")
+        let boundary = FuzzyMatch.score("es", in: "example-service") ?? 0, inner = FuzzyMatch.score("es", in: "bestest") ?? 0
+        check(boundary > inner, "Word starts outrank inner letters")
+        check((FuzzyMatch.score("app", in: "app") ?? 0) > (FuzzyMatch.score("app", in: "app-server") ?? 0), "An exact name outranks a longer one")
+        check(FuzzyMatch.score("a b", in: "alpha") == nil, "Every token must match")
+        check(FuzzyMatch.score(FuzzyQuery("box-a air"), in: [FuzzyText("airship"), FuzzyText("~/work/airship"), FuzzyText("Box A box-a")], weights: ProjectIndex.weights) != nil, "Tokens may match different fields")
+
+        let base = snapshot()
+        let labels = ["studio": "Studio", "box-a": "Box A", "box-b": "Box B"]
+        let index = ProjectIndex(projects: base.projects, labels: labels, now: now)
+        check(index.search("air").first?.name == "airframe", "A used project outranks an unused one with a similar name")
+        check(index.search("box-a air").first?.path == "/home/builder/work/airship", "The machine label narrows a query")
+        check(index.search("air", host: "box-a").map(\.host) == ["box-a"], "A machine filter excludes other machines")
+        check(index.search("zzz").isEmpty && index.search("  ").isEmpty, "No match and blank queries return nothing")
+        check(index.recents(limit: 3).map(\.name) == ["example-app", "airframe", "service"], "Recents rank by decayed use")
+        check(index.recents(host: "studio").map(\.name) == ["example-app", "airframe"], "Recents filter by machine")
+        check(index.all(host: "box-a", excluding: ["/home/builder/work/service"]).map(\.name) == ["airship"], "Machine listing skips shown recents")
+        check(ProjectIndex.frecency(uses: 4, lastUsed: now - 14 * 86400, now: now) == 2, "Use counts halve every fourteen days")
+        check(ProjectIndex.frecency(uses: 4, lastUsed: nil, now: now) == 0, "Never-used projects have no recency")
+
+        var large: [ProjectEntry] = []
+        for number in 0..<6000 {
+            large.append(ProjectEntry(host: number % 3 == 0 ? "studio" : number % 3 == 1 ? "box-a" : "box-b",
+                                      path: "/home/you/work/group-\(number % 40)/service-\(number)-component", name: "service-\(number)-component",
+                                      repository: true, last_used: number % 7 == 0 ? now - Double(number) * 60 : nil, uses: number % 5))
+        }
+        let big = ProjectIndex(projects: large, labels: labels, now: now)
+        var slowest = 0.0
+        for query in ["s", "serv", "svc59", "box-a comp", "group-12 4821", "zzzz"] {
+            let start = DispatchTime.now().uptimeNanoseconds
+            let hits = big.search(query, limit: 50)
+            let elapsed = Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000_000
+            slowest = max(slowest, elapsed)
+            check(hits.count <= 50, "Search results are capped")
+        }
+        check(slowest < 6, "Searching 6000 projects takes a few milliseconds (slowest \(slowest) ms)")
+        check(big.search("service-4821-component").first?.name == "service-4821-component", "An exact name wins among 6000")
+
+        check(ProjectPath.abbreviated("/home/you/Projects/app") == "~/Projects/app" && ProjectPath.abbreviated("/Users/example") == "~", "Home folders abbreviate")
+        check(ProjectPath.abbreviated("/srv/data") == "/srv/data" && ProjectPath.abbreviated("") == "~", "Other paths stay absolute")
+        check(ProjectPath.name("/home/you/Projects/app") == "app" && ProjectPath.name("~") == "Home", "Folder names come from the last component")
+        check(ProjectPath.looksLikePath("~/wo") && ProjectPath.looksLikePath("/srv") && !ProjectPath.looksLikePath("air"), "Path queries start with a slash or tilde")
+        check(ProjectPath.split("~/work/de") == ("~/work", "de") && ProjectPath.split("~") == ("~", "") && ProjectPath.split("/sr") == ("/", "sr"), "Path queries split into folder and prefix")
+        check(ProjectPath.age(now - 120, now: now) == "2m" && ProjectPath.age(now - 7200, now: now) == "2h" && ProjectPath.age(now - 3 * 86400, now: now) == "3d" && ProjectPath.age(nil, now: now) == nil, "Ages are compact")
+        check(ProjectFolderPath.normalized("~/project/../work/") == "~/work", "Normalization keeps the home token")
+
+        let initial = LaunchResolver.initial(snapshot: base, local: "studio")
+        check(initial == LaunchTarget(host: "studio", cwd: "/home/you/Projects/example-app", runtime: "claude", account: "claude:team", model: "alpha-small", effort: "low"), "A first draft restores the local machine's last configuration whole")
+        var remembered = base; remembered.last = LaunchTarget(host: "box-a", cwd: "/home/builder/work/service", runtime: "codex", account: "codex:default", model: "alpha-small", effort: "medium")
+        check(LaunchResolver.initial(snapshot: remembered, local: "studio") == remembered.last, "The last used configuration is restored whole")
+        let inherited = LaunchResolver.initial(snapshot: remembered, local: "studio", inherit: ("studio", "/home/you/Projects/example-app"))
+        check(inherited.host == "studio" && inherited.runtime == "codex" && inherited.model == "alpha-small" && inherited.effort == "medium", "A thread's folder brings that project's last agent and model")
+        let saved = LaunchTarget(host: "studio", cwd: "/tmp/x", runtime: "codex", account: "codex:default", model: "alpha-small")
+        check(LaunchResolver.initial(snapshot: remembered, local: "studio", saved: saved) == saved, "A saved draft wins over the last configuration")
+        check(LaunchResolver.initial(snapshot: LaunchSnapshot(), local: "studio") == LaunchTarget(host: "studio", cwd: "~"), "An empty catalog still yields a usable draft")
+        check(LaunchResolver.initial(snapshot: LaunchSnapshot(), local: nil).host == "local", "Without inventory the draft targets the local service")
+
+        func repair(_ target: LaunchTarget, from previous: LaunchTarget?) -> LaunchTarget { LaunchResolver.repair(target, previous: previous, snapshot: base, local: "studio", now: now) }
+        let start = LaunchTarget(host: "studio", cwd: "/home/you/Projects/example-app", runtime: "claude", account: "claude:team", model: "alpha-small", effort: "low")
+        check(repair(start, from: start) == start, "A valid target is unchanged")
+        var moved = start; moved.host = "box-a"; moved.cwd = "/home/builder/work/service"
+        let onRemote = repair(moved, from: start)
+        check(onRemote.runtime == "claude" && onRemote.account == "claude:default" && onRemote.model == "alpha-small" && onRemote.cwd == "/home/builder/work/service", "Changing machine keeps the folder, runtime and model and repairs only the account")
+        var missing = start; missing.host = "gone"
+        check(repair(missing, from: start).host == "studio", "An unknown machine falls back to the local one")
+        var switched = start; switched.runtime = "codex"
+        let codex = repair(switched, from: start)
+        check(codex.account == "codex:default" && codex.model == "alpha-small" && codex.effort == "low", "Changing runtime picks its account and keeps a model both runtimes offer")
+        var odd = start; odd.runtime = "codex"; odd.model = "claude-only"
+        check(repair(odd, from: start).model.isEmpty, "A model the new runtime lacks falls back to its default")
+        var custom = start; custom.model = "custom-id"
+        check(repair(custom, from: start).model == "custom-id", "A typed model id survives while the agent is unchanged")
+        var effort = start; effort.model = "alpha-preview"; effort.effort = "low"
+        check(repair(effort, from: start).effort.isEmpty, "An effort the model lacks falls back to default")
+        var exhausted = start; exhausted.account = "claude:default"
+        check(repair(exhausted, from: start).account == "claude:default", "An explicit account choice is kept even when exhausted")
+        var blank = LaunchTarget(host: "box-a"); blank.runtime = "claude"
+        let filled = repair(blank, from: nil)
+        check(filled.cwd == "/home/builder/work/service" && filled.account == "claude:default", "Blank fields fill from the machine's last use")
+        check(LaunchResolver.effectiveModel(LaunchTarget(), agent: agent("codex", "default")) == "alpha-large" && LaunchResolver.effectiveEffort(LaunchTarget(effort: "low"), agent: agent("codex", "default")) == "low", "Empty choices display the agent defaults")
+
+        check(LaunchResolver.issue(start, snapshot: base) == nil, "A healthy target has no issue")
+        check(LaunchResolver.issue(LaunchTarget(host: "box-b", runtime: "codex"), snapshot: base) == .unreachable, "Unreachable machines are flagged")
+        check(LaunchResolver.issue(LaunchTarget(host: "box-a", runtime: "codex", account: "codex:default"), snapshot: base) == .full, "Full machines are flagged")
+        var roomy = base; roomy.hosts[1].capacity = LaunchCapacity(slots: 4, used: 1)
+        check(LaunchResolver.issue(LaunchTarget(host: "box-a", runtime: "claude", account: "claude:default"), snapshot: roomy) == .signedOut, "Signed-out agents are flagged")
+        check(LaunchResolver.role(accepts: ["agent", "lane"]) == "agent" && LaunchResolver.role(accepts: nil) == "orchestrator" && LaunchResolver.role(accepts: ["orchestrator", "agent"]) == "orchestrator", "The role follows what the machine accepts")
+        check(LaunchResolver.multipleAccounts(base, host: "studio", runtime: "claude") && !LaunchResolver.multipleAccounts(base, host: "studio", runtime: "codex"), "Account choice appears only with more than one account")
+        check(LaunchResolver.alternative(to: "claude:default", runtime: "claude", host: "studio", snapshot: base, now: now)?.id == "claude:team", "The limit card offers the signed-in account with the most headroom")
+        check(LaunchResolver.alternative(to: "codex:default", runtime: "codex", host: "studio", snapshot: base, now: now) == nil, "No alternative exists with one account")
+
+        let argv = start.argv(role: "orchestrator", requestID: "request-1", prompt: "Fix the build", multipleAccounts: true)
+        check(argv == ["start", "--role", "orchestrator", "--host", "studio", "--runtime", "claude", "--account", "team", "--cwd", "/home/you/Projects/example-app", "--model", "alpha-small", "--effort", "low", "--request-id", "request-1", "--prompt", "Fix the build"], "Start is one command with account, request id and prompt")
+        let idle = LaunchTarget(host: "box-a", runtime: "codex", account: "codex:default", worktree: true).argv(role: "agent", requestID: nil, prompt: "  ", multipleAccounts: false)
+        check(idle == ["start", "--role", "agent", "--host", "box-a", "--runtime", "codex", "--cwd", "~", "--worktree", "--idle"], "A blank prompt starts idle and a single account is implicit")
+        check(CLIArgs.full(argv, host: nil).contains("--request-id") && CLIArgs.full(["start", "--prompt", "--weird"], host: nil).contains("--prompt=--weird"), "Valued options keep dash-leading values attached")
+        check(CLIArgs.timeout(for: argv) == 120, "Start keeps the long timeout")
+        let decoded = try? JSONDecoder().decode(LaunchTarget.self, from: Data(#"{"host":"studio"}"#.utf8))
+        check(decoded == LaunchTarget(host: "studio"), "Saved targets tolerate missing fields")
+
+        var merged = base
+        merged.merge(hosts: [LaunchHost(host: "studio", reachable: false, error: CLIError(code: "unreachable", message: "down")), LaunchHost(host: "box-a", reachable: true, agents: [agent("codex", "default")])])
+        check(merged.host("studio")?.agents?.count == 3 && merged.host("studio")?.isReachable == false, "An unreachable machine keeps its cached agents")
+        check(merged.host("box-a")?.agents?.count == 1 && merged.host("box-b") == nil, "Answering machines replace their rows and removed machines disappear")
+        merged.merge(projects: [ProjectEntry(host: "box-a", path: "/home/builder/new", name: "new")], answered: ["box-a"])
+        check(merged.projects.filter { $0.host == "box-a" }.map(\.name) == ["new"] && merged.projects.contains { $0.host == "studio" }, "Projects refresh per answering machine")
+
+        let cache = URL(fileURLWithPath: CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : NSTemporaryDirectory() + "launch-harness-\(UUID().uuidString).json")
+        try? FileManager.default.removeItem(at: cache)
+        let runner = LaunchRunner()
+        let options = JSONValue.object(["hosts": .array([
+            .object(["host": .string("studio"), "reachable": .bool(true), "agents": .array([.object(["runtime": .string("codex"), "account": .string("codex:default"), "default_model": .string("alpha-large"),
+                                                                                                     "models": .array([.object(["id": .string("alpha-large"), "label": .string("Alpha Large"), "efforts": .array([.string("high")])])])])])]),
+            .object(["host": .string("box-b"), "reachable": .bool(false), "error": .object(["code": .string("unreachable"), "message": .string("no answer")])]),
+        ])])
+        var partial = Envelope.success(options, command: "launch-options"); partial.ok = false
+        partial.error = CLIError(kind: "transport", code: "partial", message: "1 host did not answer")
+        runner.responses["launch-options"] = partial
+        runner.responses["projects"] = .success(.object(["projects": .array([.object(["host": .string("studio"), "path": .string("/home/you/Projects/app"), "name": .string("app"), "uses": .number(2), "last_used": .number(now)])])]), command: "projects")
+        runner.responses["accounts ls|studio"] = .success(.object(["accounts": .array([.object(["id": .string("codex:default"), "runtime": .string("codex"), "name": .string("default"), "signed_in": .bool(true)])])]), command: "accounts ls")
+        let catalog = LaunchCatalog(cache: cache)
+        check(catalog.hosts.isEmpty, "A missing cache starts empty")
+        catalog.refresh(runner: runner, inventory: ["studio", "box-b"])
+        await catalog.settle()
+        check(catalog.hosts.map { $0.host ?? "" } == ["studio", "box-b"] && catalog.snapshot.host("box-b")?.isReachable == false, "A partial answer still lists every machine")
+        check(catalog.projects.count == 1 && catalog.snapshot.accounts["studio"]?.count == 1, "Projects and accounts load with the options")
+        check(runner.calls.filter { $0.first == "accounts" }.count == 1, "Accounts are read only from reachable machines")
+        let callCount = runner.calls.count
+        catalog.refresh(runner: runner, inventory: ["studio"])
+        await catalog.settle()
+        check(runner.calls.count == callCount, "A fresh catalog does not re-read")
+        catalog.remember(LaunchTarget(host: "studio", cwd: "/home/you/Projects/app", runtime: "codex"))
+        let reopened = LaunchCatalog(cache: cache)
+        check(reopened.snapshot == catalog.snapshot && reopened.snapshot.last?.cwd == "/home/you/Projects/app", "The catalog and last target persist to disk")
+        check(reopened.index(labels: labels).search("app").count == 1, "A restored catalog is searchable before any read")
+        let memory = LaunchCatalog(cache: nil)
+        memory.remember(LaunchTarget(host: "studio"))
+        check(LaunchCatalog(cache: nil).snapshot.last == nil, "Without a cache path nothing is written")
+
+        let old = LaunchRunner()
+        old.responses["models ls"] = .success(.object(["hosts": .array([.object(["id": .string("studio"), "runtimes": .object(["codex": .object(["installed": .bool(true), "logged_in": .bool(true),
+            "models": .array([.object(["id": .string("alpha-large"), "label": .string("Alpha Large"), "efforts": .array([.string("high")])])])])])])])]), command: "models ls")
+        old.responses["models defaults"] = .success(.object(["runtimes": .object(["codex": .object(["default": .object(["model": .string("alpha-large"), "effort": .string("high")])])])]), command: "models defaults")
+        let legacy = LaunchCatalog(cache: nil)
+        legacy.refresh(runner: old, inventory: ["studio"])
+        await legacy.settle()
+        check(legacy.snapshot.host("studio")?.agent(runtime: "codex", account: "")?.default_model == "alpha-large", "A service without launch-options falls back to the model roster")
+        check(legacy.projects.isEmpty, "A service without a project index leaves the finder on path completion")
+        try? FileManager.default.removeItem(at: cache)
+
+        var state = FinderState()
+        let items = [FinderItem(id: "a", title: "Alpha"), FinderItem(id: "b", title: "Beta", disabledReason: "Unreachable"), FinderItem(id: "c", title: "Gamma")]
+        state.settle(items)
+        check(state.current(items)?.id == "a", "The first selectable row starts highlighted")
+        state.move(1, in: items)
+        check(state.current(items)?.id == "c", "Arrow keys skip rows that cannot be chosen")
+        state.move(1, in: items)
+        check(state.current(items)?.id == "a", "Selection wraps")
+        state.index = 1; state.settle(items)
+        check(state.current(items)?.id == "c", "A disabled highlight moves to the next row")
+        state.cycleTab(1, count: 3); state.cycleTab(1, count: 3); state.cycleTab(1, count: 3)
+        check(state.tab == 0 && state.index == 0, "Tab cycles sections and resets the highlight")
+        state.settle([])
+        check(state.current([]) == nil, "An empty list has no selection")
+        check(FinderState.filter(items, query: "gam").map(\.id) == ["c"] && FinderState.filter(items, query: "").count == 3, "Rows filter by fuzzy title")
+
+        let rows = AgentRows.items(host: "studio", snapshot: base, selected: ("claude", "claude:team"), now: now)
+        check(rows.map(\.title) == ["Claude Code · default", "Claude Code · team", "Codex"], "The account appears only where a runtime has several")
+        check(rows[1].checked && !rows[0].checked && rows[0].detail?.hasPrefix("resets") == true && rows[0].meter == 100, "Rows show the selection, usage and reset time")
+        check(AgentRows.items(host: "box-a", snapshot: base, selected: ("codex", "codex:default"), now: now).last?.detail == "Signed out", "Signed-out agents say so")
+        check(AgentRows.items(host: "studio", snapshot: base, runtime: "claude", selected: ("claude", "claude:team"), now: now).count == 2, "A thread lists only its own runtime's accounts")
+        check(AgentRows.parse("codex|codex:work") == ("codex", "codex:work"), "Agent rows round-trip their id")
+        let modelRows = ModelRows.items(agent: agent("codex", "default"), selected: "alpha-small", effort: "medium", defaultTitle: "Default", query: "")
+        check(modelRows.map(\.id) == ["", "alpha-large", "alpha-small"] && modelRows[2].checked && modelRows[2].detail == "Medium", "Hidden models stay out of the idle list")
+        check(ModelRows.items(agent: agent("codex", "default"), selected: "", effort: "", defaultTitle: "Default", query: "prev").map(\.id) == ["alpha-preview", "prev"], "Typing reveals hidden models and offers the typed id")
+        check(ModelRows.items(agent: agent("codex", "default"), selected: "custom-id", effort: "", defaultTitle: "Default", query: "").last?.id == "custom-id", "A custom selection stays listed")
+        check(ModelRows.efforts(agent: agent("codex", "default"), model: "") == ["low", "medium", "high"] && ModelRows.step("high", by: 1, efforts: ["low", "medium", "high"]) == "" && ModelRows.step("", by: -1, efforts: ["low"]) == "low", "Effort steps through default and the model's levels")
+        check(ComposerLabels.place(cwd: "/home/you/Projects/example-app", host: "Studio") == "example-app · Studio" && ComposerLabels.agent(runtime: "codex", account: "codex:work", multiple: true) == "Codex · work" && ComposerLabels.agent(runtime: "codex", account: "codex:work", multiple: false) == "Codex", "Chips name the folder, machine and account")
+        check(ComposerLabels.model("alpha-small", effort: "low", agent: agent("codex", "default")) == "Alpha Small · Low" && ComposerLabels.clipped("abcdefghijklmnopqrstuvwxyz", 9) == "abcd…wxyz", "Model chips show label and effort and clip long names")
+        check(AccountID.name("codex:work") == "work" && AccountID.name("work") == "work" && AccountID.make(runtime: "claude", name: "") == "claude:default", "Account ids split into runtime and name")
+        check(AccountCommands.validName("work-2") && !AccountCommands.validName("Work") && !AccountCommands.validName("-x") && !AccountCommands.validName(""), "Account names are lowercase letters, digits and dashes")
+        check(AccountCommands.signIn("codex:work") == ["accounts", "sign-in", "codex:work"] && AccountCommands.add(runtime: "claude", name: "team") == ["accounts", "add", "claude", "team"], "Account commands follow the contract")
+        check(UnitAccount.restartArgv(Unit(name: "planner", unit_id: "unit-1"), account: "claude:team") == ["restart", "unit-1", "--account", "team"], "Switching account restarts the same unit")
+        check(LimitNotice.title(runtime: "claude", account: "claude:default", multiple: true) == "Claude Code · default reached its usage limit", "The limit card names the account")
+        check(LimitNotice.detail(until: nil, alternative: base.accounts["studio"]?[1]).contains("team") && LimitNotice.detail(until: nil, alternative: nil).contains("No other"), "The limit card offers the alternative or says none exists")
+        let blocked = try? JSONDecoder().decode(Blocked.self, from: Data(#"{"kind":"limit","until":1794800600,"account":"codex:work"}"#.utf8))
+        check(blocked?.until == 1_794_800_600 && blocked?.account == "codex:work", "Limit blocks decode their reset and account")
+        print("launch harness: \(checks) checks passed")
+    }
+}
