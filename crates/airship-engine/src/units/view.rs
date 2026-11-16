@@ -95,7 +95,11 @@ pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
         if let Some(pending) = observations::policy::read(connection, &unit.id)?
             && !pending.applied
         {
-            value["pending"] = json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});
+            if let Some(reason) = pending.failure {
+                value["model_warning"] = json!(reason);
+            } else {
+                value["pending"] = json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});
+            }
         }
         let row = Row { unit, value };
         bytes += serde_json::to_vec(&row)?.len();

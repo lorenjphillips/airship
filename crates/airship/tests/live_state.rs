@@ -1,0 +1,195 @@
+mod support;
+
+use serde_json::Value;
+use std::{
+    io::{BufRead, BufReader},
+    os::unix::fs::PermissionsExt,
+    process::Stdio,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+use support::Fixture;
+
+fn unit(fixture: &Fixture) -> Value {
+    fixture.run(&["show", "probe"]).unwrap_or_default()["data"]["unit"].clone()
+}
+
+fn ready(fixture: &Fixture) -> Result<Value, Box<dyn std::error::Error>> {
+    let start = Instant::now();
+    loop {
+        let row = unit(fixture);
+        if row["activity"] == "idle" && row["observation_complete"] == true {
+            return Ok(row);
+        }
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err(format!("unit did not become ready: {row}").into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn queue_and_activity_reach_a_routed_watcher_without_an_interval_tick()
+-> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = Fixture::start("live-watch", "250")?;
+    let work = fixture.root.join("work");
+    let started = fixture
+        .run(&[
+            "start",
+            "probe",
+            "--host",
+            "local",
+            "--runtime",
+            "stub",
+            "--cwd",
+            work.to_str().ok_or("path")?,
+            "--idle",
+        ])
+        .ok_or("start")?;
+    assert_eq!(started["ok"], true, "{started}");
+    ready(&fixture)?;
+    let watcher = fixture.spawn(
+        &[
+            "status",
+            "--host",
+            "all",
+            "--watch",
+            "--interval",
+            "20",
+            "--json",
+        ],
+        Stdio::piped(),
+    )?;
+    let output = fixture.children[watcher]
+        .stdout
+        .take()
+        .ok_or("watch output")?;
+    let (tx, rx) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(output).lines().map_while(Result::ok) {
+            if let Ok(value) = serde_json::from_str::<Value>(&line)
+                && tx.send((Instant::now(), value)).is_err()
+            {
+                break;
+            }
+        }
+    });
+    rx.recv_timeout(Duration::from_secs(5))?;
+    let sent = Instant::now();
+    let reply = fixture
+        .run(&[
+            "send",
+            "probe",
+            "--text",
+            "@busy 2\n@reply Synthetic completion",
+            "--queue",
+        ])
+        .ok_or("send")?;
+    assert_eq!(reply["ok"], true, "{reply}");
+    let mut delivered = false;
+    let mut working = false;
+    while !delivered || !working {
+        let (at, frame) =
+            rx.recv_timeout(Duration::from_millis(900).saturating_sub(sent.elapsed()))?;
+        for row in frame["event"]["data"]["units"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            delivered |= row["queue"]["messages"].as_array().is_some_and(|messages| {
+                messages
+                    .iter()
+                    .any(|message| message["status"] == "delivered")
+            });
+            working |= row["activity"] == "working";
+        }
+        assert!(
+            at.duration_since(sent) < Duration::from_millis(900),
+            "push arrived after {:?}",
+            at.duration_since(sent)
+        );
+    }
+    drop(fixture);
+    reader.join().map_err(|_| "watch reader panicked")?;
+    Ok(())
+}
+
+#[test]
+fn codex_policy_applies_after_its_first_session_binding() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = Fixture::start_with("live-policy", "250", |root| {
+        let root = root.canonicalize()?;
+        std::fs::create_dir_all(root.join("bin"))?;
+        std::fs::create_dir_all(root.join("user"))?;
+        let shim = root.join("bin/codex");
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nexec '{}' _stub-tui --emulate codex --session-on-input \"$@\"\n",
+                env!("CARGO_BIN_EXE_airship")
+            ),
+        )?;
+        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+        Ok(vec![
+            (
+                "PATH".into(),
+                format!(
+                    "{}:{}",
+                    root.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ),
+            ("HOME".into(), root.join("user").display().to_string()),
+        ])
+    })?;
+    let work = fixture.root.join("work");
+    let started = fixture
+        .run(&[
+            "start",
+            "probe",
+            "--host",
+            "local",
+            "--runtime",
+            "codex",
+            "--cwd",
+            work.to_str().ok_or("path")?,
+            "--idle",
+        ])
+        .ok_or("start")?;
+    assert_eq!(started["ok"], true, "{started}");
+    let start = Instant::now();
+    while unit(&fixture)["activity"] != "idle" {
+        if start.elapsed() > Duration::from_secs(20) {
+            return Err("first input not ready".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(unit(&fixture)["session_id"].is_null());
+    let changed = fixture
+        .run(&["set", "probe", "--effort", "high", "--apply", "idle"])
+        .ok_or("set")?;
+    assert_eq!(changed["ok"], true, "{changed}");
+    let sent = fixture
+        .run(&[
+            "send",
+            "probe",
+            "--text",
+            "@reply Synthetic completion",
+            "--queue",
+        ])
+        .ok_or("send")?;
+    assert_eq!(sent["ok"], true, "{sent}");
+    let start = Instant::now();
+    loop {
+        let row = unit(&fixture);
+        if row["pending"].is_null() && row["effort"] == "high" {
+            assert!(row["session_id"].is_string());
+            break;
+        }
+        if start.elapsed() > Duration::from_secs(5) {
+            return Err(format!("idle policy was not applied: {row}").into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    Ok(())
+}
