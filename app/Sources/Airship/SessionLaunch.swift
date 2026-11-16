@@ -10,6 +10,7 @@ struct LaneChoice: Equatable {
     var target: LaunchTarget
     var text = ""
     var requestID = UUID().uuidString
+    var attempted: [String]?
     var attachments: [URL] = []
     var busy = false
     var pendingText = ""
@@ -34,6 +35,7 @@ struct LaneChoice: Equatable {
 struct SavedThreadDraft: Codable, Equatable {
     var target: LaunchTarget
     var text: String
+    var files: [String]?
 }
 
 @MainActor extension AirshipStore {
@@ -87,6 +89,7 @@ struct SavedThreadDraft: Codable, Equatable {
         }
         let draft = ThreadDraft(LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: inherit, saved: saved?.target))
         draft.text = saved?.text ?? ""
+        draft.attach((saved?.files ?? []).map { URL(fileURLWithPath: $0) })
         draft.pristine = saved == nil
         draft.inherited = inherit
         if lane { draft.lane = LaneChoice(role: framework.laneRoles.first?.name ?? "") }
@@ -127,7 +130,7 @@ struct SavedThreadDraft: Codable, Equatable {
 
     func saveNewDraft(_ draft: ThreadDraft?) {
         guard !mock, let draft, draft.opened == nil else { return }
-        if let data = try? JSONEncoder().encode(SavedThreadDraft(target: draft.target, text: draft.text)) {
+        if let data = try? JSONEncoder().encode(SavedThreadDraft(target: draft.target, text: draft.text, files: draft.attachments.isEmpty ? nil : draft.attachments.map(\.path))) {
             sessionPreferences.set(data, forKey: Self.draftKey)
         }
     }
@@ -147,6 +150,8 @@ struct SavedThreadDraft: Codable, Equatable {
         let role = launchRole(draft.target.host)
         draft.busy = true; draft.failure = nil; draft.pendingText = prompt
         draft.message = "Starting " + RuntimeName.label(draft.target.runtime) + " on " + label(draft.target.host) + "…"
+        let payload = draft.target.argv(role: role, requestID: nil, prompt: prompt, multipleAccounts: multiple)
+        draft.requestID = LaunchRequest.id(draft.requestID, attempted: draft.attempted, next: payload); draft.attempted = payload
         var args = draft.target.argv(role: role, requestID: draft.requestID, prompt: prompt, multipleAccounts: multiple)
         var result = await cli.run(args, host: nil, timeout: nil)
         if !result.succeeded, Self.rejects(result, option: "--request-id") {
@@ -197,8 +202,16 @@ struct SavedThreadDraft: Codable, Equatable {
             openTerminal(host, name, unit: unit)
             NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         }
-        if showing, !staged.isEmpty { dropFiles(DroppedFiles(urls: staged), on: target) }
+        if !staged.isEmpty { deliverStaged(staged, to: target, unit: unit, showing: showing, terminal: terminal) }
         refreshLaunchCatalog(force: true)
+    }
+
+    private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool) {
+        if showing, acceptsFileDrop(target) { dropFiles(DroppedFiles(urls: staged), on: target, mounting: true); return }
+        guard !mock else { return }
+        if !terminal { terminalModes[target.id] = false }
+        chat.attachFiles(staged, target: target, store: self, scope: unit.unit_id.map { target.host + "|unit:" + $0 })
+        setToast(Toast(message: StagedFiles.kept(staged.count, on: target.title), hint: StagedFiles.hint(terminal: terminal), error: false))
     }
 
     func showModelPicker(_ host: String, _ unit: Unit) {

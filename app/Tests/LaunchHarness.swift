@@ -259,6 +259,12 @@ import Foundation
         check(LimitNotice.detail(until: nil, alternative: base.accounts["studio"]?[1]).contains("team") && LimitNotice.detail(until: nil, alternative: nil).contains("No other"), "The limit card offers the alternative or says none exists")
         let blocked = try? JSONDecoder().decode(Blocked.self, from: Data(#"{"kind":"limit","until":1794800600,"account":"codex:work"}"#.utf8))
         check(blocked?.until == 1_794_800_600 && blocked?.account == "codex:work", "Limit blocks decode their reset and account")
+        let attempt = ["start", "--role", "worker", "--host", "studio", "--prompt", "Fix the build"]
+        let first = LaunchRequest.id("request-1", attempted: nil, next: attempt)
+        check(first == "request-1" && LaunchRequest.id(first, attempted: attempt, next: attempt) == "request-1", "A pure retry repeats the request id")
+        let edited = LaunchRequest.id(first, attempted: attempt, next: Array(attempt.dropLast()) + ["Fix the tests"])
+        check(edited != "request-1" && !edited.isEmpty && LaunchRequest.id(first, attempted: attempt, next: attempt + ["--worktree"]) != "request-1", "An edited prompt or option after an attempt gets a fresh request id")
+        check(StagedFiles.kept(2, on: "planner").contains("2 files") && StagedFiles.kept(1, on: "planner").contains("1 file kept") && StagedFiles.hint(terminal: true).contains("Nothing was typed"), "Files that could not be placed stay on the thread's draft with a notice")
         let folders = LaunchRunner(), completion = FolderCompletion()
         func settled(_ query: String) async { while completion.entries(host: "studio", query: query).loading { await Task.yield() } }
         folders.responses["folders"] = .local("not_found", "No such folder")

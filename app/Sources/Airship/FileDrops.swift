@@ -42,6 +42,13 @@ enum FileDropDecoder {
     }
 }
 
+enum FileDropNotice {
+    static let mountAttempts = 60
+    static func items(_ count: Int) -> String { "\(count) item\(count == 1 ? "" : "s")" }
+    static func untyped(_ count: Int) -> String { "Could not type " + items(count) + " into Terminal" }
+    static func missed(_ count: Int, on title: String?) -> String { items(count) + " not added" + (title.map { " to " + $0 } ?? "") + ": the thread changed during the drop" }
+}
+
 struct FileTransfer: Equatable {
     var message: String
     var busy = false
@@ -76,6 +83,7 @@ struct FileTransfer: Equatable {
     }
 
     func perform(_ providers: [NSItemProvider]) {
+        let draft = store?.pendingSession, target = store?.terminal
         Task {
             var urls: [URL] = []
             for provider in providers {
@@ -84,8 +92,8 @@ struct FileTransfer: Equatable {
                 }
                 if let url, url.isFileURL, !urls.contains(url) { urls.append(url) }
             }
-            guard let store, let target = store.terminal, !urls.isEmpty else { return }
-            store.dropFiles(DroppedFiles(urls: urls), on: target)
+            guard let store, !urls.isEmpty else { return }
+            store.deliver(urls, draft: draft, target: target)
         }
     }
 
@@ -119,7 +127,16 @@ extension AirshipStore {
         if fileDropHover != id { fileDropHover = id }
     }
 
-    func dropFiles(_ files: DroppedFiles, on target: TermTarget) {
+    func deliver(_ urls: [URL], draft: ThreadDraft?, target: TermTarget?) {
+        if let draft, draft.editable, pendingSession === draft { draft.attach(urls); return }
+        guard let destination = draft?.opened ?? target, acceptsFileDrop(destination) else {
+            setToast(Toast(message: FileDropNotice.missed(urls.count, on: (draft?.opened ?? target)?.title), hint: "Drop the files on the thread again.", error: true))
+            return
+        }
+        dropFiles(DroppedFiles(urls: urls), on: destination)
+    }
+
+    func dropFiles(_ files: DroppedFiles, on target: TermTarget, mounting: Bool = false) {
         guard acceptsFileDrop(target), !files.isEmpty else { return }
         guard showsTerminal(target) else {
             attachToDraft(files, target: target)
@@ -139,7 +156,7 @@ extension AirshipStore {
             return
         }
         guard inventory.first(where: { $0.id == target.host })?.isLocal != true else {
-            typeIntoTerminal(urls.map(\.path), target: target)
+            typeIntoTerminal(urls.map(\.path), target: target, mounting: mounting)
             return
         }
         let owner = unitForDisplay(target)?.unit_id
@@ -166,11 +183,23 @@ extension AirshipStore {
                 fileTransfers[target.id] = FileTransfer(message: "Files ready for \(target.title)", busy: remaining > 0, hint: "The thread changed during the upload. Copy the paths to use them.", command: Shell.join(paths), copyLabel: "Copy paths")
                 return
             }
-            typeIntoTerminal(paths, target: target, busy: remaining > 0)
+            typeIntoTerminal(paths, target: target, busy: remaining > 0, mounting: mounting)
         }
     }
 
-    private func typeIntoTerminal(_ paths: [String], target: TermTarget, busy: Bool = false) {
+    private func typeIntoTerminal(_ paths: [String], target: TermTarget, busy: Bool = false, mounting: Bool = false, attempt: Int = 0) {
+        if mounting, terminals.peek(target.id)?.settled != true {
+            guard attempt < FileDropNotice.mountAttempts, active, terminal?.id == target.id, showsTerminal(target) else {
+                fileTransfers[target.id] = FileTransfer(message: FileDropNotice.untyped(paths.count), busy: busy, hint: "Terminal was not ready. Copy the paths to use them.", command: Shell.join(paths), failed: true, copyLabel: "Copy paths")
+                return
+            }
+            if attempt == 0 { fileTransfers[target.id] = FileTransfer(message: "Waiting for Terminal…", busy: true) }
+            Task {
+                try? await Task.sleep(for: .milliseconds(250))
+                typeIntoTerminal(paths, target: target, busy: busy, mounting: true, attempt: attempt + 1)
+            }
+            return
+        }
         NotificationCenter.default.post(name: .airshipPasteTerminal, object: DropPaths.typed(paths), userInfo: ["target": target.id])
         fileTransfers[target.id] = FileTransfer(message: "\(paths.count) item\(paths.count == 1 ? "" : "s") added to Terminal", busy: busy)
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
