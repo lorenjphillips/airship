@@ -110,6 +110,35 @@ fn uncertain_retention_does_not_exhaust_send_capacity() -> Result<()> {
 }
 
 #[test]
+fn recovery_explains_existing_uncertain_entries_once() -> Result<()> {
+    let mut db = database()?;
+    let attempt = native_attempt(&mut db, "garden receipt")?;
+    expire_receipt(&mut db, &attempt)?;
+    let mut saved = queue(&db, "unit")?;
+    saved.messages[0].error = Some(
+        json!({"code":"not_submitted","message":"Native receipt contains an unsupported whole-message representation","details":{"receipt_closed":true}}),
+    );
+    let tx = db.transaction()?;
+    save_queue(&tx, &mut saved, 1002)?;
+    tx.commit()?;
+    reservation::recover(&mut db, 1003)?;
+    let recovered = queue(&db, "unit")?;
+    assert_eq!(recovered.messages[0].status, "delivery_unknown");
+    assert_eq!(
+        recovered.messages[0]
+            .error
+            .as_ref()
+            .and_then(|error| error["code"].as_str()),
+        Some("operation_outcome_unknown")
+    );
+    assert!(recovered.revision > saved.revision);
+    reservation::recover(&mut db, 1004)?;
+    assert_eq!(queue(&db, "unit")?.revision, recovered.revision);
+    assert!(confirmed(&mut db, evidence(&attempt))?);
+    Ok(())
+}
+
+#[test]
 fn uncertain_operations_do_not_consume_active_capacity() -> Result<()> {
     let mut db = database()?;
     let attempt = native_attempt(&mut db, "garden status")?;

@@ -183,13 +183,17 @@ pub(super) fn publish_unknown(
     let mut queue = queue(tx, &attempt.fence.unit)?;
     let Some(message) = queue.messages.iter_mut().find(|message| {
         &message.id == id
-            && message.status == "delivering"
+            && matches!(message.status.as_str(), "delivering" | "delivery_unknown")
             && Some(&message.operation) == attempt.operation.as_ref()
     }) else {
         return Ok(false);
     };
+    let error = Some(uncertain_error(attempt, reason));
+    if message.status == "delivery_unknown" && message.error == error {
+        return Ok(false);
+    }
     message.status = "delivery_unknown".into();
-    message.error = Some(uncertain_error(attempt, reason));
+    message.error = error;
     tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
     save_queue(tx, &mut queue, now)?;
     Ok(true)
