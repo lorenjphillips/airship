@@ -26,7 +26,6 @@
     "app/Sources/Airship/ChatSession.swift": 742,
     "app/Sources/Airship/Model.swift": 946,
     "app/Sources/Airship/PreviewWindow.swift": 1023,
-    "app/Sources/Airship/Sidebar.swift": 669,
     "app/Sources/Airship/Store.swift": 761,
     "crates/airship-engine/src/config/document.rs": 829,
     "crates/airship-engine/src/config/write.rs": 950,
