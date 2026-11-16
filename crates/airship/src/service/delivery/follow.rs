@@ -134,6 +134,8 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
                         | "timeout"
                         | "store_busy"
                         | "busy"
+                        | "queue_full"
+                        | "delegation_invalid"
                         | "revision_changed"
                 );
                 if failures > 5 || !transient {
