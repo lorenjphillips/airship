@@ -111,7 +111,7 @@
             "Yes",
             "No"
           ],
-          "fingerprint": "a2022d05d6b7ad1435b4bbf7a8714e24a2e0bb8f",
+          "fingerprint": "07452de3518cc8a8bbdf223899775d56c025a532",
           "since": 1792000000,
           "source": "screen"
         },
@@ -366,7 +366,7 @@
           "kind": "login",
           "text": "Login expired · Please run /login",
           "options": [],
-          "fingerprint": "f525cf8ed6d2344337cdf91a7f47eb05146d0fa8",
+          "fingerprint": "efeef0f330126855d0493f86904a910f6552abb6",
           "since": 1792000000,
           "source": "screen"
         },
@@ -435,7 +435,7 @@
           "kind": "login",
           "text": "⎿ API Error: 401 OAuth token has expired. Please obtain a new token or login again.",
           "options": [],
-          "fingerprint": "8c3587e2d4b9cba840d6b78e925c570784d1b937",
+          "fingerprint": "8954d2ad24681be84f03fc59b21b3001389ec00a",
           "since": 1792000000,
           "source": "screen"
         },
@@ -504,7 +504,7 @@
           "kind": "login",
           "text": "OAuth token unavailable",
           "options": [],
-          "fingerprint": "f4837887de28d6157dd75aa78bd3ff4d017b9f68",
+          "fingerprint": "123d7fadd85f37be8f0fa8dd0226add35e97a3d7",
           "since": 1792000000,
           "source": "screen"
         },
@@ -573,7 +573,7 @@
           "kind": "login",
           "text": "Not logged in · /login",
           "options": [],
-          "fingerprint": "632c7d2c6fe57dd626891ce9b90a4dfee5293a64",
+          "fingerprint": "b57c2b30287793c153e2e0529f75490211c65989",
           "since": 1792000000,
           "source": "screen"
         },
@@ -645,7 +645,7 @@
             "Yes, proceed",
             "No, cancel"
           ],
-          "fingerprint": "c4da993da1ddba3a8f69f5866a505f812eb78885",
+          "fingerprint": "f92e45743041eb72906c59f88f841f012bd0ccb1",
           "since": 1792000000,
           "source": "screen"
         },
@@ -714,7 +714,7 @@
           "kind": "picker",
           "text": "Select a conversation\nResume Session",
           "options": [],
-          "fingerprint": "4c092ee502072f70f59cbfc98af847b0f96479ac",
+          "fingerprint": "7b4c9b0528bed2a9ff93ff717e3d1e2915124ac3",
           "since": 1792000000,
           "source": "screen"
         },
@@ -786,7 +786,7 @@
             "First",
             "Second"
           ],
-          "fingerprint": "861a8dda76a24c924112bf8ce5e335019bb282c3",
+          "fingerprint": "99b8851f1d71453750d2c1e9a62d22e481a02788",
           "since": 1792000000,
           "source": "screen"
         },
@@ -858,7 +858,7 @@
             "Yes, proceed",
             "No, cancel"
           ],
-          "fingerprint": "63255111f5fc0f13a339b29ee5760df1b276c114",
+          "fingerprint": "f93712f83a4ea1fc89e40e4a0ae5417b8503a88d",
           "since": 1792000000,
           "source": "screen"
         },

@@ -1,5 +1,5 @@
 use super::RolloutState;
-use crate::runtimes::{Blocked, Observation};
+use crate::runtimes::{Blocked, Observation, dialog_identity::stable};
 use serde_json::Value;
 
 pub fn visible(frame: &str, hide_dim: bool) -> String {
@@ -181,60 +181,10 @@ pub fn busy(frame: &str) -> bool {
         })
 }
 
-pub fn fingerprint(kind: &str, text: &str, options: &[String]) -> String {
-    let data = format!("{kind}\0{text}\0{}", options.join("\0"));
-    let mut bytes = data.into_bytes();
-    let bits = (bytes.len() as u64) * 8;
-    bytes.push(0x80);
-    while bytes.len() % 64 != 56 {
-        bytes.push(0);
-    }
-    bytes.extend(bits.to_be_bytes());
-    let mut h = [
-        0x67452301u32,
-        0xefcdab89,
-        0x98badcfe,
-        0x10325476,
-        0xc3d2e1f0,
-    ];
-    for block in bytes.as_chunks::<64>().0 {
-        let mut w = [0u32; 80];
-        for (i, b) in block.as_chunks::<4>().0.iter().enumerate() {
-            w[i] = u32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-        }
-        for i in 16..80 {
-            w[i] = (w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16]).rotate_left(1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e] = h;
-        for (i, word) in w.iter().enumerate() {
-            let (f, k) = match i {
-                0..=19 => ((b & c) | (!b & d), 0x5a827999),
-                20..=39 => (b ^ c ^ d, 0x6ed9eba1),
-                40..=59 => ((b & c) | (b & d) | (c & d), 0x8f1bbcdc),
-                _ => (b ^ c ^ d, 0xca62c1d6),
-            };
-            let n = a
-                .rotate_left(5)
-                .wrapping_add(f)
-                .wrapping_add(e)
-                .wrapping_add(k)
-                .wrapping_add(*word);
-            e = d;
-            d = c;
-            c = b.rotate_left(30);
-            b = a;
-            a = n;
-        }
-        for (v, n) in h.iter_mut().zip([a, b, c, d, e]) {
-            *v = v.wrapping_add(n);
-        }
-    }
-    h.iter().map(|n| format!("{n:08x}")).collect()
-}
 fn block(kind: &str, text: String, options: Vec<String>, now: i64) -> Blocked {
     let text: String = text.chars().take(200).collect();
     Blocked {
-        fingerprint: fingerprint(kind, &text, &options),
+        fingerprint: String::new(),
         kind: kind.into(),
         text,
         options,
@@ -243,6 +193,10 @@ fn block(kind: &str, text: String, options: Vec<String>, now: i64) -> Blocked {
     }
 }
 pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
+    let heads = |s: &str| option(s).is_some_and(|(n, _)| n == 1);
+    detect_layout(frame, now).map(|found| stable(found, &lines(frame), heads))
+}
+fn detect_layout(frame: &str, now: i64) -> Option<Blocked> {
     let lines = lines(frame);
     let errors: Vec<_> = lines
         .iter()

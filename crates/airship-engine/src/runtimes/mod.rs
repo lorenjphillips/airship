@@ -9,6 +9,7 @@ pub mod adoption;
 pub mod claude;
 pub mod codex;
 mod delivery;
+mod dialog_identity;
 pub use delivery::InputRender;
 pub mod move_trust;
 mod moves;
