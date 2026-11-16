@@ -179,6 +179,9 @@ pub(super) fn public_whoami(caller: &VerifiedCaller, host: &str) -> Result<Value
         },
     })
     .map_err(|e| error("internal", e.to_string()))?;
+    if let Some(reason) = caller.unverified_reason() {
+        value["caller"]["reason"] = json!(reason);
+    }
     if let Principal::Helper { job_id } = caller.principal() {
         value["callback"] = json!({"job_id":job_id,"scope":caller.callback_scope()});
     }

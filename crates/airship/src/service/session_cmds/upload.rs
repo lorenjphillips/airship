@@ -507,13 +507,23 @@ fn stamp(seconds: u64) -> String {
     )
 }
 fn allowed(service: &Service, caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
-    if caller.restrictions().read_only
-        || matches!(
-            caller.principal(),
-            Principal::Helper { .. } | Principal::MoveJob { .. }
-        )
-    {
-        return Err(error("operator_only", "caller cannot upload files"));
+    caller
+        .require_verified()
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    if matches!(
+        caller.principal(),
+        Principal::Helper { .. } | Principal::MoveJob { .. }
+    ) {
+        return Err(error(
+            "operator_only",
+            "framework helpers and move jobs cannot upload files; upload from the app or an operator terminal",
+        ));
+    }
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "this caller is restricted to read-only access and cannot upload files; upload from the app or an operator terminal",
+        ));
     }
     if service
         .maintenance
@@ -638,7 +648,7 @@ pub(in crate::service) async fn receive(
                 failure.details = json!({"operation_id":operation.as_str(),"inspect":format!("airship operation show {}", operation.as_str())});
             }
             (
-                Envelope::failure("_upload", &service.host, failure),
+                Envelope::failure("_upload", &service.host, explain(caller, failure)),
                 accepted,
             )
         }

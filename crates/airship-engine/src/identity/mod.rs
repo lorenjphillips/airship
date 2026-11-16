@@ -23,6 +23,46 @@ pub const AUTHORITY_FIELDS: &[&str] = &[
     "forwarded",
 ];
 pub const MAX_ANCESTRY_DEPTH: usize = 64;
+const ANCESTRY_ATTEMPTS: u32 = 6;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    PeerUnavailable,
+    AncestryUnreadable,
+    RemoteLogin,
+    ManagedLaunch,
+    Changed,
+    Spent,
+    Hints,
+}
+
+impl Refusal {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::PeerUnavailable => {
+                "the calling process exited or could not be inspected before it was verified; retry the command"
+            }
+            Self::AncestryUnreadable => {
+                "the caller's process ancestry could not be read up to the system launcher; retry, and if it repeats run the command from the app or a local terminal and check `airship whoami`"
+            }
+            Self::RemoteLogin => {
+                "the caller runs inside an SSH login session, which is never operator context; run the command on this host directly, or from your own machine with --host"
+            }
+            Self::ManagedLaunch => {
+                "the caller's process tree overlaps a managed unit launch that is closed, replaced or ambiguous; run the command from outside that unit, or restart the unit"
+            }
+            Self::Changed => {
+                "the caller changed while the request was being admitted because its process or managed launch was replaced; retry the command"
+            }
+            Self::Spent => {
+                "this connection already carried one privileged request; send each mutating command on its own connection"
+            }
+            Self::Hints => {
+                "the unit or launch named by the caller does not match the verified caller; drop the stale AIRSHIP_UNIT or AIRSHIP_LAUNCH value and retry"
+            }
+        }
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PeerCredentials {
@@ -151,6 +191,7 @@ pub struct VerifiedCaller {
     privileged_used: bool,
     helper: Option<HelperRoot>,
     served: Option<ServedUnit>,
+    refusal: Option<Refusal>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,15 +230,47 @@ fn started_before(parent: &NativeStartIdentity, child: &NativeStartIdentity) -> 
     }
 }
 
-pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector) -> PeerEvidence {
-    inspect_owned_ancestry(peer, inspector, &[])
+fn recorded(record: &ProcessIdentity, live: &ProcessIdentity) -> Option<bool> {
+    (record.pid == live.pid && record.boot_id == live.boot_id && record.start == live.start)
+        .then_some(record.uid == live.uid)
 }
 
-fn inspect_owned_ancestry(
-    peer: PeerCredentials,
+fn crossed_accounts(
+    record: &ProcessIdentity,
+    boundary: &BoundaryProcess,
     inspector: &impl ProcessInspector,
-    roots: &[ManagedRoot],
-) -> PeerEvidence {
+) -> bool {
+    record.pid == boundary.identity.pid
+        && record.boot_id == boundary.identity.boot_id
+        && !inspector
+            .inspect_metadata(record.pid)
+            .is_ok_and(|current| current.identity.start != record.start)
+}
+
+pub fn inspect_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector) -> PeerEvidence {
+    let mut evidence = sample_ancestry(peer, inspector);
+    for attempt in 0..ANCESTRY_ATTEMPTS {
+        if evidence.coverage == Coverage::Complete
+            || evidence.ancestry.is_empty()
+            || evidence.unavailable_executables.iter().any(remote_login)
+        {
+            break;
+        }
+        if attempt > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(1 << (attempt - 1)));
+        }
+        let next = sample_ancestry(peer, inspector);
+        if let (Some(before), Some(after)) = (evidence.ancestry.first(), next.ancestry.first())
+            && before.identity != after.identity
+        {
+            break;
+        }
+        evidence = next;
+    }
+    evidence
+}
+
+fn sample_ancestry(peer: PeerCredentials, inspector: &impl ProcessInspector) -> PeerEvidence {
     let mut evidence = PeerEvidence {
         peer,
         ancestry: Vec::new(),
@@ -273,11 +346,11 @@ fn inspect_owned_ancestry(
             break;
         }
         let parent = snapshot.parent_pid;
-        let readable_or_recorded = snapshot.executable.is_some()
-            || (!matches!(
+        let readable_or_local = snapshot.executable.is_some()
+            || !matches!(
                 metadata.command.as_str(),
                 "sshd" | "sshd-session" | "sshd-auth"
-            ) && roots.iter().any(|root| root.process == snapshot.identity));
+            );
         if snapshot.executable.is_none()
             && !evidence
                 .unavailable_executables
@@ -287,7 +360,7 @@ fn inspect_owned_ancestry(
             evidence.unavailable_executables.push(metadata);
         }
         evidence.ancestry.push(snapshot);
-        if parent == 0 || !readable_or_recorded {
+        if parent == 0 || !readable_or_local {
             break;
         }
         pid = parent;
@@ -348,7 +421,8 @@ pub fn verify_local(
     if peer.uid != managed.owner_uid {
         return Err(CallerUnverified);
     }
-    let evidence = inspect_owned_ancestry(peer, inspector, managed.roots);
+    let evidence = inspect_ancestry(peer, inspector);
+    let outcome = classify(&evidence, inspector, managed);
     let mut caller = VerifiedCaller {
         origin_host: managed.origin_host.into(),
         principal: Principal::Unverified {
@@ -360,83 +434,100 @@ pub fn verify_local(
         privileged_used: false,
         helper: None,
         served: None,
+        refusal: None,
     };
-    if caller.evidence()?.coverage != Coverage::Complete
-        || caller
-            .evidence()?
-            .ancestry
-            .iter()
-            .any(|snapshot| snapshot.executable.as_deref().is_some_and(is_system_ssh))
-        || caller
-            .evidence()?
+    match outcome {
+        Ok((principal, roots, restrictions)) => {
+            caller.principal = principal;
+            caller.roots = roots;
+            caller.restrictions = restrictions;
+        }
+        Err(refusal) => caller.refusal = Some(refusal),
+    }
+    Ok(caller)
+}
+
+fn remote_login(boundary: &BoundaryProcess) -> bool {
+    boundary.executable.as_deref().is_some_and(is_system_ssh)
+        || matches!(
+            boundary.command.as_str(),
+            "sshd" | "sshd-session" | "sshd-auth"
+        )
+}
+
+fn classify(
+    evidence: &PeerEvidence,
+    inspector: &impl ProcessInspector,
+    managed: &ManagedRoots<'_>,
+) -> Result<(Principal, Vec<RootBinding>, Restrictions), Refusal> {
+    let Some(peer) = evidence.ancestry.first() else {
+        return Err(Refusal::PeerUnavailable);
+    };
+    if evidence
+        .ancestry
+        .iter()
+        .any(|snapshot| snapshot.executable.as_deref().is_some_and(is_system_ssh))
+        || evidence
             .other_accounts
             .iter()
-            .chain(caller.evidence()?.boundary.iter())
-            .any(|boundary| {
-                boundary.executable.as_deref().is_some_and(is_system_ssh)
-                    || matches!(
-                        boundary.command.as_str(),
-                        "sshd" | "sshd-session" | "sshd-auth"
-                    )
-            })
+            .chain(evidence.boundary.iter())
+            .any(remote_login)
+        || (evidence.coverage != Coverage::Complete
+            && evidence.unavailable_executables.iter().any(remote_login))
     {
-        return Ok(caller);
+        return Err(Refusal::RemoteLogin);
     }
-    for boundary in caller
-        .evidence()?
+    if evidence.coverage != Coverage::Complete {
+        return Err(Refusal::AncestryUnreadable);
+    }
+    for boundary in evidence
         .other_accounts
         .iter()
-        .chain(caller.evidence()?.boundary.iter())
+        .chain(evidence.boundary.iter())
     {
         if managed.roots.iter().any(|root| {
-            root.process.pid == boundary.identity.pid
-                || root
-                    .known_descendants
-                    .iter()
-                    .any(|known| known.pid == boundary.identity.pid)
+            std::iter::once(&root.process)
+                .chain(root.known_descendants.iter())
+                .any(|record| crossed_accounts(record, boundary, inspector))
         }) {
-            return Ok(caller);
+            return Err(Refusal::ManagedLaunch);
         }
     }
     let mut restrictions = Restrictions::default();
-    let VerificationEvidence::Local(local_evidence) = &caller.evidence else {
-        return Err(CallerUnverified);
-    };
-    for snapshot in &local_evidence.ancestry {
+    let mut bindings = Vec::new();
+    for snapshot in &evidence.ancestry {
         let mut at_depth = Vec::new();
         for root in managed.roots {
-            let direct = root.process.pid == snapshot.identity.pid;
-            let tracked = root
-                .known_descendants
-                .iter()
-                .filter(|known| known.pid == snapshot.identity.pid);
+            let direct = recorded(&root.process, &snapshot.identity);
             let mut detached = false;
-            for known in tracked {
-                if known != &snapshot.identity {
-                    return Ok(caller);
+            for known in &root.known_descendants {
+                match recorded(known, &snapshot.identity) {
+                    Some(true) => detached = true,
+                    Some(false) => return Err(Refusal::ManagedLaunch),
+                    None => {}
                 }
-                detached = true;
             }
+            if direct == Some(false) {
+                return Err(Refusal::ManagedLaunch);
+            }
+            let direct = direct == Some(true);
             if !direct && !detached {
                 continue;
-            }
-            if direct && root.process != snapshot.identity {
-                return Ok(caller);
             }
             if root.process.uid != managed.owner_uid
                 || root.unit_id.is_empty()
                 || root.launch_id.is_empty()
             {
-                return Ok(caller);
+                return Err(Refusal::ManagedLaunch);
             }
             let Ok(first) = inspector.inspect(root.process.pid) else {
-                return Ok(caller);
+                return Err(Refusal::ManagedLaunch);
             };
             if first.identity != root.process
                 || (direct && first != *snapshot)
                 || inspector.inspect(root.process.pid).ok().as_ref() != Some(&first)
             {
-                return Ok(caller);
+                return Err(Refusal::ManagedLaunch);
             }
             at_depth.push(root);
         }
@@ -445,42 +536,38 @@ pub fn verify_local(
                 .iter()
                 .any(|root| root.unit_id != first.unit_id || root.launch_id != first.launch_id)
         {
-            return Ok(caller);
+            return Err(Refusal::ManagedLaunch);
         }
         for root in at_depth {
             restrictions = restrictions.intersect(&root.restrictions);
-            caller.roots.push(RootBinding {
+            bindings.push(RootBinding {
                 process: root.process.clone(),
                 unit_id: root.unit_id.clone(),
                 launch_id: root.launch_id.clone(),
             });
         }
     }
-    caller.principal = if let Some(root) = caller.roots.first() {
+    let principal = if let Some(root) = bindings.first() {
         Principal::Unit {
             origin_host: managed.origin_host.into(),
             unit_id: root.unit_id.clone(),
             launch_id: root.launch_id.clone(),
         }
-    } else if let Some(peer) = caller.evidence()?.ancestry.first() {
+    } else {
         Principal::External {
             origin_host: managed.origin_host.into(),
             process: peer.identity.clone(),
         }
-    } else {
-        return Ok(caller);
     };
-    caller.restrictions = restrictions;
-    Ok(caller)
+    Ok((principal, bindings, restrictions))
 }
 
 impl VerifiedCaller {
+    pub fn refusal(&self) -> Option<Refusal> {
+        self.refusal.filter(|_| !self.verified())
+    }
     pub fn unverified_reason(&self) -> Option<&'static str> {
-        (!self.verified()
-            && self
-                .evidence()
-                .is_ok_and(|evidence| !evidence.unavailable_executables.is_empty()))
-        .then_some("caller executable evidence unavailable outside verified recorded ownership")
+        self.refusal().map(Refusal::message)
     }
     pub fn principal(&self) -> &Principal {
         &self.principal
@@ -523,12 +610,15 @@ impl VerifiedCaller {
         };
         self.restrictions = self.restrictions.intersect(&hints.restrictions);
         if !matches {
-            self.invalidate();
+            self.invalidate(Refusal::Hints);
         }
     }
 
-    fn invalidate(&mut self) {
+    fn invalidate(&mut self, refusal: Refusal) {
         let origin_host = self.origin_host.clone();
+        if self.verified() || self.refusal.is_none() {
+            self.refusal = Some(refusal);
+        }
         self.principal = Principal::Unverified { origin_host };
         self.restrictions = Restrictions::unverified();
     }
@@ -542,7 +632,7 @@ impl VerifiedCaller {
         if let VerificationEvidence::Delegated(evidence) = &self.evidence {
             let valid = evidence.revalidate();
             if valid.is_err() {
-                self.invalidate();
+                self.invalidate(Refusal::Changed);
             }
             return valid;
         }
@@ -551,14 +641,18 @@ impl VerifiedCaller {
             Ok(current)
                 if current.verified()
                     && self.principal == current.principal
-                    && self.evidence()? == current.evidence()?
                     && self.roots == current.roots =>
             {
                 self.restrictions = self.restrictions.intersect(&current.restrictions);
                 Ok(())
             }
-            _ => {
-                self.invalidate();
+            current => {
+                self.invalidate(
+                    current
+                        .ok()
+                        .and_then(|current| current.refusal())
+                        .unwrap_or(Refusal::Changed),
+                );
                 Err(CallerUnverified)
             }
         }
@@ -570,7 +664,7 @@ impl VerifiedCaller {
         managed: &ManagedRoots<'_>,
     ) -> Result<(), CallerUnverified> {
         if self.privileged_used {
-            self.invalidate();
+            self.invalidate(Refusal::Spent);
             return Err(CallerUnverified);
         }
         self.privileged_used = true;

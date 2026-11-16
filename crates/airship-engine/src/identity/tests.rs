@@ -2,6 +2,8 @@ use std::{cell::RefCell, collections::BTreeMap};
 
 use super::*;
 
+mod reliability;
+
 struct FakeInspector {
     processes: BTreeMap<u32, ProcessSnapshot>,
     reads: RefCell<BTreeMap<u32, usize>>,
@@ -159,7 +161,7 @@ fn missing_and_denied_links_never_external() -> Result<(), CallerUnverified> {
 }
 
 #[test]
-fn sample_reread_detects_pid_reuse_ppid_uid_gid_and_boot_changes() -> Result<(), CallerUnverified> {
+fn changed_sample_is_refused_only_for_identity_and_boot_changes() -> Result<(), CallerUnverified> {
     for field in 0..5 {
         let mut inspector = FakeInspector::normal();
         let mut changed = snapshot(20, 10);
@@ -172,7 +174,7 @@ fn sample_reread_detects_pid_reuse_ppid_uid_gid_and_boot_changes() -> Result<(),
         }
         inspector.change = Some((20, changed));
         let caller = verify_local(peer(), &inspector, &managed(&[]))?;
-        assert!(!caller.verified(), "field {field}");
+        assert_eq!(caller.verified(), matches!(field, 1..=3), "field {field}");
     }
     Ok(())
 }
@@ -282,7 +284,11 @@ fn mutation_checks_original_peer_start_and_parent() -> Result<(), CallerUnverifi
                 inspector.processes.insert(30, snapshot(30, 1));
             }
         }
-        assert!(caller.revalidate(&inspector, &managed(&[])).is_err());
+        assert_eq!(
+            caller.revalidate(&inspector, &managed(&[])).is_err(),
+            change < 2,
+            "change {change}"
+        );
     }
     Ok(())
 }
@@ -302,12 +308,14 @@ fn privileged_connection_is_single_request() -> Result<(), CallerUnverified> {
 }
 
 #[test]
-fn stale_root_pid_conflicting_records_and_wrong_owner_fail_closed() -> Result<(), CallerUnverified>
-{
+fn stale_root_pid_is_ignored_and_conflicting_records_fail_closed() -> Result<(), CallerUnverified> {
     let inspector = FakeInspector::normal();
     let mut stale = root(20, "unit-a");
     stale.process.start = NativeStartIdentity::LinuxTicks(1);
-    assert!(!verify_local(peer(), &inspector, &managed(&[stale]))?.verified());
+    assert!(matches!(
+        verify_local(peer(), &inspector, &managed(&[stale]))?.principal(),
+        Principal::External { .. }
+    ));
     assert!(
         !verify_local(
             peer(),
@@ -486,7 +494,7 @@ fn non_system_ssh_names_do_not_match() -> Result<(), CallerUnverified> {
 }
 
 #[test]
-fn unreadable_ancestor_executable_is_incomplete() -> Result<(), CallerUnverified> {
+fn denied_ancestor_is_incomplete_and_a_missing_executable_is_not() -> Result<(), CallerUnverified> {
     for roots in [vec![], vec![root(20, "unit-a")]] {
         let mut inspector = FakeInspector::normal();
         inspector.denied = Some(10);
@@ -498,53 +506,17 @@ fn unreadable_ancestor_executable_is_incomplete() -> Result<(), CallerUnverified
         ancestor.executable = None;
         inspector.processes.insert(10, ancestor);
         let caller = verify_local(peer(), &inspector, &managed(&roots))?;
-        assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
-        assert!(!caller.verified());
-    }
-    Ok(())
-}
-
-#[test]
-fn unavailable_executable_requires_exact_recorded_root() -> Result<(), CallerUnverified> {
-    let mut inspector = FakeInspector::normal();
-    inspector
-        .processes
-        .get_mut(&20)
-        .ok_or(CallerUnverified)?
-        .executable = None;
-    let mut caller = verify_local(peer(), &inspector, &managed(&[root(20, "unit-a")]))?;
-    assert!(matches!(caller.principal(), Principal::Unit { unit_id, .. } if unit_id == "unit-a"));
-    assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
-    assert_eq!(caller.evidence()?.unavailable_executables.len(), 1);
-    caller.admit_privileged_mutation(&inspector, &managed(&[root(20, "unit-a")]))?;
-    for field in ["start", "boot", "uid", "pid", "unit", "launch", "detached"] {
-        let mut wrong = root(20, "unit-a");
-        match field {
-            "start" => wrong.process.start = NativeStartIdentity::LinuxTicks(2001),
-            "boot" => wrong.process.boot_id = "other-boot".into(),
-            "uid" => wrong.process.uid += 1,
-            "pid" => wrong.process.pid += 1,
-            "unit" => wrong.unit_id.clear(),
-            "launch" => wrong.launch_id.clear(),
-            "detached" => {
-                wrong.known_descendants.push(wrong.process.clone());
-                wrong.process = snapshot(10, 1).identity;
-            }
-            _ => unreachable!(),
-        }
-        assert!(
-            !verify_local(peer(), &inspector, &managed(&[wrong]))?.verified(),
-            "{field}"
+        assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
+        assert_eq!(caller.evidence()?.unavailable_executables.len(), 1);
+        assert_eq!(
+            matches!(caller.principal(), Principal::Unit { .. }),
+            !roots.is_empty()
+        );
+        assert_eq!(
+            matches!(caller.principal(), Principal::External { .. }),
+            roots.is_empty()
         );
     }
-    let unowned = verify_local(peer(), &inspector, &managed(&[]))?;
-    assert!(!unowned.verified());
-    assert_eq!(unowned.evidence()?.coverage, Coverage::Incomplete);
-    assert_eq!(
-        unowned.unverified_reason(),
-        Some("caller executable evidence unavailable outside verified recorded ownership")
-    );
-    assert!(caller.revalidate(&inspector, &managed(&[])).is_err());
     Ok(())
 }
 
@@ -624,7 +596,11 @@ fn unavailable_root_revalidation_keeps_ancestry_and_ssh_fences() -> Result<(), C
             }
             _ => unreachable!(),
         }
-        assert!(caller.revalidate(&changed, &scope).is_err(), "{field}");
+        assert_eq!(
+            caller.revalidate(&changed, &scope).is_err(),
+            !matches!(field, "parent" | "ancestor"),
+            "{field}"
+        );
     }
     let mut changed = FakeInspector::normal();
     changed
@@ -644,10 +620,8 @@ fn executable_changes_invalidate_sample_and_existing_connection() -> Result<(), 
     ancestor.executable = Some("/usr/sbin/sshd".into());
     inspector.change = Some((10, ancestor.clone()));
     assert_eq!(
-        verify_local(peer(), &inspector, &managed(&[]))?
-            .evidence()?
-            .coverage,
-        Coverage::Incomplete
+        verify_local(peer(), &inspector, &managed(&[]))?.refusal(),
+        Some(Refusal::RemoteLogin)
     );
     let mut caller = verify_local(peer(), &FakeInspector::normal(), &managed(&[]))?;
     inspector.change = None;
@@ -762,7 +736,10 @@ fn boundary_changes_invalidate_sample_and_connection() -> Result<(), CallerUnver
             _ => boundary.parent_pid = 2,
         }
         inspector.processes.insert(10, boundary.clone());
-        assert!(caller.revalidate(&inspector, &managed(&[])).is_err());
+        assert_eq!(
+            caller.revalidate(&inspector, &managed(&[])).is_err(),
+            field == 1
+        );
         inspector = FakeInspector::normal();
         let mut original = snapshot(10, 1);
         original.identity.uid = 0;
@@ -770,8 +747,11 @@ fn boundary_changes_invalidate_sample_and_connection() -> Result<(), CallerUnver
         inspector.change = Some((10, boundary));
         inspector.change_after = 1;
         let caller = verify_local(peer(), &inspector, &managed(&[]))?;
-        assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
-        assert!(!caller.verified());
+        assert_eq!(caller.verified(), field == 0);
+        assert_eq!(
+            caller.refusal(),
+            (field == 1).then_some(Refusal::AncestryUnreadable)
+        );
     }
     Ok(())
 }
@@ -795,7 +775,7 @@ fn sudo_between_caller_and_managed_root_remains_unit() -> Result<(), CallerUnver
 }
 
 #[test]
-fn other_account_command_changes_invalidate_evidence() -> Result<(), CallerUnverified> {
+fn other_account_command_change_settles_on_resample() -> Result<(), CallerUnverified> {
     let mut inspector = FakeInspector::normal();
     inspector
         .processes
@@ -805,8 +785,12 @@ fn other_account_command_changes_invalidate_evidence() -> Result<(), CallerUnver
         .uid = 0;
     inspector.command_change = Some((20, "changed".into()));
     let caller = verify_local(peer(), &inspector, &managed(&[]))?;
-    assert_eq!(caller.evidence()?.coverage, Coverage::Incomplete);
-    assert!(!caller.verified());
+    assert_eq!(caller.evidence()?.coverage, Coverage::Complete);
+    assert!(caller.verified());
+    inspector.reads.borrow_mut().clear();
+    inspector.command_change = Some((20, "sshd-session".into()));
+    let caller = verify_local(peer(), &inspector, &managed(&[]))?;
+    assert_eq!(caller.refusal(), Some(Refusal::RemoteLogin));
     Ok(())
 }
 
@@ -855,31 +839,6 @@ fn changed_account_root_refuses_fresh_connections() -> Result<(), CallerUnverifi
                     .is_err()
             );
         }
-    }
-    Ok(())
-}
-
-#[test]
-fn tracked_pid_identity_collision_refuses_fresh_connections() -> Result<(), CallerUnverified> {
-    for foreign in [false, true] {
-        let mut inspector = FakeInspector::normal();
-        let mut tracked = root(10, "tracked");
-        tracked.known_descendants.push(snapshot(20, 10).identity);
-        let changed = inspector.processes.get_mut(&20).ok_or(CallerUnverified)?;
-        if foreign {
-            changed.identity.uid = 0;
-        } else {
-            changed.identity.start = NativeStartIdentity::LinuxTicks(2001);
-        }
-        let roots = [tracked];
-        let managed = managed(&roots);
-        let mut caller = verify_local(peer(), &inspector, &managed)?;
-        assert!(!caller.verified());
-        assert!(
-            caller
-                .admit_privileged_mutation(&inspector, &managed)
-                .is_err()
-        );
     }
     Ok(())
 }

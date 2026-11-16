@@ -224,6 +224,7 @@ pub fn verify_delegate(
         privileged_used: false,
         helper: None,
         served,
+        refusal: None,
     })
 }
 

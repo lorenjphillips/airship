@@ -61,7 +61,7 @@ pub fn verify_local_with_helpers(
                     .inspect(root.process.pid)
                     .map_or(true, |current| current.identity != root.process)
             {
-                caller.invalidate();
+                caller.invalidate(Refusal::ManagedLaunch);
                 return Ok(caller);
             }
             matches.push(root.clone());
@@ -72,7 +72,7 @@ pub fn verify_local_with_helpers(
             .iter()
             .any(|candidate| candidate.job_id != root.job_id)
         {
-            caller.invalidate();
+            caller.invalidate(Refusal::ManagedLaunch);
             return Ok(caller);
         }
         caller.principal = Principal::Helper {
@@ -112,7 +112,7 @@ impl VerifiedCaller {
             let current =
                 verify_local_with_helpers(self.evidence()?.peer, inspector, managed, helpers)?;
             if current.principal != self.principal {
-                self.invalidate();
+                self.invalidate(current.refusal().unwrap_or(Refusal::Changed));
                 return Err(CallerUnverified);
             }
             return self.revalidate(inspector, managed);
@@ -123,9 +123,8 @@ impl VerifiedCaller {
             || current.principal != self.principal
             || current.helper != self.helper
             || current.roots != self.roots
-            || current.evidence()? != self.evidence()?
         {
-            self.invalidate();
+            self.invalidate(current.refusal().unwrap_or(Refusal::Changed));
             return Err(CallerUnverified);
         }
         self.restrictions = self.restrictions.intersect(&current.restrictions);
@@ -166,7 +165,7 @@ impl VerifiedCaller {
         helpers: &[HelperRoot],
     ) -> Result<(), CallerUnverified> {
         if self.privileged_used {
-            self.invalidate();
+            self.invalidate(Refusal::Spent);
             return Err(CallerUnverified);
         }
         self.privileged_used = true;
