@@ -167,9 +167,37 @@ struct FileWatches {
     stamps: BTreeMap<String, FileStamp>,
     dirty: BTreeSet<String>,
     attention: BTreeSet<String>,
+    stalls: BTreeMap<String, u32>,
+    retry: BTreeMap<String, tokio::time::Instant>,
     fresh: bool,
 }
+
+fn retry_delay(stalls: u32) -> Duration {
+    Duration::from_millis(250 << stalls.saturating_sub(1).min(5))
+}
 impl FileWatches {
+    fn followup(&mut self, launch: &str, wanted: bool, progressed: bool) {
+        if !wanted || progressed {
+            self.stalls.remove(launch);
+            self.retry.remove(launch);
+            if wanted {
+                self.checked.remove(launch);
+            }
+            return;
+        }
+        let stalls = self.stalls.entry(launch.to_owned()).or_insert(0);
+        *stalls = stalls.saturating_add(1);
+        self.retry.insert(
+            launch.to_owned(),
+            tokio::time::Instant::now() + retry_delay(*stalls),
+        );
+    }
+
+    fn retry_soon(&self) -> bool {
+        let horizon = tokio::time::Instant::now() + Duration::from_secs(1);
+        self.retry.values().any(|at| *at < horizon)
+    }
+
     fn observed_terminal(&mut self, launch: &str, checked: tokio::time::Instant) {
         if let Some(last) = self.checked.get_mut(launch) {
             *last = (*last).min(checked);
@@ -220,6 +248,8 @@ impl FileWatches {
             stamps: BTreeMap::new(),
             dirty: BTreeSet::new(),
             attention: BTreeSet::new(),
+            stalls: BTreeMap::new(),
+            retry: BTreeMap::new(),
             fresh: false,
         }
     }
@@ -249,6 +279,8 @@ impl FileWatches {
             self.stamps.retain(|launch, _| self.active.contains(launch));
             self.dirty.retain(|launch| self.active.contains(launch));
             self.attention.retain(|launch| self.active.contains(launch));
+            self.stalls.retain(|launch, _| self.active.contains(launch));
+            self.retry.retain(|launch, _| self.active.contains(launch));
         }
         let changes = std::mem::take(&mut *self.changes.lock().ok()?);
         if changes.rescan {
@@ -308,6 +340,8 @@ impl FileWatches {
                 }
             }
         }
+        let current = tokio::time::Instant::now();
+        let waiting = |launch: &String| self.retry.get(launch).is_some_and(|at| *at > current);
         let order = || (0..units.len()).map(|offset| (start + offset) % units.len());
         let index = pending
             .and_then(|pending| units.iter().position(|unit| &unit.launch_id == pending))
@@ -320,8 +354,16 @@ impl FileWatches {
             })
             .or_else(|| {
                 order().find(|index| {
+                    self.retry
+                        .get(&units[*index].launch_id)
+                        .is_some_and(|at| *at <= current)
+                })
+            })
+            .or_else(|| {
+                order().find(|index| {
                     let launch = &units[*index].launch_id;
-                    self.attention.contains(launch)
+                    !waiting(launch)
+                        && self.attention.contains(launch)
                         && self
                             .checked
                             .get(launch)
@@ -335,18 +377,20 @@ impl FileWatches {
                     let watched = transcript
                         .and_then(|path| watch_root(path))
                         .is_some_and(|root| self.roots.contains(root));
-                    self.checked.get(&unit.launch_id).is_none_or(|last| {
-                        last.elapsed()
-                            >= Duration::from_secs(
-                                if watched && !self.attention.contains(&unit.launch_id) {
-                                    30
-                                } else {
-                                    1
-                                },
-                            )
-                    })
+                    !waiting(&unit.launch_id)
+                        && self.checked.get(&unit.launch_id).is_none_or(|last| {
+                            last.elapsed()
+                                >= Duration::from_secs(
+                                    if watched && !self.attention.contains(&unit.launch_id) {
+                                        30
+                                    } else {
+                                        1
+                                    },
+                                )
+                        })
                 })
             })?;
+        self.retry.remove(&units[index].launch_id);
         self.fresh = self.dirty.remove(&units[index].launch_id)
             || self.attention.contains(&units[index].launch_id)
             || pending == Some(&units[index].launch_id);

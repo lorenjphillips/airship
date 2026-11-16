@@ -45,19 +45,23 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         .next
         .load(std::sync::atomic::Ordering::Relaxed)
         % live.len();
-    let (selected, fresh) = {
+    let (selected, fresh, idle) = {
         let mut files = context
             .observers
             .files
             .lock()
             .map_err(|_| error("internal", "file watcher state unavailable"))?;
         let selected = files.select(&live, start, pending.as_ref());
-        (selected, files.fresh)
+        (
+            selected,
+            files.fresh,
+            selected.is_none() && !files.retry_soon(),
+        )
     };
     context
         .observers
         .idle
-        .store(selected.is_none(), std::sync::atomic::Ordering::Relaxed);
+        .store(idle, std::sync::atomic::Ordering::Relaxed);
     let Some(index) = selected else {
         return Ok(());
     };
@@ -731,6 +735,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         },
     )
     .await;
+    let progressed = matches!(&committed, Ok(Reply::Committed { changed: true, .. }));
     let followup = reader.needs_followup();
     readers.insert(unit.launch_id.clone(), reader);
     if let Err(failure) = committed {
@@ -765,10 +770,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             .map_err(|_| error("internal", "inspection retry state unavailable"))?
             .remove(&unit.launch_id);
     }
-    if (followup || turn.continuation || turn.reconciliation)
-        && let Ok(mut files) = context.observers.files.lock()
-    {
-        files.checked.remove(&unit.launch_id);
+    if let Ok(mut files) = context.observers.files.lock() {
+        files.followup(
+            &unit.launch_id,
+            followup || turn.continuation || turn.reconciliation,
+            progressed,
+        );
     }
     context.observers.changed.notify_one();
     policy::apply(service, &unit).await?;

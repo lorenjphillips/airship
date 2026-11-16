@@ -506,3 +506,40 @@ fn codex_open_rollout_accepts_shared_file_and_rejects_conflicting_identity()
     std::fs::remove_dir_all(&root)?;
     result
 }
+
+#[test]
+fn stalled_follow_up_backs_off_instead_of_spinning() -> Result<(), Box<dyn std::error::Error>> {
+    let units = units()?;
+    let live = vec![&units[0]];
+    let launch = units[0].launch_id.clone();
+    let path = PathBuf::from("/fixture/transcript.jsonl");
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher = None;
+    files.set_transcript(launch.clone(), path.clone());
+    files
+        .roots
+        .insert(watch_root(&path).ok_or("watch root missing")?.to_path_buf());
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    files.followup(&launch, true, true);
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    for stall in 1..=8 {
+        let before = tokio::time::Instant::now();
+        files.followup(&launch, true, false);
+        assert_eq!(files.select(&live, 0, None), None);
+        assert!(!files.retry_soon() || stall <= 3);
+        let due = *files.retry.get(&launch).ok_or("retry missing")?;
+        assert!(due >= before + retry_delay(stall));
+        files.retry.insert(launch.clone(), before);
+        assert_eq!(files.select(&live, 0, None), Some(0));
+        assert!(files.retry.is_empty());
+    }
+    assert_eq!(retry_delay(1), Duration::from_millis(250));
+    assert_eq!(retry_delay(u32::MAX), Duration::from_secs(8));
+    files.followup(&launch, true, false);
+    files.dirty.insert(launch.clone());
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    files.followup(&launch, true, false);
+    files.followup(&launch, false, false);
+    assert!(files.retry.is_empty() && files.stalls.is_empty());
+    Ok(())
+}
