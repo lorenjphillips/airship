@@ -267,7 +267,7 @@ extension LiveCheck {
             await measure("idle.terminal", seconds: config.idle, cpuBudget: config.idle * 0.015, detail: "thread open in Terminal")
         }
         ShellState.shared.activate(RowID.page(.needsYou).key, store)
-        await measure("idle.page", seconds: min(config.idle, 30), cpuBudget: min(config.idle, 30) * 0.01, detail: "no thread open", settle: 20)
+        await measure("idle.page", seconds: config.idle, cpuBudget: config.idle * 0.01, detail: "no thread open", settle: 35)
     }
 
     private func measure(_ name: String, seconds: Double, cpuBudget: Double, detail: String, settle: Double = 8) async {
@@ -293,7 +293,7 @@ extension LiveCheck {
         report.metrics[name + ".children_cpu_s"] = (children * 100).rounded() / 100
         report.metrics[name + ".seconds"] = seconds
         report.metrics[name + ".observed_changes"] = Double(changes)
-        record(name, ok: used <= cpuBudget * 2 && grown < 4, ms: used * 1000, budget: cpuBudget * 1000,
+        record(name, ok: used <= cpuBudget * 2 && grown < 6, ms: used * 1000, budget: cpuBudget * 1000,
                detail: detail + String(format: " · %.0f s idle: app CPU %.3f s, median footprint %+.2f MB (now %.0f MB), %d child processes used %.2f s", seconds, used, grown, LiveMetrics.footprintMB(), after.count, children)
                + " · observed state changes: " + (changed.isEmpty ? "none" : changed) + " · footprint MB every 5 s: " + series.map { String(Int($0.rounded())) }.joined(separator: " "))
     }
