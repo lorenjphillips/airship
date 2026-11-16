@@ -20,7 +20,7 @@ final class FixtureContractTests: XCTestCase {
         let lines = try String(contentsOf: directory.appendingPathComponent("status.jsonl"), encoding: .utf8).split(separator: "\n")
         var hosts: [HostStatus] = []
         for line in lines {
-            guard case .host(_, let host, _) = FeedParser.parse(Data(line.utf8)).0 else { return XCTFail("host frame") }
+            guard case .host(_, let host, _) = FeedParser.parse(Data(line.utf8)) else { return XCTFail("host frame") }
             hosts.append(host)
         }
         XCTAssertEqual(Set(hosts.compactMap { $0.permissions?.mode }), ["ask", "auto", "unattended"])

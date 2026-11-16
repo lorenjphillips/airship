@@ -57,7 +57,7 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
         [],
         |row| row.get(0),
     )?;
-    let mut accounts: BTreeMap<(String, String), Value> = BTreeMap::new();
+    let mut accounts: BTreeMap<(String, String, String), Value> = BTreeMap::new();
     let mut units = Vec::new();
     let mut seen_units = BTreeSet::new();
     let mut sessions = BTreeSet::new();
@@ -135,11 +135,13 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
             &reference.session,
             &projection,
         );
+        let id = crate::runtimes::accounts::of(&reference.runtime, &reference.env);
         let account_key = (
             reference.runtime.clone(),
             account["account"].as_str().unwrap_or_default().to_owned(),
+            id.clone(),
         );
-        let entry = accounts.entry(account_key).or_insert_with(||json!({"runtime":reference.runtime,"account":account["account"],"plan":null,"observed_at":null,"source":account["source"],"windows":[]}));
+        let entry = accounts.entry(account_key).or_insert_with(||json!({"id":id,"runtime":reference.runtime,"account":account["account"],"plan":null,"observed_at":null,"source":account["source"],"windows":[]}));
         if at(&entry["observed_at"]) <= at(&account["observed_at"]) {
             entry["plan"] = account["plan"].clone();
             entry["observed_at"] = account["observed_at"].clone();

@@ -14,6 +14,7 @@ import XCTest
             store.frames["studio"] = HostStatus(id: "studio", units: [unit])
             store.openTerminal("studio", "worker")
             let target = store.terminal!
+            store.terminalModes[target.id] = false
             await store.chat.open(target, store: store)
             await store.chat.composerCommands.load(target, identity: ComposerCommands.identity(target, store: store), store: store)
             store.chat.draft = "/clear"
@@ -48,6 +49,7 @@ import XCTest
             store.frames["studio"] = HostStatus(id: "studio", units: [unit])
             store.openTerminal("studio", "worker")
             let target = store.terminal!
+            store.terminalModes[target.id] = false
             await store.chat.sendFirst(target, text: " Exact input\n", store: store, unit: unit)
             let input = store.chat.inputs.first
             store.chat.draft = "Next draft"
@@ -118,6 +120,7 @@ import XCTest
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
         store.openTerminal("studio", "worker")
         let target = store.terminal!
+        store.terminalModes[target.id] = false
         await store.chat.open(target, store: store)
         let snapshot = MessageQueue(revision: 2, messages: [QueuedMessage(id: "queued", text: "Exact message", status: "delivered", created: 1, delivered_at: 3, session_id: "session", native_event_id: "native")])
         store.chat.history.apply([TranscriptEvent(id: "native", ts: 2, kind: "user", text: "Exact message")])

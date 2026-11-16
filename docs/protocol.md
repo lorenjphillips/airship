@@ -278,7 +278,7 @@ the schema in `output_schema`.
 
 | Command | Schema | `data` |
 |---|---|---|
-| `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, stale_s, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
+| `status` | `status` | `{ts, hosts:[host]}`; each host: `id, label, reachable, ts, version, os, metrics, capacity, permissions, tmux, units[], other[], decisions[], history[], moves[], events[], framework{}, roster_at, config_stale, truncated, error`. Frames carry absolute timestamps only (`framework.updated_at`, never an age), so an unchanged host repeats exactly and a watch emits `host_beat`. `--no-history` replaces `history[]` with `history_count`; read the rows with `history ls`. `--brief`: `id, label, reachable, version, metrics, capacity, permissions` only. Unreachable host: `reachable:false` and `error:{code, message}`. |
 | `ls`, `lane ls` | `unit` | `{units:[unit], other:[other]}` |
 | `show` | `unit` | `{unit, spec, decisions[], exec, result, paths, history[], exit?, finished?}` |
 | `transcript` | `transcript` | `{unit, host, runtime, session_id, events[], before, cursor}` (§8.1) |

@@ -16,6 +16,7 @@ pub mod observations;
 pub mod operations;
 pub mod paths;
 pub mod placement;
+pub mod projects;
 pub mod repos;
 pub mod runtimes;
 pub mod secrets;

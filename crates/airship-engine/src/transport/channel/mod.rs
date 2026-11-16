@@ -41,7 +41,7 @@ impl ChannelPool {
     pub fn new() -> Self {
         Self {
             channels: Arc::new(Semaphore::new(8)),
-            peers: Arc::new(Mutex::new(BTreeMap::new())),
+            peers: Arc::default(),
             control_requests: Arc::new(Semaphore::new(32)),
             bulk_requests: Arc::new(Semaphore::new(2)),
         }

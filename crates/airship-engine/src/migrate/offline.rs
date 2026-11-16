@@ -46,7 +46,6 @@ fn journal(home: &Path, uid: u32) -> Result<Option<Journal>> {
     };
     let journal: Journal = serde_json::from_slice(&saved)?;
     if journal.format != 1
-        || journal.home_identity != selector::home_identity(home)?
         || journal.generation.len() != 32
         || !journal
             .generation

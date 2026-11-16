@@ -53,7 +53,7 @@ async fn service(home: &Path, host: &str) -> TestResult<(Arc<Service>, transport
             maintenance_owner: false,
             identity_maintenance: false.into(),
             upgrade_maintenance: false.into(),
-            config_retry: false.into(),
+            connections: Default::default(),
             uninstall: Default::default(),
         }),
         enrollment,
@@ -194,8 +194,9 @@ async fn launch_root_recovery_never_publishes_a_stale_authority_snapshot() -> Te
         .await
         .map_err(|failure| failure.message)?
         .launches
-        .into_iter()
+        .iter()
         .find(|launch| launch.id == unit.launch_id)
+        .cloned()
         .and_then(|launch| launch.root)
         .ok_or("launch root missing")?;
     let mut once = true;

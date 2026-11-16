@@ -4,7 +4,7 @@ import AppKit
 struct UnitWorkspace: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
-    private var terminalMode: Bool { term.isPane || store.terminalModes[term.id] == true }
+    private var terminalMode: Bool { store.showsTerminal(term) }
     private var unit: Unit? { store.unitForDisplay(term) }
     private var dialogBlocked: Blocked? { unit?.blocked.flatMap { $0.kind == "limit" ? nil : $0 } }
     var body: some View {
@@ -14,6 +14,7 @@ struct UnitWorkspace: View {
                 LaneDetail(term: term, unit: unit)
             } else { ChatPane(term: term, chat: store.chat) }
         }
+        .modifier(FileDropTarget(target: term))
         .task(id: "\(store.chat.projectionIdentity(term, store: store))|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)|\(store.chat.sessionIdentity(term, store: store))") {
             guard !Task.isCancelled, store.terminal?.id == term.id else { return }
             guard store.chatVisible, !terminalMode else { store.chat.close(); return }
@@ -40,7 +41,7 @@ struct ChatPane: View {
     @Bindable var chat: ChatSession
     @State private var atBottom = true
     @State private var userScrolling = false
-    @State private var visibleEvent: String?
+    @State private var pinTop = false
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var composerFocused = false
     @State private var slashHeight: CGFloat = 0
@@ -56,8 +57,8 @@ struct ChatPane: View {
     }
     private var proposals: [(String, Decision)] { store.decisions.filter { ($0.1.action?.kind == "host.add" || $0.1.isDeliveryUnknown) && $0.1.asker?.unit == term.target && $0.0 == term.host } }
     private var unit: Unit? { store.unitForDisplay(term) }
-    private var liveUnit: Bool { store.units.contains { $0.0 == term.host && $0.1.displayName == term.target } }
-    private var activity: String? { store.units.first { $0.0 == term.host && $0.1.displayName == term.target }?.1.activity }
+    private var liveUnit: Bool { store.unit(term.host, term.target) != nil }
+    private var activity: String? { store.unit(term.host, term.target)?.activity }
 
     var body: some View {
         GeometryReader { geometry in
@@ -83,118 +84,95 @@ struct ChatPane: View {
                             .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.x24).padding(.vertical, Space.x4)
                     }
                 }
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            if chat.history.before != nil {
-                                AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm, help: Shortcuts.help("Earlier history", .chatEarlier)) { page(proxy) }
-                                    .frame(maxWidth: .infinity)
-
-                            }
-                            if chat.loading {
-                                Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
-                            } else if store.canCompose(term) && chat.inputs.isEmpty && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
-                                    Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
-                                }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
-                            }
-                            ForEach(chat.history.items) { item in
-                                ChatEventRow(item: item, expandedByDefault: store.chatPreviewExpanded, findQuery: chat.find.open ? chat.find.query : "", currentMatch: chat.find.open && chat.find.current?.event == item.id ? chat.find.current?.range : nil) {
-                                    Task { await chat.full(item.event, target: term, store: store) }
-                                }.equatable().padding(.bottom, Space.scaled(item.event.kind == "tool" ? 6 : item.event.kind == "thinking" ? 8 : 24)).id(item.id)
-                            }
-                            if let notice = chat.interruptNotice {
-                                ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12)
-                            }
-                            ForEach(chat.visibleInputs(unit)) { input in
-                                VStack(alignment: .leading, spacing: 6) {
-                                    Text(input.queuedText ?? input.text).textStyle(.body).foregroundStyle(P.text2).textSelection(.enabled)
-                                    if !input.attachments.isEmpty { Text(input.attachments.map(\.name).joined(separator: ", ")).textStyle(.caption).foregroundStyle(P.text3) }
-                                    Text(chat.inputLabel(input)).textStyle(.caption).foregroundStyle(P.text3)
-                                    if input.fenced && input.phase != .submitting {
-                                        AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {
-                                            Task { await chat.inspectInput(input, target: term, store: store) }
-                                        }.disabled(chat.inspecting)
-                                    }
-                                }.padding(.bottom, Space.x16)
-                            }
-                            Color.clear.frame(height: 1).id("chat-bottom")
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        if chat.history.before != nil {
+                            AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm, help: Shortcuts.help("Earlier history", .chatEarlier)) { page() }
+                                .frame(maxWidth: .infinity)
                         }
-                        .scrollTargetLayout()
-                        .frame(maxWidth: 720, alignment: .leading)
-                        .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
-                        .frame(maxWidth: .infinity)
-                    }
-                    // Isolate selectable text layers before clipping below the native toolbar.
-                    .compositingGroup().clipped()
-                    .padding(.top, 1)
-                    .scrollPosition($position)
-                    .defaultScrollAnchor(.bottom, for: .initialOffset)
-                    .defaultScrollAnchor(chat.history.browsing ? nil : .bottom, for: .sizeChanges)
-                    .onScrollPhaseChange { _, phase in
-                        userScrolling = phase == .interacting || phase == .tracking || phase == .decelerating
-                        if phase == .idle && atBottom && chat.history.pending == 0 { chat.history.browsing = false }
-                    }
-                    .onScrollGeometryChange(for: ChatScrollGeometry.self) { geometry in
-                        ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50, height: geometry.containerSize.height)
-                    } action: { old, new in
-                        if new.height != old.height { settle(proxy) }
-                        atBottom = new.bottom
-                        if userScrolling && new.offset < old.offset - 2 && !new.bottom { chat.history.browsing = true }
-                        if userScrolling && new.top && !old.top && chat.history.browsing { page(proxy) }
-                    }
-                    .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
-                        let visible = Set(ids)
-                        visibleEvent = chat.history.items.first { visible.contains($0.id) }?.id
-                        if KeyRouter.debug { NSLog("Airship keys: chat visible %d", visibleEvent == nil ? 0 : 1) }
-                    }
-                    .onChange(of: ZoomState.shared.level) { _, _ in settle(proxy) }
-                    .onChange(of: chat.history.revision) { _, _ in
-                        chat.observeQueue(chat.queue(unit), target: term)
-                        chat.find.update(chat.history.items)
-                        if let anchor = chat.contextAnchor {
-                            DispatchQueue.main.async { if chat.contextAnchor == anchor { proxy.scrollTo(anchor, anchor: .top); chat.contextAnchor = nil } }
+                        if chat.loading && chat.history.items.isEmpty {
+                            Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
+                        } else if store.canCompose(term) && chat.inputs.isEmpty && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
+                                Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
+                            }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
                         }
-                        else if store.mock, let anchor = store.chatPreviewAnchor {
-                            chat.history.browsing = true
-                            DispatchQueue.main.async { proxy.scrollTo(anchor, anchor: .top) }
-                        } else if !chat.history.browsing {
-                            Task { @MainActor in
-                                await Task.yield()
-                                guard store.terminal?.id == term.id, !chat.history.browsing else { return }
-                                proxy.scrollTo("chat-bottom", anchor: .bottom)
-                            }
+                        ForEach(chat.history.items) { item in
+                            ChatEventRow(item: item, expanded: chat.history.expanded.contains(item.id) != (store.chatPreviewExpanded && item.event.tool?.category == "edit"), findQuery: chat.find.open ? chat.find.query : "", currentMatch: chat.find.open && chat.find.current?.event == item.id ? chat.find.current?.range : nil, onToggle: { toggle(item.id) }) {
+                                Task { await chat.full(item.event, target: term, store: store) }
+                            }.equatable().padding(.bottom, Space.scaled(item.event.kind == "tool" ? 6 : item.event.kind == "thinking" ? 8 : 24)).id(item.id)
+                        }
+                        if let notice = chat.interruptNotice {
+                            ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice")
+                        }
+                        ForEach(chat.visibleInputs(unit)) { input in
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(input.queuedText ?? input.text).textStyle(.body).foregroundStyle(P.text2).textSelection(.enabled)
+                                if !input.attachments.isEmpty { Text(input.attachments.map(\.name).joined(separator: ", ")).textStyle(.caption).foregroundStyle(P.text3) }
+                                Text(chat.inputLabel(input)).textStyle(.caption).foregroundStyle(P.text3)
+                                if input.fenced && input.phase != .submitting {
+                                    AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {
+                                        Task { await chat.inspectInput(input, target: term, store: store) }
+                                    }.disabled(chat.inspecting)
+                                }
+                            }.padding(.bottom, Space.x16)
                         }
                     }
-                    .onChange(of: chat.find.revision) { _, _ in
-                        if let match = chat.find.current {
-                            chat.history.browsing = true
-                            DispatchQueue.main.async { if chat.find.current == match { proxy.scrollTo(match.event, anchor: .top) } }
-                        }
+                    .scrollTargetLayout()
+                    .frame(maxWidth: 720, alignment: .leading)
+                    .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
+                    .frame(maxWidth: .infinity)
+                }
+                .compositingGroup().clipped()
+                .padding(.top, 1)
+                .scrollPosition($position)
+                .defaultScrollAnchor(.bottom, for: .initialOffset)
+                .defaultScrollAnchor(pinTop ? .top : .bottom, for: .sizeChanges)
+                .onScrollPhaseChange { _, phase in
+                    userScrolling = phase == .interacting || phase == .tracking || phase == .decelerating
+                    if phase == .idle && atBottom && chat.contextSession == nil { chat.history.follow() }
+                }
+                .onScrollGeometryChange(for: ChatScrollGeometry.self) { geometry in
+                    ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50)
+                } action: { old, new in
+                    atBottom = new.bottom
+                    if userScrolling && new.offset < old.offset - 2 && !new.bottom { chat.history.browse() }
+                    if userScrolling && new.top && !old.top && chat.history.browsing { page() }
+                }
+                .onChange(of: chat.history.revision) { _, _ in
+                    chat.observeQueue(chat.queue(unit), target: term)
+                    chat.find.update(chat.history.items)
+                    if let anchor = chat.contextAnchor {
+                        chat.contextAnchor = nil
+                        position.scrollTo(id: anchor, anchor: .top)
+                    } else if store.mock, let anchor = store.chatPreviewAnchor {
+                        chat.history.browse()
+                        position.scrollTo(id: anchor, anchor: .top)
                     }
-                    .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
-                        guard let id = note.object as? ShortcutID else { return }
-                        if id == .chatEarlier { page(proxy) }
-                        if id == .chatLatest { Task { await chat.latest(term, store: store); position.scrollTo(edge: .bottom) } }
+                }
+                .onChange(of: chat.find.revision) { _, _ in
+                    if let match = chat.find.current {
+                        chat.history.browse()
+                        position.scrollTo(id: match.event, anchor: .top)
                     }
-                    .overlay(alignment: .bottom) {
-                        if chat.history.browsing && chat.contextSession == nil {
-                            AButton("Jump to latest" + (chat.history.pending > 0 ? " · \(chat.history.pending)" : ""), kind: .secondary, size: .sm, help: Shortcuts.help("Jump to latest", .chatLatest)) {
-                                Task { await chat.latest(term, store: store); position.scrollTo(edge: .bottom) }
-                            }.padding(.bottom, 8)
-                        }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
+                    guard let id = note.object as? ShortcutID else { return }
+                    if id == .chatEarlier { page() }
+                    if id == .chatLatest { latest() }
+                    if id == .toolToggle, let selected = chat.selectedToolID { toggle(selected) }
+                }
+                .overlay(alignment: .bottom) {
+                    if chat.history.browsing && chat.contextSession == nil {
+                        AButton("Jump to latest" + (chat.history.pending > 0 ? " · \(chat.history.pending)" : ""), kind: .secondary, size: .sm, help: Shortcuts.help("Jump to latest", .chatLatest)) { latest() }
+                            .padding(.bottom, 8)
                     }
-                    // The composer is a bottom inset, so growing it never resizes the lazy transcript viewport.
-                    .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if chat.contextSession == nil && !store.canCompose(term) { readOnlyFooter.background(P.canvas) }
-                        if chat.contextSession == nil && store.canCompose(term) { dock(prompt: prompt, noticeLimit: max(100, geometry.size.height - prompt - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - prompt - 120)))
-                            .background(P.canvas) }
-                    }
-                    .onChange(of: prompt) { _, _ in
-                        guard !chat.history.browsing else { return }
-                        DispatchQueue.main.async { proxy.scrollTo("chat-bottom", anchor: .bottom) }
-                    }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    if chat.contextSession == nil && !store.canCompose(term) { readOnlyFooter.background(P.canvas) }
+                    if chat.contextSession == nil && store.canCompose(term) { dock(prompt: prompt, noticeLimit: max(100, geometry.size.height - prompt - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - prompt - 120)))
+                        .background(P.canvas) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -202,7 +180,6 @@ struct ChatPane: View {
         .background(P.canvas)
         .clipped()
         .accessibilityLabel("Conversation with \(term.title)")
-        .modifier(FileDropZone(target: term, destination: .chat, highlightFromComposer: true, enabled: store.canCompose(term)))
         .task(id: commandIdentity + "|\(slashRequested)|\(store.canCompose(term))") {
             commands.invalidate(commandIdentity)
             if store.canCompose(term) && slashRequested { await commands.load(term, identity: commandIdentity, store: store) }
@@ -216,21 +193,23 @@ struct ChatPane: View {
             chat.observeQueue(chat.queue(unit), target: term)
         }
     }
-    private func settle(_ proxy: ScrollViewProxy) {
-        // Reflow invalidates the lazy stack's estimated offsets. Resolve a concrete
-        // message after layout, keeping the reading location or the live tail.
-        let browsing = chat.history.browsing
-        let target = browsing ? visibleEvent : "chat-bottom"
-        DispatchQueue.main.async {
-            if let target { proxy.scrollTo(target, anchor: browsing ? .top : .bottom) }
+    private func latest() {
+        Task {
+            await chat.latest(term, store: store)
+            position.scrollTo(edge: .bottom)
         }
     }
-    private func page(_ proxy: ScrollViewProxy) {
+    private func page() {
         guard !chat.paging, chat.history.before != nil else { return }
-        let anchor = chat.history.items.first?.id
+        Task { await chat.earlier(term, store: store) }
+    }
+    private func toggle(_ id: String) {
+        pinTop = true
+        chat.history.toggle(id)
         Task {
-            await chat.earlier(term, store: store)
-            if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+            try? await Task.sleep(nanoseconds: 350_000_000)
+            pinTop = false
+            if !atBottom, chat.contextSession == nil { chat.history.browse() }
         }
     }
     @ViewBuilder private func notices(limit noticeLimit: CGFloat) -> some View {
@@ -354,11 +333,7 @@ struct ChatPane: View {
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
                 ComposerAttachments(chat: chat, support: unit?.attachment_support)
-                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: true, onSend: { chat.send(term, store: store) }, onFiles: { urls in
-                    store.stageFiles(urls, target: term, destination: .chat)
-                }, onImage: { data in
-                    chat.attachImage(data, target: term, store: store)
-                }, onFileHover: { store.fileDropHover = $0 ? term.id : nil }, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)
+                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: true, onSend: { chat.send(term, store: store) }, drops: store.fileDrops, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)
                     .frame(height: prompt)
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
@@ -421,24 +396,28 @@ struct ChatPane: View {
         return false
     }
 }
-private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool; var height: CGFloat }
+private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool }
 
 struct ChatEventRow: View, Equatable {
     @Environment(AirshipStore.self) private var store
     @FocusState private var toolFocused: Bool
     let item: ChatItem
-    var expandedByDefault = false
-    var onFull: () -> Void = {}
+    var expanded = false
     var findQuery = ""
     var currentMatch: NSRange?
-    @State private var outputWidth: CGFloat = 300
-    @State private var expanded: Bool
-    init(item: ChatItem, expandedByDefault: Bool = false, findQuery: String = "", currentMatch: NSRange? = nil, onFull: @escaping () -> Void = {}) {
+    var onToggle: () -> Void = {}
+    var onFull: () -> Void = {}
+    init(item: ChatItem, expanded: Bool = false, findQuery: String = "", currentMatch: NSRange? = nil, onToggle: @escaping () -> Void = {}, onFull: @escaping () -> Void = {}) {
+        self.item = item; self.expanded = expanded
         self.findQuery = findQuery; self.currentMatch = currentMatch
-        self.item = item; self.expandedByDefault = expandedByDefault; self.onFull = onFull
-        _expanded = State(initialValue: expandedByDefault && item.event.tool?.category == "edit")
+        self.onToggle = onToggle; self.onFull = onFull
     }
-    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.expandedByDefault == rhs.expandedByDefault && lhs.findQuery == rhs.findQuery && lhs.currentMatch == rhs.currentMatch }
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.item == rhs.item && lhs.expanded == rhs.expanded && lhs.findQuery == rhs.findQuery && lhs.currentMatch == rhs.currentMatch }
+    private var open: Bool { expanded || currentMatch != nil }
+    private var text: String { item.event.text ?? "" }
+    private func markdown(_ tone: String = "text") -> some View {
+        MessageText(text: MessageRender.markdown(item.document, source: text, tone: tone), query: findQuery, active: activeOccurrence)
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             switch item.event.kind {
@@ -446,8 +425,8 @@ struct ChatEventRow: View, Equatable {
                 HStack {
                     Spacer(minLength: 64)
                     VStack(alignment: .leading, spacing: 6) {
-                        if let text = item.event.text, !text.isEmpty {
-                            Text(FindText.highlighted(text, query: findQuery, current: currentMatch)).font(.appSystem(size: 14)).lineSpacing(Space.x4).textSelection(.enabled).foregroundStyle(P.text)
+                        if !text.isEmpty {
+                            MessageText(text: MessageRender.plain(text), query: findQuery, active: activeOccurrence)
                         }
                         if let attachments = item.event.attachments, !attachments.isEmpty { SentAttachments(items: attachments) }
                     }.padding(.horizontal, 16).padding(.vertical, 12)
@@ -455,8 +434,8 @@ struct ChatEventRow: View, Equatable {
                 }
             case "thinking":
                 VStack(alignment: .leading, spacing: 8) {
-                    AButton(expanded ? "Hide thinking" : "Thinking", kind: .quiet, size: .sm, glyph: expanded ? .chevronDown : .chevronRight) { expanded.toggle() }
-                    if expanded || currentMatch != nil { MarkdownBlocks(blocks: item.blocks, findQuery: findQuery, activeOccurrence: activeOccurrence).foregroundStyle(P.text2) }
+                    AButton(expanded ? "Hide thinking" : "Thinking", kind: .quiet, size: .sm, glyph: expanded ? .chevronDown : .chevronRight, action: onToggle)
+                    if open { markdown("text2") }
                 }
             case "tool": tool
             case "notice" where isLongNotice:
@@ -468,31 +447,28 @@ struct ChatEventRow: View, Equatable {
                     Rectangle().fill(P.border).frame(height: 1)
                 }.padding(.vertical, 4)
             default:
-                MarkdownBlocks(blocks: item.blocks, findQuery: findQuery, activeOccurrence: activeOccurrence)
+                markdown()
             }
             if item.event.truncated == true { AButton("Load full message", kind: .quiet, size: .sm, action: onFull) }
         }
     }
-    /// Compaction summaries and other multi-paragraph notices collapse to one divider row; the body opens in a card.
-    private var isLongNotice: Bool { let text = item.event.text ?? ""; return text.count > 160 || text.contains("\n") }
+    private var isLongNotice: Bool { text.count > 160 || text.contains("\n") }
     private var longNoticeTitle: String {
-        let text = (item.event.text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        if text.hasPrefix("This session is being continued") || text.localizedCaseInsensitiveContains("summary") && text.count > 400 { return "Summary of earlier conversation" }
-        let first = text.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? text
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasPrefix("This session is being continued") || trimmed.localizedCaseInsensitiveContains("summary") && trimmed.count > 400 { return "Summary of earlier conversation" }
+        let first = trimmed.split(separator: "\n", maxSplits: 1).first.map(String.init) ?? trimmed
         return first.count > 80 ? String(first.prefix(79)) + "…" : first
     }
     private var longNotice: some View {
-        let open = expanded || currentMatch != nil
-        return VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 12) {
                 Rectangle().fill(P.border).frame(height: 1)
-                AButton(longNoticeTitle, kind: .quiet, size: .sm, glyph: open ? .chevronDown : .chevronRight) { expanded.toggle() }.fixedSize()
+                AButton(longNoticeTitle, kind: .quiet, size: .sm, glyph: open ? .chevronDown : .chevronRight, action: onToggle).fixedSize()
                     .accessibilityLabel(longNoticeTitle).accessibilityValue(open ? "Expanded" : "Collapsed")
                 Rectangle().fill(P.border).frame(height: 1)
             }
             if open {
-                MarkdownBlocks(blocks: item.blocks, findQuery: findQuery, activeOccurrence: activeOccurrence)
-                    .foregroundStyle(P.text2).textSelection(.enabled)
+                markdown("text2")
                     .frame(maxWidth: .infinity, alignment: .leading).padding(16)
                     .background(P.inset, in: RoundedRectangle(cornerRadius: 12, style: .continuous)).stroked(P.border, radius: 12)
             }
@@ -507,10 +483,9 @@ struct ChatEventRow: View, Equatable {
         return FindText.highlighted(value, query: findQuery, current: local)
     }
     private var toolTitle: String { item.event.tool?.title ?? item.event.tool?.name ?? "Tool call" }
-    private var toolOutputOffset: Int { (toolTitle as NSString).length + 1 }
     private var tool: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { store.chat.selectedToolID = item.id; expanded.toggle() } label: {
+            Button { store.chat.selectedToolID = item.id; onToggle() } label: {
                 HStack(spacing: 10) {
                     Image(systemName: toolGlyph).font(.appSystem(size: 12)).foregroundStyle(P.text3).frame(width: 16)
                     Text(fieldHighlight(toolTitle, offset: 0)).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle)
@@ -520,31 +495,19 @@ struct ChatEventRow: View, Equatable {
                 }.padding(.horizontal, 12).frame(height: Space.scaled(36)).contentShape(Rectangle())
             }.buttonStyle(AChatToolStyle()).accessibilityLabel("\(item.event.tool?.title ?? "Tool") · \(toolStatus)").accessibilityValue(expanded ? "Expanded" : "Collapsed")
             .focused($toolFocused).focusEffectDisabled().focusRing(toolFocused)
-            .help(Shortcuts.help((item.event.tool?.title ?? item.event.tool?.name ?? "Tool call") + "; Space when focused", .toolToggle))
+            .help(Shortcuts.help(toolTitle + "; Space when focused", .toolToggle))
             .onChange(of: toolFocused) { _, focused in
                 ShellState.shared.chatToolFocused = focused
                 if focused { store.chat.selectedToolID = item.id }
             }
             .onDisappear { if toolFocused { ShellState.shared.chatToolFocused = false } }
-            .onReceive(NotificationCenter.default.publisher(for: .airshipChatAction)) { note in
-                if note.object as? ShortcutID == .toolToggle, store.chat.selectedToolID == item.id { expanded.toggle() }
-            }
-            if expanded || currentMatch != nil {
+            if open {
                 VStack(alignment: .leading, spacing: 0) {
                     if !item.diff.isEmpty {
-                        ScrollView(.horizontal) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                ForEach(Array(item.diff.enumerated()), id: \.offset) { _, line in
-                                    Text(FindText.highlighted(line.isEmpty ? " " : line, query: findQuery)).font(.appSystem(size: 11, design: .monospaced)).textSelection(.enabled)
-                                        .foregroundStyle(addition(line) ? P.okFg : removal(line) ? P.badFg : P.text2)
-                                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 2)
-                                        .background(addition(line) ? P.okSoft : removal(line) ? P.badSoft : P.inset)
-                                }
-                            }.frame(minWidth: outputWidth, alignment: .leading)
-                        }
+                        detail(MessageRender.diff(item.diff, source: item.event.tool?.result?.diff ?? ""), lines: item.diff.count)
                     }
                     if let output = item.event.tool?.result?.text, !output.isEmpty {
-                        ScrollView(.horizontal) { Text(fieldHighlight(output, offset: toolOutputOffset)).font(.appSystem(size: 11, design: .monospaced)).foregroundStyle(P.text2).textSelection(.enabled).padding(12) }
+                        detail(MessageRender.plain(output, size: 11, mono: true, tone: "text2"), lines: output.utf8.count / 60)
                     }
                     HStack {
                         Text(item.event.tool?.name ?? "Tool").textStyle(.caption).foregroundStyle(P.text3)
@@ -555,10 +518,11 @@ struct ChatEventRow: View, Equatable {
             }
         }.background(P.surface, in: RoundedRectangle(cornerRadius: 8)).stroked(P.border, radius: 8)
             .clipShape(RoundedRectangle(cornerRadius: 8))
-            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { outputWidth = $0 }
     }
-    private func addition(_ line: String) -> Bool { line.hasPrefix("+") && !line.hasPrefix("+++") }
-    private func removal(_ line: String) -> Bool { line.hasPrefix("-") && !line.hasPrefix("---") }
+    @ViewBuilder private func detail(_ content: NSAttributedString, lines: Int) -> some View {
+        let body = MessageText(text: content, query: findQuery).padding(12)
+        if lines > 24 { ScrollView(.vertical) { body }.frame(height: Space.scaled(360)) } else { body }
+    }
     private var toolStatus: String {
         switch item.event.tool?.status { case "running": return "Running"; case "error": return "Failed"; case "ok": return "Done"; default: return "Tool" }
     }
@@ -569,39 +533,6 @@ struct ChatEventRow: View, Equatable {
     }
 }
 
-struct MarkdownBlocks: View {
-    let blocks: [ChatBlock]
-    var findQuery = ""
-    var activeOccurrence: Int?
-    private func active(_ block: ChatBlock) -> Int? {
-        activeOccurrence.map { $0 - blocks.prefix { $0.id != block.id }.reduce(0) { $0 + FindText.ranges(String($1.rich.characters), findQuery).count } }
-    }
-    var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            ForEach(blocks) { block in
-                if block.kind.hasPrefix("code:") {
-                    VStack(alignment: .leading, spacing: 0) {
-                        HStack {
-                            Text(String(block.kind.dropFirst(5))).textStyle(.caption).foregroundStyle(P.text3)
-                            Spacer()
-                            AButton("Copy code", kind: .quiet, size: .sm) { copyText(block.text) }
-                        }.padding(.horizontal, 12).padding(.vertical, 4)
-                        ScrollView(.horizontal) {
-                            Text(FindText.highlighted(AttributedString(block.text), query: findQuery, active: active(block))).font(.appSystem(size: 12, design: .monospaced)).foregroundStyle(P.text).textSelection(.enabled).padding(12)
-                        }
-                    }.background(P.inset, in: RoundedRectangle(cornerRadius: 8)).stroked(P.border, radius: 8)
-                } else {
-                    Text(FindText.highlighted(AType.richText(block.rich), query: findQuery, active: active(block))).font(.appSystem(size: block.kind == "h1" ? 21 : block.kind == "h2" ? 17 : block.kind == "h3" ? 15 : 14, weight: block.kind.hasPrefix("h") ? .semibold : .regular))
-                        .lineSpacing(Space.scaled(5)).foregroundStyle(P.text).tint(P.accentText).textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading).fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-    }
-}
-
-
-/// Keep the conversation toolbar short enough to retain New and Search in a narrow window.
 struct ChatUnitMenu: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
@@ -627,7 +558,7 @@ struct ChatUnitMenu: View {
         [AMenuItem(store.explorerOpen ? "Hide Explorer" : "Show Explorer", key: Shortcuts.key(.toggleExplorer)) { store.toggleExplorer() },
          AMenuItem(Shortcuts.find(.details).title, key: Shortcuts.find(.details).menuEquivalent?.description) { details() },
          AMenuItem(Shortcuts.find(.restart).title, key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.commandTarget], host: term.host) }]
-        + store.hosts.filter { $0 != term.host && unit.isDraggable }.map { host in
+        + store.hosts.filter { store.movesEnabled && $0 != term.host && unit.isDraggable }.map { host in
             AMenuItem("Move to \(store.label(host))") { store.sheet = .move(PendingMove(source: MoveSource(host: term.host, name: unit.displayName, unitID: unit.unit_id), to: host)) }
         }
         + [AMenuItem(Shortcuts.find(.stop).title, key: Shortcuts.key(.stop), destructive: true, separatorBefore: true) { UnitActions.stop(term.host, unit, store) },

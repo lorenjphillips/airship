@@ -90,6 +90,10 @@ pub enum CommandId {
     RepoLs,
     #[serde(rename = "folders")]
     Folders,
+    #[serde(rename = "projects")]
+    Projects,
+    #[serde(rename = "launch-options")]
+    LaunchOptions,
     #[serde(rename = "repo trust")]
     RepoTrust,
     #[serde(rename = "repo untrust")]
@@ -110,6 +114,16 @@ pub enum CommandId {
     RuntimesSignInStatus,
     #[serde(rename = "runtimes sign-in")]
     RuntimesSignIn,
+    #[serde(rename = "accounts ls")]
+    AccountsLs,
+    #[serde(rename = "accounts add")]
+    AccountsAdd,
+    #[serde(rename = "accounts default")]
+    AccountsDefault,
+    #[serde(rename = "accounts rm")]
+    AccountsRm,
+    #[serde(rename = "accounts sign-in")]
+    AccountsSignIn,
     #[serde(rename = "_sign-in")]
     InternalSignIn,
     InternalRuntimeHelper,
@@ -357,6 +371,8 @@ impl CommandId {
         Self::ConfigValidate,
         Self::RepoLs,
         Self::Folders,
+        Self::Projects,
+        Self::LaunchOptions,
         Self::RepoTrust,
         Self::RepoUntrust,
         Self::SkillInstall,
@@ -367,6 +383,11 @@ impl CommandId {
         Self::RuntimesLs,
         Self::RuntimesSignInStatus,
         Self::RuntimesSignIn,
+        Self::AccountsLs,
+        Self::AccountsAdd,
+        Self::AccountsDefault,
+        Self::AccountsRm,
+        Self::AccountsSignIn,
         Self::InternalSignIn,
         Self::InternalRuntimeHelper,
         Self::ModelsLs,
@@ -516,6 +537,8 @@ impl CommandId {
             Self::ConfigValidate => "config validate",
             Self::RepoLs => "repo ls",
             Self::Folders => "folders",
+            Self::Projects => "projects",
+            Self::LaunchOptions => "launch-options",
             Self::RepoTrust => "repo trust",
             Self::RepoUntrust => "repo untrust",
             Self::SkillInstall => "skill install",
@@ -526,6 +549,11 @@ impl CommandId {
             Self::RuntimesLs => "runtimes ls",
             Self::RuntimesSignInStatus => "runtimes sign-in-status",
             Self::RuntimesSignIn => "runtimes sign-in",
+            Self::AccountsLs => "accounts ls",
+            Self::AccountsAdd => "accounts add",
+            Self::AccountsDefault => "accounts default",
+            Self::AccountsRm => "accounts rm",
+            Self::AccountsSignIn => "accounts sign-in",
             Self::InternalSignIn => "_sign-in",
             Self::InternalRuntimeHelper => "_runtime-helper",
             Self::ModelsLs => "models ls",

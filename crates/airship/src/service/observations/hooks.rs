@@ -157,8 +157,9 @@ pub async fn hook(
         unit = units::snapshot(service)
             .await?
             .units
-            .into_iter()
+            .iter()
             .find(|saved| saved.id == unit.id)
+            .cloned()
             .ok_or_else(|| error("unit_not_found", "unit missing after session binding"))?;
     }
     let Some(session) = unit.session_id.as_deref() else {

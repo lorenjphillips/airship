@@ -18,6 +18,12 @@ pub struct Intent {
     common_identity: (u64, u64),
 }
 
+impl Intent {
+    pub(crate) fn source(&self) -> &Path {
+        &self.source
+    }
+}
+
 fn invalid(reason: &'static str) -> storage::Error {
     storage::Error::InvalidRequest(reason)
 }

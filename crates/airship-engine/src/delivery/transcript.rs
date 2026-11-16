@@ -7,74 +7,144 @@ use serde_json::{Value, json};
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     os::unix::fs::MetadataExt,
     path::Path,
     time::{Duration, Instant},
 };
+
+const PREFIX: &str = "t1";
+const LINE: u64 = 16 * 1024 * 1024;
+const FIRST: u64 = 1024 * 1024;
+const LARGEST: u64 = 64 * 1024 * 1024;
+const SLACK: u64 = 4 * 1024 * 1024;
+const PENDING: u64 = 8 * 1024 * 1024;
+const BUDGET: Duration = Duration::from_millis(1500);
+
+pub type Feed = Box<dyn FnMut(&Value, u64) -> Vec<TranscriptEvent>>;
+
+pub enum Window<'a> {
+    Tail(usize),
+    Before(&'a str, usize),
+    After(&'a str, usize),
+    Full(&'a str),
+}
 
 pub struct Snapshot {
     pub events: Vec<Value>,
     pub scope: String,
     pub source: super::Source,
     pub offsets: BTreeMap<String, u64>,
+    pub before: Option<String>,
+    pub cursor: Option<String>,
+    pub reset: bool,
+    full: bool,
 }
 
-pub fn read(
-    path: &Path,
+impl Snapshot {
+    pub fn page(self) -> Value {
+        let mut events = self.events;
+        for event in &mut events {
+            bound(event, self.full);
+        }
+        let mut page = json!({"events":events,"before":self.before,"cursor":self.cursor});
+        if self.reset {
+            page["reset"] = json!(true);
+        }
+        page
+    }
+}
+
+pub fn owns(cursor: &str) -> bool {
+    cursor
+        .strip_prefix(PREFIX)
+        .is_some_and(|rest| rest.starts_with('.'))
+}
+
+fn parts<const N: usize>(cursor: &str, scope: &str) -> Option<[u64; N]> {
+    let rest = cursor
+        .strip_prefix(PREFIX)?
+        .strip_prefix('.')?
+        .strip_prefix(scope)?;
+    let mut values = [0; N];
+    let mut fields = rest.split('.').skip(1);
+    for value in &mut values {
+        *value = fields.next()?.parse().ok()?;
+    }
+    fields.next().is_none().then_some(values)
+}
+
+#[derive(Default)]
+struct Scan {
+    events: Vec<Value>,
+    positions: BTreeMap<String, usize>,
+    first: Vec<u64>,
+    offsets: BTreeMap<String, u64>,
+    open: BTreeMap<String, u64>,
+    start: u64,
+    end: u64,
+    torn: bool,
+}
+
+struct Range<'a> {
+    start: u64,
+    emit: u64,
+    limit: u64,
+    stop: u64,
+    only: Option<&'a str>,
+}
+
+fn scan(
+    file: &File,
     session: &str,
+    range: Range,
     mut feed: impl FnMut(&Value, u64) -> Vec<TranscriptEvent>,
-) -> Result<Snapshot> {
-    let file = File::open(path)?;
-    let metadata = file.metadata()?;
-    if !metadata.is_file() {
-        return Err(Error::DeliveryCode("invalid_value"));
+) -> Result<Scan> {
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut offset = range.start;
+    let mut last = *b"\n";
+    if range.start > 0 {
+        reader.seek(SeekFrom::Start(range.start - 1))?;
+        offset = range.start - 1 + reader.skip_until(b'\n')? as u64;
+        reader.seek_relative(-1)?;
+        reader.read_exact(&mut last)?;
+    } else {
+        reader.seek(SeekFrom::Start(0))?;
     }
-    if metadata.len() > 64 * 1024 * 1024 {
-        return Err(Error::StoreBusy);
-    }
-    if path.extension().is_some_and(|extension| extension == "zst") {
-        return Ok(Snapshot {
-            events: vec![
-                json!({"id":hash(format!("{session}\0compressed").as_bytes()),"kind":"notice","ts":0.0,"text":"Compressed history is unavailable without a supported decoder.","truncated":false}),
-            ],
-            scope: hash(format!("{session}\0{}\0{}", metadata.dev(), metadata.ino()).as_bytes()),
-            source: super::Source {
-                path: path.display().to_string(),
-                device: metadata.dev(),
-                inode: metadata.ino(),
-                offset: metadata.len(),
-            },
-            offsets: BTreeMap::new(),
-        });
-    }
-    let mut reader = BufReader::new(file.take(64 * 1024 * 1024 + 1));
-    let deadline = Instant::now() + Duration::from_secs(2);
-    let mut offset = 0u64;
+    let mut result = Scan {
+        start: offset,
+        end: offset,
+        torn: last[0] != b'\n',
+        ..Scan::default()
+    };
     let mut line = Vec::new();
-    let mut events: Vec<Value> = Vec::new();
-    let mut positions = BTreeMap::new();
-    let mut offsets = BTreeMap::new();
-    let mut first = String::new();
-    loop {
-        if Instant::now() >= deadline || offset > 64 * 1024 * 1024 || events.len() > 100_000 {
-            return Err(Error::StoreBusy);
-        }
+    while offset < range.stop {
         line.clear();
-        let count = (&mut reader)
-            .take(4 * 1024 * 1024 + 1)
-            .read_until(b'\n', &mut line)?;
-        if count > 4 * 1024 * 1024 {
-            return Err(Error::DeliveryCode("content_too_large"));
-        }
-        if count == 0 || line.last() != Some(&b'\n') {
+        let mut count = (&mut reader).take(LINE).read_until(b'\n', &mut line)? as u64;
+        if count == 0 {
             break;
         }
-        if offset == 0 {
-            first = hash(&line);
+        let oversized = line.last() != Some(&b'\n') && count == LINE;
+        if oversized {
+            line.clear();
+            line.push(b'\n');
+            let skipped = reader.skip_until(b'\n')? as u64;
+            reader.seek_relative(-1)?;
+            reader.read_exact(&mut last)?;
+            if skipped == 0 || last[0] != b'\n' {
+                break;
+            }
+            count += skipped;
+        }
+        if line.last() != Some(&b'\n') {
+            break;
         }
         let start = offset;
-        offset += count as u64;
+        offset += count;
+        result.end = offset;
+        if oversized {
+            continue;
+        }
         let Ok(record) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
@@ -85,33 +155,244 @@ pub fn read(
             continue;
         }
         for event in feed(&record, start) {
-            let id = event.id.clone();
-            offsets.insert(id.clone(), start);
-            let value = serde_json::to_value(event)?;
-            if let Some(index) = positions.get(&id).copied() {
-                events[index] = value;
+            let running = event
+                .tool
+                .as_ref()
+                .is_some_and(|tool| tool["status"] == "running");
+            if running {
+                result.open.entry(event.id.clone()).or_insert(start);
             } else {
-                positions.insert(id, events.len());
-                events.push(value);
+                result.open.remove(&event.id);
+            }
+            if start < range.emit || range.only.is_some_and(|id| id != event.id) {
+                continue;
+            }
+            let id = event.id.clone();
+            let known = result.positions.get(&id).copied();
+            if start >= range.limit && known.is_none() {
+                continue;
+            }
+            result.offsets.insert(id.clone(), start);
+            let value = serde_json::to_value(event)?;
+            if let Some(index) = known {
+                result.events[index] = value;
+            } else {
+                result.positions.insert(id, result.events.len());
+                result.events.push(value);
+                result.first.push(start);
             }
         }
+        if start >= range.limit
+            && !result
+                .open
+                .keys()
+                .any(|id| result.positions.contains_key(id))
+        {
+            break;
+        }
     }
-    let after = reader.get_ref().get_ref().metadata()?;
-    if metadata.dev() != after.dev() || metadata.ino() != after.ino() || after.len() < offset {
+    Ok(result)
+}
+
+fn backwards(
+    file: &File,
+    session: &str,
+    end: u64,
+    (limit, stop): (u64, u64),
+    count: usize,
+    feed: &mut dyn FnMut() -> Feed,
+) -> Result<(Scan, Option<u64>)> {
+    let started = Instant::now();
+    let mut size = FIRST;
+    loop {
+        let start = end.saturating_sub(size);
+        let mut result = scan(
+            file,
+            session,
+            Range {
+                start,
+                emit: 0,
+                limit,
+                stop,
+                only: None,
+            },
+            feed(),
+        )?;
+        let wanting = result.events.len() <= count && size < LARGEST && started.elapsed() < BUDGET;
+        if start > 0 && (wanting || result.torn) {
+            size *= 4;
+            continue;
+        }
+        let mut cut = result.events.len().saturating_sub(count);
+        while cut > 0 && result.first[cut - 1] == result.first[cut] {
+            cut -= 1;
+        }
+        let before = if cut > 0 {
+            Some(result.first[cut])
+        } else {
+            (start > 0).then_some(result.start)
+        };
+        result.events.drain(..cut);
+        result.first.drain(..cut);
+        return Ok((result, before));
+    }
+}
+
+pub fn read(
+    path: &Path,
+    session: &str,
+    window: Window,
+    mut feed: impl FnMut() -> Feed,
+) -> Result<Snapshot> {
+    let mut file = File::open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() {
+        return Err(Error::DeliveryCode("invalid_value"));
+    }
+    let source = |offset| super::Source {
+        path: path.display().to_string(),
+        device: metadata.dev(),
+        inode: metadata.ino(),
+        offset,
+    };
+    if path.extension().is_some_and(|extension| extension == "zst") {
+        return Ok(Snapshot {
+            events: vec![
+                json!({"id":hash(format!("{session}\0compressed").as_bytes()),"kind":"notice","ts":0.0,"text":"Compressed history is unavailable without a supported decoder.","truncated":false}),
+            ],
+            scope: hash(format!("{session}\0{}\0{}", metadata.dev(), metadata.ino()).as_bytes()),
+            source: source(metadata.len()),
+            offsets: BTreeMap::new(),
+            before: None,
+            cursor: None,
+            reset: false,
+            full: false,
+        });
+    }
+    let mut first = Vec::new();
+    (&mut file).take(4096).read_to_end(&mut first)?;
+    let first = first
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
+    let scope = hash(
+        format!(
+            "{session}\0{}\0{}\0{}",
+            metadata.dev(),
+            metadata.ino(),
+            hash(first)
+        )
+        .as_bytes(),
+    );
+    let length = metadata.len();
+    let cursor = |result: &Scan| {
+        let resume = result
+            .open
+            .values()
+            .copied()
+            .filter(|offset| offset.saturating_add(PENDING) >= result.end)
+            .min()
+            .unwrap_or(result.end)
+            .min(result.end);
+        Some(format!("{PREFIX}.{scope}.{}.{resume}", result.end))
+    };
+    let position = |offset: u64| format!("{PREFIX}.{scope}.{offset}");
+    let mut reset = false;
+    let (result, before, full) = match window {
+        Window::Full(id) => {
+            let only = |start| Range {
+                start,
+                emit: 0,
+                limit: u64::MAX,
+                stop: u64::MAX,
+                only: Some(id),
+            };
+            let mut result = scan(&file, session, only(length.saturating_sub(PENDING)), feed())?;
+            if result.events.is_empty() && result.start > 0 {
+                result = scan(&file, session, only(0), feed())?;
+            }
+            if result.events.is_empty() {
+                return Err(Error::DeliveryCode("invalid_value"));
+            }
+            (result, None, true)
+        }
+        Window::Before(token, count) => {
+            let [end] = parts::<1>(token, &scope).ok_or(Error::DeliveryCode("invalid_value"))?;
+            if count == 0 || end > length {
+                return Err(Error::DeliveryCode("invalid_value"));
+            }
+            let (result, before) = backwards(
+                &file,
+                session,
+                end,
+                (end, end.saturating_add(SLACK)),
+                count,
+                &mut feed,
+            )?;
+            (result, before, false)
+        }
+        Window::After(token, count) => {
+            match parts::<2>(token, &scope).filter(|[emitted, resume]| {
+                resume <= emitted && *emitted <= length && length - emitted <= LARGEST / 2
+            }) {
+                Some([emitted, resume]) => {
+                    let result = scan(
+                        &file,
+                        session,
+                        Range {
+                            start: resume,
+                            emit: emitted,
+                            limit: u64::MAX,
+                            stop: u64::MAX,
+                            only: None,
+                        },
+                        feed(),
+                    )?;
+                    (result, None, false)
+                }
+                None => {
+                    reset = true;
+                    let (result, before) = backwards(
+                        &file,
+                        session,
+                        length,
+                        (u64::MAX, u64::MAX),
+                        count.max(1),
+                        &mut feed,
+                    )?;
+                    (result, before, false)
+                }
+            }
+        }
+        Window::Tail(count) => {
+            if count == 0 {
+                return Err(Error::DeliveryCode("invalid_value"));
+            }
+            let (result, before) = backwards(
+                &file,
+                session,
+                length,
+                (u64::MAX, u64::MAX),
+                count,
+                &mut feed,
+            )?;
+            (result, before, false)
+        }
+    };
+    let after = file.metadata()?;
+    if metadata.dev() != after.dev() || metadata.ino() != after.ino() || after.len() < result.end {
         return Err(Error::RevisionChanged);
     }
+    let follows = matches!(window, Window::Tail(_) | Window::After(..));
     Ok(Snapshot {
-        events,
-        offsets,
-        source: super::Source {
-            path: path.display().to_string(),
-            device: metadata.dev(),
-            inode: metadata.ino(),
-            offset: after.len(),
-        },
-        scope: hash(
-            format!("{session}\0{}\0{}\0{first}", metadata.dev(), metadata.ino()).as_bytes(),
-        ),
+        cursor: follows.then(|| cursor(&result)).flatten(),
+        before: before.map(position),
+        source: source(result.end),
+        events: result.events,
+        offsets: result.offsets,
+        scope,
+        reset,
+        full,
     })
 }
 
@@ -150,123 +431,186 @@ pub fn bound(event: &mut Value, full: bool) {
     event["truncated"] = json!(truncated);
 }
 
-pub fn page(
-    snapshot: Snapshot,
-    tail: usize,
-    before: &str,
-    full: &str,
-    around: &str,
-) -> Result<Value> {
-    if tail == 0 {
-        return Err(Error::DeliveryCode("invalid_value"));
-    }
-    if !full.is_empty() && !before.is_empty()
-        || !around.is_empty() && (!before.is_empty() || !full.is_empty())
-    {
-        return Err(Error::DeliveryCode("bad_args"));
-    }
-    let Snapshot {
-        mut events,
-        scope,
-        source,
-        ..
-    } = snapshot;
-    let mut end = events.len();
-    if !before.is_empty() {
-        let prefix = format!("{scope}:");
-        let token = before
-            .strip_prefix(&prefix)
-            .ok_or(Error::DeliveryCode("invalid_value"))?;
-        let (length, id) = token
-            .split_once(':')
-            .ok_or(Error::DeliveryCode("invalid_value"))?;
-        let length = length
-            .parse::<u64>()
-            .map_err(|_| Error::DeliveryCode("invalid_value"))?;
-        if length > source.offset {
-            return Err(Error::DeliveryCode("invalid_value"));
-        }
-        end = events
-            .iter()
-            .position(|event| event["id"] == id)
-            .ok_or(Error::DeliveryCode("invalid_value"))?;
-    }
-    let mut start = end.saturating_sub(tail);
-    let selected = if !full.is_empty() { full } else { around };
-    if !selected.is_empty() {
-        let index = events
-            .iter()
-            .position(|event| event["id"] == selected)
-            .ok_or(Error::DeliveryCode("invalid_value"))?;
-        if !full.is_empty() {
-            start = index;
-            end = index + 1;
-        } else {
-            start = index.saturating_sub(tail / 2);
-            end = start.saturating_add(tail).min(events.len());
-        }
-    }
-    let before = (start > 0).then(|| {
-        format!(
-            "{scope}:{}:{}",
-            source.offset,
-            events[start]["id"].as_str().unwrap_or_default()
-        )
-    });
-    let cursor = events
-        .get(end.saturating_sub(1))
-        .and_then(|event| event["id"].as_str())
-        .map(|id| format!("{scope}:{}:{id}", source.offset));
-    events.truncate(end);
-    events.drain(..start);
-    for event in &mut events {
-        bound(event, !full.is_empty());
-    }
-    Ok(json!({"events":events,"before":before,"cursor":cursor}))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runtimes::ReadAdapter;
+    use std::io::Write;
 
-    fn snapshot() -> Snapshot {
-        Snapshot {
-            scope: "session-source".into(),
-            events: (0..5).map(|index| json!({"id":index.to_string(),"text":"body","kind":"user","ts":0.0,"truncated":false})).collect(),
-            source: crate::delivery::Source {
-                path: "/fixture/transcript.jsonl".into(),
-                device: 0,
-                inode: 0,
-                offset: 0,
-            },
-            offsets: BTreeMap::new(),
+    const SESSION: &str = "12345678-1234-4234-8234-123456789abc";
+
+    struct Fixture(std::path::PathBuf);
+    impl Fixture {
+        fn new() -> Result<Self> {
+            let root = std::env::temp_dir().join(format!(
+                "airship-delivery-transcript-{}",
+                crate::operations::random_hex(16)?
+            ));
+            std::fs::create_dir(&root)?;
+            Ok(Self(root))
+        }
+        fn path(&self) -> std::path::PathBuf {
+            self.0.join("session.jsonl")
+        }
+        fn append(&self, records: &[Value]) -> Result<()> {
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(self.path())?;
+            for record in records {
+                serde_json::to_writer(&mut file, record)?;
+                file.write_all(b"\n")?;
+            }
+            Ok(())
+        }
+        fn read(&self, window: Window) -> Result<Snapshot> {
+            ReadAdapter::Claude.read_transcript(&self.path(), SESSION, window)
+        }
+    }
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
         }
     }
 
+    fn user(index: usize, text: &str) -> Value {
+        json!({"type":"user","sessionId":SESSION,"uuid":format!("user-{index}"),"timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"text","text":text}]}})
+    }
+    fn call(id: &str) -> Value {
+        json!({"type":"assistant","sessionId":SESSION,"uuid":format!("call-{id}"),"timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"tool_use","id":id,"name":"Bash","input":{"command":"printf fixture"}}]}})
+    }
+    fn result(id: &str) -> Value {
+        json!({"type":"user","sessionId":SESSION,"uuid":format!("result-{id}"),"timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"tool_result","tool_use_id":id,"content":"done"}]}})
+    }
+    fn texts(page: &Value) -> Vec<String> {
+        page["events"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|event| event["text"].as_str().unwrap_or_default().to_owned())
+            .collect()
+    }
+
     #[test]
-    fn paging_is_chronological_and_rejects_foreign_cursors() -> Result<()> {
-        let page1 = page(snapshot(), 2, "", "", "")?;
-        assert_eq!(page1["events"][0]["id"], "3");
-        let page2 = page(
-            snapshot(),
-            2,
-            page1["before"].as_str().ok_or(Error::NotFound)?,
-            "",
-            "",
-        )?;
-        assert_eq!(page2["events"][0]["id"], "1");
-        let oldest = page(
-            snapshot(),
-            2,
-            page2["before"].as_str().ok_or(Error::NotFound)?,
-            "",
-            "",
-        )?;
-        assert_eq!(oldest["events"].as_array().map(Vec::len), Some(1));
+    fn pages_walk_backwards_without_gaps_and_reject_foreign_cursors() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let records: Vec<_> = (0..5)
+            .map(|index| user(index, &format!("m{index}")))
+            .collect();
+        fixture.append(&records)?;
+        let latest = fixture.read(Window::Tail(2))?.page();
+        assert_eq!(texts(&latest), ["m3", "m4"]);
+        let before = latest["before"].as_str().ok_or(Error::NotFound)?;
+        assert!(owns(before));
+        let middle = fixture.read(Window::Before(before, 2))?.page();
+        assert_eq!(texts(&middle), ["m1", "m2"]);
+        assert!(middle["cursor"].is_null());
+        let oldest = fixture
+            .read(Window::Before(
+                middle["before"].as_str().ok_or(Error::NotFound)?,
+                2,
+            ))?
+            .page();
+        assert_eq!(texts(&oldest), ["m0"]);
         assert!(oldest["before"].is_null());
-        assert!(page(snapshot(), 2, "foreign:3", "", "").is_err());
-        assert!(page(snapshot(), 0, "", "", "").is_err());
-        assert!(page(snapshot(), 2, "", "unknown", "").is_err());
+        assert!(fixture.read(Window::Before("t1.foreign.3", 2)).is_err());
+        assert!(fixture.read(Window::Before("foreign", 2)).is_err());
+        assert!(fixture.read(Window::Tail(0)).is_err());
+        assert!(fixture.read(Window::Full("unknown")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn cursor_returns_only_appended_events_and_completes_earlier_calls() -> Result<()> {
+        let fixture = Fixture::new()?;
+        fixture.append(&[user(0, "first"), call("tool-a")])?;
+        let latest = fixture.read(Window::Tail(50))?.page();
+        assert_eq!(latest["events"].as_array().map(Vec::len), Some(2));
+        assert_eq!(latest["events"][1]["tool"]["status"], "running");
+        let cursor = latest["cursor"].as_str().ok_or(Error::NotFound)?.to_owned();
+        let idle = fixture.read(Window::After(&cursor, 50))?.page();
+        assert_eq!(idle["events"].as_array().map(Vec::len), Some(0));
+        assert_eq!(idle["cursor"], latest["cursor"]);
+        assert!(idle.get("reset").is_none());
+        fixture.append(&[user(1, "second"), result("tool-a")])?;
+        let delta = fixture.read(Window::After(&cursor, 50))?.page();
+        assert_eq!(texts(&delta), ["second", ""]);
+        assert_eq!(delta["events"][1]["id"], latest["events"][1]["id"]);
+        assert_eq!(delta["events"][1]["tool"]["status"], "ok");
+        let settled = delta["cursor"].as_str().ok_or(Error::NotFound)?;
+        let fields: Vec<_> = settled.rsplitn(3, '.').collect();
+        assert_eq!(fields[0], fields[1]);
+        let mut partial = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fixture.path())?;
+        partial.write_all(b"{\"type\":\"user\"")?;
+        let waiting = fixture.read(Window::After(settled, 50))?.page();
+        assert_eq!(waiting["events"].as_array().map(Vec::len), Some(0));
+        assert_eq!(waiting["cursor"], delta["cursor"]);
+        Ok(())
+    }
+
+    #[test]
+    fn replaced_or_shortened_source_resets_to_a_fresh_page() -> Result<()> {
+        let fixture = Fixture::new()?;
+        fixture.append(&[user(0, "first"), user(1, "second")])?;
+        let latest = fixture.read(Window::Tail(50))?.page();
+        let cursor = latest["cursor"].as_str().ok_or(Error::NotFound)?.to_owned();
+        std::fs::write(fixture.path(), b"")?;
+        fixture.append(&[user(2, "replacement")])?;
+        let fresh = fixture.read(Window::After(&cursor, 50))?.page();
+        assert_eq!(fresh["reset"], true);
+        assert_eq!(texts(&fresh), ["replacement"]);
+        Ok(())
+    }
+
+    #[test]
+    fn oversized_records_and_large_histories_are_read_from_the_tail() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let filler = "x".repeat(64 * 1024);
+        let records: Vec<_> = (0..40).map(|index| user(index, &filler)).collect();
+        fixture.append(&records)?;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fixture.path())?;
+        file.write_all(b"{\"type\":\"user\",\"padding\":\"")?;
+        let block = vec![b'y'; 1024 * 1024];
+        for _ in 0..17 {
+            file.write_all(&block)?;
+        }
+        file.write_all(b"\"}\n")?;
+        drop(file);
+        fixture.append(&[user(41, &"é".repeat(9000)), user(42, "latest")])?;
+        let snapshot = fixture.read(Window::Tail(3))?;
+        let last = snapshot.events[1]["id"]
+            .as_str()
+            .ok_or(Error::NotFound)?
+            .to_owned();
+        let page = snapshot.page();
+        assert_eq!(page["events"].as_array().map(Vec::len), Some(3));
+        assert_eq!(page["events"][2]["text"], "latest");
+        assert_eq!(
+            page["events"][1]["text"].as_str().map(str::len),
+            Some(16384)
+        );
+        assert_eq!(page["events"][1]["truncated"], true);
+        assert!(page["before"].is_string());
+        let full = fixture.read(Window::Full(&last))?.page();
+        assert_eq!(
+            full["events"][0]["text"].as_str().map(str::len),
+            Some(18000)
+        );
+        let earliest = fixture.read(Window::Full(
+            fixture
+                .read(Window::Before(
+                    page["before"].as_str().ok_or(Error::NotFound)?,
+                    100,
+                ))?
+                .events[0]["id"]
+                .as_str()
+                .ok_or(Error::NotFound)?,
+        ))?;
+        assert_eq!(earliest.events.len(), 1);
         Ok(())
     }
 
@@ -284,48 +628,5 @@ mod tests {
             Some(70000)
         );
         assert_eq!(full["truncated"], false);
-    }
-    #[test]
-    fn native_reads_page_beyond_observation_window_and_recover_full_text() -> Result<()> {
-        use std::io::Write;
-        let root = std::env::temp_dir().join(format!(
-            "airship-delivery-transcript-{}",
-            crate::operations::random_hex(16)?
-        ));
-        std::fs::create_dir(&root)?;
-        let result = (|| -> Result<()> {
-            let path = root.join("session.jsonl");
-            let mut file = File::create(&path)?;
-            let session = "12345678-1234-4234-8234-123456789abc";
-            for index in 0..1100 {
-                serde_json::to_writer(
-                    &mut file,
-                    &json!({"type":"user","sessionId":session,"uuid":index.to_string(),"timestamp":"2026-01-01T00:00:00Z","message":{"content":[{"type":"text","text":if index==1099 {"é".repeat(9000)} else {format!("native {index}")}}]}}),
-                )?;
-                file.write_all(b"\n")?;
-            }
-            file.sync_all()?;
-            let snapshot = crate::runtimes::ReadAdapter::Claude.read_transcript(&path, session)?;
-            assert_eq!(snapshot.events.len(), 1100);
-            let last = snapshot.events[1099]["id"]
-                .as_str()
-                .ok_or(Error::NotFound)?
-                .to_owned();
-            let full = page(snapshot, 1, "", &last, "")?;
-            assert_eq!(
-                full["events"][0]["text"].as_str().map(str::len),
-                Some(18000)
-            );
-            let snapshot = crate::runtimes::ReadAdapter::Claude.read_transcript(&path, session)?;
-            let tail = page(snapshot, 1, "", "", "")?;
-            assert_eq!(
-                tail["events"][0]["text"].as_str().map(str::len),
-                Some(16384)
-            );
-            assert_eq!(tail["events"][0]["truncated"], true);
-            Ok(())
-        })();
-        std::fs::remove_dir_all(root)?;
-        result
     }
 }

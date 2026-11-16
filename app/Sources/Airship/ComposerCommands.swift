@@ -12,7 +12,7 @@ import Observation
     private var token = UUID()
     private var loadedAt = Date.distantPast
     static func identity(_ target: TermTarget, store: AirshipStore) -> String {
-        let unit = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
+        let unit = store.unit(target.host, target.target)
         return "\(target.id)|\(unit?.runtime ?? "")|\(unit?.dir ?? "")"
     }
     func isReady(for key: String) -> Bool { ready && identity == key }

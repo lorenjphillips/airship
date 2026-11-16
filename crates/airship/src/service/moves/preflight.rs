@@ -382,8 +382,9 @@ pub(in crate::service) async fn inspect_preflight(
     let root = units::snapshot(service)
         .await?
         .launches
-        .into_iter()
+        .iter()
         .find(|launch| launch.id == saved.launch_id)
+        .cloned()
         .and_then(|launch| launch.root);
     let tree = if let Some(root) =
         root.filter(|_| native_failure.is_none() && saved.phase == "live")

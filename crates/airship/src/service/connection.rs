@@ -64,7 +64,7 @@ pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) ->
             host_id: service.host.clone(),
             generation: service.generation.clone(),
             capabilities: vec!["status".into(), "operations".into()],
-            limits: json!({"frame_bytes": 1048576, "schema_version": 2}),
+            limits: json!({"frame_bytes": 1048576, "schema_version": 2, "peers": bridge::health::peers(&service.home)}),
         },
     )
     .await?;
@@ -171,11 +171,12 @@ pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) ->
                     .load(std::sync::atomic::Ordering::Acquire)
             {
                 let worker = service.clone();
-                let mut jobs = service.jobs.lock().await;
-                while jobs.try_join_next().is_some() {}
-                jobs.spawn(async move {
-                    let _ = session_cmds::collect_status(&worker).await;
-                });
+                service
+                    .jobs
+                    .spawn(async move {
+                        let _ = session_cmds::collect_status(&worker).await;
+                    })
+                    .await;
             }
             if timeout_ms > 0
                 && timeout_ms <= 30000
@@ -504,12 +505,13 @@ pub(super) async fn finish(
                     let result = if let Err(failure) = armed {
                         Err(failure)
                     } else {
-                        let mut jobs = service.jobs.lock().await;
-                        while jobs.try_join_next().is_some() {}
-                        jobs.spawn(async move {
-                            let _ = completed.send(delivery::run_job(&worker, &operation).await);
-                        });
-                        drop(jobs);
+                        service
+                            .jobs
+                            .spawn(async move {
+                                let _ =
+                                    completed.send(delivery::run_job(&worker, &operation).await);
+                            })
+                            .await;
                         if receipt.delivery_async {
                             Ok(None)
                         } else {
@@ -589,18 +591,17 @@ pub(super) async fn finish(
                     let operation = operation.clone();
                     let (completed, outcome) = tokio::sync::oneshot::channel();
                     let rehydrate_job = matches!(command, "_rehydrate" | "adopt");
-                    {
-                        let mut jobs = service.jobs.lock().await;
-                        while jobs.try_join_next().is_some() {}
-                        jobs.spawn(async move {
+                    service
+                        .jobs
+                        .spawn(async move {
                             let result = if rehydrate_job {
                                 session_cmds::run_job(&worker, &operation).await
                             } else {
                                 units::run_job(&worker, &operation).await
                             };
                             let _ = completed.send(result);
-                        });
-                    }
+                        })
+                        .await;
                     let outcome = outcome.await.map_err(io::Error::other)?;
                     match outcome {
                         Ok(result) => data = result,

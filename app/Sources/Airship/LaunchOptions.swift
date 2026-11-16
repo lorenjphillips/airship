@@ -157,6 +157,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
     private(set) var snapshot = LaunchSnapshot()
     private(set) var loadedAt: Date?
     private(set) var refreshing = false
+    @ObservationIgnored private(set) var requested = false
     private(set) var revision = 0
     @ObservationIgnored private let cache: URL?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -197,6 +198,7 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
     func refresh(runner: any CLIRunner, inventory: [String], force: Bool = false) {
         if let loadedAt, !force, Date().timeIntervalSince(loadedAt) < 20 { return }
         guard task == nil else { return }
+        requested = true
         refreshing = true
         task = Task { [weak self] in
             async let optionsRead = runner.run(["launch-options", "--host", "all"], host: nil, timeout: 12)

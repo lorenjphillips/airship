@@ -76,13 +76,13 @@ fn receipt_service(home: &Path, uid: u32) -> Result<Service, Box<dyn std::error:
         generation: "fixture-generation".into(),
         stop,
         ingress: Arc::new(Semaphore::new(1024)),
-        jobs: tokio::sync::Mutex::new(JoinSet::new()),
+        jobs: Default::default(),
         tick_gate: tokio::sync::Mutex::new(()),
         maintenance: std::sync::atomic::AtomicBool::new(false),
         maintenance_owner: false,
         identity_maintenance: std::sync::atomic::AtomicBool::new(false),
         upgrade_maintenance: std::sync::atomic::AtomicBool::new(false),
-        config_retry: std::sync::atomic::AtomicBool::new(false),
+        connections: Default::default(),
         uninstall: std::sync::Mutex::new(None),
     })
 }

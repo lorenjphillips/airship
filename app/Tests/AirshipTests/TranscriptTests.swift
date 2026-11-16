@@ -30,15 +30,15 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(history.items.count, ChatHistory.limit)
         XCTAssertEqual(history.preparations, ChatHistory.limit, "off-window markdown is never prepared")
         let count = history.preparations
-        let nextFirst = history.items[1].id
+        let first = history.items[0].id
         let unchanged = try XCTUnwrap(history.items.last?.event)
         history.apply([unchanged])
         XCTAssertEqual(history.preparations, count)
         history.apply([TranscriptEvent(id: "appended", kind: "assistant", text: "New **message**")])
         XCTAssertEqual(history.preparations, count + 1, "append must not prepare existing messages again")
-        XCTAssertEqual(history.items.count, ChatHistory.limit)
+        XCTAssertEqual(history.items.count, ChatHistory.limit + 1, "appending never replaces the window")
         XCTAssertEqual(history.items.last?.id, "appended")
-        XCTAssertEqual(history.items.first?.id, nextFirst)
+        XCTAssertEqual(history.items.first?.id, first)
     }
 
     @MainActor func testClosingChatEndsFollowerAndLeavesNoPipeSpin() async throws {
@@ -68,16 +68,60 @@ final class TranscriptTests: XCTestCase {
         XCTAssertLessThan(cpu() - before, 0.2)
     }
 
-    func testEarlierHistoryWaitsForLatestAndEvictsPreparedRows() {
+    func testBrowsingHoldsLiveEventsUntilFollowAndNeverDropsThem() {
         let history = ChatHistory()
         history.apply([TranscriptEvent(id: "one", kind: "assistant", text: "First")])
-        history.browsing = true
+        history.browse()
         history.apply([TranscriptEvent(id: "two", kind: "assistant", text: "Second")])
+        history.apply([TranscriptEvent(id: "two", kind: "assistant", text: "Second, finished")])
         XCTAssertEqual(history.pending, 1)
         XCTAssertEqual(history.items.map(\.id), ["one"])
+        history.apply([TranscriptEvent(id: "one", kind: "assistant", text: "First, edited")])
+        XCTAssertEqual(history.items.first?.event.text, "First, edited", "shown rows still update in place")
         history.apply([TranscriptEvent(id: "zero", kind: "user", text: "Earlier")], earlier: true)
         XCTAssertEqual(history.items.map(\.id), ["zero", "one"])
+        history.follow()
+        XCTAssertFalse(history.browsing)
+        XCTAssertEqual(history.pending, 0)
+        XCTAssertEqual(history.items.map(\.id), ["zero", "one", "two"])
+        XCTAssertEqual(history.items.last?.event.text, "Second, finished")
         history.reset(); XCTAssertTrue(history.items.isEmpty)
+    }
+    func testWindowIsAppendOnlyAndTrimsFromTheTopWithAUsableCursor() {
+        let history = ChatHistory()
+        let events = (0..<ChatHistory.limit).map { TranscriptEvent(id: "event-\($0)", kind: "assistant", text: "Message \($0)") }
+        history.replace(TranscriptPage(session_id: "session", events: events, before: "scope:42:event-0", cursor: "scope:42:event-399"))
+        let first = history.items[0]
+        for index in 0..<ChatHistory.slack {
+            history.apply([TranscriptEvent(id: "live-\(index)", kind: "assistant", text: "Live \(index)")])
+        }
+        XCTAssertEqual(history.items.count, ChatHistory.limit + ChatHistory.slack)
+        XCTAssertEqual(history.items.first, first, "rows keep their identity while the window grows")
+        XCTAssertEqual(history.before, "scope:42:event-0")
+        history.apply([TranscriptEvent(id: "live-overflow", kind: "assistant", text: "Overflow")])
+        XCTAssertEqual(history.items.count, ChatHistory.limit)
+        XCTAssertEqual(history.items.last?.id, "live-overflow")
+        XCTAssertEqual(history.items.first?.id, "event-101")
+        XCTAssertEqual(history.before, "scope:42:event-101", "paging back resumes exactly where the window was trimmed")
+        let unknown = ChatHistory()
+        unknown.replace(TranscriptPage(session_id: "session", events: events))
+        for index in 0...ChatHistory.slack { unknown.apply([TranscriptEvent(id: "live-\(index)", kind: "assistant", text: "Live")]) }
+        XCTAssertEqual(unknown.items.count, ChatHistory.limit + ChatHistory.slack + 1, "no trim without a cursor to page back with")
+    }
+    func testRereadEventsWithNewBindingFieldsDoNotInvalidateRows() {
+        let history = ChatHistory()
+        history.apply([TranscriptEvent(id: "one", kind: "assistant", text: "Same **text**")])
+        let revision = history.revision, prepared = history.preparations
+        var again = TranscriptEvent(id: "one", kind: "assistant", text: "Same **text**")
+        again.unit_id = "unit"; again.launch_id = "launch"; again.conversation_revision = 3; again.session_id = "session"
+        history.apply([again])
+        XCTAssertEqual(history.revision, revision)
+        XCTAssertEqual(history.preparations, prepared)
+        history.toggle("one"); XCTAssertTrue(history.expanded.contains("one"))
+        history.replace(TranscriptPage(session_id: "session", events: [again]))
+        XCTAssertEqual(history.preparations, prepared)
+        XCTAssertTrue(history.expanded.contains("one"), "expansion survives a refresh of the same row")
+        history.toggle("one"); XCTAssertFalse(history.expanded.contains("one"))
     }
     func testSameBatchToolResultWinsAndTailRefreshReusesPreparedRows() {
         let history = ChatHistory()
@@ -101,8 +145,9 @@ final class TranscriptTests: XCTestCase {
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
         store.openTerminal("studio", "planner")
         let target = store.terminal!
+        store.terminalModes[target.id] = false
         await store.chat.open(target, store: store)
-        XCTAssertNotEqual(store.terminalModes[target.id], true)
+        XCTAssertFalse(store.showsTerminal(target))
         XCTAssertNotNil(store.chat.unavailable)
         XCTAssertFalse(cli.calls.contains { $0.contains("--follow") })
         store.terminalModes[target.id] = false

@@ -18,10 +18,17 @@ struct LaneChoice: Equatable {
     var command: [String] = []
     var lane: LaneChoice?
     var opened: TermTarget?
+    var pristine = false
+    var inherited: (host: String, cwd: String)?
 
     init(_ target: LaunchTarget) { self.target = target }
 
     var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    var editable: Bool { opened == nil && !busy }
+
+    func attach(_ urls: [URL]) {
+        for url in urls where url.isFileURL && !attachments.contains(url) { attachments.append(url) }
+    }
 }
 
 struct SavedThreadDraft: Codable, Equatable {
@@ -38,7 +45,18 @@ struct SavedThreadDraft: Codable, Equatable {
 
     func refreshLaunchCatalog(force: Bool = false) {
         guard active else { return }
+        let before = launchCatalog.snapshot
         launchCatalog.refresh(runner: cli, inventory: hosts, force: force)
+        Task {
+            await launchCatalog.settle()
+            guard active, launchCatalog.snapshot != before, let draft = pendingSession, draft.opened == nil, !draft.busy else { return }
+            let local = inventory.first(where: \.isLocal)?.id
+            if draft.pristine, before.hosts.isEmpty {
+                draft.target = LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: draft.inherited)
+            } else {
+                draft.target = LaunchResolver.repair(draft.target, previous: draft.target, snapshot: launchCatalog.snapshot, local: local)
+            }
+        }
     }
 
     func beginNew(host: String? = nil, folder: String? = nil, lane: Bool = false) {
@@ -69,6 +87,8 @@ struct SavedThreadDraft: Codable, Equatable {
         }
         let draft = ThreadDraft(LaunchResolver.initial(snapshot: launchCatalog.snapshot, local: local, inherit: inherit, saved: saved?.target))
         draft.text = saved?.text ?? ""
+        draft.pristine = saved == nil
+        draft.inherited = inherit
         if lane { draft.lane = LaneChoice(role: framework.laneRoles.first?.name ?? "") }
         pendingSession = draft
         showDraft()
@@ -94,6 +114,7 @@ struct SavedThreadDraft: Codable, Equatable {
         let previous = draft.target
         var next = previous
         mutate(&next)
+        draft.pristine = false
         draft.target = LaunchResolver.repair(next, previous: previous, snapshot: launchCatalog.snapshot, local: inventory.first(where: \.isLocal)?.id)
         if draft.target != previous { draft.failure = nil }
         saveNewDraft(draft)
@@ -172,17 +193,16 @@ struct SavedThreadDraft: Codable, Equatable {
         if showing {
             ShellState.shared.terminalAutofocus = true
             ShellState.shared.selection = .unit(host: host, name: name)
-            terminalModes[target.id] = terminal
+            if terminal { terminalModes[target.id] = true } else if !text.isEmpty || !staged.isEmpty { terminalModes[target.id] = false }
             openTerminal(host, name, unit: unit)
             NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         }
-        if !staged.isEmpty { stageFiles(staged, target: target, destination: .chat) }
+        if showing, !staged.isEmpty { dropFiles(DroppedFiles(urls: staged), on: target) }
         refreshLaunchCatalog(force: true)
     }
 
     func showModelPicker(_ host: String, _ unit: Unit) {
         openTerminal(host, unit.displayName, unit: unit)
-        terminalModes[host + "|" + unit.displayName] = false
         Task {
             try? await Task.sleep(for: .milliseconds(300))
             NotificationCenter.default.post(name: .airshipSessionChip, object: ComposerChipKey.model.rawValue)

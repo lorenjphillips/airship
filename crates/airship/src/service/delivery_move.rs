@@ -86,8 +86,9 @@ pub(in crate::service) async fn move_continuation(
     let root = units::snapshot(service)
         .await?
         .launches
-        .into_iter()
+        .iter()
         .find(|row| row.id == saved.launch_id)
+        .cloned()
         .and_then(|row| row.root)
         .ok_or_else(|| error("move_frozen", "move input launch root unavailable"))?
         .managed()

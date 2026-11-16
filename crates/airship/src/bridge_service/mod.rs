@@ -1,4 +1,5 @@
 use inbound::revalidate;
+pub(super) mod health;
 mod inbound;
 pub(super) use inbound::inbound;
 
@@ -97,13 +98,33 @@ async fn context(service: &Service) -> Result<Context, ErrorRecord> {
     }
 }
 
+#[cfg(not(test))]
+fn search_path(_home: &Path) -> std::ffi::OsString {
+    std::env::var_os("PATH").unwrap_or_default()
+}
+
+#[cfg(test)]
+static SEARCH_PATHS: std::sync::Mutex<BTreeMap<PathBuf, PathBuf>> =
+    std::sync::Mutex::new(BTreeMap::new());
+
+#[cfg(test)]
+fn search_path(home: &Path) -> std::ffi::OsString {
+    SEARCH_PATHS
+        .lock()
+        .ok()
+        .and_then(|paths| paths.get(home).cloned())
+        .map(PathBuf::into_os_string)
+        .or_else(|| std::env::var_os("PATH"))
+        .unwrap_or_default()
+}
+
 fn ssh(home: &Path, host: &str, peer: &transport::Enrollment) -> Result<SshRoute, ErrorRecord> {
     let document = airship_engine::config::document::Document::load(home)?;
     let alias = document.raw["hosts"][host]["ssh"]
         .as_str()
         .ok_or_else(|| error("host_not_found", "host has no SSH route"))?
         .to_owned();
-    let executable = std::env::split_paths(&std::env::var_os("PATH").unwrap_or_default())
+    let executable = std::env::split_paths(&search_path(home))
         .filter(|path| path.is_absolute())
         .map(|path| path.join("ssh"))
         .find(|path| path.is_file())
@@ -111,14 +132,7 @@ fn ssh(home: &Path, host: &str, peer: &transport::Enrollment) -> Result<SshRoute
     Ok(SshRoute {
         executable,
         alias,
-        options: vec![
-            "-o".into(),
-            "ControlMaster=auto".into(),
-            "-o".into(),
-            "ControlPersist=60".into(),
-            "-o".into(),
-            format!("ControlPath={}/run/cm-%C", home.display()),
-        ],
+        options: Vec::new(),
         binary: format!("{}/bin/airship", peer.endpoint.identity.home),
     })
 }
@@ -136,17 +150,56 @@ async fn connect_with_context(
     context: Context,
     bulk: bool,
 ) -> Result<transport::MultiplexedChannel, ErrorRecord> {
-    let peer = context.trust.enrollment(host).map_err(failure)?;
-    ssh(&service.home, host, &peer)?
-        .connect_persistent(
-            &context.identity,
-            &context.trust,
-            &peer.endpoint.identity,
-            &context.pool,
-            bulk,
-        )
-        .await
-        .map_err(failure)
+    let connected = async {
+        let peer = context.trust.enrollment(host).map_err(failure)?;
+        ssh(&service.home, host, &peer)?
+            .connect_persistent(
+                &context.identity,
+                &context.trust,
+                &peer.endpoint.identity,
+                &context.pool,
+                bulk,
+            )
+            .await
+            .map_err(failure)
+    }
+    .await;
+    health::observe(&service.home, host, connected)
+}
+
+const FANOUT_DEADLINE: Duration = Duration::from_secs(3);
+const REPORT_DEADLINE: Duration = Duration::from_secs(8);
+
+fn fanout_deadline(spec: &catalog::CommandSpec, invocation: &Invocation) -> Option<Duration> {
+    if spec.effect_for(&invocation.arguments) != catalog::Effect::Read {
+        return None;
+    }
+    Some(match spec.id {
+        CommandId::Search | CommandId::Doctor | CommandId::FrameworkValidate => REPORT_DEADLINE,
+        _ => FANOUT_DEADLINE,
+    })
+}
+
+async fn within_deadline(
+    service: &Service,
+    host: &str,
+    deadline: Option<Duration>,
+    request: impl std::future::Future<Output = Result<Envelope, ErrorRecord>>,
+) -> Result<Envelope, ErrorRecord> {
+    let Some(deadline) = deadline.filter(|_| host != service.host) else {
+        return request.await;
+    };
+    match tokio::time::timeout(deadline, request).await {
+        Ok(result) => result,
+        Err(_) => {
+            let failure = error(
+                "unreachable",
+                format!("host did not answer within {} s", deadline.as_secs()),
+            );
+            health::record(&service.home, host, Some(&failure));
+            Err(failure)
+        }
+    }
 }
 
 fn bulk_request(invocation: &Invocation, body: Option<&str>) -> bool {
@@ -606,6 +659,7 @@ async fn fanout(
         let accepted = accepted.clone();
         invocation.options.insert("host".into(), json!(host));
         let search = invocation.command == CommandId::Search;
+        let deadline = fanout_deadline(spec, &invocation);
         tasks.spawn(async move {
             let result = async {
                 let _permit = permits
@@ -658,11 +712,11 @@ async fn fanout(
                 }
             };
             let result = if search {
-                tokio::time::timeout(Duration::from_secs(8), result)
+                tokio::time::timeout(REPORT_DEADLINE, result)
                     .await
                     .unwrap_or_else(|_| Err(error("timeout", "search host deadline exceeded")))
             } else {
-                result.await
+                within_deadline(&service, &host, deadline, result).await
             };
             (host, result)
         });
@@ -759,10 +813,13 @@ fn aggregate(
                     .as_array()
                     .and_then(|rows| rows.iter().find(|row| row["id"] == host))
                     .cloned()
-                    .unwrap_or_else(|| json!({"id":host,"label":host,"stale_s":null}));
+                    .unwrap_or_else(|| json!({"id":host,"label":host}));
                 row["reachable"] = json!(reachable);
                 row["error"] = json!(failure);
                 envelope.data = json!({"hosts":[row]});
+            } else if !reports && data["hosts"].is_array() {
+                envelope.data =
+                    json!({"hosts":[{"host":host,"reachable":reachable,"error":failure}]});
             }
         }
         warnings.extend(
@@ -820,6 +877,10 @@ fn aggregate(
 #[cfg(test)]
 #[path = "../bridge_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "../bridge_remote_tests.rs"]
+mod remote_tests;
 
 pub(super) async fn forward_secret(
     service: &Service,

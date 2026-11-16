@@ -118,7 +118,7 @@ enum PaletteLayout {
                 c.append(PaletteCommand(id: "refresh-\(host):\(name)", group: "Units", title: "Refresh context — \(name)", subtitle: label, keywords: "handoff clear", searchOnly: true, key: Shortcuts.key(.refreshContext)) { s.perform(["refresh", unit.commandTarget], host: host) })
                 c.append(PaletteCommand(id: "auto-\(host):\(name)", group: "Units", title: "Auto nudges \(unit.auto == true ? "off" : "on") — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.autoNudges)) { s.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
             }
-            if unit.isDraggable, let to = s.hosts.first(where: { $0 != host }) {
+            if s.movesEnabled, unit.isDraggable, let to = s.hosts.first(where: { $0 != host }) {
                 c.append(PaletteCommand(id: "move-\(host):\(name)", group: "Units", title: "Move — \(name)", subtitle: "\(label) → \(s.label(to))", searchOnly: true, key: Shortcuts.key(.move)) { s.sheet = .move(PendingMove(source: MoveSource(host: host, name: name, unitID: unit.unit_id), to: to)) })
             }
             c.append(PaletteCommand(id: "stop-\(host):\(name)", group: "Units", title: "Stop — \(name)", subtitle: label, searchOnly: true, key: Shortcuts.key(.stop), destructive: true) { UnitActions.stop(host, unit, s) })

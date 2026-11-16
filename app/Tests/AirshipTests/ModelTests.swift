@@ -43,7 +43,7 @@ final class ModelTests: XCTestCase {
         let lines = try String(contentsOf: root.appendingPathComponent("status.jsonl"), encoding: .utf8).split(separator: "\n")
         var modes = Set<String>(), activities = Set<String>(), moves = Set<String>()
         for line in lines {
-            guard case .host(_, let status, _) = FeedParser.parse(Data(line.utf8)).0 else { return XCTFail("Invalid fixture") }
+            guard case .host(_, let status, _) = FeedParser.parse(Data(line.utf8)) else { return XCTFail("Invalid fixture") }
             if let mode = status.permissions?.mode { modes.insert(mode) }
             for u in status.units ?? [] { if let activity = u.activity { activities.insert(activity) } }
             for m in status.moves ?? [] { if let state = m.state { moves.insert(state) } }

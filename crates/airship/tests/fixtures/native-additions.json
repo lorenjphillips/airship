@@ -31,9 +31,30 @@
       "/$defs/caller/properties/verified": {
         "type": "boolean"
       },
-      "/$defs/caller/required": "verified"
+      "/$defs/caller/required": "verified",
+      "/properties/service": {
+        "type": "object",
+        "properties": {
+          "jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "connections": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
     },
     "status": {
+      "/$defs/status_host/properties/framework/properties/updated_at": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "/$defs/status_host/properties/history_count": {
+        "type": "integer",
+        "minimum": 0
+      },
       "/$defs/unit/properties/wait_reason": {
         "type": [
           "string",
@@ -237,6 +258,10 @@
       },
       "/$defs/data_transcript/properties/launch_id": {
         "type": "string"
+      },
+      "/$defs/data_transcript/properties/reset": {
+        "type": "boolean",
+        "description": "Present and true when an --after cursor no longer matches the source and the events are a fresh latest page."
       },
       "/$defs/transcript_event/properties/unit_id": {
         "type": "string"

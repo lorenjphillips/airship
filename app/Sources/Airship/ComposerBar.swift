@@ -127,7 +127,6 @@ struct DraftComposerBar: View {
     private func show(_ key: ComposerChipKey?) {
         open = key
         if let key { last = key } else { refocus() }
-        if KeyRouter.debug, let key { NSLog("Airship keys: session chip %@", key.rawValue) }
     }
 
     @ViewBuilder private func finder(_ key: ComposerChipKey) -> some View {
@@ -194,7 +193,6 @@ struct UnitComposerBar: View {
     private func show(_ key: ComposerChipKey?) {
         open = key
         if let key { last = key } else { refocus() }
-        if KeyRouter.debug, let key { NSLog("Airship keys: session chip %@", key.rawValue) }
     }
 
     @ViewBuilder private func finder(_ key: ComposerChipKey) -> some View {

@@ -25,6 +25,7 @@ struct NewThreadPane: View {
         }
         .background(P.canvas)
         .onChange(of: draft.text) { _, _ in store.saveNewDraft(draft) }
+
     }
 
     @ViewBuilder private var starting: some View {
@@ -81,8 +82,7 @@ struct NewThreadPane: View {
             if draft.lane != nil { laneRow }
             VStack(spacing: 0) {
                 if !draft.attachments.isEmpty { attachments }
-                ChatPrompt(text: $draft.text, autofocus: ShellState.shared.terminalAutofocus, enabled: !draft.busy, onSend: send,
-                           onFiles: { urls in attach(urls) }, onFocusChange: { focused = $0 })
+                ChatPrompt(text: $draft.text, autofocus: ShellState.shared.terminalAutofocus, enabled: !draft.busy, onSend: send, drops: store.fileDrops, onFocusChange: { focused = $0 })
                     .frame(height: promptHeight)
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
@@ -215,16 +215,13 @@ struct NewThreadPane: View {
         Task { await store.launchDraft(draft) }
     }
 
-    private func attach(_ urls: [URL]) {
-        for url in urls where !draft.attachments.contains(url) { draft.attachments.append(url) }
-    }
 
     private func chooseFiles() {
         guard !store.mock else { return }
         let panel = NSOpenPanel()
         panel.canChooseFiles = true; panel.canChooseDirectories = false; panel.allowsMultipleSelection = true
         panel.begin { response in
-            Task { @MainActor in if response == .OK { attach(panel.urls) } }
+            Task { @MainActor in if response == .OK { draft.attach(panel.urls) } }
         }
     }
 }

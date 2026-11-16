@@ -5,11 +5,16 @@ private final class HardeningCLI: CLIRunner, @unchecked Sendable {
     var path: String? = "/mock/airship"
     var reply = Envelope.success()
     var replies: [Envelope] = []
+    var byCommand: [String: Envelope] = [:]
     var calls: [[String]] = []
     var duringRun: (() -> Void)?
+    private let lock = NSLock()
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
-        calls.append(CLIArgs.full(args, host: host)); duringRun?()
-        return replies.isEmpty ? reply : replies.removeFirst()
+        lock.withLock {
+            calls.append(CLIArgs.full(args, host: host)); duringRun?()
+            if let keyed = byCommand[args.first ?? ""] { return keyed }
+            return replies.isEmpty ? reply : replies.removeFirst()
+        }
     }
     func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { reply }
 }
@@ -25,12 +30,13 @@ final class HardeningTests: XCTestCase {
         await s.launch()
         XCTAssertEqual(s.onboarding, 2)
         let version = Envelope.success(.object(["version": .string(Schema.minCLI), "schema": .string(Schema.id)]))
-        cli.replies = [version, .success(.object(["checks": .array([
+        cli.reply = .success()
+        cli.byCommand = ["version": version, "doctor": .success(.object(["checks": .array([
             .object(["id": .string("init.missing"), "level": .string("fail")]),
             .object(["id": .string("tmux.missing"), "level": .string("fail")])])]))]
         await s.launch()
         XCTAssertEqual(s.onboarding, 3)
-        cli.replies = [version, .success(.object(["checks": .array([
+        cli.byCommand = ["version": version, "doctor": .success(.object(["checks": .array([
             .object(["id": .string("init.missing"), "level": .string("fail")])])]))]
         await s.launch()
         XCTAssertEqual(s.onboarding, 4)

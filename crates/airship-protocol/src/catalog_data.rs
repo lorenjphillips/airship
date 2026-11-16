@@ -699,16 +699,34 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         Folders, ["folders"], "setup", Read, Remote,
-        "Browse folders on a selected host without creating a session";
+        "List the folders inside one directory on a selected host";
         args: &[
             arg!("path", ["--path"], Path, "folder on the selected host; empty or ~ selects its home"),
-            arg!("cursor", ["--cursor"], String, "continuation returned by the previous page"),
-            arg!("limit", ["--limit"], Int, "maximum folders per page, from 1 to 200", default: DefaultValue::Integer(100)),
+            arg!("prefix", ["--prefix"], String, "only folders whose name starts with this text, ignoring case"),
+            arg!("limit", ["--limit"], Int, "maximum folders, from 1 to 200", default: DefaultValue::Integer(200)),
         ],
         agent_safe: false,
         output_schema: Some("folders"),
         exits: &[0, 2, 6, 7],
         operator_only: true,
+    },
+    command! {
+        Projects, ["projects"], "setup", Read, Fanout,
+        "Project folders known on each host: repositories, session folders and recents";
+        args: &[
+            arg!("refresh", ["--refresh"], Bool, "rescan the host before answering"),
+        ],
+        defaults: &[("aggregate_fields", DefaultValue::Strings(&["projects"]))],
+        agent_safe: false,
+        exits: &[0, 7, 8],
+        operator_only: true,
+    },
+    command! {
+        LaunchOptions, ["launch-options"], "setup", Read, Fanout,
+        "Everything a new session can choose per host, served from the service cache";
+        defaults: &[("aggregate_fields", DefaultValue::Strings(&["hosts"]))],
+        agent_safe: false,
+        exits: &[0, 7, 8],
     },
     command! {
         RepoLs, ["repo", "ls"], "setup", Read, Local,
@@ -832,6 +850,51 @@ pub static COMMANDS: &[CommandSpec] = &[
         dry_run: true,
         agent_safe: false,
         output_schema: Some("sign-in"),
+        exits: &[0, 4, 5, 6, 7],
+    },
+    command! {
+        AccountsLs, ["accounts", "ls"], "models", Read, Remote,
+        "Runtime accounts on a host with identity, plan, usage windows and limits";
+        args: &[
+            arg!("refresh", ["--refresh"], Bool, "probe native sign-in state now"),
+        ],
+        exits: &[0, 7],
+    },
+    command! {
+        AccountsAdd, ["accounts", "add"], "models", Write, Remote,
+        "Create a named account home for a runtime on a host";
+        args: &[
+            arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
+            arg!("name", [], String, "account name (lowercase letters, digits, dashes)", required: true),
+        ],
+        agent_safe: false,
+        exits: &[0, 4, 6, 7],
+    },
+    command! {
+        AccountsDefault, ["accounts", "default"], "models", Write, Remote,
+        "Use an account for new sessions of its runtime on a host";
+        args: &[
+            arg!("id", [], String, "account id (runtime:name)", required: true),
+        ],
+        agent_safe: false,
+        exits: &[0, 4, 6, 7],
+    },
+    command! {
+        AccountsRm, ["accounts", "rm"], "models", Write, Remote,
+        "Remove a named account and its home (refused while a live unit uses it)";
+        args: &[
+            arg!("id", [], String, "account id (runtime:name)", required: true),
+        ],
+        agent_safe: false,
+        exits: &[0, 4, 5, 6, 7],
+    },
+    command! {
+        AccountsSignIn, ["accounts", "sign-in"], "models", Write, Remote,
+        "Run the native login for an account in a managed pane and return its unit";
+        args: &[
+            arg!("id", [], String, "account id (runtime:name)", required: true),
+        ],
+        agent_safe: false,
         exits: &[0, 4, 5, 6, 7],
     },
     command! {
@@ -1136,6 +1199,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Full view of every host";
         args: &[
             arg!("brief", ["--brief"], Bool, "only capacity and metrics (no screen captures)"),
+            arg!("no_history", ["--no-history"], Bool, "omit closed-unit history rows and report history_count (read rows with history ls)"),
             arg!("watch", ["--watch"], Bool, "stream status events until killed"),
             arg!(
                 "interval", ["--interval"], Duration, "seconds between --watch frames (min 2)",
@@ -1194,7 +1258,8 @@ pub static COMMANDS: &[CommandSpec] = &[
             arg!("target", [], Target, "[host:]name", required: true, dynamic_choices: Some("units")),
             arg!("tail", ["--tail"], Int, "last N events", default: DefaultValue::Integer(200), metavar: Some("N")),
             arg!("before", ["--before"], String, "page before this opaque cursor", metavar: Some("CURSOR")),
-            arg!("follow", ["--follow"], Bool, "follow file growth until stdin closes or the session changes"),
+            arg!("after", ["--after"], String, "only events added or changed after this opaque cursor", metavar: Some("CURSOR")),
+            arg!("follow", ["--follow"], Bool, "print the page, then only new or changed events until stdin closes"),
             arg!("session", ["--session"], String, "read a retained session id", metavar: Some("SESSION_ID")),
             arg!("around", ["--around"], String, "context centered on this event", metavar: Some("EVENT_ID")),
             arg!("full", ["--full"], String, "one event with untruncated text and diff", metavar: Some("EVENT_ID")),
@@ -1353,6 +1418,15 @@ pub static COMMANDS: &[CommandSpec] = &[
             ),
             arg!("set", ["--set"], String, "framework setting for this unit", repeatable: true, metavar: Some("key=value")),
             arg!("resume", ["--resume"], String, "start on an existing session id", metavar: Some("SID")),
+            arg!(
+                "account", ["--account"], String, "runtime account (default: the host default for the runtime)",
+                metavar: Some("NAME"),
+            ),
+            arg!(
+                "request_id", ["--request-id"], String,
+                "caller-chosen id; repeating it returns the unit the first request started",
+                metavar: Some("ID"),
+            ),
         ],
         dry_run: true,
         output_schema: Some("unit"),
@@ -1541,6 +1615,10 @@ pub static COMMANDS: &[CommandSpec] = &[
             ),
             arg!("message", ["--message"], String, "send this once ready", metavar: Some("T")),
             arg!("fresh", ["--fresh"], Bool, "start a new session instead"),
+            arg!(
+                "account", ["--account"], String, "continue the same conversation under another account",
+                metavar: Some("NAME"),
+            ),
         ],
         dry_run: true,
         exits: &[0, 4, 5, 6, 7, 9],

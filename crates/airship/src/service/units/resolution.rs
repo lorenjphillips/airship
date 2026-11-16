@@ -425,7 +425,7 @@ pub(super) fn resolve(
             &hex[20..]
         )
     });
-    let environment = [
+    let mut environment: BTreeMap<String, String> = [
         "HOME",
         "PATH",
         "USER",
@@ -459,6 +459,15 @@ pub(super) fn resolve(
         ),
     ])
     .collect();
+    if !airship_engine::runtimes::roster::no_runtime(&runtime) {
+        super::super::runtime_cmds::apply_selection(
+            home,
+            &runtime,
+            runtimes.get(&runtime).map(|runtime| runtime.read_adapter()),
+            option(invocation, "account").as_deref(),
+            &mut environment,
+        )?;
+    }
     let runner = if let Some(entry) = framework
         .entry_point(&format!(
             "/roles/{}/run",

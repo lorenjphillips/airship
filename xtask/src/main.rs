@@ -4,6 +4,8 @@ use std::process::ExitCode;
 
 mod boundary;
 mod docs;
+mod lex;
+mod lint;
 mod release;
 mod scrub;
 
@@ -13,9 +15,10 @@ fn main() -> ExitCode {
         Some("release") => release::run(&args[1..]),
         Some("scrub") => scrub::run(&args[1..]),
         Some("docs") => docs::run(&args[1..]),
+        Some("lint") => lint::run(&args[1..]),
         Some("lint-boundary") if args.len() == 1 => boundary::run(),
         _ => Err(std::io::Error::other(
-            "expected release, scrub, docs, or lint-boundary",
+            "expected release, scrub, docs, lint, or lint-boundary",
         )),
     };
     match result {

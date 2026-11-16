@@ -64,7 +64,7 @@ async fn unit(service: &Service, caller: &VerifiedCaller) -> Result<Unit, ErrorR
     units::snapshot(service)
         .await?
         .units
-        .into_iter()
+        .iter()
         .find(|unit| {
             &unit.id == unit_id
                 && &unit.launch_id == launch_id
@@ -73,6 +73,7 @@ async fn unit(service: &Service, caller: &VerifiedCaller) -> Result<Unit, ErrorR
                 && unit.spec.runner.is_some()
                 && !engine_units::plain::is_plain(&unit.spec)
         })
+        .cloned()
         .ok_or_else(|| error("exec_outside_runner", "runner launch is no longer current"))
 }
 async fn authorization(

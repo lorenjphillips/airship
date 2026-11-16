@@ -27,7 +27,7 @@ import Observation
 
     private func owns(_ value: UUID, identity expected: String, target: TermTarget, store: AirshipStore) -> Bool {
         token == value && !Task.isCancelled && store.canMutate(target.host) && store.active && store.chatVisible && store.terminal?.id == target.id
-            && store.terminalModes[target.id] != true && store.historyHit == nil
+            && !store.showsTerminal(target) && store.historyHit == nil
             && store.frames[target.host]?.reachable != false && store.frames[target.host]?.error == nil
             && identity(target, unit: store.unitForDisplay(target)) == expected
     }

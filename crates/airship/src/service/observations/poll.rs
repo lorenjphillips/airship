@@ -5,7 +5,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         return Ok(());
     };
     let _guard = context.gate.lock().await;
-    let snapshot = units::shared_snapshot(service).await?;
+    let snapshot = units::snapshot(service).await?;
     let live: Vec<_> = snapshot
         .units
         .iter()
@@ -630,8 +630,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         unit = units::snapshot(service)
             .await?
             .units
-            .into_iter()
+            .iter()
             .find(|saved| saved.id == unit.id)
+            .cloned()
             .ok_or_else(|| error("unit_not_found", "unit missing after session binding"))?;
         projection = self::projection(service, &unit).await?;
         conversation =
@@ -708,6 +709,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     projection.data["diagnostic"] = json!(turn.diagnostic);
     projection.data["offset"] = json!(turn.offset);
     projection.data["tokens"] = json!(turn.tokens);
+    if let Some(usage) = turn.usage.take() {
+        projection.data["usage"] = usage;
+    }
     projection.data["exit"] = json!(exit);
     if dead && projection.data["finished"].is_null() {
         projection.data["finished"] = json!(now());

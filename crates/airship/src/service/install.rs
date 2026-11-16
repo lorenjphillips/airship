@@ -363,8 +363,9 @@ pub(super) async fn uninstall(
         .collect::<Vec<_>>();
     let live = snapshot
         .units
-        .into_iter()
+        .iter()
         .filter(|u| u.closed.is_none())
+        .cloned()
         .collect::<Vec<_>>();
     if !live.is_empty() && !flag(invocation, "stop_units") {
         let mut failure = error(

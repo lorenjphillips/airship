@@ -190,7 +190,7 @@ final class NativeChecks {
 
     func transcript() throws {
         let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    /// The mark's colour") + "}\n")
-        let sources = ["Model", "CLI", "Feed", "CLIInstall", "Transcript", "ChatHistory"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
+        let sources = ["Model", "CLI", "Feed", "CLIInstall", "Transcript", "Markdown", "ChatHistory"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
         try compile("transcript", sources: sources + [labels, app.appendingPathComponent("Tests/TranscriptHarness.swift").path], arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
     }
 
@@ -204,10 +204,10 @@ final class NativeChecks {
         let launcher = sources.appendingPathComponent("AirshipApp.swift")
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
-        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness"] {
+        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness", "AppDataHarness"] {
             try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
         }
-        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
+        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await AppDataHarness.main(); try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         let package = try text("Package.swift")
         guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
         try (String(package[..<end.lowerBound]) + "    ]\n)\n").write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
@@ -218,7 +218,7 @@ final class NativeChecks {
         try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/ConversationTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
         let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: binary).appendingPathComponent("Airship"), to: executable)
-        let result = try run([executable.path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
+        let result = try run([executable.path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
         print(result.out)
     }
 }

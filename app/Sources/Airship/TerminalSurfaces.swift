@@ -1,0 +1,229 @@
+import AppKit
+import GhosttyTerminal
+
+@MainActor protocol CachedTerminal: AnyObject {
+    var attachment: TerminalAttachment { get }
+    var ended: Bool { get }
+    func close()
+}
+
+@MainActor final class TerminalCache<Terminal: CachedTerminal> {
+    let capacity: Int
+    private var entries: [Terminal] = []
+
+    init(capacity: Int = 4) { self.capacity = max(1, capacity) }
+
+    var keys: [String] { entries.map(\.attachment.key) }
+
+    func peek(_ key: String) -> Terminal? { entries.first { $0.attachment.key == key } }
+
+    func terminal(for attachment: TerminalAttachment, make: () -> Terminal) -> Terminal {
+        if let index = entries.firstIndex(where: { $0.attachment.key == attachment.key }) {
+            let found = entries.remove(at: index)
+            if found.attachment == attachment, !found.ended {
+                entries.append(found)
+                return found
+            }
+            found.close()
+        }
+        let created = make()
+        entries.append(created)
+        while entries.count > capacity { entries.removeFirst().close() }
+        return created
+    }
+
+    func release(_ key: String) {
+        release { $0.attachment.key == key }
+    }
+
+    func release(where matches: (Terminal) -> Bool) {
+        for terminal in entries where matches(terminal) { terminal.close() }
+        entries.removeAll(where: matches)
+    }
+
+    func releaseAll() { release { _ in true } }
+}
+
+@MainActor final class AttachedTerminal: NSObject, CachedTerminal, TerminalSurfaceClipboardConfirmationDelegate {
+    let attachment: TerminalAttachment
+    let view: AirshipGhosttyView
+    private(set) var ended = false
+    var onEnded: ((TimeInterval) -> Void)?
+    private let started = Date()
+    private let exitMarker = FileManager.default.temporaryDirectory.appendingPathComponent("airship-term-\(UUID().uuidString)")
+    private var exitTimer: Timer?
+    private var session: InMemoryTerminalSession?
+    private var fontSize: Double
+    private var themeRevision = ThemeState.shared.revision
+
+    init(attachment: TerminalAttachment, cli: String?, mock: Bool, banner: String, fontSize: Double) {
+        self.attachment = attachment
+        self.fontSize = fontSize
+        view = AirshipGhosttyView(frame: .zero)
+        super.init()
+        view.delegate = self
+        if mock || cli == nil {
+            let session = InMemoryTerminalSession(write: { _ in }, resize: { _ in })
+            self.session = session
+            view.configuration = TerminalSurfaceOptions(backend: .inMemory(session))
+            let text = mock ? banner : "The airship CLI was not found.\r\nChoose the CLI path in Settings, then reconnect.\r\n"
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak session] in session?.receive(text) }
+            if !mock { DispatchQueue.main.async { [weak self] in self?.finish() } }
+        } else if let cli {
+            var environment = CLIArgs.environment()
+            environment.removeValue(forKey: "AIRSHIP_JSON")
+            view.configuration = TerminalSurfaceOptions(
+                workingDirectory: NSHomeDirectory(),
+                envVars: environment.merging(["TERM": "xterm-ghostty", "COLORTERM": "truecolor"]) { _, value in value },
+                command: attachment.command(cli: cli, exitMarker: exitMarker.path),
+                waitAfterCommand: true
+            )
+            let marker = exitMarker.path
+            exitTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+                guard FileManager.default.fileExists(atPath: marker) else { return }
+                MainActor.assumeIsolated { self?.finish() }
+            }
+        }
+        view.controller = AirshipTerminal.controller(fontSize: fontSize)
+    }
+
+    private func finish() {
+        guard !ended else { return }
+        ended = true
+        stopWatching()
+        onEnded?(Date().timeIntervalSince(started))
+    }
+
+    private func stopWatching() {
+        exitTimer?.invalidate()
+        exitTimer = nil
+        try? FileManager.default.removeItem(at: exitMarker)
+    }
+
+    func apply(fontSize size: Double, themeRevision revision: Int) {
+        if themeRevision != revision {
+            view.controller?.setTheme(P.terminalTheme)
+            themeRevision = revision
+        }
+        if fontSize != size {
+            view.controller?.setTerminalConfiguration(TerminalConfiguration().fontSize(Float(size)))
+            fontSize = size
+            if KeyRouter.debug { NSLog("Airship keys: terminal font %.1f", size) }
+        }
+    }
+
+    func paste(_ text: String) {
+        if text.contains("\n") || text.contains("\r") { view.onSubmit?() }
+        _ = view.paste(text: text)
+    }
+
+    func close() {
+        stopWatching()
+        onEnded = nil
+        view.onSubmit = nil
+        view.drops = nil
+        view.delegate = nil
+        view.controller = nil
+        view.removeFromSuperview()
+    }
+
+    func terminalDidRequestClipboardConfirmation(_ request: TerminalClipboardConfirmationRequest) {
+        request.respond(allow: request.kind == .paste)
+    }
+}
+
+final class TerminalMount: NSView {
+    private(set) weak var terminal: AttachedTerminal?
+
+    func show(_ next: AttachedTerminal) {
+        clear()
+        next.view.removeFromSuperview()
+        next.view.frame = bounds
+        addSubview(next.view)
+        terminal = next
+    }
+
+    func clear() {
+        if let view = terminal?.view, view.superview === self { view.removeFromSuperview() }
+        terminal = nil
+    }
+
+    override func layout() {
+        super.layout()
+        for view in subviews where view.frame != bounds { view.frame = bounds }
+    }
+}
+
+extension AirshipStore {
+    func terminalAttachment(_ target: TermTarget) -> TerminalAttachment {
+        TerminalAttachment(target: target, unit: unitForDisplay(target))
+    }
+
+    var termEnded: Bool {
+        get { terminal.map { endedTerminals.contains($0.id) } ?? false }
+        set {
+            guard let key = terminal?.id else { return }
+            if newValue { endedTerminals.insert(key) } else { endedTerminals.remove(key) }
+        }
+    }
+
+    func terminalEnded(_ key: String, lifetime: TimeInterval) {
+        guard active else { return }
+        guard let target = terminal, target.id == key else {
+            terminals.release(key)
+            terminalReconnects[key] = nil
+            return
+        }
+        let unit = unitForDisplay(target)
+        let reachable = frames[target.host]?.reachable != false && frames[target.host]?.error == nil
+        var policy = terminalReconnects[key] ?? TerminalReconnect()
+        guard !mock, reachable, unit?.isAlive != false, let delay = policy.next(lifetime: lifetime) else {
+            terminalReconnects[key] = policy
+            endedTerminals.insert(key)
+            return
+        }
+        terminalReconnects[key] = policy
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard active, terminal?.id == key, terminals.peek(key)?.ended == true else { return }
+            reattachTerminal(key)
+        }
+    }
+
+    func reattachTerminal(_ key: String) {
+        terminals.release(key)
+        endedTerminals.remove(key)
+        termGeneration += 1
+    }
+
+    func reconnectTerminal() {
+        guard let key = terminal?.id else { return }
+        terminalReconnects[key] = nil
+        reattachTerminal(key)
+    }
+
+    func resumeEndedTerminal(host: String? = nil) {
+        guard active, let target = terminal, host == nil || target.host == host, endedTerminals.contains(target.id) else { return }
+        terminalReconnects[target.id] = nil
+        reattachTerminal(target.id)
+    }
+
+    func releaseClosedTerminals(host: String, status: HostStatus) {
+        let selected = terminal?.id
+        terminals.release { terminal in
+            let target = terminal.attachment.target
+            guard target.host == host, target.id != selected else { return false }
+            if target.isPane { return !(status.other ?? []).contains { $0.paneRef == target.target } }
+            return !(status.units ?? []).contains { $0.displayName == target.target }
+        }
+        let kept = endedTerminals.filter { $0 == selected || terminals.peek($0) != nil }
+        if kept != endedTerminals { endedTerminals = kept }
+        terminalReconnects = terminalReconnects.filter { $0.key == selected || terminals.peek($0.key) != nil }
+    }
+
+    func releaseBackgroundTerminals() {
+        let selected = terminal?.id
+        let local = Set(inventory.filter(\.isLocal).compactMap(\.id))
+        terminals.release { $0.attachment.key != selected && !local.contains($0.attachment.target.host) }
+    }
+}

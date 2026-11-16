@@ -291,7 +291,6 @@ impl ManagedServer {
         if !row.dead
             && let Err(error) = self.stop(owned)
         {
-            // The helper exits by itself once its stream closes, which can beat stop.
             let until = Instant::now() + Duration::from_secs(2);
             while !self
                 .read()

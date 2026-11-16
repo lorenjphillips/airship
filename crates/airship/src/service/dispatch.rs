@@ -258,6 +258,10 @@ async fn dispatch_inner(
             | CommandId::InternalProviderExec
             | CommandId::RuntimesSignIn
             | CommandId::InternalSignIn
+            | CommandId::AccountsAdd
+            | CommandId::AccountsDefault
+            | CommandId::AccountsRm
+            | CommandId::AccountsSignIn
             | CommandId::Send
             | CommandId::QueueEdit
             | CommandId::QueueCancel
@@ -350,6 +354,12 @@ async fn dispatch_inner(
     if invocation.command == CommandId::Folders {
         return repo_cmds::folders(service, invocation).await;
     }
+    if invocation.command == CommandId::Projects {
+        return launch::projects(service, invocation).await;
+    }
+    if invocation.command == CommandId::LaunchOptions {
+        return launch::options(service).await;
+    }
     if invocation.command == CommandId::Init {
         return install::dispatch(service, caller, invocation).await;
     }
@@ -433,6 +443,16 @@ async fn dispatch_inner(
     }
     if matches!(
         invocation.command,
+        CommandId::AccountsLs
+            | CommandId::AccountsAdd
+            | CommandId::AccountsDefault
+            | CommandId::AccountsRm
+            | CommandId::AccountsSignIn
+    ) {
+        return runtime_cmds::accounts(service, caller, invocation, key).await;
+    }
+    if matches!(
+        invocation.command,
         CommandId::RuntimesLs | CommandId::ModelsLs
     ) {
         return runtime_cmds::runtime_reads(service, invocation).await;
@@ -443,10 +463,20 @@ async fn dispatch_inner(
     if invocation.command == CommandId::ModelsDefaults {
         return runtime_cmds::dispatch(service).await;
     }
-    if matches!(invocation.command, CommandId::Search | CommandId::Usage)
-        || invocation.command == CommandId::Transcript
-            && (!text(invocation, "session").is_empty() || !text(invocation, "around").is_empty())
+    let retained = invocation.command == CommandId::Transcript
+        && (!text(invocation, "around").is_empty()
+            || !text(invocation, "session").is_empty()
+                && text(invocation, "after").is_empty()
+                && !airship_engine::delivery::transcript::owns(text(invocation, "before")));
+    if retained
+        && !text(invocation, "full").is_empty()
+        && text(invocation, "around").is_empty()
+        && let Ok(found) = delivery::dispatch(service, caller, invocation, key.clone()).await
+        && found.0.get("reason").is_none()
     {
+        return Ok(found);
+    }
+    if matches!(invocation.command, CommandId::Search | CommandId::Usage) || retained {
         return sessions::dispatch(service, invocation).await;
     }
     if matches!(
@@ -573,9 +603,20 @@ async fn dispatch_inner(
                 .map_err(storage_error)?;
             }
             let status = service.status().await?;
-            json!({"hosts": [delivery::host_status(service, &status, flag(invocation, "brief")).await?]})
+            let mut host =
+                delivery::host_status(service, &status, flag(invocation, "brief")).await?;
+            if flag(invocation, "no_history")
+                && let Some(rows) = host.as_object_mut().and_then(|host| host.remove("history"))
+            {
+                host["history_count"] = json!(rows.as_array().map_or(0, Vec::len));
+            }
+            json!({"hosts": [host]})
         }
-        CommandId::Whoami => public_whoami(caller, &service.host)?,
+        CommandId::Whoami => {
+            let mut whoami = public_whoami(caller, &service.host)?;
+            whoami["service"] = service.gauges().await;
+            whoami
+        }
         CommandId::Guide => server_cmds::guide(service, caller, invocation)?,
         CommandId::Ask => {
             if caller.restrictions().oneshot {
@@ -614,8 +655,9 @@ async fn dispatch_inner(
                     let unit = units::snapshot(service)
                         .await?
                         .units
-                        .into_iter()
+                        .iter()
                         .find(|unit| unit.id == *unit_id && unit.closed.is_none())
+                        .cloned()
                         .ok_or_else(|| error("caller_unverified", "unit unavailable"))?;
                     if unit.spec.oneshot {
                         return Err(error("lane_cannot_ask", "oneshot units cannot ask"));

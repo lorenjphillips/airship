@@ -62,7 +62,13 @@ impl Spec {
             || self.byte_limit == 0
             || self.byte_limit > 2 * 1024 * 1024
             || self.environment.iter().any(|(key, value)| {
-                !["BROWSER", "AIRSHIP_TEST_NO_SERVICES"].contains(&key.as_str())
+                ![
+                    "BROWSER",
+                    "AIRSHIP_TEST_NO_SERVICES",
+                    "CODEX_HOME",
+                    "CLAUDE_CONFIG_DIR",
+                ]
+                .contains(&key.as_str())
                     || value.len() > 4096
                     || value.contains('\0')
             })

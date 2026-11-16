@@ -90,7 +90,7 @@ import AppKit
         guard st.mainWindowIsKey, s.sheet == nil, !s.settingsOpen, !PreviewWindow.ownsScopedKeys else { return e }
         // AppKit can fall through a disabled Cmd-F item to the shifted search item.
         // Give Terminal its find keys directly, before menu-equivalent fallback runs.
-        if let target = s.terminal, s.terminalModes[target.id] == true,
+        if let target = s.terminal, s.showsTerminal(target),
            !st.sidebarFocused, !st.fieldFocused,
            [.filter, .findNext, .findPrevious].contains(where: { Shortcuts.find($0).chord?.match(e) != nil }) {
             if st.terminalFocused { (NSApp.keyWindow ?? PreviewWindow.window)?.firstResponder?.keyDown(with: e) }

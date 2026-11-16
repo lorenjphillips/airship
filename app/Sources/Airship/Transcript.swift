@@ -14,6 +14,13 @@ struct TranscriptEvent: Codable, Equatable, Identifiable, Sendable {
     var conversation_revision: UInt64?
     var session_id: String?
 }
+extension TranscriptEvent {
+    static func == (left: Self, right: Self) -> Bool {
+        left.id == right.id && left.ts == right.ts && left.kind == right.kind && left.text == right.text
+            && left.truncated == right.truncated && left.model == right.model && left.tool == right.tool
+            && left.attachments == right.attachments
+    }
+}
 struct TranscriptTool: Codable, Equatable, Sendable {
     var call_id: String?
     var name: String?
@@ -113,43 +120,72 @@ enum TranscriptLine: Sendable {
     case page(TranscriptPage), event(TranscriptEvent), reset(TranscriptPage?), failure(Envelope), ended
 }
 enum TranscriptParser {
-    private struct Frame: Decodable {
-        var schema: JSONValue?
-        var ok: JSONValue?
-        var event: Event?
-        struct Event: Decodable { var type: String?; var data: JSONValue? }
+    private struct Line: Decodable {
+        var schemaValid = true
+        var final = false
+        var page: TranscriptPage?
+        var kind: String?
+        var event: TranscriptEvent?
+        var reset: TranscriptPage?
+        private enum Keys: String, CodingKey { case schema, ok, data, event }
+        private enum EventKeys: String, CodingKey { case type, data }
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: Keys.self)
+            if values.contains(.schema), try !values.decodeNil(forKey: .schema) {
+                schemaValid = (try? values.decode(String.self, forKey: .schema)) == Schema.id
+            }
+            if values.contains(.ok), try !values.decodeNil(forKey: .ok) {
+                final = true
+                if (try? values.decode(Bool.self, forKey: .ok)) == true, values.contains(.data), try !values.decodeNil(forKey: .data) {
+                    page = try? values.decode(TranscriptPage.self, forKey: .data)
+                }
+                return
+            }
+            guard values.contains(.event), try !values.decodeNil(forKey: .event) else { return }
+            let body = try values.nestedContainer(keyedBy: EventKeys.self, forKey: .event)
+            kind = try body.decodeIfPresent(String.self, forKey: .type)
+            switch kind {
+            case "transcript": event = try? body.decode(TranscriptEvent.self, forKey: .data)
+            case "transcript_reset": reset = try? body.decode(TranscriptPage.self, forKey: .data)
+            default: break
+            }
+        }
     }
     static func parse(_ data: Data) -> TranscriptLine? {
-        guard let frame = try? JSONDecoder().decode(Frame.self, from: data) else { return .failure(lostRecord()) }
-        guard frame.schema == nil || frame.schema == .null || frame.schema?.string == Schema.id else {
+        guard let line = try? JSONDecoder().decode(Line.self, from: data) else { return .failure(lostRecord()) }
+        guard line.schemaValid else {
             return .failure(lostRecord("version_skew", message: "The conversation stream uses an incompatible schema", hint: "Update the CLI and reconnect to reload history."))
         }
-        if frame.ok != nil {
-            guard let final = try? JSONDecoder().decode(Envelope.self, from: data), final.ok != nil else { return .failure(lostRecord()) }
-            if ["resync_required", "cursor_expired"].contains(final.code ?? "") {
-                var failure = final
-                var details = failure.error?.details?.object ?? [:]; details["resync"] = .bool(true)
-                failure.error?.details = .object(details)
-                return .failure(failure)
-            }
-            if !final.succeeded { return .failure(final) }
-            if final.data?["events"] != nil {
-                guard let page = final.data(as: TranscriptPage.self) else { return .failure(lostRecord()) }
-                return .page(page)
-            }
-            return nil
+        if line.final {
+            if let page = line.page, page.events != nil { return .page(page) }
+            return envelope(data)
         }
-        guard let type = frame.event?.type, !type.isEmpty else { return .failure(lostRecord()) }
+        guard let type = line.kind, !type.isEmpty else { return .failure(lostRecord()) }
         switch type {
         case "transcript":
-            guard let event = frame.event?.data?.decode(TranscriptEvent.self) else { return .failure(lostRecord()) }
+            guard let event = line.event else { return .failure(lostRecord()) }
             return .event(event)
         case "resync_required": return .failure(lostRecord("resync_required", message: "Conversation history needs to be reloaded"))
         case "transcript_reset":
-            guard let page = frame.event?.data?.decode(TranscriptPage.self) else { return .failure(lostRecord()) }
+            guard let page = line.reset else { return .failure(lostRecord()) }
             return .reset(page)
         default: return nil
         }
+    }
+    private static func envelope(_ data: Data) -> TranscriptLine? {
+        guard let final = try? JSONDecoder().decode(Envelope.self, from: data), final.ok != nil else { return .failure(lostRecord()) }
+        if ["resync_required", "cursor_expired"].contains(final.code ?? "") {
+            var failure = final
+            var details = failure.error?.details?.object ?? [:]; details["resync"] = .bool(true)
+            failure.error?.details = .object(details)
+            return .failure(failure)
+        }
+        if !final.succeeded { return .failure(final) }
+        if final.data?["events"] != nil {
+            guard let page = final.data(as: TranscriptPage.self) else { return .failure(lostRecord()) }
+            return .page(page)
+        }
+        return nil
     }
     static func lostRecord(_ code: String = "internal", message: String = "Conversation stream lost a record", hint: String = "Reconnect to reload native history. If this repeats, update the CLI or use Terminal. No input was retried.") -> Envelope {
         var failure = Envelope.local(code, message, hint: hint)
@@ -158,7 +194,6 @@ enum TranscriptParser {
     }
 }
 
-/// One CLI follower for the visible conversation. Owns no runtime files or host policy.
 final class Transcript: @unchecked Sendable {
     typealias Handler = @MainActor ([TranscriptLine]) -> Void
     private let queue = DispatchQueue(label: "airship.transcript", qos: .utility)
@@ -175,7 +210,7 @@ final class Transcript: @unchecked Sendable {
     private var stopped = true
     private var eofSeen = false
     private var exitedStatus: Int32?
-    private var readingTail: Bool
+    private let awaitsPage: Bool
     private var receivedPage = false
     private var reportedFailure = false
     private var initialDeadline: DispatchWorkItem?
@@ -189,7 +224,7 @@ final class Transcript: @unchecked Sendable {
     init(path: String, target: TermTarget, selector: String? = nil, loadTail: Bool = false,
          prepare: @escaping @Sendable ([TranscriptEvent]) -> Void = { ChatPreparation.shared.prepare($0) },
          onLines: @escaping Handler) {
-        self.path = path; self.target = target; self.selector = selector ?? target.target; readingTail = loadTail; handler = onLines
+        self.path = path; self.target = target; self.selector = selector ?? target.target; awaitsPage = loadTail; handler = onLines
         self.prepare = prepare
     }
     deinit { delivery?.cancel(); teardown() }
@@ -211,7 +246,6 @@ final class Transcript: @unchecked Sendable {
         process?.terminationHandler = nil
         if let process, process.isRunning {
             process.terminate()
-            // A misbehaving CLI must not survive a closed chat. No main-thread wait.
             queue.asyncAfter(deadline: .now() + 1) {
                 if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             }
@@ -223,13 +257,11 @@ final class Transcript: @unchecked Sendable {
         eofSeen = false; exitedStatus = nil; receivedPage = false; reportedFailure = false
         let p = Process(), stdin = Pipe(), stdout = Pipe()
         p.executableURL = URL(fileURLWithPath: path)
-        let args = ["transcript", selector, "--tail", "200"] + (readingTail ? [] : ["--follow"])
-        p.arguments = CLIArgs.full(args, host: target.host)
+        p.arguments = CLIArgs.full(["transcript", selector, "--tail", "200", "--follow"], host: target.host)
         p.environment = CLIArgs.environment()
         p.standardInput = stdin; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
         stdout.fileHandleForReading.readabilityHandler = { [weak self] fh in
             let chunk = fh.availableData
-            // Clear even a stale generation's handler: EOF otherwise spins the pipe monitor.
             if chunk.isEmpty {
                 fh.readabilityHandler = nil
                 guard let self else { return }
@@ -255,10 +287,9 @@ final class Transcript: @unchecked Sendable {
         }
         do {
             try p.run(); process = p
-            if readingTail { try? stdin.fileHandleForWriting.close() }
-            else { input = stdin.fileHandleForWriting }
+            input = stdin.fileHandleForWriting
             output = stdout.fileHandleForReading
-            if readingTail {
+            if awaitsPage {
                 let deadline = DispatchWorkItem { [weak self] in
                     guard let self, gen == self.generation, !self.stopped else { return }
                     self.generation += 1; self.teardown()
@@ -272,18 +303,12 @@ final class Transcript: @unchecked Sendable {
             deliver([.failure(.local("internal", error.localizedDescription, hint: "Check the CLI path and reconnect."))], generation: gen)
         }
     }
-    /// Process exit can precede the last readability callback. Wait for both before releasing
-    /// the stream, so a final reset/result immediately before EOF is never lost.
     private func finishIfDrained(generation gen: Int) {
         guard eofSeen, let status = exitedStatus else { return }
         if !buffer.isEmpty { consume(Data([10]), generation: gen) }
         guard !stopped else { return }
-        let follow = readingTail && status == 0 && receivedPage && !reportedFailure
-        let missingPage = readingTail && status == 0 && !receivedPage
+        let missingPage = awaitsPage && status == 0 && !receivedPage
         teardown()
-        if follow {
-            readingTail = false; generation += 1; launch(); return
-        }
         if missingPage && !reportedFailure { deliver([.failure(.local("internal", "Could not read the conversation", hint: "Reconnect or use Terminal to continue."))], generation: gen) }
         if status != 0 && !reportedFailure { deliver([.failure(.local("internal", "Conversation stream exited (\(status))", hint: "Check the host connection and reconnect."))], generation: gen) }
         deliver([.ended], generation: gen)
@@ -292,14 +317,17 @@ final class Transcript: @unchecked Sendable {
         buffer.append(data)
         var lines: [TranscriptLine] = []
         var bytes = 0
-        let limit = readingTail ? 64 * 1_048_576 : 1_048_576
+        let limit = awaitsPage && !receivedPage ? 64 * 1_048_576 : 1_048_576
         while let newline = buffer.firstIndex(of: 10) {
             guard buffer.distance(from: buffer.startIndex, to: newline) <= limit else {
                 failRecordLimit(generation: generation); return
             }
             let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
             if let parsed = TranscriptParser.parse(line) {
-                if case .page(let page) = parsed { receivedPage = true; prepare(page.events ?? []) }
+                if case .page(let page) = parsed {
+                    receivedPage = true; initialDeadline?.cancel(); initialDeadline = nil
+                    prepare(page.events ?? [])
+                }
                 if case .event(let event) = parsed { prepare([event]) }
                 if case .failure = parsed {
                     reportedFailure = true; stopped = true; self.generation += 1; teardown()

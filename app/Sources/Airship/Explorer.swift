@@ -67,14 +67,10 @@ struct ExplorerPane: View {
         }
         .modifier(ASidePanelInsets())
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if let term = store.terminal {
-                VStack(alignment: .leading, spacing: 8) {
-                    ExplorerDropTip(target: term.title + (cwd == nil ? " on " + store.label(term.host) : ""))
-                    FileTransferFeedback(target: term)
-                }.padding(.horizontal, 16).padding(.vertical, 8)
+            if let term = store.terminal, store.fileTransfers[term.id] != nil {
+                FileTransferFeedback(target: term).padding(.horizontal, 16).padding(.vertical, 8)
             }
         }
-        .modifier(ExplorerDropZone())
         .task(id: listingContext) {
             guard !Task.isCancelled else { return }
             syncListings()
@@ -97,7 +93,7 @@ struct ExplorerPane: View {
             }
             .padding(.leading, CGFloat(depth) * 16)
             .modifier(ASidebarRow(selected: selection.contains(entry.path))).tag(entry.path).id(entry.path)
-            .onDrag { FileDropProviders.provider(path: entry.path, selection: selection) }
+            .itemProvider { FileDropDecoder.provider(path: entry.path, selection: selection) }
             .onKeyPress(.rightArrow) { if entry.isDir && !expanded.contains(entry.path) { toggle(entry.path) }; return .handled }
             .onKeyPress(.leftArrow) { if expanded.contains(entry.path) { toggle(entry.path) }; return .handled }
             if entry.isDir && expanded.contains(entry.path) { rows(of: entry.path, depth: depth + 1) }
@@ -119,16 +115,14 @@ struct ExplorerPane: View {
     /// Inserts every selected path into the open unit, in the mode it is showing (the ⌘-key twin of the menu item).
     private func insertSelection() {
         guard !selection.isEmpty, let target = store.terminal else { return }
-        let destination: FileDestination = store.terminalModes[target.id] == true ? .terminal : .chat
-        store.stageFiles(selection.sorted().map { URL(fileURLWithPath: $0) }, target: target, destination: destination)
+        store.dropFiles(DroppedFiles(urls: selection.sorted().map { URL(fileURLWithPath: $0) }), on: target)
     }
 
     private func items(for paths: [String], primary path: String) -> [AMenuItem] {
         let url = URL(fileURLWithPath: path)
         var out: [AMenuItem] = []
         if store.terminal != nil { out.append(AMenuItem("Insert Path in Session", key: Shortcuts.key(.explorerInsert)) { guard let target = store.terminal else { return }
-            let destination: FileDestination = store.terminalModes[target.id] == true ? .terminal : .chat
-            store.stageFiles(paths.map { URL(fileURLWithPath: $0) }, target: target, destination: destination) }) }
+            store.dropFiles(DroppedFiles(urls: paths.map { URL(fileURLWithPath: $0) }), on: target) }) }
         if isDir(path) { out.append(AMenuItem("New Thread Here…") { store.newAgent(in: path) }) }
         else { out.append(AMenuItem("Open", key: Shortcuts.key(.explorerOpen)) { NSWorkspace.shared.open(url) }) }
         out.append(AMenuItem("Reveal in Finder", key: Shortcuts.key(.explorerReveal), separatorBefore: true) { NSWorkspace.shared.activateFileViewerSelecting([url]) })
@@ -350,44 +344,5 @@ struct ExplorerToggle: View {
         AIconButton("sidebar.right", active: store.explorerOpen, help: Shortcuts.help("Explorer", .toggleExplorer)) { store.toggleExplorer() }
             .accessibilityLabel(store.explorerOpen ? "Hide Explorer" : "Show Explorer")
             .accessibilityValue(store.explorerOpen ? "Expanded" : "Collapsed")
-    }
-}
-
-/// A one-time tip that files can be dropped here. It retires once dismissed or after it has shown in
-/// three app launches; mock mode keeps it in memory only.
-struct ExplorerDropTip: View {
-    @Environment(AirshipStore.self) private var store
-    let target: String
-    static let retiredKey = "explorerDropTipRetired", launchesKey = "explorerDropTipLaunches"
-    @MainActor private static var countedThisLaunch = false
-    @State private var retired = false
-
-    var body: some View {
-        if !retired && !(!store.mock && UserDefaults.standard.bool(forKey: Self.retiredKey)) {
-            ABanner(tone: .info, text: "Drop files here", detail: "They're added to \(target).", closeHelp: "Dismiss tip", inset: false) { retire() }
-                .onAppear(perform: countLaunch)
-        }
-    }
-
-    private func countLaunch() {
-        guard !store.mock, !Self.countedThisLaunch else { return }
-        Self.countedThisLaunch = true
-        let launches = UserDefaults.standard.integer(forKey: Self.launchesKey) + 1
-        UserDefaults.standard.set(launches, forKey: Self.launchesKey)
-        if launches > 3 { retire() }
-    }
-
-    private func retire() {
-        retired = true
-        if !store.mock { UserDefaults.standard.set(true, forKey: Self.retiredKey) }
-    }
-}
-
-private struct ExplorerDropZone: ViewModifier {
-    @Environment(AirshipStore.self) private var store
-    @ViewBuilder func body(content: Content) -> some View {
-        if let target = store.terminal {
-            content.modifier(FileDropZone(target: target, destination: store.terminalModes[target.id] == true ? .terminal : .chat))
-        } else { content }
     }
 }

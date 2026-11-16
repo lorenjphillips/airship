@@ -542,6 +542,7 @@ fn deferred(
         diagnostic: Some("observation discovery continuation".into()),
         window: None,
         tokens: None,
+        usage: None,
         offset: state["offset"].as_u64().unwrap_or(0),
     }
 }
@@ -612,6 +613,24 @@ pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, Er
 pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
     let projection = projection(service, unit).await?;
     let mut value = observations::public_unit(unit, Some(&projection));
+    if projection.fence.launch == unit.launch_id
+        && projection.fence.session == unit.session_id
+        && value["blocked"].is_null()
+        && matches!(
+            value["activity"].as_str(),
+            Some("idle" | "working" | "unknown" | "starting")
+        )
+        && let Some(account) = value["account"].as_str()
+        && let Some(blocked) =
+            airship_engine::runtimes::accounts::limit(&projection.data, account, now() as f64)
+    {
+        if value["activity"] == "idle" {
+            value["activity"] = json!("needs_you");
+            value["reason"] = blocked["text"].clone();
+            value["wait_reason"] = blocked["text"].clone();
+        }
+        value["blocked"] = blocked;
+    }
     super::lane_run::decorate(service, unit, &mut value)?;
     value["queue"] = delivery::public_queue(service, unit).await?;
     super::moves::decorate(service, unit, &mut value).await?;

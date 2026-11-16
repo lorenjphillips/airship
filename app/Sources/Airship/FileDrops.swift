@@ -2,192 +2,238 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 
-/// A file drop always belongs to the unit and surface selected when the drop began.
-enum FileDestination { case chat, terminal }
-struct FileDropOwnership {
-    let draftScope: String
-    let projection: String
-    let surface: UUID
-    let generation: Int
-}
-struct PendingFileDrop {
-    let urls: [URL]
-    let target: TermTarget
-    let destination: FileDestination
-    let ownership: FileDropOwnership
-}
-struct ReadyFileBatch: Identifiable {
-    let id: String
-    let title: String
-    var paths: [String]
-}
-struct FileTransfer {
-    var message: String
-    var busy = false
-    var hint: String?
-    var command: String?
-    var failed = false
-    var copyLabel = "Copy command"
-    var readyBatches: [ReadyFileBatch] = []
-    var readyPaths: [String] { readyBatches.flatMap(\.paths) }
+struct DroppedFiles: Equatable {
+    var urls: [URL] = []
+    var images: [Data] = []
+    var isEmpty: Bool { urls.isEmpty && images.isEmpty }
 }
 
-extension AirshipStore {
-    func fileDropOwnership(_ target: TermTarget) -> FileDropOwnership {
-        FileDropOwnership(draftScope: chat.attachmentScope(target, store: self), projection: chat.projectionIdentity(target, store: self), surface: fileDropSurface, generation: termGeneration)
-    }
-    @discardableResult func stageFiles(_ urls: [URL], target: TermTarget, destination: FileDestination) -> Task<Void, Never> {
-        let ownership = fileDropOwnership(target)
-        return Task { await insertFiles(urls, target: target, destination: destination, ownership: ownership) }
-    }
-    @discardableResult func receiveFiles(_ providers: [NSItemProvider], target: TermTarget, destination: FileDestination) -> Task<Void, Never> {
-        let ownership = fileDropOwnership(target)
-        return Task {
-            let urls = await FileDropProviders.urls(from: providers)
-            let images = destination == .chat ? await FileDropProviders.imageData(from: providers) : []
-            for data in images { chat.attachImage(data, target: target, store: self, scope: ownership.draftScope) }
-            if urls.isEmpty && images.isEmpty {
-                if destination == .chat {
-                    chat.attachmentFailed(.local("attachment_type_unsupported", "Could not read dropped files", hint: "Try dragging the original files from Finder again."), command: ["help", "send"], target: target, scope: ownership.draftScope)
-                } else {
-                    let hint = "Try dragging the original files or folders from Finder again."
-                    if fileTransfers[target.id]?.busy == true { fileTransfers[target.id]?.hint = "Could not read dropped files. " + hint }
-                    else { fileTransfers[target.id] = FileTransfer(message: "Could not read dropped files", hint: hint, command: "airship upload --help", failed: true, readyBatches: fileTransfers[target.id]?.readyBatches ?? []) }
-                }
-            } else { await insertFiles(urls, target: target, destination: destination, ownership: ownership) }
-        }
-    }
-    func insertFiles(_ urls: [URL], target: TermTarget, destination: FileDestination, ownership: FileDropOwnership? = nil) async {
-        let ownership = ownership ?? fileDropOwnership(target)
-        if destination == .chat { chat.attachFiles(urls, target: target, store: self, scope: ownership.draftScope); return }
-        guard !mock else { return }
-        let urls = urls.filter(\.isFileURL)
-        guard !urls.isEmpty else { return }
-        if fileTransfers[target.id]?.busy == true {
-            queuedFileDrops[target.id, default: []].append(PendingFileDrop(urls: urls, target: target, destination: destination, ownership: ownership))
-            return
-        }
-        defer {
-            if let next = queuedFileDrops[target.id]?.first {
-                queuedFileDrops[target.id]?.removeFirst()
-                Task { await insertFiles(next.urls, target: next.target, destination: next.destination, ownership: next.ownership) }
-            }
-        }
-        let remote = inventory.first(where: { $0.id == target.host })?.isLocal != true
-        let args = ["upload"] + urls.map(\.path)
-        var paths = urls.map(\.path)
-        let retainedBatches = fileTransfers[target.id]?.readyBatches ?? []
-        if remote {
-            fileTransfers[target.id] = FileTransfer(message: "Uploading \(urls.count) item\(urls.count == 1 ? "" : "s") to \(label(target.host))…", busy: true, readyBatches: retainedBatches)
-            let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
-            defer { scoped.forEach { $0.stopAccessingSecurityScopedResource() } }
-            let reply = await cli.run(args, host: target.host, timeout: 660)
-            let command = "airship " + Shell.join(CLIArgs.full(args, host: target.host))
-            guard reply.succeeded else {
-                fileTransfers[target.id] = FileTransfer(message: reply.error?.message ?? "Upload failed", hint: reply.error?.hint ?? "Check the host connection and drop the files again.", command: command, failed: true, readyBatches: retainedBatches)
-                return
-            }
-            paths = (reply.data?["paths"]?.array ?? []).compactMap(\.string)
-            guard paths.count == urls.count, paths.allSatisfy({ !$0.isEmpty }) else {
-                fileTransfers[target.id] = FileTransfer(message: "Upload returned incomplete paths", hint: "No paths were inserted. Retry the upload to recover every item.", command: command, failed: true, readyBatches: retainedBatches)
-                return
-            }
-        }
-        var ready = retainedBatches
-        if let index = ready.firstIndex(where: { $0.id == ownership.projection }) { ready[index].paths += paths }
-        else { ready.append(ReadyFileBatch(id: ownership.projection, title: target.title, paths: paths)) }
-        let recoveryCommand = ready.count == 1 ? Shell.join(ready[0].paths) : nil
-        guard terminalModes[target.id] == true else {
-            fileTransfers[target.id] = FileTransfer(message: "Files ready for Terminal", hint: "Terminal was hidden during the upload. Copy the paths to use them.", command: recoveryCommand, copyLabel: "Copy paths", readyBatches: ready)
-            return
-        }
-        guard active, chatVisible, terminal?.id == target.id, ownership.surface == fileDropSurface,
-              ownership.generation == termGeneration, ownership.projection == chat.projectionIdentity(target, store: self) else {
-            fileTransfers[target.id] = FileTransfer(message: "Files ready for \(target.title)", hint: "The selected conversation changed. Copy the paths to use them.", command: recoveryCommand, copyLabel: "Copy paths", readyBatches: ready)
-            return
-        }
-        NotificationCenter.default.post(name: .airshipPasteTerminal, object: DropPaths.typed(paths))
-        fileTransfers[target.id] = FileTransfer(message: "\(paths.count) item\(paths.count == 1 ? "" : "s") added to Terminal", readyBatches: retainedBatches)
-        NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
-    }
-}
+enum FileDropDecoder {
+    static let selectionType = NSPasteboard.PasteboardType("party.airship.file-selection")
+    static let types: [NSPasteboard.PasteboardType] = [selectionType, .fileURL, .png, .tiff]
+    static let contentTypes: [UTType] = [.fileURL, .png, .tiff]
 
-/// Shared Finder/Explorer URL decoding. Load in drag order, including folders, before routing the batch.
-enum FileDropProviders {
-    static let selectionType = "party.airship.file-selection"
-    static let types = [selectionType, UTType.fileURL.identifier, UTType.image.identifier, UTType.png.identifier, UTType.tiff.identifier]
-    static func urls(from providers: [NSItemProvider]) async -> [URL] {
+    static func accepts(_ pasteboard: NSPasteboard) -> Bool { pasteboard.availableType(from: types) != nil }
+
+    static func read(_ pasteboard: NSPasteboard) -> DroppedFiles {
         var urls: [URL] = []
-        for provider in providers {
-            if provider.hasItemConformingToTypeIdentifier(selectionType) {
-                let data: Data? = await withCheckedContinuation { continuation in
-                    provider.loadDataRepresentation(forTypeIdentifier: selectionType) { data, _ in continuation.resume(returning: data) }
-                }
-                if let data, let paths = try? JSONDecoder().decode([String].self, from: data) {
-                    urls += paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
-                    continue
-                }
-            }
-            let url: URL? = await withCheckedContinuation { continuation in
-                provider.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                    let url: URL?
-                    if let value = item as? URL { url = value }
-                    else if let data = item as? Data { url = URL(dataRepresentation: data, relativeTo: nil) }
-                    else if let value = item as? String { url = URL(string: value) }
-                    else { url = nil }
-                    continuation.resume(returning: url?.isFileURL == true ? url : nil)
-                }
-            }
-            if let url { urls.append(url) }
+        if let data = pasteboard.data(forType: selectionType), let paths = try? JSONDecoder().decode([String].self, from: data) {
+            urls = paths.filter { $0.hasPrefix("/") }.map { URL(fileURLWithPath: $0) }
         }
-        var seen = Set<URL>()
-        return urls.filter { seen.insert($0).inserted }
-    }
-    static func imageData(from providers: [NSItemProvider]) async -> [Data] {
-        var images: [Data] = []
-        for provider in providers where !provider.hasItemConformingToTypeIdentifier(UTType.fileURL.identifier) {
-            guard let type = provider.registeredTypeIdentifiers.first(where: { UTType($0)?.conforms(to: .image) == true }) else { continue }
-            let data: Data? = await withCheckedContinuation { continuation in
-                provider.loadDataRepresentation(forTypeIdentifier: type) { data, _ in continuation.resume(returning: data) }
-            }
-            if let data, type == UTType.png.identifier { images.append(data) }
-            else if let data, let rep = NSBitmapImageRep(data: data), let png = rep.representation(using: .png, properties: [:]) { images.append(png) }
+        if urls.isEmpty {
+            urls = (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []).filter(\.isFileURL)
         }
-        return images
+        var seen = Set<String>()
+        urls = urls.filter { seen.insert($0.path).inserted }
+        guard urls.isEmpty else { return DroppedFiles(urls: urls) }
+        if let png = pasteboard.data(forType: .png) { return DroppedFiles(images: [png]) }
+        if let tiff = pasteboard.data(forType: .tiff), let bitmap = NSBitmapImageRep(data: tiff),
+           let png = bitmap.representation(using: .png, properties: [:]) { return DroppedFiles(images: [png]) }
+        return DroppedFiles()
     }
+
     static func provider(path: String, selection: Set<String>) -> NSItemProvider {
         let provider = NSItemProvider(object: URL(fileURLWithPath: path) as NSURL)
         let paths = selection.contains(path) ? selection.sorted() : [path]
-        provider.registerDataRepresentation(forTypeIdentifier: selectionType, visibility: .ownProcess) { completion in
+        provider.registerDataRepresentation(forTypeIdentifier: selectionType.rawValue, visibility: .ownProcess) { completion in
             completion(try? JSONEncoder().encode(paths), nil); return nil
         }
         return provider
     }
 }
 
-struct FileDropZone: ViewModifier {
+struct FileTransfer: Equatable {
+    var message: String
+    var busy = false
+    var hint: String?
+    var command: String?
+    var failed = false
+    var copyLabel = "Copy command"
+}
+
+@MainActor final class FileDropForwarder {
+    private weak var store: AirshipStore?
+    init(store: AirshipStore) { self.store = store }
+
+    func entered(_ pasteboard: NSPasteboard) -> NSDragOperation {
+        if let draft = store?.pendingSession, draft.editable, pasteboard.availableType(from: [.fileURL, FileDropDecoder.selectionType]) != nil { return .copy }
+        guard let store, let target = store.terminal, FileDropDecoder.accepts(pasteboard), store.acceptsFileDrop(target) else { return [] }
+        store.hoverFileDrop(target.id)
+        return .copy
+    }
+
+    func exited() { store?.hoverFileDrop(nil) }
+
+    func perform(_ pasteboard: NSPasteboard) -> Bool {
+        guard let store else { return false }
+        store.hoverFileDrop(nil)
+        if let draft = store.pendingSession, draft.editable { return stage(pasteboard, in: draft) }
+        guard let target = store.terminal, store.acceptsFileDrop(target) else { return false }
+        let files = FileDropDecoder.read(pasteboard)
+        guard !files.isEmpty else { return false }
+        store.dropFiles(files, on: target)
+        return true
+    }
+
+    func perform(_ providers: [NSItemProvider]) {
+        Task {
+            var urls: [URL] = []
+            for provider in providers {
+                let url: URL? = await withCheckedContinuation { continuation in
+                    _ = provider.loadObject(ofClass: URL.self) { url, _ in continuation.resume(returning: url) }
+                }
+                if let url, url.isFileURL, !urls.contains(url) { urls.append(url) }
+            }
+            guard let store, let target = store.terminal, !urls.isEmpty else { return }
+            store.dropFiles(DroppedFiles(urls: urls), on: target)
+        }
+    }
+
+    private func stage(_ pasteboard: NSPasteboard, in draft: ThreadDraft) -> Bool {
+        let urls = FileDropDecoder.read(pasteboard).urls
+        draft.attach(urls)
+        return !urls.isEmpty
+    }
+
+    func attach(_ pasteboard: NSPasteboard) -> Bool {
+        if let draft = store?.pendingSession, draft.editable {
+            return pasteboard.availableType(from: [.fileURL]) != nil && stage(pasteboard, in: draft)
+        }
+        guard let store, let target = store.terminal, !store.showsTerminal(target), store.canCompose(target),
+              pasteboard.availableType(from: [.fileURL]) != nil || pasteboard.availableType(from: [.string]) == nil else { return false }
+        let files = FileDropDecoder.read(pasteboard)
+        guard !files.isEmpty else { return false }
+        store.dropFiles(files, on: target)
+        return true
+    }
+}
+
+extension AirshipStore {
+    func acceptsFileDrop(_ target: TermTarget) -> Bool {
+        guard active, terminal?.id == target.id else { return false }
+        if showsTerminal(target) { return true }
+        return historyHit == nil && canCompose(target)
+    }
+
+    func hoverFileDrop(_ id: String?) {
+        if fileDropHover != id { fileDropHover = id }
+    }
+
+    func dropFiles(_ files: DroppedFiles, on target: TermTarget) {
+        guard acceptsFileDrop(target), !files.isEmpty else { return }
+        guard showsTerminal(target) else {
+            attachToDraft(files, target: target)
+            return
+        }
+        guard !mock else { return }
+        var urls = files.urls
+        for image in files.images {
+            guard let url = chat.saveImage(image) else {
+                fileTransfers[target.id] = FileTransfer(message: "Could not save dropped image", hint: "Save the image as a file and drop it again.", failed: true)
+                return
+            }
+            urls.append(url)
+        }
+        guard urls.allSatisfy({ !$0.path.contains(where: \.isNewline) }) else {
+            fileTransfers[target.id] = FileTransfer(message: "File names with line breaks cannot be typed into Terminal", hint: "Rename the file and drop it again.", failed: true)
+            return
+        }
+        guard inventory.first(where: { $0.id == target.host })?.isLocal != true else {
+            typeIntoTerminal(urls.map(\.path), target: target)
+            return
+        }
+        let owner = unitForDisplay(target)?.unit_id
+        fileUploads[target.id, default: 0] += 1
+        fileTransfers[target.id] = FileTransfer(message: "Uploading \(urls.count) item\(urls.count == 1 ? "" : "s") to \(label(target.host))…", busy: true)
+        Task {
+            let args = ["upload"] + urls.map(\.path)
+            let scoped = urls.filter { $0.startAccessingSecurityScopedResource() }
+            let reply = await cli.run(args, host: target.host, timeout: 660)
+            scoped.forEach { $0.stopAccessingSecurityScopedResource() }
+            let remaining = max(0, (fileUploads[target.id] ?? 1) - 1)
+            fileUploads[target.id] = remaining == 0 ? nil : remaining
+            let command = "airship " + Shell.join(CLIArgs.full(args, host: target.host))
+            guard reply.succeeded else {
+                fileTransfers[target.id] = FileTransfer(message: reply.error?.message ?? "Upload failed", busy: remaining > 0, hint: reply.error?.hint ?? "Check the host connection and drop the files again.", command: command, failed: true)
+                return
+            }
+            let paths = (reply.data?["paths"]?.array ?? []).compactMap(\.string)
+            guard paths.count == urls.count, paths.allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isNewline) }) else {
+                fileTransfers[target.id] = FileTransfer(message: "Upload returned incomplete paths", busy: remaining > 0, hint: "Nothing was typed. Drop the files again.", command: command, failed: true)
+                return
+            }
+            guard active, terminal?.id == target.id, showsTerminal(target), unitForDisplay(target)?.unit_id == owner else {
+                fileTransfers[target.id] = FileTransfer(message: "Files ready for \(target.title)", busy: remaining > 0, hint: "The thread changed during the upload. Copy the paths to use them.", command: Shell.join(paths), copyLabel: "Copy paths")
+                return
+            }
+            typeIntoTerminal(paths, target: target, busy: remaining > 0)
+        }
+    }
+
+    private func typeIntoTerminal(_ paths: [String], target: TermTarget, busy: Bool = false) {
+        NotificationCenter.default.post(name: .airshipPasteTerminal, object: DropPaths.typed(paths), userInfo: ["target": target.id])
+        fileTransfers[target.id] = FileTransfer(message: "\(paths.count) item\(paths.count == 1 ? "" : "s") added to Terminal", busy: busy)
+        NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+        clearFileTransfer(target.id, after: 4)
+    }
+
+    private func clearFileTransfer(_ id: String, after delay: TimeInterval) {
+        guard let shown = fileTransfers[id] else { return }
+        Task {
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            if fileTransfers[id] == shown, !shown.busy { fileTransfers[id] = nil }
+        }
+    }
+
+    private func attachToDraft(_ files: DroppedFiles, target: TermTarget) {
+        let local = inventory.first(where: { $0.id == target.host })?.isLocal == true
+        var attachments: [URL] = [], folders: [String] = []
+        for url in files.urls {
+            if local, (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { folders.append(url.path) }
+            else { attachments.append(url) }
+        }
+        if !folders.isEmpty, folders.allSatisfy({ !$0.contains(where: \.isNewline) }) {
+            let separator = chat.draft.isEmpty || chat.draft.last?.isWhitespace == true ? "" : " "
+            chat.draft += separator + DropPaths.typed(folders)
+        }
+        if !attachments.isEmpty { chat.attachFiles(attachments, target: target, store: self) }
+        for image in files.images { chat.attachImage(image, target: target, store: self) }
+        NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+    }
+}
+
+struct FileDropTarget: ViewModifier {
     @Environment(AirshipStore.self) private var store
     let target: TermTarget
-    let destination: FileDestination
-    var preview = false
-    var highlightFromComposer = false
-    var enabled = true
-    @State private var targeted = false
+
     func body(content: Content) -> some View {
-        content.onDrop(of: FileDropProviders.types, isTargeted: $targeted) { providers in
-            guard enabled else { return false }
-            store.receiveFiles(providers, target: target, destination: destination)
-            return true
-        }
-        .onDisappear { if highlightFromComposer && store.fileDropHover == target.id { store.fileDropHover = nil } }
-        .overlay {
-            if enabled && (targeted || preview || (highlightFromComposer && store.fileDropHover == target.id)) {
-                RoundedRectangle(cornerRadius: 8).strokeBorder(P.accent, lineWidth: 2)
-                    .padding(3).overlay(alignment: .top) {
-                        Text("Add files to \(target.title)").textStyle(.captionMedium).foregroundStyle(P.accentText)
-                            .padding(8).background(P.accentSoft, in: RoundedRectangle(cornerRadius: 7)).padding(8)
-                    }.allowsHitTesting(false)
+        content
+            .onDrop(of: FileDropDecoder.contentTypes, delegate: Delegate(forwarder: store.fileDrops))
+            .overlay {
+                if store.fileDropHover == target.id {
+                    RoundedRectangle(cornerRadius: 8).strokeBorder(P.accent, lineWidth: 2)
+                        .padding(3).overlay(alignment: .top) {
+                            Text(store.showsTerminal(target) ? "Type paths into \(target.title)" : "Attach to \(target.title)").textStyle(.captionMedium).foregroundStyle(P.accentText)
+                                .padding(8).background(P.accentSoft, in: RoundedRectangle(cornerRadius: 7)).padding(8)
+                        }.allowsHitTesting(false)
+                }
             }
+            .onDisappear { if store.fileDropHover == target.id { store.hoverFileDrop(nil) } }
+    }
+
+    private struct Delegate: DropDelegate {
+        let forwarder: FileDropForwarder
+        private var pasteboard: NSPasteboard { NSPasteboard(name: .drag) }
+        func validateDrop(info: DropInfo) -> Bool { forwarder.entered(pasteboard) == .copy }
+        func dropEntered(info: DropInfo) { _ = forwarder.entered(pasteboard) }
+        func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: forwarder.entered(pasteboard) == .copy ? .copy : .forbidden) }
+        func dropExited(info: DropInfo) { forwarder.exited() }
+        func performDrop(info: DropInfo) -> Bool {
+            if forwarder.perform(pasteboard) { return true }
+            let providers = info.itemProviders(for: [.fileURL])
+            guard !providers.isEmpty else { return false }
+            forwarder.perform(providers)
+            return true
         }
     }
 }
@@ -207,11 +253,6 @@ struct FileTransferFeedback: View {
                 if let hint = transfer.hint { Text(hint).textStyle(.caption).foregroundStyle(P.text2).lineLimit(2).help(hint) }
                 if let command = transfer.command {
                     AButton(transfer.copyLabel, kind: .quiet, size: .sm, help: command) { copyText(command) }
-                }
-                if transfer.command == nil || transfer.copyLabel != "Copy paths" {
-                    ForEach(Array(transfer.readyBatches.enumerated()), id: \.element.id) { index, batch in
-                        AButton(transfer.readyBatches.count == 1 ? "Copy paths" : "Copy paths · \(index + 1)", kind: .quiet, size: .sm, help: batch.title + "\n" + Shell.join(batch.paths)) { copyText(Shell.join(batch.paths)) }
-                    }
                 }
             }.accessibilityElement(children: .contain)
         }

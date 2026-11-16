@@ -296,7 +296,7 @@ final class ShellShortcutTests: XCTestCase {
         let s = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
         defer { s.shutdown() }
         s.frames["studio"] = HostStatus(id: "studio", units: [Unit(name: "worker", runtime: "stub", activity: "working")])
-        s.openTerminal("studio", "worker"); s.chat.draft = "Ready to send"
+        s.openTerminal("studio", "worker"); s.terminalModes["studio|worker"] = false; s.chat.draft = "Ready to send"
         let state = ShellState.shared, selection = ShellState.shared.selection
         defer { state.selection = selection }
         state.selection = .unit(host: "studio", name: "worker")

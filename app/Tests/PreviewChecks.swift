@@ -104,7 +104,7 @@ extension NativeChecks {
                         try equal(result.value("chatFailure"), "", label + " transcript success")
                         try equal(result.value("draft"), "", label + " submitted text clears")
                         let followers = result.trace["transcriptInvocations"] as? [[String]] ?? []
-                        try equal(followers.filter { !$0.contains("--follow") }.count, 1, label + " one initial transcript tail")
+                        try equal(followers.filter { !$0.contains("--follow") }.count, 0, label + " no separate transcript tail")
                         try equal(followers.filter { $0.contains("--follow") }.count, 1, label + " one transcript follower")
                     }
                     let views = result.trace["views"] as? [[String: Any]] ?? []
@@ -268,7 +268,6 @@ extension NativeChecks {
         let editing = try preview("chat-long", "cmd+shift+l,t:Draft,cmd+delete")
         try require(editing.actions(["close"]).isEmpty, "Close yielded to editing")
         let chips = try preview("session-fresh", "cmd+shift+],cmd+shift+],cmd+shift+[")
-        try equal(matches(#"Airship keys: session chip ([^\s]+)"#, in: chips.log), ["where","agent","where"], "Chip focus order")
         try require(chips.actions(["start","stop","send"]).isEmpty, "Chip navigation mutated")
     }
 

@@ -489,15 +489,34 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: config.
 
 ## folders
 
-Browse folders on a selected host without creating a session
+List the folders inside one directory on a selected host
 
 Agent safe: false. Operator only: true. Internal: false. Output schema: folders.
 
 | Argument | Required | Meaning |
 |---|---|---|
 | `--path` | false | folder on the selected host; empty or ~ selects its home |
-| `--cursor` | false | continuation returned by the previous page |
-| `--limit` | false | maximum folders per page, from 1 to 200 |
+| `--prefix` | false | only folders whose name starts with this text, ignoring case |
+| `--limit` | false | maximum folders, from 1 to 200 |
+
+## projects
+
+Project folders known on each host: repositories, session folders and recents
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--refresh` | false | rescan the host before answering |
+
+## launch-options
+
+Everything a new session can choose per host, served from the service cache
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
 
 ## repo ls
 
@@ -613,6 +632,57 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: sign-in
 | `--attempt` | false | attempt returned by sign-in; required with --code or --cancel |
 | `--code` | false | browser return code; sent only to the native login process |
 | `--cancel` | false | cancel the specified attempt |
+
+## accounts ls
+
+Runtime accounts on a host with identity, plan, usage windows and limits
+
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--refresh` | false | probe native sign-in state now |
+
+## accounts add
+
+Create a named account home for a runtime on a host
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `runtime` | true | runtime |
+| `name` | true | account name (lowercase letters, digits, dashes) |
+
+## accounts default
+
+Use an account for new sessions of its runtime on a host
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | account id (runtime:name) |
+
+## accounts rm
+
+Remove a named account and its home (refused while a live unit uses it)
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | account id (runtime:name) |
+
+## accounts sign-in
+
+Run the native login for an account in a managed pane and return its unit
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | account id (runtime:name) |
 
 ## _runtime-helper
 
@@ -907,6 +977,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: status.
 | Argument | Required | Meaning |
 |---|---|---|
 | `--brief` | false | only capacity and metrics (no screen captures) |
+| `--no-history` | false | omit closed-unit history rows and report history_count (read rows with history ls) |
 | `--watch` | false | stream status events until killed |
 | `--interval` | false | seconds between --watch frames (min 2) |
 
@@ -956,7 +1027,8 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: transcri
 | `target` | true | [host:]name |
 | `--tail` | false | last N events |
 | `--before` | false | page before this opaque cursor |
-| `--follow` | false | follow file growth until stdin closes or the session changes |
+| `--after` | false | only events added or changed after this opaque cursor |
+| `--follow` | false | print the page, then only new or changed events until stdin closes |
 | `--session` | false | read a retained session id |
 | `--around` | false | context centered on this event |
 | `--full` | false | one event with untruncated text and diff |
@@ -1073,6 +1145,8 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | `--cap` | false | add capabilities to an agent (+inbox,+refresh,+restart) |
 | `--set` | false | framework setting for this unit |
 | `--resume` | false | start on an existing session id |
+| `--account` | false | runtime account (default: the host default for the runtime) |
+| `--request-id` | false | caller-chosen id; repeating it returns the unit the first request started |
 
 ## adopt
 
@@ -1221,6 +1295,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
 | `--message` | false | send this once ready |
 | `--fresh` | false | start a new session instead |
+| `--account` | false | continue the same conversation under another account |
 
 ## refresh
 

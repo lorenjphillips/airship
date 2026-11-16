@@ -60,13 +60,13 @@ import Foundation
             for attempt in 1...2 {
                 try writeFrame(.object(["schema": .string(Schema.id), "event": .object(["type": .string("transcript_reset"), "data": .object(identity)])]))
                 await store.chat.open(target, store: store)
-                try await until { store.chat.failure != nil || children().count > attempt * 4 }
-                try check(store.chat.failure?.error?.details?["resync"]?.bool == true && store.chat.ended && children().count == attempt * 4, "Repeated identity resets get one automatic reload per explicit open")
+                try await until { store.chat.failure != nil || children().count > attempt * 2 }
+                try check(store.chat.failure?.error?.details?["resync"]?.bool == true && store.chat.ended && children().count == attempt * 2, "Repeated identity resets get one automatic reload per explicit open")
                 try await until { children().allSatisfy { kill($0, 0) != 0 } }
                 await store.chat.open(target, store: store, restarting: false)
                 store.chat.reconnect(target, store: store)
                 try await Task.sleep(for: .milliseconds(100))
-                try check(children().count == attempt * 4 && store.chat.history.items.isEmpty, "Automatic reopen cannot renew an exhausted reset budget")
+                try check(children().count == attempt * 2 && store.chat.history.items.isEmpty, "Automatic reopen cannot renew an exhausted reset budget")
             }
             for code in ["resync_required", "cursor_expired"] {
                 let count = children().count
@@ -75,17 +75,16 @@ import Foundation
                     : .object(["schema": .string(Schema.id), "ok": .bool(false), "error": .object(["code": .string(code), "message": .string("Reload required")])])
                 try writeFrame(frame)
                 await store.chat.open(target, store: store)
-                try await until { store.chat.failure != nil || children().count > count + 2 }
-                try check(store.chat.failure?.error?.details?["resync"]?.bool == true && children().count == count + 2 && store.chat.ended, "Protocol resync outcomes require visible explicit recovery")
+                try await until { store.chat.failure != nil || children().count > count + 1 }
+                try check(store.chat.failure?.error?.details?["resync"]?.bool == true && children().count == count + 1 && store.chat.ended, "Protocol resync outcomes require visible explicit recovery")
                 try await until { children().allSatisfy { kill($0, 0) != 0 } }
             }
             try FileManager.default.removeItem(at: loss)
-            for method in ["latest", "earlier", "full-event", "full-page", "hit"] {
+            for method in ["earlier", "full-event", "full-page", "hit"] {
                 await store.chat.open(target, store: store)
                 try await until { store.chat.history.items.contains { $0.id == "original" } }
                 let reading = Task {
                     switch method {
-                    case "latest": await store.chat.latest(target, store: store)
                     case "earlier": await store.chat.earlier(target, store: store)
                     case "hit": await store.chat.showHit(HistoryHit(host: "box-a", unit: unit.unit_id!, session_id: unit.session_id!, event_id: "original", snippet: "Original reply"), target: target, store: store)
                     default: await store.chat.full(TranscriptEvent(id: "original"), target: target, store: store)

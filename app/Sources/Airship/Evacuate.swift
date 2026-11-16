@@ -103,7 +103,7 @@ struct EvacuateBanner: View {
         return PowerState(onBattery: false)
     }
     static func offer(_ reason: String, store: AirshipStore) {
-        guard Date() > snoozedUntil, let host = store.inventory.first(where: \.isLocal)?.id, store.units.contains(where: { $0.0 == host && $0.1.isDraggable }) else { return }
+        guard store.movesEnabled, Date() > snoozedUntil, let host = store.inventory.first(where: \.isLocal)?.id, store.units.contains(where: { $0.0 == host && $0.1.isDraggable }) else { return }
         store.evacuateOffer = reason; store.notifier.appEvent(key: "evacuate:\(reason):\(Int(Date().timeIntervalSince1970 / 1800))", title: "Evacuate this Mac?", body: "Moves take a few minutes and need it awake.")
     }
 }

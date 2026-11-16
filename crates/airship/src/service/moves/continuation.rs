@@ -63,8 +63,9 @@ pub(super) async fn empty_session(
     let root = units::snapshot(service)
         .await?
         .launches
-        .into_iter()
+        .iter()
         .find(|launch| launch.id == saved.launch_id)
+        .cloned()
         .and_then(|launch| launch.root)
         .ok_or_else(|| error("preflight_failed", "move process root missing"))?;
     let process = NativeProcessInspector
@@ -206,8 +207,9 @@ pub(super) async fn abort_local(
         let intended = snapshot.launches.iter().any(|record| record.id == *launch);
         let saved = snapshot
             .units
-            .into_iter()
-            .find(|unit| unit.id == destination.binding.unit && unit.launch_id == *launch);
+            .iter()
+            .find(|unit| unit.id == destination.binding.unit && unit.launch_id == *launch)
+            .cloned();
         match saved {
             Some(saved)
                 if saved.closed.is_some()

@@ -1,5 +1,25 @@
 use super::*;
 
+pub(super) fn departed(identity: &crate::host::process::ProcessIdentity) -> storage::Result<bool> {
+    match NativeProcessInspector.inspect(identity.pid) {
+        Ok(current) => Ok(current.identity != *identity),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(_) => {
+            #[cfg(target_os = "macos")]
+            {
+                Ok(
+                    !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
+                        .contains(&identity.pid),
+                )
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                Ok(false)
+            }
+        }
+    }
+}
+
 impl Launcher {
     pub(super) fn prove_not_attempted(
         &self,
@@ -52,24 +72,7 @@ impl Launcher {
         if !absent()? {
             return Ok(false);
         }
-        let dead = match NativeProcessInspector.inspect(identity.pid) {
-            Ok(current) => current.identity != identity,
-            Err(error) => {
-                if error.kind() == io::ErrorKind::NotFound {
-                    true
-                } else {
-                    #[cfg(target_os = "macos")]
-                    {
-                        !libproc::processes::pids_by_type(libproc::processes::ProcFilter::All)?
-                            .contains(&identity.pid)
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        false
-                    }
-                }
-            }
-        };
+        let dead = departed(&identity)?;
         if !dead || !absent()? {
             return Ok(false);
         }
@@ -220,7 +223,20 @@ impl Launcher {
                             || pane.launch != unit.launch_id
                     })
                 {
-                    self.probe_failed(unit, tmux::Error::IdentityChanged)?;
+                    if self
+                        .ended_without_terminal(unit, root, panes)
+                        .unwrap_or(false)
+                    {
+                        self.finish_ended(
+                            unit,
+                            Some(
+                                "Terminal ended (reboot or terminal restart); restart to resume."
+                                    .into(),
+                            ),
+                        )?;
+                    } else {
+                        self.probe_failed(unit, tmux::Error::IdentityChanged)?;
+                    }
                     continue;
                 }
                 let pane = pane.ok_or(storage::Error::RevisionChanged)?;

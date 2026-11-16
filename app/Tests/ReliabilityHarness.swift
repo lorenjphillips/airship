@@ -4,6 +4,7 @@ import Foundation
     nonisolated let path: String? = "/synthetic/airship"
     var calls: [[String]] = []
     var ready = false
+    var serviceDown = false
     var failure: Envelope?
     var suspendedSend: CheckedContinuation<Envelope, Never>?
     var suspendSend = false
@@ -19,8 +20,12 @@ import Foundation
         switch args.prefix(2).joined(separator: " ") {
         case "version": return .success(.object(["version": .string("1.0.0"), "schema": .string(Schema.id)]))
         case "service status": return .success(.object(["running": .bool(ready), "ready": .bool(ready), "host": .string("box-a")]))
-        case "service ensure": return failure ?? .success(.object(["running": .bool(true), "ready": .bool(true), "host": .string("box-a")]))
+        case "service ensure":
+            if let failure { return failure }
+            ready = true; serviceDown = false
+            return .success(.object(["running": .bool(true), "ready": .bool(true), "host": .string("box-a")]))
         case "host ls":
+            if serviceDown { return .local("service_unavailable", "host service transport failed (disconnected)") }
             if suspendInventory { return await withCheckedContinuation { inventoryReads.append($0) } }
             return .success(.object(["hosts": .array([.object(["id": .string("box-a"), "local": .bool(true)])])]))
         default:
@@ -63,7 +68,7 @@ import Foundation
             check(!ShellActions.enabled(.interruptTurn, store) && !ShellActions.enabled(.chatSend, store), "Historical shortcuts cannot mutate the live unit")
             ShellActions.perform(.interruptTurn, store); ShellActions.perform(.chatSend, store)
             check(store.chat.find.open && store.chat.draft == "  Keep the live draft.\n", "Disabled history shortcuts retain Find and exact draft")
-            check(store.terminalModes[target.id] != true, "History stays in Chat")
+            check(!store.showsTerminal(target), "History stays in Chat")
             check(runner.calls == [["transcript", hit.unit, "--session", hit.session_id, "--around", hit.event_id, "--tail", "40"]], "Historical context only reads the captured anchor")
             shell.activate(RowID.page(.moves).key, store, focusTerminal: false)
             check(store.terminal == nil && store.historyHit == nil && !store.chat.find.open, "Selecting a different page closes historical context")
@@ -156,17 +161,19 @@ import Foundation
         let runner = ReliabilityRunner()
         let store = AirshipStore(env: [:], runner: runner, preferences: preferences)
         check(store.onboarding == nil, "Cold launch must not flash setup before inspection")
+        runner.serviceDown = true
         await store.launch()
         let commands = runner.calls.map { $0.prefix(2).joined(separator: " ") }
-        check(commands.prefix(3).elementsEqual(["version", "service status", "service ensure"]), "Verify service before dependent startup reads")
-        check(commands.firstIndex(of: "service ensure")! < commands.firstIndex(of: "doctor")!, "Ensure precedes doctor")
-        runner.ready = true; runner.calls = []
+        check(!commands.contains("service status"), "Launch reads never wait behind a service pre-check")
+        check(commands.filter { $0 == "service ensure" }.count == 1 && commands.lastIndex(of: "host ls")! > commands.firstIndex(of: "service ensure")!, "An unavailable service is ensured once, then the startup reads repeat")
+        check(store.inventory.first?.id == "box-a" && store.connectionFailure == nil, "Startup reads recover after the service is ensured")
+        runner.calls = []
         await store.launch()
         check(!runner.calls.contains { $0.prefix(2).elementsEqual(["service", "ensure"]) }, "Healthy service is never restarted")
-        runner.ready = false; runner.failure = .local("caller_unverified", "Cannot verify this client")
+        runner.ready = false; runner.serviceDown = true; runner.failure = .local("caller_unverified", "Cannot verify this client")
         runner.calls = []; await store.launch()
-        check(store.onboarding == nil && !runner.calls.contains { $0.first == "doctor" }, "Authentication failure never masquerades as missing setup")
-        runner.failure = nil; runner.ready = true; await store.launch()
+        check(store.onboarding == nil && store.connection == .failed && runner.calls.filter { $0.first == "host" }.count == 1, "Authentication failure never masquerades as missing setup")
+        runner.failure = nil; runner.ready = true; runner.serviceDown = false; await store.launch()
         runner.failModels = true
         _ = await store.roster("box-b")
         let failedReads = runner.calls.filter { $0.first == "models" }.count

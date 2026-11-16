@@ -394,21 +394,12 @@ impl ReadAdapter {
         self,
         path: &Path,
         session: &str,
+        window: crate::delivery::transcript::Window,
     ) -> crate::storage::Result<crate::delivery::transcript::Snapshot> {
-        match self {
-            Self::Claude => {
-                let mut parser = claude::transcript::Parser::for_transcript(session);
-                crate::delivery::transcript::read(path, session, |record, offset| {
-                    parser.feed(record, offset)
-                })
-            }
-            Self::Codex => {
-                let mut parser = codex::transcript::Parser::for_transcript(session);
-                crate::delivery::transcript::read(path, session, |record, offset| {
-                    parser.feed(record, offset)
-                })
-            }
-        }
+        crate::delivery::transcript::read(path, session, window, || {
+            let mut parser = self.index_parser(session, Vec::new());
+            Box::new(move |record, offset| parser.feed(record, offset).0)
+        })
     }
     pub fn attachment_support(self) -> Value {
         match self {

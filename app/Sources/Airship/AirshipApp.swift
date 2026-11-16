@@ -25,7 +25,7 @@ struct AirshipApp: App {
     var body: some Scene {
         WindowGroup("Airship") {
             RootView().environment(store)
-                .task { delegate.store = store; await store.launch(); delegate.install(); PreviewWindow.showIfRequested(store: store) }
+                .task { delegate.store = store; delegate.install(); await store.launch(); PreviewWindow.showIfRequested(store: store) }
         }
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1180, height: 760)
@@ -431,12 +431,12 @@ struct ShellToolbar: ToolbarContent {
             ToolbarItem(placement: .primaryAction) {
                 HStack(spacing: 6) {
                     if !target.isPane {
-                        ASegmented(["Chat", "Terminal"], selection: Binding(get: { store.terminalModes[target.id] == true ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: compactToolbarSize)
+                        ASegmented(["Terminal", "Chat"], selection: Binding(get: { store.showsTerminal(target) ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: compactToolbarSize)
                             .frame(width: Space.scaled(AWindowChrome.usesNativeSurfaces ? 172 : 148)).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
                     }
-                    if let u = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
+                    if let u = store.unit(target.host, target.target) {
                         ChatUnitMenu(term: target, unit: u).tourAnchor(.details)
-                        if store.terminalModes[target.id] == true {
+                        if store.showsTerminal(target) {
                             AButton("Stop", kind: .destructive, size: compactToolbarSize, key: Shortcuts.key(.stop), prominentKey: true, help: "Stop; Restart resumes this unit") { UnitActions.stop(target.host, u, store) }
                         }
                     }
@@ -583,7 +583,7 @@ private struct DraftModeControl: View {
     @Environment(AirshipStore.self) private var store
     let session: ThreadDraft
     var body: some View {
-        ASegmented(["Chat", "Terminal"], selection: Binding(get: { "Chat" }, set: { value in
+        ASegmented(["Terminal", "Chat"], selection: Binding(get: { "Chat" }, set: { value in
             if value == "Terminal" { Task { await store.launchDraft(session, terminal: true) } }
         }), size: .sm)
             .frame(width: Space.scaled(172)).disabled(session.busy)

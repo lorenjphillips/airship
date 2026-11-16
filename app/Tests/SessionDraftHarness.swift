@@ -129,7 +129,7 @@ import Foundation
         check(option(accepted, "--prompt") == "Review the project" && option(accepted, "--account") == "work" && option(accepted, "--role") == "orchestrator" && accepted?.contains("--idle") == false, "Start carries the prompt, account and role in one command")
         check(!runner.calls.contains { ["send", "wait", "operation", "config"].contains($0.first ?? "") }, "Launch is a single start with no follow-up commands")
         let target = restored.opened!
-        check(store.terminal == target && store.pendingSession == nil && store.unitForDisplay(target)?.unit_id == "unit-" + restored.requestID && store.terminalModes[target.id] != true, "The returned thread opens in Chat at once")
+        check(store.terminal == target && store.pendingSession == nil && store.unitForDisplay(target)?.unit_id == "unit-" + restored.requestID && store.terminalModes[target.id] == nil, "The returned thread opens at once in the default thread mode")
         check(store.canCompose(target) && store.chat.draft.isEmpty, "The thread composer is ready and empty after the prompt was delivered")
         check(prefs.data(forKey: AirshipStore.draftKey) == nil && store.launchCatalog.snapshot.last == restored.target, "A started draft is cleared and its configuration becomes the default")
         await store.launchDraft(restored)
@@ -142,7 +142,7 @@ import Foundation
         command.text = "/review now"
         await store.launchDraft(command)
         let idle = runner.calls.last { $0.first == "start" }
-        check(idle?.contains("--idle") == true && idle?.contains("--prompt") == false && store.chat.draft == "/review now", "A slash command starts idle and waits in the thread composer")
+        check(idle?.contains("--idle") == true && idle?.contains("--prompt") == false && store.chat.draft == "/review now" && command.opened.map { !store.showsTerminal($0) } == true, "A slash command starts idle and waits in the thread composer")
 
         store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew()
         let attached = store.pendingSession!
@@ -155,7 +155,7 @@ import Foundation
         store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew()
         let terminal = store.pendingSession!
         await store.launchDraft(terminal, terminal: true)
-        check(terminal.opened.map { store.terminalModes[$0.id] == true } == true && runner.calls.last { $0.first == "start" }?.contains("--idle") == true, "Start in Terminal needs no prompt")
+        check(terminal.opened.map { store.showsTerminal($0) } == true && runner.calls.last { $0.first == "start" }?.contains("--idle") == true, "Start in Terminal needs no prompt")
 
         store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew(lane: true)
         let lane = store.pendingSession!

@@ -1,6 +1,7 @@
 pub use read::SourceStamp;
 mod read;
 
+pub mod accounts;
 mod activity;
 #[cfg(test)]
 mod activity_tests;
@@ -11,6 +12,7 @@ mod delivery;
 pub use delivery::InputRender;
 pub mod move_trust;
 mod moves;
+mod projects;
 mod receipts;
 pub use receipts::{ReceiptEvent, ReceiptIssue, ReceiptRead};
 pub mod providers;
@@ -116,6 +118,8 @@ pub struct TranscriptEvent {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Value>,
 }
 
 pub trait Runtime: RuntimeRead {
@@ -290,6 +294,7 @@ pub struct ReadTurn {
     pub diagnostic: Option<String>,
     pub window: Option<u64>,
     pub tokens: Option<u64>,
+    pub usage: Option<Value>,
     pub offset: u64,
 }
 

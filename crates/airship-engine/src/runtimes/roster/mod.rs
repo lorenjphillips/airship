@@ -307,7 +307,7 @@ pub(crate) fn cache(
                 .filter(|(saved, _, at)| {
                     version.as_ref().is_none_or(|version| version == saved)
                         && now >= *at
-                        && now - *at <= max_age.min(600)
+                        && now - *at <= max_age
                 })
                 .map(|(_, value, _)| serde_json::from_str(&value).map_err(Into::into))
                 .transpose()

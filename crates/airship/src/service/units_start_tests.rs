@@ -5,11 +5,11 @@ use airship_engine::transport::{
 use airship_protocol::ipc::TargetScope;
 use std::os::unix::fs::DirBuilderExt;
 
-type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
-struct Fixture(PathBuf);
+pub(super) struct Fixture(pub(super) PathBuf);
 impl Fixture {
-    fn new() -> TestResult<Self> {
+    pub(super) fn new() -> TestResult<Self> {
         let root = std::env::temp_dir().join(format!("cross-host-{}", units::new_launch_id()?));
         std::fs::DirBuilder::new().mode(0o700).create(&root)?;
         Ok(Self(root))
@@ -20,10 +20,10 @@ impl Drop for Fixture {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
-fn failure(error: ErrorRecord) -> io::Error {
+pub(super) fn failure(error: ErrorRecord) -> io::Error {
     io::Error::other(format!("{}: {}", error.code, error.message))
 }
-fn local(uid: u32, host: &str, unit: &str, launch: &str) -> TestResult<VerifiedCaller> {
+pub(super) fn local(uid: u32, host: &str, unit: &str, launch: &str) -> TestResult<VerifiedCaller> {
     let inspector = super::super::status_tests::Inspector(uid);
     Ok(identity::verify_local(
         PeerCredentials {
@@ -132,13 +132,13 @@ async fn delegated(
     response?;
     Ok((verified?, origin, destination))
 }
-fn request_key() -> TestResult<airship_protocol::ipc::RequestKey> {
+pub(super) fn request_key() -> TestResult<airship_protocol::ipc::RequestKey> {
     Ok(airship_protocol::ipc::RequestKey {
         random: units::new_launch_id()?,
         issued_at: now(),
     })
 }
-fn invocation(root: &Path) -> Invocation {
+pub(super) fn invocation(root: &Path) -> Invocation {
     Invocation {
         command: CommandId::Start,
         arguments: serde_json::Map::from_iter([
@@ -150,7 +150,7 @@ fn invocation(root: &Path) -> Invocation {
         options: Default::default(),
     }
 }
-async fn service(root: &Path) -> TestResult<Service> {
+pub(super) async fn service(root: &Path) -> TestResult<Service> {
     let uid = std::fs::metadata(root)?.uid();
     let paths = Paths::resolve(&root.join("service"), uid)?;
     let writer = Arc::new(Writer::open(
@@ -214,11 +214,11 @@ async fn service(root: &Path) -> TestResult<Service> {
         maintenance_owner: false,
         identity_maintenance: false.into(),
         upgrade_maintenance: false.into(),
-        config_retry: false.into(),
+        connections: Default::default(),
         uninstall: Default::default(),
     })
 }
-fn run(future: impl std::future::Future<Output = TestResult>) -> TestResult {
+pub(super) fn run(future: impl std::future::Future<Output = TestResult>) -> TestResult {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?
@@ -385,3 +385,6 @@ fn delegated_unit_start_rejects_forged_request_identity() {
         }
     }
 }
+
+#[path = "units/accounts_tests.rs"]
+mod accounts;

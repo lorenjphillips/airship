@@ -1,0 +1,510 @@
+use super::*;
+use airship_engine::{
+    runtimes::accounts::{self as engine_accounts, Account, Identity, Registry},
+    units::{self as engine_units, plain},
+};
+
+fn failure(failure: airship_engine::runtimes::AdapterError) -> ErrorRecord {
+    error(&failure.code, failure.message)
+}
+
+fn adapters(service: &Service) -> Result<BTreeMap<String, ReadAdapter>, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
+    let test = std::env::var("AIRSHIP_TEST").as_deref() == Ok("1");
+    Ok(context
+        .read_adapters
+        .iter()
+        .filter(|(name, _)| roster::visible(name, test))
+        .map(|(name, adapter)| (name.clone(), *adapter))
+        .collect())
+}
+
+fn registry(
+    service: &Service,
+    adapters: &BTreeMap<String, ReadAdapter>,
+) -> Result<Registry, ErrorRecord> {
+    Ok(Registry::load(&service.home)
+        .map_err(failure)?
+        .with_runtimes(adapters.keys().map(String::as_str)))
+}
+
+fn inherited() -> BTreeMap<String, String> {
+    ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+        .into_iter()
+        .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
+        .collect()
+}
+
+fn account_home(account: &Account, adapter: ReadAdapter) -> PathBuf {
+    account
+        .home
+        .clone()
+        .unwrap_or_else(|| adapter.config_home(&inherited()))
+}
+
+pub(in crate::service) fn apply_selection(
+    home: &Path,
+    runtime: &str,
+    adapter: Option<ReadAdapter>,
+    selector: Option<&str>,
+    env: &mut BTreeMap<String, String>,
+) -> Result<Account, ErrorRecord> {
+    let registry = Registry::load(home)
+        .map_err(failure)?
+        .with_runtimes([runtime]);
+    let account = registry.select(runtime, selector).map_err(failure)?.clone();
+    engine_accounts::apply(
+        &account,
+        adapter,
+        adapter.and_then(|adapter| std::env::var(adapter.home_variable()).ok()),
+        env,
+    );
+    Ok(account)
+}
+
+async fn probed(
+    service: &Service,
+    runtime: &str,
+    adapter: ReadAdapter,
+    account: &Account,
+    refresh: bool,
+) -> Result<Identity, ErrorRecord> {
+    let key = format!("account:{}", account.id);
+    if !refresh {
+        for (max_age, settled) in [(60, true), (10, false)] {
+            if let Some(saved) = runtime_cache(
+                service,
+                roster::CacheRequest::Get {
+                    key: key.clone(),
+                    version: None,
+                    max_age,
+                },
+            )
+            .await?
+                && let Ok(identity) = serde_json::from_value::<Identity>(saved)
+                && (identity.signed_in == Some(true) || !settled)
+            {
+                return Ok(identity);
+            }
+        }
+    }
+    let program = service
+        .units
+        .as_ref()
+        .and_then(|context| context.runtimes.get(runtime))
+        .and_then(|runtime| runtime.probe_argv("status").into_iter().next())
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+    let (launcher, executable) = probe_context(service)?;
+    let spec = airship_engine::host::probe::Spec {
+        argv: std::iter::once(program)
+            .chain(adapter.status_arguments(account.home.is_some()))
+            .collect(),
+        cwd: service.home.clone(),
+        environment: account
+            .home
+            .iter()
+            .map(|home| (adapter.home_variable().into(), home.display().to_string()))
+            .collect(),
+        timeout_ms: 8000,
+        byte_limit: 65536,
+        terminal: false,
+        read_environment: Vec::new(),
+        input: None,
+    };
+    let output = airship_engine::host::probe::run(
+        launcher.server.clone(),
+        &launcher.paths,
+        &executable,
+        spec,
+    )
+    .await
+    .map_err(|_| error("not_ready", "managed runtime probe failed"))?;
+    let identity = adapter.probed_identity(output.exit, &output.stdout, &output.stderr);
+    if identity.signed_in.is_some() {
+        runtime_cache(
+            service,
+            roster::CacheRequest::Put {
+                key,
+                version: String::new(),
+                data: serde_json::to_value(&identity)
+                    .map_err(|_| error("internal", "identity serialization failed"))?,
+            },
+        )
+        .await?;
+    }
+    Ok(identity)
+}
+
+async fn identity(
+    service: &Service,
+    adapter: ReadAdapter,
+    account: &Account,
+    refresh: bool,
+) -> Identity {
+    let directory = account_home(account, adapter);
+    let stored = tokio::task::spawn_blocking(move || adapter.stored_identity(&directory))
+        .await
+        .ok()
+        .flatten();
+    match stored {
+        Some(identity) if identity.signed_in == Some(true) || account.home.is_some() => identity,
+        stored => probed(service, &account.runtime, adapter, account, refresh)
+            .await
+            .ok()
+            .or(stored)
+            .unwrap_or_default(),
+    }
+}
+
+pub(in crate::service) async fn launch_accounts(
+    service: &Service,
+    runtime: &str,
+    adapter: ReadAdapter,
+) -> Result<Vec<(Account, bool, Option<bool>)>, ErrorRecord> {
+    let registry = Registry::load(&service.home)
+        .map_err(failure)?
+        .with_runtimes([runtime]);
+    let mut listed = Vec::new();
+    for account in registry
+        .accounts
+        .iter()
+        .filter(|account| account.runtime == runtime)
+    {
+        let stored = match account.home.clone() {
+            Some(directory) => {
+                tokio::task::spawn_blocking(move || adapter.stored_identity(&directory))
+                    .await
+                    .ok()
+                    .flatten()
+                    .and_then(|identity| identity.signed_in)
+            }
+            None => None,
+        };
+        let signed_in = match stored {
+            Some(signed_in) => Some(signed_in),
+            None => runtime_cache(
+                service,
+                roster::CacheRequest::Get {
+                    key: format!("account:{}", account.id),
+                    version: None,
+                    max_age: u64::MAX,
+                },
+            )
+            .await?
+            .and_then(|saved| serde_json::from_value::<Identity>(saved).ok())
+            .and_then(|identity| identity.signed_in),
+        };
+        listed.push((account.clone(), registry.is_default(account), signed_in));
+    }
+    Ok(listed)
+}
+
+async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecord> {
+    let adapters = adapters(service)?;
+    let registry = registry(service, &adapters)?;
+    let mut observed: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for unit in units::snapshot(service).await?.units.iter().filter(|unit| {
+        unit.closed.is_none()
+            && !plain::is_plain(&unit.spec)
+            && adapters.contains_key(&unit.spec.runtime)
+    }) {
+        let usage = super::super::observations::projection(service, unit)
+            .await?
+            .data["usage"]
+            .take();
+        if usage.is_object() {
+            observed
+                .entry(engine_accounts::of(
+                    &unit.spec.runtime,
+                    &unit.spec.launch.env,
+                ))
+                .or_default()
+                .push(usage);
+        }
+    }
+    let now = now() as f64;
+    let identities = gather(
+        registry
+            .accounts
+            .iter()
+            .filter_map(|account| {
+                adapters
+                    .get(&account.runtime)
+                    .map(|adapter| identity(service, *adapter, account, refresh))
+            })
+            .collect(),
+    )
+    .await;
+    let mut result = Vec::new();
+    for (account, identity) in registry
+        .accounts
+        .iter()
+        .filter(|account| adapters.contains_key(&account.runtime))
+        .zip(identities)
+    {
+        let Some(adapter) = adapters.get(&account.runtime).copied() else {
+            continue;
+        };
+        let directory = account_home(account, adapter);
+        let recent = tokio::task::spawn_blocking(move || adapter.recent_usage(&directory))
+            .await
+            .ok()
+            .flatten();
+        let usage = recent.unwrap_or_else(|| {
+            let mut windows: Vec<Value> = Vec::new();
+            let mut plan = Value::Null;
+            let mut limit = None::<f64>;
+            for row in observed.get(&account.id).into_iter().flatten() {
+                if plan.is_null() {
+                    plan = row["plan"].clone();
+                }
+                if let Some(until) = row["limit_until"].as_f64() {
+                    limit = Some(limit.map_or(until, |old| old.max(until)));
+                }
+                for window in row["windows"].as_array().into_iter().flatten() {
+                    match windows.iter_mut().find(|old| old["id"] == window["id"]) {
+                        Some(old)
+                            if old["observed_at"].as_f64().unwrap_or(0.0)
+                                <= window["observed_at"].as_f64().unwrap_or(0.0) =>
+                        {
+                            *old = window.clone();
+                        }
+                        Some(_) => {}
+                        None => windows.push(window.clone()),
+                    }
+                }
+            }
+            json!({"plan":plan,"windows":windows,"limit_until":limit})
+        });
+        result.push(json!({
+            "id": account.id,
+            "runtime": account.runtime,
+            "name": account.name,
+            "home": account.home,
+            "default": registry.is_default(account),
+            "signed_in": identity.signed_in,
+            "email": identity.email,
+            "plan": identity.plan.map(Value::String).unwrap_or_else(|| usage["plan"].clone()),
+            "windows": engine_accounts::windows(&usage, now),
+            "exhausted_until": engine_accounts::exhausted_until(&usage, now).map(|until| until as i64),
+        }));
+    }
+    Ok(result)
+}
+
+async fn users(service: &Service, account: &Account) -> Result<Vec<String>, ErrorRecord> {
+    Ok(units::snapshot(service)
+        .await?
+        .units
+        .iter()
+        .filter(|unit| {
+            unit.closed.is_none()
+                && unit.phase != "stopped"
+                && unit.spec.runtime == account.runtime
+                && !plain::is_plain(&unit.spec)
+                && engine_accounts::of(&unit.spec.runtime, &unit.spec.launch.env) == account.id
+        })
+        .map(|unit| unit.name.clone())
+        .collect())
+}
+
+async fn finish(service: &Service, receipt: Option<Receipt>) -> Result<(), ErrorRecord> {
+    let Some(operation) = receipt.and_then(|receipt| receipt.job) else {
+        return Ok(());
+    };
+    if units::snapshot(service)
+        .await?
+        .jobs
+        .iter()
+        .any(|job| job.operation == operation && job.phase == "accepted")
+    {
+        engine_units::request(
+            &service.writer,
+            engine_units::Request::JobPhase {
+                operation: operation.clone(),
+                from: "accepted".into(),
+                phase: "ready".into(),
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+    }
+    units::run_job(service, &operation).await?;
+    Ok(())
+}
+
+async fn sign_in(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: airship_protocol::ipc::RequestKey,
+    adapter: ReadAdapter,
+    account: &Account,
+) -> DispatchResult {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
+    let name = format!("signin-{}-{}", account.runtime, account.name);
+    let target = format!("{}:{name}", service.host);
+    let reply = json!({"unit":name,"target":target,"account":account.id});
+    let existing = units::snapshot(service)
+        .await?
+        .units
+        .iter()
+        .find(|unit| unit.name == name && unit.closed.is_none())
+        .cloned();
+    if let Some(unit) = &existing
+        && unit.phase == "live"
+        && plain::result(&context.launcher.paths, unit)
+            .map_err(storage_error)?
+            .is_none()
+    {
+        return Ok((reply, None));
+    }
+    let child = |label: &str| airship_protocol::ipc::RequestKey {
+        random: engine_units::session_ops::child_key(&key.random, label),
+        issued_at: key.issued_at,
+    };
+    if existing.is_some() {
+        let close = Invocation {
+            command: CommandId::Close,
+            arguments: json!({"target":target})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            options: invocation.options.clone(),
+        };
+        let (_, receipt) = units::dispatch(service, caller, &close, Some(child("close"))).await?;
+        finish(service, receipt).await?;
+    }
+    let program = context
+        .runtimes
+        .get(&account.runtime)
+        .and_then(|runtime| runtime.probe_argv("status").into_iter().next())
+        .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+    let path = airship_engine::config::command_path(
+        &service.home,
+        &std::env::var_os("PATH").unwrap_or_default(),
+    )?;
+    let program = plain::resolve_command(&[program], &service.home, &path)
+        .map_err(|_| error("runtime_not_installed", "runtime executable was not found"))?
+        .remove(0);
+    let mut argv = vec!["--".to_owned(), "/usr/bin/env".to_owned()];
+    if let Some(home) = &account.home {
+        argv.push(format!("{}={}", adapter.home_variable(), home.display()));
+    }
+    argv.push(program);
+    argv.extend(adapter.login_arguments(account.home.is_some()));
+    let directory = account.home.clone().unwrap_or_else(|| service.home.clone());
+    let run = Invocation {
+        command: CommandId::LaneRun,
+        arguments: json!({"name":name,"cwd":directory,"argv":argv,"weight":"light","tag":[format!("account={}",account.id),"kind=sign-in"]})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+        options: invocation.options.clone(),
+    };
+    let (_, receipt) = units::dispatch(service, caller, &run, Some(child("start"))).await?;
+    finish(service, receipt).await?;
+    runtime_cache(
+        service,
+        roster::CacheRequest::Put {
+            key: format!("account:{}", account.id),
+            version: String::new(),
+            data: Value::Null,
+        },
+    )
+    .await?;
+    Ok((reply, None))
+}
+
+pub async fn accounts(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    if invocation.command == CommandId::AccountsLs {
+        return Ok((
+            json!({"accounts":rows(service, flag(invocation, "refresh")).await?}),
+            None,
+        ));
+    }
+    caller
+        .require_verified()
+        .map_err(|failure| error(failure.code(), failure.to_string()))?;
+    if caller.restrictions().read_only {
+        return Err(error(
+            "operator_only",
+            "read-only callers cannot change accounts",
+        ));
+    }
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "runtime context is unavailable"))?;
+    let adapters = adapters(service)?;
+    if invocation.command == CommandId::AccountsSignIn {
+        let registry = registry(service, &adapters)?;
+        let account = registry
+            .get(text(invocation, "id"))
+            .map_err(failure)?
+            .clone();
+        let adapter = *adapters
+            .get(&account.runtime)
+            .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+        let key = key.ok_or_else(|| error("bad_args", "mutation requires request key"))?;
+        return sign_in(service, caller, invocation, key, adapter, &account).await;
+    }
+    let guard = context.gate.lock().await;
+    let mut registry = registry(service, &adapters)?;
+    let account = match invocation.command {
+        CommandId::AccountsAdd => {
+            let runtime = text(invocation, "runtime");
+            let adapter = *adapters
+                .get(runtime)
+                .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
+            let shared = adapter.config_home(&inherited());
+            registry
+                .add(
+                    &service.home,
+                    adapter,
+                    runtime,
+                    text(invocation, "name"),
+                    &shared,
+                )
+                .map_err(failure)?
+        }
+        CommandId::AccountsDefault => registry
+            .set_default(text(invocation, "id"))
+            .map_err(failure)?,
+        CommandId::AccountsRm => {
+            let account = registry
+                .get(text(invocation, "id"))
+                .map_err(failure)?
+                .clone();
+            let users = users(service, &account).await?;
+            if !users.is_empty() {
+                return Err(error(
+                    "busy",
+                    format!("account {} is used by {}", account.id, users.join(", ")),
+                ));
+            }
+            registry
+                .remove(&service.home, &account.id)
+                .map_err(failure)?
+        }
+        _ => return Err(error("bad_args", "unknown account command")),
+    };
+    registry.save(&service.home).map_err(failure)?;
+    drop(guard);
+    let rows = rows(service, false).await?;
+    Ok((
+        json!({"account":rows.iter().find(|row| row["id"] == account.id),"accounts":rows}),
+        None,
+    ))
+}

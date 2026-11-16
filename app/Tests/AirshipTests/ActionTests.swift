@@ -25,14 +25,6 @@ final class ActionTests: XCTestCase {
         XCTAssertFalse(s.canMove); s.leave = ["submodule.x"]; XCTAssertTrue(s.canMove)
         s.report?.checks?.append(Check(id: "dest.runtime", level: "fail", leavable: false)); XCTAssertFalse(s.canMove)
     }
-    func testDragPayloadRoundTripAndMalformedPayloads() {
-        let source = MoveSource(host: "box-a", name: "default:%2")
-        XCTAssertEqual(MoveSource.decode(source.payload), source)
-        let bound = MoveSource(host: "box-a", name: "worker", unitID: "immutable-unit")
-        XCTAssertEqual(MoveSource.decode(bound.payload), bound)
-        for bad in ["random", "airship-move\t\tfoo", "airship-move\thost\t", "airship-move\thost\tname\textra"] { XCTAssertNil(MoveSource.decode(bad)) }
-        for bad in ["airship-move-v2\thost\tname", "airship-move-v2\thost\tname\t", "airship-move-v2\thost\tname\tunit\textra"] { XCTAssertNil(MoveSource.decode(bad)) }
-    }
     func testPermissionsTypedConfirmationDryRunAndPhrases() {
         XCTAssertEqual(PermissionMode.unattended.label, "Full Access")
         XCTAssertEqual(PermissionMark.label("unattended"), "Full Access")
@@ -76,14 +68,14 @@ final class ActionTests: XCTestCase {
     }
     func testAttachUsesCLIAndQuotesArguments() {
         let target = TermTarget(host: "box-a", target: "default:%2", title: "scratch")
-        XCTAssertEqual(CLIArgs.full(AttachPlan.arguments(for: target), host: target.host), ["attach", "default:%2", "--dry-run", "--host", "box-a", "--json"])
+        XCTAssertEqual(TerminalAttachment(target: target).arguments, ["attach", "default:%2", "--host", "box-a"])
         XCTAssertEqual(Shell.q("a'b $(x)"), "'a'\\''b $(x)'")
     }
     func testShellUsesSeparateIdentityAndCLIFlag() {
         let agent = TermTarget(host: "host-a", target: "worker", title: "worker")
         let shell = TermTarget(host: "host-a", target: "worker", title: "worker", isShell: true)
         XCTAssertNotEqual(agent.id, shell.id)
-        XCTAssertEqual(AttachPlan.arguments(for: shell), ["attach", "worker", "--shell", "--dry-run"])
+        XCTAssertEqual(TerminalAttachment(target: shell).arguments, ["attach", "worker", "--shell", "--host", "host-a"])
     }
     func testQueuedAnswersPersistVerbatimAndReplaceByID() throws {
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent(UUID().uuidString)

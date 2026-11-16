@@ -61,7 +61,7 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
         maintenance_owner: false,
         identity_maintenance: false.into(),
         upgrade_maintenance: false.into(),
-        config_retry: false.into(),
+        connections: Default::default(),
         uninstall: Default::default(),
     };
     let runtime = crate::client::runtime().map_err(|failure| io::Error::other(failure.message))?;
@@ -89,6 +89,20 @@ fn authority_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
             launch_id: unit.launch_id.clone(), unit_id: unit.id.clone(), pid: 42, native_start: "ticks:1".into(), boot_id: "fixture-boot".into(),
             uid, gid: uid, capabilities: None, oneshot: false, read_only: false, created_at: now(),
         }}).await?;
+        let accepted = snapshot(&service).await.map_err(|failure| io::Error::other(failure.message))?;
+        assert!(matches!(urgency(&accepted), Urgency::Waiting(_)));
+        let mut job = accepted.jobs[0].clone();
+        assert!(!runnable(&job, &accepted.units));
+        job.phase = "stopping".into();
+        assert!(runnable(&job, &accepted.units));
+        let mut superseded = accepted.units.clone();
+        superseded[0].operation_id = "op-later".into();
+        assert!(!runnable(&job, &superseded));
+        let mut closed = accepted.units.clone();
+        closed[0].closed = Some(1);
+        assert!(!runnable(&job, &closed));
+        job.command = "close".into();
+        assert!(runnable(&job, &closed));
         let live = service.current_roots().await.map_err(|failure| io::Error::other(failure.message))?;
         assert_eq!(live.len(), 1);
         assert_eq!(live[0].launch_id, unit.launch_id);
@@ -131,4 +145,39 @@ fn unfinished_work_bypasses_the_stable_audit_interval() {
         false,
         start + Duration::from_millis(5500)
     ));
+}
+
+#[test]
+fn unchanged_waiting_work_stops_being_urgent_and_polling_never_does() {
+    let start = std::time::Instant::now();
+    let mut pace = Pace::default();
+    assert_eq!(pace.due(Urgency::Calm, start), (true, false));
+    assert_eq!(
+        pace.due(Urgency::Calm, start + Duration::from_millis(250)),
+        (false, false)
+    );
+    assert_eq!(
+        pace.due(Urgency::Waiting(1), start + Duration::from_millis(500)),
+        (true, true)
+    );
+    assert_eq!(
+        pace.due(Urgency::Waiting(1), start + Duration::from_secs(29)),
+        (true, true)
+    );
+    assert_eq!(
+        pace.due(Urgency::Waiting(1), start + Duration::from_secs(31)),
+        (false, false)
+    );
+    assert_eq!(
+        pace.due(Urgency::Waiting(1), start + Duration::from_secs(35)),
+        (true, false)
+    );
+    assert_eq!(
+        pace.due(Urgency::Waiting(2), start + Duration::from_secs(36)),
+        (true, true)
+    );
+    assert_eq!(
+        pace.due(Urgency::Polling, start + Duration::from_secs(600)),
+        (true, true)
+    );
 }
