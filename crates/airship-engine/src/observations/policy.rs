@@ -254,7 +254,9 @@ fn queue(connection: &mut Connection, change: Change, now: u64) -> Result<Reply>
     if !valid {
         return Err(Error::RevisionChanged);
     }
-    if read(&transaction, &change.fence.unit)?.is_some_and(|pending| !pending.applied) {
+    if read(&transaction, &change.fence.unit)?
+        .is_some_and(|pending| !pending.applied && pending.operation.is_some())
+    {
         return Err(Error::StoreBusy);
     }
     if change.dry_run {

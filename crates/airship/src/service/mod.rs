@@ -41,6 +41,7 @@ mod moves;
 mod observations;
 mod placement;
 mod repo_cmds;
+mod retry;
 mod runners;
 mod runtime_cmds;
 pub(crate) mod server_cmds;
@@ -286,15 +287,7 @@ impl Service {
     }
     async fn status(&self) -> Result<Status, ErrorRecord> {
         delivery::reconcile_all(self).await?;
-        match self
-            .writer
-            .submit(DbRequest::ReadStatus)
-            .await
-            .map_err(storage_error)?
-        {
-            DbReply::Status(status) => Ok(status),
-            _ => Err(error("internal", "unexpected status reply")),
-        }
+        self.read_status().await
     }
 }
 

@@ -82,14 +82,7 @@ pub async fn dispatch(
                     spec[key] = value.clone();
                 }
                 super::super::delivery::reconcile(service, unit).await?;
-                let DbReply::Status(status) = service
-                    .writer
-                    .submit(DbRequest::ReadStatus)
-                    .await
-                    .map_err(storage_error)?
-                else {
-                    return Err(error("internal", "unexpected status reply"));
-                };
+                let status = service.read_status().await?;
                 let mut decisions = Vec::new();
                 for decision in status.decisions.iter().filter(|decision| matches!(&decision.input.asker,Asker::Unit {unit:asker} if asker==&unit.id || asker==&unit.name)) {
                     decisions.push(super::super::delivery::public_decision(service, decision).await?);
@@ -439,9 +432,13 @@ pub async fn dispatch(
         heavy_slots: host["heavy_slots"].as_u64().unwrap_or(1),
         dry_run,
     };
-    let accepted = units::request(&service.writer, Request::Begin(Box::new(begin)))
-        .await
-        .map_err(unit_error)?;
+    let mut backoff = super::super::retry::Backoff::writer();
+    let accepted = loop {
+        match units::request(&service.writer, Request::Begin(Box::new(begin.clone()))).await {
+            Err(failure) if backoff.again(&failure).await => {}
+            reply => break reply.map_err(unit_error)?,
+        }
+    };
     match accepted {
         Reply::Complete {
             operation_id,

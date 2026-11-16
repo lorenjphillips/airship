@@ -1,0 +1,95 @@
+mod support;
+
+use std::sync::Mutex;
+use support::Fixture;
+
+const WORKERS: usize = 4;
+const CALLS: usize = 18;
+const RESTARTS: usize = 2;
+
+#[test]
+fn policy_changes_and_dialog_reads_absorb_background_unit_writes()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::start("retry", "20")?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    let work = fixture.root.join("work");
+    let work = work.to_str().ok_or("temporary path is not text")?;
+    let reply = fixture
+        .run(&[
+            "start",
+            "base",
+            "--runtime",
+            "stub",
+            "--cwd",
+            work,
+            "--idle",
+        ])
+        .ok_or("start produced no envelope")?;
+    assert_eq!(reply["ok"], true, "{}", reply["error"]);
+    let conflicts = Mutex::new(Vec::new());
+    let accepted = Mutex::new(0usize);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            for _ in 0..RESTARTS {
+                let _ = fixture.run(&["restart", "base"]);
+            }
+        });
+        for worker in 0..WORKERS {
+            let fixture = &fixture;
+            let conflicts = &conflicts;
+            let accepted = &accepted;
+            scope.spawn(move || {
+                for call in 0..CALLS {
+                    let effort = ["low", "medium", "high"][(worker + call) % 3];
+                    let (label, reply) = match (worker + call) % 3 {
+                        0 => ("dialog", fixture.run(&["dialog", "base"])),
+                        1 => ("show", fixture.run(&["show", "base"])),
+                        _ => (
+                            "set",
+                            fixture.run(&[
+                                "set",
+                                "base",
+                                "--effort",
+                                effort,
+                                "--apply",
+                                "next-restart",
+                            ]),
+                        ),
+                    };
+                    let Some(reply) = reply else {
+                        if let Ok(mut conflicts) = conflicts.lock() {
+                            conflicts.push(format!("{label}: no envelope"));
+                        }
+                        continue;
+                    };
+                    let code = reply["error"]["code"].as_str().unwrap_or_default();
+                    let message = reply["error"]["message"].as_str().unwrap_or_default();
+                    if matches!(code, "store_busy" | "internal")
+                        || message.contains("RevisionChanged")
+                        || message.contains("kept changing")
+                    {
+                        if let Ok(mut conflicts) = conflicts.lock() {
+                            conflicts.push(format!("{label}: {code} {message}"));
+                        }
+                    } else if label == "set"
+                        && reply["ok"] == true
+                        && let Ok(mut accepted) = accepted.lock()
+                    {
+                        *accepted += 1;
+                    }
+                }
+            });
+        }
+    });
+    let conflicts = conflicts.into_inner().map_err(|_| "worker panicked")?;
+    assert!(
+        conflicts.is_empty(),
+        "{} internal races surfaced: {:?}",
+        conflicts.len(),
+        &conflicts[..conflicts.len().min(5)]
+    );
+    assert!(accepted.into_inner().map_err(|_| "worker panicked")? > 0);
+    Ok(())
+}

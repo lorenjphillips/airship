@@ -28,6 +28,24 @@ pub async fn queue(
             "read-only callers cannot change unit policy",
         ));
     }
+    let mut backoff = super::super::retry::Backoff::mutation();
+    loop {
+        match attempt(service, caller, invocation, key.clone()).await? {
+            Ok(queued) => return Ok(queued),
+            Err(failure) => {
+                if !backoff.again(&failure).await {
+                    return Err(super::super::retry::conflict(failure));
+                }
+            }
+        }
+    }
+}
+async fn attempt(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> Result<storage::Result<(Value, Option<Receipt>)>, ErrorRecord> {
     let context = service
         .units
         .as_ref()
@@ -189,20 +207,23 @@ pub async fn queue(
             .map_err(|_| error("internal", "policy serialization failed"))?,
         dry_run: invocation.options.get("dry_run") == Some(&Value::Bool(true)),
     };
-    let reply = observations::request(
+    let reply = match observations::request(
         &service.writer,
         Request::Policy(policy::Request::Queue(Box::new(change))),
     )
     .await
-    .map_err(storage_error)?;
+    {
+        Ok(reply) => reply,
+        Err(failure) => return Ok(Err(failure)),
+    };
     match reply {
         Reply::Policy(policy::Reply::Queued { operation, result }) => {
             let mut receipt = super::super::units::receipt(service, operation).await?;
             receipt.policy = Some((unit.id.clone(), key.random));
-            Ok((result, Some(receipt)))
+            Ok(Ok((result, Some(receipt))))
         }
         Reply::Policy(policy::Reply::Validated) => {
-            Ok((json!({"dry_run":true,"validated":true}), None))
+            Ok(Ok((json!({"dry_run":true,"validated":true}), None)))
         }
         _ => Err(error("internal", "unexpected policy admission reply")),
     }
