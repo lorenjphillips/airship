@@ -49,6 +49,7 @@ pub async fn queue(
     }
     let mut spec = pending(service, &unit.id)
         .await?
+        .filter(|pending| !pending.applied)
         .map(|pending| pending.spec)
         .unwrap_or_else(|| unit.spec.clone());
     spec.launch.prompt = None;

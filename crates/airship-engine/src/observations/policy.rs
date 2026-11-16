@@ -61,12 +61,20 @@ impl Pending {
         if unit.id != self.fence.unit
             || unit.launch_id != self.fence.launch
             || unit.session_id != self.fence.session
-            || unit.revision != self.fence.unit_revision
             || unit.phase != "live"
             || unit.session_id.is_none()
         {
             return Err(Error::RevisionChanged);
         }
+        let mut spec = unit.spec.clone();
+        spec.model = self.spec.model.clone();
+        spec.effort = self.spec.effort.clone();
+        spec.permissions = self.spec.permissions.clone();
+        spec.inputs = self.spec.inputs.clone();
+        spec.launch.model = self.spec.launch.model.clone();
+        spec.launch.effort = self.spec.launch.effort.clone();
+        spec.launch.permission = self.spec.launch.permission.clone();
+        spec.launch.prompt = None;
         Ok(Begin {
             authorization: self.authorization(),
             generation: self.generation.clone(),
@@ -74,7 +82,7 @@ impl Pending {
             command: "restart".into(),
             payload: self.payload(),
             name: unit.name.clone(),
-            spec: Some(Box::new(self.spec.clone())),
+            spec: Some(Box::new(spec)),
             launch_id: self.replacement_launch.clone(),
             slots,
             heavy_slots,
@@ -430,6 +438,37 @@ mod host_permission_tests {
                 1002
             ),
             Err(Error::StoreBusy)
+        ));
+        let mut renamed = spec.clone();
+        renamed.launch.unit = "renamed".into();
+        let unit = Unit {
+            id: "unit".into(),
+            name: "renamed".into(),
+            host: "box-a".into(),
+            spec: renamed,
+            launch_id: "launch".into(),
+            session_id: Some("session-fixture".into()),
+            conversation_revision: 0,
+            pane: Some("%1".into()),
+            phase: "live".into(),
+            diagnostic: None,
+            revision: 3,
+            started: 1000,
+            closed: None,
+            operation_id: "operation".into(),
+        };
+        assert_ne!(unit.revision, pending.fence.unit_revision);
+        let begin = pending.admission(&unit, 2, 1)?;
+        let admitted = begin.spec.ok_or(Error::NotFound)?;
+        assert_eq!(begin.name, "renamed");
+        assert_eq!(admitted.launch.unit, "renamed");
+        assert_eq!(admitted.permissions, "auto");
+        assert_eq!(admitted.launch.permission, "auto");
+        let mut replaced = unit.clone();
+        replaced.launch_id = "other-launch".into();
+        assert!(matches!(
+            pending.admission(&replaced, 2, 1),
+            Err(Error::RevisionChanged)
         ));
         Ok(())
     }
