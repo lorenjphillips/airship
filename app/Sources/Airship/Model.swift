@@ -894,22 +894,6 @@ extension QueuedMessage {
     }
 }
 
-extension MessageQueue {
-    func acknowledgedIDs(known: Set<String>, nativeEventIDs: Set<String>, session: String?, conversationRevision: UInt64? = nil) -> Set<String> {
-        let records = messages ?? []
-        guard !records.isEmpty else { return known }
-        let matched = records.filter { message in
-            if message.control_receipt != nil {
-                guard let receipt = message.controlReceipt, let conversationRevision else { return false }
-                return (session == message.session_id && conversationRevision == message.conversation_revision)
-                    || (session == receipt.session_id && conversationRevision == receipt.conversation_revision)
-            }
-            guard message.status == "delivered", message.draft != true, let event = message.native_event_id, message.session_id == session, session != nil else { return false }
-            return nativeEventIDs.contains(event)
-        }.map(\.id)
-        return known.intersection(Set(records.filter { $0.draft != true }.map(\.id))).union(matched)
-    }
-}
 
 struct ChatAttachment: Codable, Equatable, Sendable, Identifiable {
     var name: String?

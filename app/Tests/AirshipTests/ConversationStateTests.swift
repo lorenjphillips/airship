@@ -114,7 +114,7 @@ import XCTest
         }
     }
 
-    func testDeliveredQueueRowsStayAcknowledgedAfterPagingAndSwitching() async {
+    func testDeliveredQueueRowsStayHiddenAfterPagingAndSwitching() async {
         let cli = MockCLI(fixtures: nil)
         cli.useChatResponse("transcript", .success(.object(["session_id": .string("session"), "events": .array([])])))
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
@@ -125,15 +125,15 @@ import XCTest
         let snapshot = MessageQueue(revision: 2, messages: [QueuedMessage(id: "queued", text: "Exact message", status: "delivered", created: 1, delivered_at: 3, session_id: "session", native_event_id: "native")])
         store.chat.history.apply([TranscriptEvent(id: "native", ts: 2, kind: "user", text: "Exact message")])
         store.chat.observeQueue(MessageQueue(revision: 1, messages: [QueuedMessage(id: "unproven", text: "Exact message", status: "delivered", created: 1, delivered_at: 3)]), target: target)
-        XCTAssertFalse(store.chat.deliveredQueueIDs.contains("unproven"))
+        XCTAssertFalse(store.chat.visibleQueueMessages(nil).contains { $0.id == "unproven" })
         store.chat.observeQueue(snapshot, target: target)
-        XCTAssertTrue(store.chat.deliveredQueueIDs.contains("queued"))
+        XCTAssertTrue(store.chat.visibleQueueMessages(nil).isEmpty)
         store.chat.history.reset(); store.chat.observeQueue(snapshot, target: target)
-        XCTAssertTrue(store.chat.deliveredQueueIDs.contains("queued"))
+        XCTAssertTrue(store.chat.visibleQueueMessages(nil).isEmpty)
         store.openTerminal("box-a", "worker")
-        XCTAssertFalse(store.chat.deliveredQueueIDs.contains("queued"))
+        XCTAssertTrue(store.chat.queue(nil).messages?.isEmpty ?? true)
         store.openTerminal("studio", "worker")
-        XCTAssertTrue(store.chat.deliveredQueueIDs.contains("queued"))
+        XCTAssertTrue(store.chat.visibleQueueMessages(nil).isEmpty)
     }
 
     func testInterruptChordCannotMatchEscapeOrStop() {

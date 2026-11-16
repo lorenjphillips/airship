@@ -10,8 +10,8 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         let now = Date(), day = 86_400.0
         func age(_ days: Double) -> Double { now.timeIntervalSince1970 - days * day }
         let records: [(String, ConversationDrafts.Draft, Double?)] = [
-            ("studio|unit:recent", .init(deliveredIDs: ["sent"], title: "recent"), age(2)),
-            ("studio|unit:closed", .init(deliveredIDs: ["sent"], title: "closed"), age(45)),
+            ("studio|unit:recent", .init(title: "recent"), age(2)),
+            ("studio|unit:closed", .init(title: "closed"), age(45)),
             ("studio|unit:unsent", .init(text: "Unsent words", title: "unsent"), age(45)),
             ("studio|unit:ancient", .init(text: "Very old words", title: "ancient"), age(200)),
             ("studio|unit:unstamped", .init(title: "unstamped"), nil),
@@ -24,7 +24,7 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         let kept = Set(defaults.stringArray(forKey: DraftWriter.indexKey) ?? [])
         precondition(kept == ["studio|unit:recent", "studio|unit:unsent", "studio|unit:unstamped"], "Empty records for long-absent conversations and very old drafts are pruned")
         precondition(defaults.data(forKey: DraftWriter.storageKey("studio|unit:closed")) == nil && defaults.data(forKey: DraftWriter.storageKey("studio|unit:ancient")) == nil, "Pruned records leave no data behind")
-        precondition(drafts.get("studio|unit:unsent").text == "Unsent words" && drafts.get("studio|unit:closed").deliveredIDs == nil)
+        precondition(drafts.get("studio|unit:unsent").text == "Unsent words" && drafts.get("studio|unit:closed").title == nil)
         let stamps = defaults.dictionary(forKey: DraftWriter.seenKey) as? [String: Double] ?? [:]
         precondition(Set(stamps.keys) == kept && (stamps["studio|unit:unstamped"] ?? 0) >= now.timeIntervalSince1970 - 5, "Records without a stamp start aging now")
         drafts.flush()
@@ -32,7 +32,7 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         precondition((touched["studio|unit:unsent"] ?? 0) >= now.timeIntervalSince1970 - 5 && touched["studio|unit:recent"] == stamps["studio|unit:recent"], "Opening a conversation renews its record and leaves the others alone")
         _ = drafts.recoverable(excluding: nil); drafts.flush()
         precondition((defaults.dictionary(forKey: DraftWriter.seenKey) as? [String: Double])?["studio|unit:recent"] == stamps["studio|unit:recent"], "Listing saved drafts does not renew them")
-        for index in 0..<(ConversationDrafts.cap + 20) { drafts.put(.init(deliveredIDs: ["sent"], title: "bulk"), key: "studio|unit:bulk-\(index)") }
+        for index in 0..<(ConversationDrafts.cap + 20) { drafts.put(.init(title: "bulk"), key: "studio|unit:bulk-\(index)") }
         drafts.flush()
         let reopened = ConversationDrafts(defaults: defaults)
         reopened.configure(durable: true)
@@ -53,7 +53,7 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         first.configure(durable: true)
         let failure = Envelope.local("busy", "Still working", hint: "Retry the send")
         let a = ConversationDrafts.Draft(text: "/review docs/", session: "session-a", slashSelection: 3,
-                                         slashDismissed: "/review docs/", failure: failure, command: ["send", "worker", "--text", "/review docs/"], deliveredIDs: ["delivered-message"])
+                                         slashDismissed: "/review docs/", failure: failure, command: ["send", "worker", "--text", "/review docs/"])
         first.put(a, key: "studio|worker")
         first.put(.init(text: "Other host", session: "session-b"), key: "box-a|worker")
         first.put(.init(text: "Other unit"), key: "studio|other")
@@ -64,7 +64,6 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         precondition(relaunched.get("studio|worker").slashDismissed == a.slashDismissed)
         precondition(relaunched.get("studio|worker").failure == failure)
         precondition(relaunched.get("studio|worker").command == a.command)
-        precondition(relaunched.get("studio|worker").deliveredIDs == ["delivered-message"])
         var refreshed = relaunched.get("studio|worker"); refreshed.session = "new-session"
         relaunched.put(refreshed, key: "studio|worker")
         precondition(relaunched.get("studio|worker").text == a.text)
@@ -80,18 +79,6 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         let missing = try JSONDecoder().decode(MessageQueue.self, from: Data(#"{"messages":[{"id":"x","extra":true},{"text":44}]}"#.utf8))
         precondition(missing.messages?.first?.id == "x")
         precondition(missing.messages?.last?.id == "")
-        let delivered = QueuedMessage(id: "first", text: "Same prompt", status: "delivered", created: 1, delivered_at: 3, session_id: "session", native_event_id: "event-1")
-        let repeated = QueuedMessage(id: "second", text: "Same prompt", status: "delivered", created: 4, delivered_at: 6, session_id: "session", native_event_id: "event-2")
-        let pending = QueuedMessage(id: "pending", text: "Same prompt", status: "pending", created: 1)
-        let queue = MessageQueue(revision: 3, messages: [delivered, repeated, pending])
-        let seen = queue.acknowledgedIDs(known: [], nativeEventIDs: ["event-1"], session: "session")
-        precondition(seen == ["first"])
-        precondition(queue.acknowledgedIDs(known: seen, nativeEventIDs: [], session: "session") == seen)
-        precondition(queue.acknowledgedIDs(known: seen, nativeEventIDs: ["event-2"], session: "session") == ["first", "second"])
-        precondition(queue.acknowledgedIDs(known: [], nativeEventIDs: ["unrelated"], session: "session").isEmpty)
-        precondition(MessageQueue().acknowledgedIDs(known: seen, nativeEventIDs: [], session: "session") == seen)
-        precondition(MessageQueue(messages: [pending]).acknowledgedIDs(known: seen, nativeEventIDs: [], session: "session").isEmpty)
-        precondition(queue.acknowledgedIDs(known: [], nativeEventIDs: ["event-1", "event-2"], session: "different").isEmpty)
         let file = DraftAttachment(path: "/example/notes.md", name: "notes.md", size: 24, kind: "file", thumbnail: Data([1, 2]), lineStart: 2, lineEnd: 4)
         let files = ConversationDrafts.Draft(text: "Read", attachments: [file], attachmentFailure: failure, attachmentCommand: ["send", "worker", "--attach", file.path])
         relaunched.put(files, key: "studio|worker")
@@ -165,13 +152,6 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         input.observe(row, revision: 1)
         check(!input.fenced && input.isControlled && input.transcriptEvent == nil && input.nativeEventID == nil)
         check(input.session == "original" && input.conversationRevision == 0 && input.text == original.text && input.id == original.id)
-        let queue = MessageQueue(revision: 1, messages: [row])
-        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "original", conversationRevision: 0) == ["control"])
-        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "next", conversationRevision: 1) == ["control"])
-        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "unrelated", conversationRevision: 1).isEmpty)
-        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "original", conversationRevision: 1).isEmpty)
-        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "next", conversationRevision: 0).isEmpty)
-        check(queue.acknowledgedIDs(known: [], nativeEventIDs: [], session: "original").isEmpty)
         input = try JSONDecoder().decode(ConversationInput.self, from: JSONEncoder().encode(input))
         check(input.isControlled && input.transcriptEvent == nil)
         let encoded = try JSONEncoder().encode(input)
@@ -194,7 +174,6 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         check(overflow.controlReceipt == nil)
         for (before, after) in [(#""kind":"clear""#, #""kind":"unknown""#), (#""session_id":"next""#, #""session_id":"original""#), (#""conversation_revision":1"#, #""conversation_revision":0"#), (#""conversation_revision":1"#, #""conversation_revision":"1""#), (#""operation":"operation""#, #""operation":"""#), (#""status":"delivered""#, #""status":"delivered","draft":true"#), (#""status":"delivered""#, #""status":"delivered","native_event_id":"user""#)] {
             let malformed = try JSONDecoder().decode(QueuedMessage.self, from: Data(raw.replacingOccurrences(of: before, with: after).utf8))
-            check(MessageQueue(messages: [malformed]).acknowledgedIDs(known: [], nativeEventIDs: [], session: "original", conversationRevision: 0).isEmpty)
             var unknown = original; unknown.observe(malformed, revision: 2)
             check(unknown.fenced && unknown.transcriptEvent == nil)
         }
