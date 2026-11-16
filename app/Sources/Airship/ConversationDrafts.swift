@@ -40,7 +40,7 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         case .unknown: "Delivery uncertain"
         case .notAttempted: restoresDraft == false ? "Not sent" : "Not sent · draft preserved"
         case .drafted: "Placed in Terminal · press Return there"
-        case .cancelled: "Cancelled before input"
+        case .cancelled: inputMayHaveBeenAttempted ? "Dismissed" : "Cancelled before input"
         }
     }
     var placesDraft: Bool { (draftPlacement ?? Self.capturedDraftMode(command)) || phase == .drafted }
@@ -60,7 +60,7 @@ struct ConversationInput: Codable, Identifiable, Equatable {
     var fenced: Bool { [.submitting, .accepted, .attempted, .unknown].contains(phase) }
     var isControlled: Bool { phase == .delivered && controlReceipt?.follows(session: session, revision: conversationRevision) == true }
     var settled: Bool { transcriptEvent != nil || phase == .cancelled || isControlled }
-    func blocksInput(to current: ConversationBinding) -> Bool { fenced && !binding.isEarlierConversation(than: current) }
+    func blocksInput(to current: ConversationBinding) -> Bool { fenced && phase != .unknown && !binding.isEarlierConversation(than: current) }
     var inputMayHaveBeenAttempted: Bool { attemptObserved == true || phase == .attempted || ["terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(failure?.code ?? "") }
     mutating func complete(_ result: Envelope) {
         guard ![.delivered, .drafted, .cancelled].contains(phase) else { return }

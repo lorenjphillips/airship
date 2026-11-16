@@ -154,9 +154,7 @@ import Observation
     var sendFailure: Envelope? { didSet { persistDraft() } }
     var sendUncertain: Bool { inputs.contains(where: \.fenced) || ["operation_outcome_unknown", "terminal_delivery_unknown", "decision_delivery_unknown", "not_submitted"].contains(sendFailure?.code ?? "") }
     private var currentSendUncertain: Bool {
-        guard sendUncertain else { return false }
-        let unresolved = inputs.filter(\.fenced)
-        return unresolved.isEmpty || unresolved.contains { $0.blocksInput(to: draftBinding) }
+        inputs.contains { $0.blocksInput(to: draftBinding) }
     }
     var failedSendCommand: [String] = []
     var dialogOutput: String?
@@ -466,7 +464,7 @@ import Observation
         persistDraft()
         let scope = unit.unit_id.map { target.host + "|unit:" + $0 } ?? target.id
         let inputs = drafts.get(scope).inputs ?? []
-        return inputs.last { $0.blocksInput(to: unit.conversationBinding) } ?? inputs.last(where: \.fenced)
+        return inputs.last { $0.fenced && !$0.binding.isEarlierConversation(than: unit.conversationBinding) } ?? inputs.last(where: \.fenced)
     }
 
     func canSubmit(_ target: TermTarget, store: AirshipStore) -> Bool {
@@ -670,7 +668,7 @@ import Observation
             guard !input.settled else { return false }
             if let id = input.messageID, deliveredQueueIDs.contains(id) { return false }
             guard let message = messages.first(where: { input.matches($0) }) else { return true }
-            return message.draft != true && message.error == nil && !input.placesDraft && message.status != "pending"
+            return message.draft != true && message.error == nil && !input.placesDraft && !["pending", "delivery_unknown"].contains(message.status)
         }
     }
     func inputLabel(_ input: ConversationInput) -> String {
@@ -697,7 +695,7 @@ import Observation
             guard !message.id.isEmpty else { return false }
             if shown.contains(where: { $0.matches(message) }) { return false }
             if message.status != "delivered" { return true }
-            if message.draft != true, deliveredQueueIDs.contains(message.id) { return false }
+            if message.draft != true { return false }
             if let session = message.session_id, let current = unit?.session_id, session != current { return false }
             return true
         }

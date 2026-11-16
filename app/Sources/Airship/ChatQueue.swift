@@ -6,7 +6,7 @@ struct ChatQueue: View {
     let unit: Unit?
     @Bindable var chat: ChatSession
     private var snapshot: MessageQueue { chat.queue(unit) }
-    private var pending: [QueuedMessage] { (snapshot.messages ?? []).filter { $0.status != "delivered" } }
+    private var pending: [QueuedMessage] { (snapshot.messages ?? []).filter { $0.status == "pending" } }
     private var visible: [QueuedMessage] { chat.visibleQueueMessages(unit) }
     var body: some View {
         if !visible.isEmpty {
@@ -14,7 +14,7 @@ struct ChatQueue: View {
                 HStack {
                     Text("Queue · \(visible.filter { $0.status != "delivered" }.count)").textStyle(.captionMedium).foregroundStyle(P.text2).monospacedDigit().help("Messages are sent at the next ready point. Tab reaches Edit, Earlier, Later and Remove; Space activates a control.")
                     Spacer()
-                    Text(visible.count > 4 ? "Scroll for \(visible.count - 4) more" : visible.contains(where: { !chat.isCurrentConversation($0) }) ? "Previous input preserved" : visible.contains(where: { $0.draft == true && $0.status == "delivered" }) ? "Placed in Terminal" : "Sent when ready").textStyle(.caption).foregroundStyle(P.text3)
+                    Text(visible.count > 4 ? "Scroll for \(visible.count - 4) more" : visible.contains(where: { !chat.isCurrentConversation($0) }) ? "Previous input preserved" : visible.contains(where: { $0.draft == true && $0.status == "delivered" }) ? "Placed in Terminal" : visible.contains(where: { $0.status == "pending" }) ? "Sent when ready" : visible.contains(where: { $0.status == "delivering" }) ? "Sending…" : "Not sent again").textStyle(.caption).foregroundStyle(P.text3)
                 }.padding(.horizontal, 8).padding(.top, 6)
                 ScrollView {
                     VStack(spacing: 0) {
@@ -25,7 +25,9 @@ struct ChatQueue: View {
                                     QueueAttachments(items: attachments)
                                 }
                                 Spacer(minLength: 4)
-                                if let failure = message.error {
+                                if message.status == "delivery_unknown" {
+                                    Text("Delivery uncertain").textStyle(.caption).foregroundStyle(P.text3).help(message.error?.message ?? "Delivery has not been confirmed. You can continue sending messages.")
+                                } else if let failure = message.error {
                                     if !chat.isCurrentConversation(message) { Text("Previous conversation").textStyle(.caption).foregroundStyle(P.text3) }
                                     AButton(failure.code?.hasPrefix("attachment") == true ? "Needs file" : "Needs attention", kind: .quiet, size: .sm, help: failure.message ?? "Queued input needs attention") {
                                         chat.queueFailure = Envelope(ok: false, error: failure)
@@ -44,8 +46,9 @@ struct ChatQueue: View {
                                         chat.changeQueue("cancel", message: message, target: target, store: store)
                                     }
                                 } else if message.status == "delivery_unknown" {
-                                    AButton("Check delivery", kind: .quiet, size: .sm) { Task { await chat.inspectQueue(target, store: store) } }
-                                    AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[target.id] = true }
+                                    AButton("Dismiss", kind: .quiet, size: .sm, help: "Remove this entry without sending it again") {
+                                        chat.changeQueue("cancel", message: message, target: target, store: store)
+                                    }
                                 }
                             }.padding(.horizontal, 6).frame(height: 28)
                             .accessibilityElement(children: .contain)

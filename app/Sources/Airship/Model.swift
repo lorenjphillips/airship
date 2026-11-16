@@ -337,7 +337,7 @@ struct ConversationBinding: Codable, Equatable {
         return revision < current
     }
     func blocksInput(_ message: QueuedMessage) -> Bool {
-        message.status == "delivery_unknown" && !Self(unitID: unitID, revision: message.conversation_revision).isEarlierConversation(than: self)
+        message.status == "delivering" && !Self(unitID: unitID, revision: message.conversation_revision).isEarlierConversation(than: self)
     }
 }
 
@@ -871,7 +871,7 @@ extension QueuedMessage {
         return switch status {
         case "delivered": draft == true ? "Placed in Terminal · press Return there" : "Delivered"
         case "delivering": "Sending…"
-        case "delivery_unknown": "Check Terminal"
+        case "delivery_unknown": "Delivery uncertain"
         case "pending": "Pending"
         default: "Unavailable"
         }

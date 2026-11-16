@@ -270,7 +270,7 @@ import Foundation
             runner.queue.messages = [QueuedMessage(id: "prior-client-message", text: "Previously accepted input", status: "delivery_unknown", created: created, session_id: runner.session, operation: "prior-client-operation")]
             await store.chat.inspectQueue(target, store: store)
             check(store.chat.queue(nil).messages?.first?.id == "prior-client-message" && store.chat.inputs.isEmpty, "Accepted host row remains inspectable without fabricating a local send")
-            check(store.chat.draft == "Draft predating this client" && !store.chat.canSubmit(target, store: store), "Older client unknown queue preserves draft and blocks duplicate input")
+            check(store.chat.draft == "Draft predating this client" && store.chat.canSubmit(target, store: store), "Older client uncertainty preserves the next draft and allows new input")
             runner.queue.revision = 11
             runner.queue.messages?[0].status = "delivered"
             var latestUnit = unit; latestUnit.queue = runner.queue
@@ -371,7 +371,7 @@ import Foundation
             var newLegacy = legacyUnit; newLegacy.unit_id = "replacement-legacy"; newLegacy.launch_id = "replacement-launch"; newLegacy.session_id = "different-native"
             store.frames[legacy.host]?.units = [newLegacy]
             store.chat = ChatSession(draftPreferences: prefs); store.openTerminal(legacy.host, legacy.target); store.chat.selectDraft(legacy, store: store)
-            check(store.chat.inputs.first?.operationID == "old-operation" && store.chat.inputs.first?.unitID == nil && !store.chat.canSubmit(legacy, store: store), "Ambiguous legacy uncertainty stays discoverable without acquiring replacement ownership")
+            check(store.chat.inputs.first?.operationID == "old-operation" && store.chat.inputs.first?.unitID == nil && store.chat.canSubmit(legacy, store: store), "Ambiguous legacy uncertainty stays discoverable without acquiring replacement ownership")
             let readsBefore = runner.calls.filter { $0.first == "queue" }.count
             runner.operation = .object(["id": .string("old-operation"), "phase": .string("waiting")])
             await store.chat.inspectInput(store.chat.inputs[0], target: legacy, store: store)
@@ -473,7 +473,7 @@ import Foundation
                 generationUnit.queue?.messages?[0].status = "delivery_unknown"
                 generationUnit.queue?.messages?[0].conversation_revision = revision
                 generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [generationUnit]), ts: nil))
-                check(generationStore.chat.canSubmit(target, store: generationStore) == (revision == 0), "Only a known older-revision host unknown row can release current Send admission")
+                check(generationStore.chat.canSubmit(target, store: generationStore), "Uncertain host rows never block the current draft")
             }
             check(generationRunner.calls.filter { $0.first == "send" }.allSatisfy { args in args[1] == generationRunner.unitID && args.firstIndex(of: "--conversation-revision").map { args[$0 + 1] } == "0" && args.firstIndex(of: "--launch-id").map { args[$0 + 1] } == generationRunner.launchID }, "Every original Send carries the captured unit, launch and revision")
             let currentProjection = generationStore.chat.projectionIdentity(target, store: generationStore)
@@ -506,7 +506,7 @@ import Foundation
             await generationStore.chat.inspectInput(originalUnknown, target: target, store: generationStore)
             check(generationStore.chat.inputs.last?.phase == .unknown && generationRunner.calls.filter { $0.first == "send" }.count == generationSends && generationRunner.calls.last == ["queue", "ls", generationRunner.unitID], "Previous-revision inspection uses original operation and immutable unit without input replay")
             generationStore.chat.inputs[1].conversationRevision = nil
-            check(!generationStore.chat.canSubmit(target, store: generationStore), "A legacy input with missing revision remains fenced until exact ownership is observed")
+            check(generationStore.chat.canSubmit(target, store: generationStore), "Legacy uncertainty does not block a new draft")
             generationRunner.queue = MessageQueue(revision: 10, messages: [QueuedMessage(id: "legacy-generation-message", text: generationStore.chat.inputs[1].text, status: "delivery_unknown", operation: "generation-unknown", conversation_revision: 0)])
             await generationStore.chat.inspectInput(generationStore.chat.inputs[1], target: target, store: generationStore)
             check(generationStore.chat.inputs[1].conversationRevision == 0 && generationStore.chat.inputs[1].phase == .unknown && generationStore.chat.canSubmit(target, store: generationStore) && generationRunner.calls.filter { $0.first == "send" }.count == generationSends, "Exact original-unit queue evidence can recover legacy revision ownership without settling or replaying unknown input")
@@ -674,7 +674,7 @@ import Foundation
             sheetUnknown.error?.details = .object(["operation_id": .string("sheet-operation-" + runtime)])
             messageRunner.pending?.resume(returning: sheetUnknown); messageRunner.pending = nil
             await sheetSend.value
-            check(message.receipt?.phase == .unknown && message.receipt?.text == sheetText && message.text == "Next sheet edit\n  " && !message.canSubmit && !message.busy, "Unknown sheet input retains exact text, independent next edits and a replay fence")
+            check(message.receipt?.phase == .unknown && message.receipt?.text == sheetText && message.text == "Next sheet edit\n  " && message.canSubmit && !message.busy, "Unknown sheet input retains exact text, independent next edits and a replay fence")
             check(messageStore.chat.draft == "Replacement next text" && messageStore.chat.draftAttachments == [nextFile] && messageStore.chat.inputs.isEmpty, "Late sheet outcome never changes a same-name replacement draft")
             messageDrafts.configure(durable: false); messageDrafts.configure(durable: true)
             let originalMessageDraft = messageDrafts.get(messageScope)
@@ -683,7 +683,7 @@ import Foundation
             reopenedMessage.load(store: messageStore)
             check(reopenedMessage.text == "Next sheet edit\n  ", "Sheet next draft survives closing and reopening independently of the original submitted text")
             reopenedMessage.text = "Another edit"
-            check(reopenedMessage.receipt?.id == message.receipt?.id && !reopenedMessage.canSubmit && reopenedMessage.inspectArguments == ["operation", "show", "sheet-operation-" + runtime], "Reopening a message sheet restores original uncertainty and exact inspection ownership")
+            check(reopenedMessage.receipt?.id == message.receipt?.id && reopenedMessage.canSubmit && reopenedMessage.inspectArguments == ["operation", "show", "sheet-operation-" + runtime], "Reopening a message sheet restores original uncertainty and exact inspection ownership")
             await reopenedMessage.send(store: messageStore)
             check(messageRunner.calls.filter { $0.first == "send" }.count == 1, "Reopened sheet uncertainty cannot replay input")
             messageRunner.operation = .object(["id": .string("sheet-operation-" + runtime), "phase": .string("succeeded"), "outcome": .string("confirmed"), "result": .object(["result": .string("sent"), "message_id": .string("sheet-message")])])
@@ -765,7 +765,7 @@ import Foundation
                 revisionMessageStore.chat.inputs[0].conversationRevision = revision
                 let ambiguousSheet = UnitMessageDraft(host: "box-a", unit: revisionMessageUnit)
                 ambiguousSheet.load(store: revisionMessageStore)
-                check(!ambiguousSheet.canSubmit && revisionMessageStore.chat.beginMessage(revisionMessageTarget, text: "Do not admit ambiguous input", unit: revisionMessageUnit, store: revisionMessageStore) == nil && revisionMessageRunner.calls.isEmpty, "Current future and missing local revisions fence every message writer")
+                check(ambiguousSheet.receipt?.blocksInput(to: revisionMessageUnit.conversationBinding) == false && revisionMessageRunner.calls.isEmpty, "Uncertain local receipts never block or replay input")
             }
             revisionMessageStore.chat.inputs = [oldSheetInput]
             var currentSheetInput = oldSheetInput
@@ -773,12 +773,12 @@ import Foundation
             revisionMessageStore.chat.inputs = [currentSheetInput, oldSheetInput]
             let currentBlockedSheet = UnitMessageDraft(host: "box-a", unit: revisionMessageUnit)
             currentBlockedSheet.load(store: revisionMessageStore)
-            check(!currentBlockedSheet.canSubmit && currentBlockedSheet.receipt?.id == currentSheetInput.id, "Current uncertainty takes inspection priority over a later stored old-generation receipt")
+            check(currentBlockedSheet.receipt?.blocksInput(to: revisionMessageUnit.conversationBinding) == false && currentBlockedSheet.receipt?.id == currentSheetInput.id, "Current uncertainty stays inspectable without blocking new input")
             revisionMessageStore.chat.inputs = [oldSheetInput]
             for revision in [UInt64?.none, UInt64(1), UInt64(2)] {
                 revisionMessageUnit.queue?.messages?[0].conversation_revision = revision
                 revisionMessageStore.frames["box-a"]?.units = [revisionMessageUnit]
-                check(revisionMessageStore.chat.beginMessage(revisionMessageTarget, text: "Do not admit ambiguous queue input", unit: revisionMessageUnit, store: revisionMessageStore) == nil && revisionMessageRunner.calls.isEmpty, "Current future and missing host queue revisions fence the message sheet")
+                check(revisionMessageUnit.queue?.messages?.contains(where: revisionMessageUnit.conversationBinding.blocksInput) == false && revisionMessageRunner.calls.isEmpty, "Uncertain host rows never block or replay sheet input")
             }
             revisionMessageUnit.queue?.messages?[0].conversation_revision = 0
             revisionMessageStore.frames["box-a"]?.units = [revisionMessageUnit]
