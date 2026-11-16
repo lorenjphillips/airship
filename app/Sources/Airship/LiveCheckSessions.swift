@@ -176,9 +176,13 @@ extension LiveCheck {
         }
         let start = now
         let result = await store.applyUnitSetting(["--effort", effort], unit: row, host: unit.host, now: false, done: effort.capitalized + " effort")
-        let applied = await wait(25) { self.unit(unit)?.effort == effort }
-        record(name + ".chip", ok: result.succeeded && applied != nil, ms: applied.map { _ in (now - start) * 1000 }, budget: 6000,
-               detail: result.succeeded ? "effort \(row.effort ?? "default") → \(self.unit(unit)?.effort ?? "?")" : (result.error?.message ?? "set failed") + " (airship set " + row.commandTarget + ")")
+        let shown = await wait(15) { self.unit(unit)?.effort == effort || self.unit(unit)?.pending?["effort"]?.string == effort }
+        record(name + ".chip", ok: result.succeeded && shown != nil, ms: shown.map { _ in (now - start) * 1000 }, budget: 3000,
+               detail: result.succeeded ? "effort \(row.effort ?? "default") → \(effort) accepted and shown on the chip" + (self.unit(unit)?.hasPending == true ? " as pending" : "") : (result.error?.message ?? "set failed"))
+        guard result.succeeded, shown != nil else { return }
+        let applied = await wait(120, every: 0.1) { self.unit(unit)?.effort == effort && self.unit(unit)?.hasPending != true }
+        record(name + ".chip.applied", ok: applied != nil, ms: applied.map { _ in (now - start) * 1000 }, budget: 45000,
+               detail: applied != nil ? "the unit now runs with \(effort) effort" : "still pending: " + (self.unit(unit)?.pending?.display ?? "nothing pending") + " · activity " + (self.unit(unit)?.activity ?? "gone"))
     }
 
     private func rename(_ unit: LiveUnit, name: String) async -> LiveUnit {
@@ -260,19 +264,26 @@ extension LiveCheck {
         if let unit = pick(local: true, runtime: "claude") {
             select(unit, terminal: true)
             _ = await firstBytes(unit)
-            await measure("idle.terminal", seconds: config.idle, cpuBudget: config.idle * 0.01, detail: "thread open in Terminal")
+            await measure("idle.terminal", seconds: config.idle, cpuBudget: config.idle * 0.015, detail: "thread open in Terminal")
         }
         ShellState.shared.activate(RowID.page(.needsYou).key, store)
-        await measure("idle.page", seconds: min(config.idle, 20), cpuBudget: min(config.idle, 20) * 0.005, detail: "no thread open")
+        await measure("idle.page", seconds: min(config.idle, 30), cpuBudget: min(config.idle, 30) * 0.01, detail: "no thread open", settle: 20)
     }
 
-    private func measure(_ name: String, seconds: Double, cpuBudget: Double, detail: String) async {
-        await pause(6)
+    private func measure(_ name: String, seconds: Double, cpuBudget: Double, detail: String, settle: Double = 8) async {
+        await pause(settle)
         let cpu = LiveMetrics.cpuSeconds(), memory = LiveMetrics.footprintMB()
         let before = await LiveMetrics.children()
         let probe = observeIdle()
-        await pause(seconds)
-        let used = LiveMetrics.cpuSeconds() - cpu, grown = LiveMetrics.footprintMB() - memory
+        var series: [Double] = [memory]
+        let began = now
+        while now - began < seconds {
+            await pause(min(5, max(0.1, seconds - (now - began))))
+            series.append(LiveMetrics.footprintMB())
+        }
+        func median(_ values: ArraySlice<Double>) -> Double { values.sorted()[values.count / 2] }
+        let half = max(1, series.count / 2)
+        let used = LiveMetrics.cpuSeconds() - cpu, grown = median(series.suffix(half)) - median(series.prefix(half))
         let changes = probe.total, changed = probe.stop()
         let after = await LiveMetrics.children()
         let children = after.reduce(0.0) { total, child in total + child.cpu - (before.first { $0.pid == child.pid }?.cpu ?? 0) }
@@ -282,8 +293,8 @@ extension LiveCheck {
         report.metrics[name + ".children_cpu_s"] = (children * 100).rounded() / 100
         report.metrics[name + ".seconds"] = seconds
         report.metrics[name + ".observed_changes"] = Double(changes)
-        record(name, ok: used <= cpuBudget * 3 && grown < 4, ms: used * 1000, budget: cpuBudget * 1000,
-               detail: detail + String(format: " · %.0f s idle: app CPU %.3f s, footprint %+.2f MB (now %.0f MB), %d child processes used %.2f s", seconds, used, grown, LiveMetrics.footprintMB(), after.count, children)
-               + " · observed state changes: " + (changed.isEmpty ? "none" : changed))
+        record(name, ok: used <= cpuBudget * 2 && grown < 4, ms: used * 1000, budget: cpuBudget * 1000,
+               detail: detail + String(format: " · %.0f s idle: app CPU %.3f s, median footprint %+.2f MB (now %.0f MB), %d child processes used %.2f s", seconds, used, grown, LiveMetrics.footprintMB(), after.count, children)
+               + " · observed state changes: " + (changed.isEmpty ? "none" : changed) + " · footprint MB every 5 s: " + series.map { String(Int($0.rounded())) }.joined(separator: " "))
     }
 }

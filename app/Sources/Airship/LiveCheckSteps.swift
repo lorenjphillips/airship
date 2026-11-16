@@ -73,7 +73,7 @@ extension LiveCheck {
         let text = screen(first).trimmingCharacters(in: .whitespacesAndNewlines)
         let same = original != nil && attached(first) === original && original?.ended == false
         record("terminal.switch.back", ok: back != nil && same && !text.isEmpty, ms: back.map { _ in (now - start) * 1000 }, budget: 150,
-               detail: same ? "cached surface reused, no re-attach" : "surface was rebuilt")
+               detail: same ? "cached surface reused, no re-attach" : "surface was rebuilt (first attach ended \(original?.ended == true), cached keys \(store.terminals.keys.joined(separator: " ")), reconnects \(store.terminalReconnects.keys.joined(separator: " ")))")
         if let remote = pick(local: false, runtime: "codex") ?? config.units.first(where: { $0.host != local }) {
             start = now
             select(remote, terminal: true)

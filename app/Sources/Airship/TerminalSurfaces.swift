@@ -96,7 +96,11 @@ import GhosttyTerminal
         let descriptor = open(exitMarker.path, O_EVTONLY)
         guard descriptor >= 0 else { return }
         let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.attrib, .write, .extend, .delete, .rename], queue: .main)
-        source.setEventHandler { [weak self] in MainActor.assumeIsolated { self?.finish() } }
+        let path = exitMarker.path
+        source.setEventHandler { [weak self] in
+            let size = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? nil
+            if size.map({ $0 > 0 }) ?? true { MainActor.assumeIsolated { self?.finish() } }
+        }
         source.setCancelHandler { Darwin.close(descriptor) }
         source.resume()
         exitWatch = source

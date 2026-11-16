@@ -161,7 +161,8 @@ struct LiveConfig {
     func firstBytes(_ unit: LiveUnit, timeout: Double = 20) async -> Double? {
         await wait(timeout, every: 0.05) {
             guard let terminal = attached(unit), !terminal.ended, terminal.view.window != nil else { return false }
-            return !terminal.screenText().trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let text = terminal.screenText()
+            return !text.contains("Press any key to close") && text.split(separator: "\n").contains { !$0.hasPrefix("Last login") && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         }
     }
 
@@ -169,10 +170,11 @@ struct LiveConfig {
         let start = now
         var marker = ""
         while now - start < timeout {
-            let words = (await peek(unit)).flatMap { $0.split(whereSeparator: { !$0.isLetter && !$0.isNumber }) }.map(String.init).filter { $0.count >= 5 }
+            let lines = (await peek(unit)).map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= 8 && $0.contains(where: \.isLetter) }
             let text = screen(unit)
-            if let hit = words.last(where: { text.contains($0) }) { return ((now - start) * 1000, hit) }
-            marker = words.last ?? ""
+            let alive = attached(unit).map { !$0.ended } ?? false
+            if alive, !text.contains("Press any key to close"), let hit = lines.last(where: { text.contains($0) }) { return ((now - start) * 1000, String(hit.prefix(40))) }
+            marker = String((lines.last ?? "").prefix(40))
             await pause(0.1)
         }
         return (nil, marker)

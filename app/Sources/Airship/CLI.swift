@@ -222,16 +222,14 @@ enum CLIArgs {
         return options + tail
     }
 
+    static let inheritedSession = ["TMUX", "TMUX_PANE", "AIRSHIP_UNIT", "AIRSHIP_CALLER", "AIRSHIP_FORWARDED"]
+
     static func environment(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
         var env = base
         env["AIRSHIP_CLIENT"] = "app"
         env["AIRSHIP_JSON"] = "1"
         env["PATH"] = Shell.path(base["PATH"])
-        env.removeValue(forKey: "TMUX")
-        env.removeValue(forKey: "TMUX_PANE")
-        env.removeValue(forKey: "AIRSHIP_UNIT")
-        env.removeValue(forKey: "AIRSHIP_CALLER")
-        env.removeValue(forKey: "AIRSHIP_FORWARDED")
+        for inherited in inheritedSession { env.removeValue(forKey: inherited) }
         return env
     }
 

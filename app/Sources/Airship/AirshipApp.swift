@@ -4,6 +4,7 @@ import Network
 
 @main enum Launcher {
     @MainActor static func main() {
+        for inherited in CLIArgs.inheritedSession { unsetenv(inherited) }
         BundledResources.checkIfRequested()
         if CommandLine.arguments.contains(TmuxHost.flag) { TmuxHost.runServer() }
         if ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" { PreviewWindow.prepareProcess() }
@@ -314,7 +315,7 @@ struct RootView: View {
                         .safeAreaInset(edge: .top, spacing: 0) {
                             ConnectionStatus(host: store.feedUp ? store.terminal?.host : nil)
                         }
-                        .overlay(alignment: .bottom) { toast }
+                        .overlay(alignment: .top) { toast }
                 }
                 .modifier(ExplorerPresentation(fullHeight: true))
                 .frame(minWidth: 700, minHeight: 440)
@@ -384,7 +385,7 @@ struct RootView: View {
                    actions: t.undo != nil ? [AToastAction(t.undoLabel, key: Shortcuts.key(.undoAction)) { ShellActions.perform(.undoAction, store) }] : t.retry.map { [AToastAction(t.retryLabel, action: $0)] } ?? [],
                    onClose: { store.toast = nil; ShellState.shared.armed = nil })
                 .frame(maxWidth: 480)
-                .padding(.horizontal, 20).padding(.bottom, 16)
+                .padding(.horizontal, 20).padding(.top, 10)
         }
     }
 }

@@ -79,6 +79,7 @@ enum AirshipTerminal {
             }
             $0.withCustom("term", "xterm-ghostty")
             $0.withCustom("shell-integration", "none")
+            $0.withCustom("cursor-style-blink", "false")
             $0.withCustom("clipboard-read", "deny")
             $0.withCustom("clipboard-write", "allow")
             $0.withCustom("copy-on-select", "clipboard")

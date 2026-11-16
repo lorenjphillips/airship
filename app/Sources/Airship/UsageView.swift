@@ -16,7 +16,7 @@ struct UsageIndicator: View {
             if maximum.map({ $0 >= 90 }) == true {
                 Circle().fill(P.warnDot).frame(width: 6, height: 6).accessibilityLabel("Near plan limit")
             }
-            AButton(maximum.map { "Usage · \(Int($0))%\(partial ? " · partial" : "")" } ?? "Usage · unknown", kind: .quiet, size: .sm, key: Shortcuts.key(.usage),
+            AButton(maximum.map { "Usage · \(Int($0))%\(partial ? " · partial" : "")" } ?? "Usage", kind: .quiet, size: .sm, key: Shortcuts.key(.usage),
                 help: "Plan limits and Airship token spend for each machine and account") { showing = true }
         }
             .monospacedDigit()

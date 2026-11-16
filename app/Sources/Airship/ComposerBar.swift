@@ -166,13 +166,15 @@ struct UnitComposerBar: View {
     private var agent: LaunchAgent? { snapshot.host(term.host)?.agent(runtime: runtime, account: account) }
     private var multiple: Bool { LaunchResolver.multipleAccounts(snapshot, host: term.host, runtime: runtime) }
     private var live: Bool { unit.isAlive && store.canMutate(term.host) && !busy }
+    private func pending(_ field: String) -> String? { unit.pending?[field]?.string.flatMap { $0.isEmpty ? nil : $0 } }
 
     var body: some View {
         HStack(spacing: Space.x4) {
             chip(.place, ComposerLabels.place(cwd: unit.dir ?? "~", host: store.label(term.host)), help: "Folder and machine", editable: true, symbol: "folder")
             if !runtime.isEmpty {
                 chip(.agent, ComposerLabels.agent(runtime: runtime, account: account, multiple: multiple), help: multiple ? "Switch account" : "Agent", editable: live && multiple, brand: ComposerLabels.brand(runtime))
-                chip(.model, ComposerLabels.model(unit.model ?? "", effort: unit.effort ?? "", agent: agent), help: "Model and effort", editable: live)
+                chip(.model, ComposerLabels.model(pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", agent: agent) + (unit.hasPending ? " · pending" : ""),
+                     help: unit.hasPending ? "Change applies when the agent is next idle" : "Model and effort", editable: live)
             }
             if busy { ASpinner(size: 10, color: P.text3) }
         }
@@ -208,7 +210,7 @@ struct UnitComposerBar: View {
                 switchAccount(next)
             }, close: { show(nil) })
         case .model:
-            ModelFinder(agent: agent, model: unit.model ?? "", effort: unit.effort ?? "", defaultTitle: "Keep " + ComposerLabels.model(unit.model ?? "", effort: "", agent: agent),
+            ModelFinder(agent: agent, model: pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", defaultTitle: "Keep " + ComposerLabels.model(unit.model ?? "", effort: "", agent: agent),
                         hint: "Applies when the agent is next idle. Hold ⌥ to apply now.", choose: { model, provider, keys in
                 show(nil)
                 guard !model.isEmpty, model != unit.model else { return }
