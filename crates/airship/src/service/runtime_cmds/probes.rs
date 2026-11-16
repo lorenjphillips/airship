@@ -286,3 +286,41 @@ pub(in crate::service) async fn cached_roster(
         .and_then(|value| serde_json::from_value(value).ok())
         .unwrap_or_default())
 }
+
+pub(in crate::service) async fn refresh_rosters(service: &Service) {
+    let Some(context) = service.units.as_ref() else {
+        return;
+    };
+    for (name, adapter) in &context.read_adapters {
+        let _ = runtime_roster(service, name, *adapter, true).await;
+    }
+}
+
+pub(in crate::service) async fn saved_roster(
+    service: &Service,
+    runtime: &str,
+) -> Result<(Value, Roster, Option<u64>), ErrorRecord> {
+    let mut saved = Vec::new();
+    for kind in ["tools", "models"] {
+        saved.push(
+            runtime_cache(
+                service,
+                roster::CacheRequest::Get {
+                    key: format!("{kind}:{runtime}"),
+                    version: None,
+                    max_age: u64::MAX,
+                },
+            )
+            .await?
+            .unwrap_or(Value::Null),
+        );
+    }
+    let models = saved.pop().unwrap_or(Value::Null);
+    let tools = saved.pop().unwrap_or(Value::Null);
+    let at = models["_roster_at"].as_u64();
+    Ok((
+        tools,
+        serde_json::from_value(models).unwrap_or_default(),
+        at,
+    ))
+}

@@ -33,6 +33,8 @@ CREATE TABLE IF NOT EXISTS unit_launches(id TEXT PRIMARY KEY,operation_id TEXT N
 CREATE TABLE IF NOT EXISTS unit_history_details(launch TEXT PRIMARY KEY REFERENCES unit_launches(id),payload TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS unit_history(id TEXT PRIMARY KEY,unit_id TEXT NOT NULL REFERENCES units(id),launch_id TEXT NOT NULL REFERENCES unit_launches(id),name TEXT NOT NULL,host TEXT NOT NULL,role TEXT NOT NULL,runtime TEXT NOT NULL,cwd TEXT NOT NULL,session_id TEXT,started INTEGER NOT NULL,closed INTEGER NOT NULL,model TEXT,tags TEXT NOT NULL,UNIQUE(unit_id,launch_id));
 CREATE TABLE IF NOT EXISTS unit_reservations(unit_id TEXT PRIMARY KEY REFERENCES units(id),weight TEXT,created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS launch_recents(cwd TEXT PRIMARY KEY,runtime TEXT NOT NULL,account TEXT NOT NULL,model TEXT,effort TEXT,uses INTEGER NOT NULL,last_used INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS launch_requests(request TEXT PRIMARY KEY,operation TEXT NOT NULL,created_at INTEGER NOT NULL);
 INSERT OR IGNORE INTO unit_conversation_generations SELECT l.unit_id,1 FROM unit_session_bindings b JOIN unit_launches l ON l.id=b.launch WHERE b.evidence='\"ClearingHook\"' GROUP BY l.unit_id;
 ";
 
@@ -71,39 +73,60 @@ fn replay(
         if principal != authorization.principal_key || digest != hash(payload) {
             return Err(Error::IdempotencyConflict("payload_or_principal"));
         }
-        if phase == "failed" {
-            return Err(Error::IdempotencyConflict("not_attempted"));
-        }
-        if phase == "cancelled" {
-            return Err(Error::IdempotencyConflict("key_expired"));
-        }
-        if let Some(result) = result.filter(|_| phase == "succeeded") {
-            let stored: Value = serde_json::from_str(&result)?;
-            return Ok(Reply::Complete {
-                operation_id: id,
-                result: stored["result"].clone(),
-            });
-        }
-        let snapshot = snapshot(connection)?;
-        let job = snapshot.jobs.iter().find(|job| job.operation == id);
-        let mut unit = snapshot
-            .units
-            .into_iter()
-            .find(|unit| unit.operation_id == id || job.is_some_and(|job| job.unit == unit.id))
-            .ok_or(Error::NotFound)?;
-        unit.operation_id = id.clone();
-        let launch = snapshot
-            .launches
-            .into_iter()
-            .find(|launch| launch.id == unit.launch_id)
-            .ok_or(Error::NotFound)?;
-        return Ok(Reply::Accepted {
-            unit: Box::new(unit),
-            launch: Box::new(launch),
-            replay: true,
-        });
+        return accepted(connection, id, result, &phase);
     }
     Ok(Reply::Missing)
+}
+
+fn requested(connection: &Connection, request: &str) -> Result<Reply> {
+    let Some(operation) = crate::projects::requested(connection, request)? else {
+        return Ok(Reply::Missing);
+    };
+    let (result, phase): (Option<String>, String) = connection.query_row(
+        "SELECT result,phase FROM operations WHERE id=?1",
+        [&operation],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    accepted(connection, operation, result, &phase)
+}
+
+fn accepted(
+    connection: &Connection,
+    id: String,
+    result: Option<String>,
+    phase: &str,
+) -> Result<Reply> {
+    if phase == "failed" {
+        return Err(Error::IdempotencyConflict("not_attempted"));
+    }
+    if phase == "cancelled" {
+        return Err(Error::IdempotencyConflict("key_expired"));
+    }
+    if let Some(result) = result.filter(|_| phase == "succeeded") {
+        let stored: Value = serde_json::from_str(&result)?;
+        return Ok(Reply::Complete {
+            operation_id: id,
+            result: stored["result"].clone(),
+        });
+    }
+    let snapshot = snapshot(connection)?;
+    let job = snapshot.jobs.iter().find(|job| job.operation == id);
+    let mut unit = snapshot
+        .units
+        .into_iter()
+        .find(|unit| unit.operation_id == id || job.is_some_and(|job| job.unit == unit.id))
+        .ok_or(Error::NotFound)?;
+    unit.operation_id = id.clone();
+    let launch = snapshot
+        .launches
+        .into_iter()
+        .find(|launch| launch.id == unit.launch_id)
+        .ok_or(Error::NotFound)?;
+    Ok(Reply::Accepted {
+        unit: Box::new(unit),
+        launch: Box::new(launch),
+        replay: true,
+    })
 }
 
 fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply> {
@@ -130,6 +153,24 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
         Reply::Missing => {}
         reply => return Ok(reply),
     }
+    let launch_request = request
+        .payload
+        .pointer("/arguments/request_id")
+        .and_then(Value::as_str)
+        .filter(|_| request.payload["command"] == "start")
+        .map(String::from);
+    if let Some(id) = &launch_request {
+        match requested(&transaction, id)? {
+            Reply::Missing => {}
+            reply => return Ok(reply),
+        }
+    }
+    let launch_account = request
+        .payload
+        .pointer("/arguments/account")
+        .and_then(Value::as_str)
+        .map(String::from);
+    let thread = request.payload["command"] == "start";
     request.key.validate(now)?;
     super::move_hooks::admit(&transaction, &request.name, now)?;
     if request.authorization.policy_revision != policy {
@@ -325,6 +366,38 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             unit.conversation_revision,
             None,
         )?;
+        if thread && unit.spec.runner.is_none() {
+            let cwd = unit
+                .spec
+                .worktree
+                .as_ref()
+                .map_or(std::path::Path::new(&unit.spec.cwd), |intent| {
+                    intent.source()
+                });
+            crate::projects::record(
+                &transaction,
+                &crate::projects::Recent {
+                    cwd: cwd.display().to_string(),
+                    runtime: unit.spec.runtime.clone(),
+                    account: launch_account
+                        .map(|name| {
+                            if name.contains(':') {
+                                name
+                            } else {
+                                format!("{}:{name}", unit.spec.runtime)
+                            }
+                        })
+                        .unwrap_or_else(|| format!("{}:default", unit.spec.runtime)),
+                    model: unit.spec.model.clone(),
+                    effort: unit.spec.effort.clone(),
+                    uses: 1,
+                    last_used: now,
+                },
+                launch_request.as_deref(),
+                &operation_id,
+                now,
+            )?;
+        }
     } else {
         if request.command == "restart" {
             transaction.execute(
@@ -405,6 +478,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         }
         let payload = serde_json::to_vec(&(command, payload, key.issued_at))?;
         return replay(connection, &authorization, &generation, &key, &payload);
+    }
+    if let Request::Requested { request } = &request {
+        return requested(connection, request);
+    }
+    if matches!(request, Request::Recents) {
+        return Ok(Reply::Recents(crate::projects::recents(connection)?));
     }
     if let Request::JobResult { operation } = request {
         let result: String = connection.query_row(
@@ -1119,6 +1198,8 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
         | Request::VerificationRoots
         | Request::ReadStopEvidence { .. }
         | Request::Replay { .. }
+        | Request::Requested { .. }
+        | Request::Recents
         | Request::JobResult { .. }
         | Request::Read
         | Request::View => return Err(Error::InvalidRequest("request")),

@@ -20,7 +20,7 @@ pub struct FolderPage {
     pub path: String,
     pub parent: Option<String>,
     pub entries: Vec<FolderEntry>,
-    pub next_cursor: Option<String>,
+    pub truncated: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

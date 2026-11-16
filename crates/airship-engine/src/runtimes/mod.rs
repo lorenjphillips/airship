@@ -12,6 +12,7 @@ mod delivery;
 pub use delivery::InputRender;
 pub mod move_trust;
 mod moves;
+mod projects;
 mod receipts;
 pub use receipts::{ReceiptEvent, ReceiptIssue, ReceiptRead};
 pub mod providers;

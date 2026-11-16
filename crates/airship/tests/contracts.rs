@@ -71,15 +71,15 @@ fn minimal(spec: &CommandSpec, selected: Option<&ArgSpec>) -> Vec<String> {
 }
 #[test]
 fn catalog_and_all_arguments_parse() {
-    assert_eq!(catalog::COMMANDS.len(), 160);
-    assert_eq!(CommandId::ALL.len(), 160);
+    assert_eq!(catalog::COMMANDS.len(), 162);
+    assert_eq!(CommandId::ALL.len(), 162);
     assert_eq!(
         catalog::COMMANDS
             .iter()
             .map(|s| s.id.wire())
             .collect::<BTreeSet<_>>()
             .len(),
-        160
+        162
     );
     let mut tested = 0;
     for spec in catalog::COMMANDS {
@@ -126,7 +126,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 414);
+    assert_eq!(tested, 416);
 }
 
 #[test]

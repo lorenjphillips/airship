@@ -1,0 +1,250 @@
+use super::start_tests::{Fixture, TestResult, failure, invocation, request_key, run, service};
+use super::*;
+use airship_engine::runtimes::{ReadAdapter, roster};
+
+async fn recents(service: &Service) -> TestResult<Vec<airship_engine::projects::Recent>> {
+    match units::request(&service.writer, Request::Recents).await? {
+        Reply::Recents(rows) => Ok(rows),
+        _ => Err("recents missing".into()),
+    }
+}
+
+fn operator(service: &Service) -> TestResult<VerifiedCaller> {
+    let process = NativeProcessInspector.inspect(std::process::id())?;
+    Ok(identity::verify_local(
+        PeerCredentials {
+            uid: service.uid,
+            gid: process.gid,
+            pid: Some(process.identity.pid),
+        },
+        &NativeProcessInspector,
+        &scope(&service.host, service.uid, &[]),
+    )?)
+}
+
+fn start(root: &Path, name: &str, request: Option<&str>) -> Invocation {
+    let mut invocation = invocation(root);
+    invocation.arguments.insert("name".into(), json!(name));
+    if let Some(request) = request {
+        invocation
+            .arguments
+            .insert("request_id".into(), json!(request));
+    }
+    invocation
+}
+
+#[test]
+fn start_records_recents_and_repeated_request_ids_return_the_first_unit() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let mut caller = operator(&service)?;
+        let request = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        let (_, first) = dispatch(
+            &service,
+            &mut caller,
+            &start(&fixture.0, "first", Some(request)),
+            Some(request_key()?),
+        )
+        .await
+        .map_err(failure)?;
+        let first = first.ok_or("receipt missing")?;
+        for name in ["first", "renamed"] {
+            let (_, repeated) = dispatch(
+                &service,
+                &mut caller,
+                &start(&fixture.0, name, Some(request)),
+                Some(request_key()?),
+            )
+            .await
+            .map_err(failure)?;
+            let repeated = repeated.ok_or("repeated receipt missing")?;
+            assert_eq!(repeated.operation.as_str(), first.operation.as_str());
+            assert_eq!(repeated.job.as_deref(), Some(first.operation.as_str()));
+        }
+        assert_eq!(snapshot(&service).await.map_err(failure)?.units.len(), 1);
+        let saved = recents(&service).await?;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(
+            saved[0].cwd,
+            fixture.0.canonicalize()?.display().to_string()
+        );
+        assert_eq!(saved[0].runtime, "stub");
+        assert_eq!(saved[0].account, "stub:default");
+        assert_eq!(saved[0].uses, 1);
+
+        let mut second = start(&fixture.0, "second", None);
+        second.arguments.insert("account".into(), json!("work"));
+        dispatch(&service, &mut caller, &second, Some(request_key()?))
+            .await
+            .map_err(failure)?;
+        let saved = recents(&service).await?;
+        assert_eq!(saved.len(), 1);
+        assert_eq!(saved[0].uses, 2);
+        assert_eq!(saved[0].account, "stub:work");
+
+        let refused = dispatch(
+            &service,
+            &mut caller,
+            &start(&fixture.0, "third", Some("bad id")),
+            Some(request_key()?),
+        )
+        .await
+        .err()
+        .ok_or("invalid request id accepted")?;
+        assert_eq!(refused.code, "invalid_value");
+        let mut dry = start(&fixture.0, "fourth", Some("11111111-2222"));
+        dry.options.insert("dry_run".into(), json!(true));
+        dispatch(&service, &mut caller, &dry, Some(request_key()?))
+            .await
+            .map_err(failure)?;
+        assert_eq!(snapshot(&service).await.map_err(failure)?.units.len(), 2);
+        assert_eq!(recents(&service).await?[0].uses, 2);
+        Ok(())
+    })
+}
+
+#[test]
+fn projects_serve_the_saved_index_and_merge_recents_without_rescanning() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let home = fixture.0.join("account").canonicalize().or_else(|_| {
+            std::fs::create_dir_all(fixture.0.join("account"))?;
+            fixture.0.join("account").canonicalize()
+        })?;
+        std::fs::create_dir_all(home.join("code/alpha/.git"))?;
+        std::fs::write(home.join("code/alpha/.git/HEAD"), "ref: refs/heads/main\n")?;
+        std::fs::create_dir_all(home.join("notes"))?;
+        let (listed, _) = super::super::launch::list(&service, &home, false)
+            .await
+            .map_err(failure)?;
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].name, "alpha");
+        assert_eq!(listed[0].branch.as_deref(), Some("main"));
+        assert_eq!((listed[0].uses, listed[0].last_used), (0, None));
+
+        std::fs::create_dir_all(home.join("code/beta/.git"))?;
+        let mut caller = operator(&service)?;
+        dispatch(
+            &service,
+            &mut caller,
+            &start(&home.join("notes"), "noted", None),
+            Some(request_key()?),
+        )
+        .await
+        .map_err(failure)?;
+        let (listed, _) = super::super::launch::list(&service, &home, false)
+            .await
+            .map_err(failure)?;
+        assert_eq!(
+            listed
+                .iter()
+                .map(|project| (project.name.as_str(), project.repository, project.uses))
+                .collect::<Vec<_>>(),
+            [("notes", false, 1), ("alpha", true, 0)]
+        );
+        assert!(listed[0].last_used.is_some());
+        let (refreshed, recents) = super::super::launch::list(&service, &home, true)
+            .await
+            .map_err(failure)?;
+        assert_eq!(recents.len(), 1);
+        assert_eq!(
+            refreshed
+                .iter()
+                .map(|project| project.name.as_str())
+                .collect::<Vec<_>>(),
+            ["notes", "alpha", "beta"]
+        );
+        Ok(())
+    })
+}
+
+#[test]
+fn launch_options_come_from_saved_rosters_and_host_state() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = service(&fixture.0).await?;
+        if let Some(context) = &mut service.units {
+            context
+                .read_adapters
+                .insert("codex".into(), ReadAdapter::Codex);
+        }
+        let (data, _) = super::super::launch::options(&service)
+            .await
+            .map_err(failure)?;
+        let host = &data["hosts"][0];
+        assert_eq!(host["host"], "destination");
+        assert_eq!(host["reachable"], true);
+        assert_eq!(host["capacity"], json!({"slots": 20, "used": 0}));
+        assert_eq!(host["last"], Value::Null);
+        assert_eq!(host["roster_at"], Value::Null);
+        assert_eq!(host["agents"][0]["account"], "codex:default");
+        assert_eq!(host["agents"][0]["installed"], Value::Null);
+        assert_eq!(host["agents"][0]["models"], json!([]));
+
+        let model = roster::Model {
+            id: "sample-model".into(),
+            label: "Sample".into(),
+            window: None,
+            max_window: None,
+            window_source: None,
+            compact_pct: None,
+            efforts: vec!["low".into(), "high".into()],
+            default_effort: Some("high".into()),
+            hidden: false,
+            priority: 0,
+            sources: vec!["native".into()],
+        };
+        let mut saved = serde_json::to_value(roster::Roster {
+            models: vec![model],
+            default_model: Some("sample-model".into()),
+        })?;
+        saved["_roster_at"] = json!(1_700_000_000u64);
+        for (key, data) in [
+            (
+                "tools:codex",
+                roster::tool_row(ReadAdapter::Codex, "codex", true, Some("1.2.3"), Some(true)),
+            ),
+            ("models:codex", saved),
+        ] {
+            service
+                .writer
+                .submit(DbRequest::RuntimeCache(roster::CacheRequest::Put {
+                    key: key.into(),
+                    version: "1.2.3".into(),
+                    data,
+                }))
+                .await?;
+        }
+        let mut caller = operator(&service)?;
+        dispatch(
+            &service,
+            &mut caller,
+            &start(&fixture.0, "worker", None),
+            Some(request_key()?),
+        )
+        .await
+        .map_err(failure)?;
+        let (data, _) = super::super::launch::options(&service)
+            .await
+            .map_err(failure)?;
+        let host = &data["hosts"][0];
+        assert_eq!(host["capacity"]["used"], 1);
+        assert_eq!(host["roster_at"], 1_700_000_000u64);
+        assert_eq!(host["last"]["cwd"], json!(fixture.0.canonicalize()?));
+        assert_eq!(host["last"]["runtime"], "stub");
+        let agent = &host["agents"][0];
+        assert_eq!(agent["label"], "Codex");
+        assert_eq!(agent["installed"], true);
+        assert_eq!(agent["signed_in"], true);
+        assert_eq!(agent["version"], "1.2.3");
+        assert_eq!(agent["default_model"], "sample-model");
+        assert_eq!(
+            agent["models"],
+            json!([{"id": "sample-model", "label": "Sample", "efforts": ["low", "high"],
+                "default_effort": "high", "hidden": false}])
+        );
+        Ok(())
+    })
+}

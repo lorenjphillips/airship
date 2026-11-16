@@ -699,16 +699,34 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         Folders, ["folders"], "setup", Read, Remote,
-        "Browse folders on a selected host without creating a session";
+        "List the folders inside one directory on a selected host";
         args: &[
             arg!("path", ["--path"], Path, "folder on the selected host; empty or ~ selects its home"),
-            arg!("cursor", ["--cursor"], String, "continuation returned by the previous page"),
-            arg!("limit", ["--limit"], Int, "maximum folders per page, from 1 to 200", default: DefaultValue::Integer(100)),
+            arg!("prefix", ["--prefix"], String, "only folders whose name starts with this text, ignoring case"),
+            arg!("limit", ["--limit"], Int, "maximum folders, from 1 to 200", default: DefaultValue::Integer(200)),
         ],
         agent_safe: false,
         output_schema: Some("folders"),
         exits: &[0, 2, 6, 7],
         operator_only: true,
+    },
+    command! {
+        Projects, ["projects"], "setup", Read, Fanout,
+        "Project folders known on each host: repositories, session folders and recents";
+        args: &[
+            arg!("refresh", ["--refresh"], Bool, "rescan the host before answering"),
+        ],
+        defaults: &[("aggregate_fields", DefaultValue::Strings(&["projects"]))],
+        agent_safe: false,
+        exits: &[0, 7, 8],
+        operator_only: true,
+    },
+    command! {
+        LaunchOptions, ["launch-options"], "setup", Read, Fanout,
+        "Everything a new session can choose per host, served from the service cache";
+        defaults: &[("aggregate_fields", DefaultValue::Strings(&["hosts"]))],
+        agent_safe: false,
+        exits: &[0, 7, 8],
     },
     command! {
         RepoLs, ["repo", "ls"], "setup", Read, Local,
@@ -1403,6 +1421,11 @@ pub static COMMANDS: &[CommandSpec] = &[
             arg!(
                 "account", ["--account"], String, "runtime account (default: the host default for the runtime)",
                 metavar: Some("NAME"),
+            ),
+            arg!(
+                "request_id", ["--request-id"], String,
+                "caller-chosen id; repeating it returns the unit the first request started",
+                metavar: Some("ID"),
             ),
         ],
         dry_run: true,

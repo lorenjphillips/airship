@@ -311,8 +311,9 @@ async fn sign_in(
     let existing = units::snapshot(service)
         .await?
         .units
-        .into_iter()
-        .find(|unit| unit.name == name && unit.closed.is_none());
+        .iter()
+        .find(|unit| unit.name == name && unit.closed.is_none())
+        .cloned();
     if let Some(unit) = &existing
         && unit.phase == "live"
         && plain::result(&context.launcher.paths, unit)

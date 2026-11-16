@@ -34,6 +34,7 @@ mod framework_cmds;
 pub(crate) mod host_cmds;
 pub(crate) mod install;
 mod lane_run;
+mod launch;
 mod moves;
 mod observations;
 mod placement;
