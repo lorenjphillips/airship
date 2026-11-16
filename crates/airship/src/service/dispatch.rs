@@ -350,6 +350,12 @@ async fn dispatch_inner(
     if invocation.command == CommandId::Folders {
         return repo_cmds::folders(service, invocation).await;
     }
+    if invocation.command == CommandId::Projects {
+        return launch::projects(service, invocation).await;
+    }
+    if invocation.command == CommandId::LaunchOptions {
+        return launch::options(service).await;
+    }
     if invocation.command == CommandId::Init {
         return install::dispatch(service, caller, invocation).await;
     }

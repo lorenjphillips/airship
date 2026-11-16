@@ -489,15 +489,34 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: config.
 
 ## folders
 
-Browse folders on a selected host without creating a session
+List the folders inside one directory on a selected host
 
 Agent safe: false. Operator only: true. Internal: false. Output schema: folders.
 
 | Argument | Required | Meaning |
 |---|---|---|
 | `--path` | false | folder on the selected host; empty or ~ selects its home |
-| `--cursor` | false | continuation returned by the previous page |
-| `--limit` | false | maximum folders per page, from 1 to 200 |
+| `--prefix` | false | only folders whose name starts with this text, ignoring case |
+| `--limit` | false | maximum folders, from 1 to 200 |
+
+## projects
+
+Project folders known on each host: repositories, session folders and recents
+
+Agent safe: false. Operator only: true. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--refresh` | false | rescan the host before answering |
+
+## launch-options
+
+Everything a new session can choose per host, served from the service cache
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
 
 ## repo ls
 
@@ -1073,6 +1092,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | `--cap` | false | add capabilities to an agent (+inbox,+refresh,+restart) |
 | `--set` | false | framework setting for this unit |
 | `--resume` | false | start on an existing session id |
+| `--request-id` | false | caller-chosen id; repeating it returns the unit the first request started |
 
 ## adopt
 

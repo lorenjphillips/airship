@@ -190,6 +190,10 @@ pub enum Request {
     JobResult {
         operation: String,
     },
+    Requested {
+        request: String,
+    },
+    Recents,
     ReadStopEvidence {
         launch: String,
     },
@@ -287,6 +291,7 @@ pub enum Reply {
     },
     Validated,
     Updated,
+    Recents(Vec<crate::projects::Recent>),
 }
 
 pub fn resolve_target<'a>(units: &'a [Unit], target: &str) -> Option<&'a Unit> {
@@ -361,6 +366,8 @@ impl Request {
             | Self::ReadStopEvidence { .. }
             | Self::VerificationRoots
             | Self::Replay { .. }
+            | Self::Requested { .. }
+            | Self::Recents
             | Self::JobResult { .. } => false,
             Self::Begin(begin) => !begin.dry_run,
             _ => true,
@@ -380,7 +387,9 @@ impl Request {
             | Self::Read
             | Self::View
             | Self::VerificationRoots
+            | Self::Recents
             | Self::ExpireAccepted => 0,
+            Self::Requested { request } => request.len(),
             Self::ReadStopEvidence { launch } => launch.len(),
             Self::StopEvidence { launch, evidence } => {
                 launch.len() + serde_json::to_vec(evidence)?.len()

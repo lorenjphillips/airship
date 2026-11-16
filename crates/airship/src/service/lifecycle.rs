@@ -276,6 +276,7 @@ pub(crate) async fn run_inner(
     let admission = Arc::new(Semaphore::new(32));
     let mut tasks = JoinSet::new();
     tasks.spawn(observations::run(service.clone()));
+    tasks.spawn(launch::run(service.clone()));
     let mut signal = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         .map_err(|e| error("internal", e.to_string()))?;
     let stopped_by = loop {

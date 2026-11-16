@@ -1,18 +1,8 @@
 use airship_protocol::public::{ErrorRecord, FolderEntry, FolderPage};
-use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::{Duration, Instant};
-
-#[derive(Serialize, Deserialize)]
-struct Cursor {
-    host: String,
-    path: String,
-    stamp: (u64, u64, i64, i64),
-    after: String,
-}
 
 fn error(message: impl Into<String>) -> ErrorRecord {
     let mut failure = ErrorRecord::registered("invalid_value", message)
@@ -22,16 +12,6 @@ fn error(message: impl Into<String>) -> ErrorRecord {
             .into(),
     );
     failure
-}
-
-fn stamp(path: &Path) -> Result<(u64, u64, i64, i64), ErrorRecord> {
-    let metadata = fs::metadata(path).map_err(|failure| error(failure.to_string()))?;
-    Ok((
-        metadata.dev(),
-        metadata.ino(),
-        metadata.mtime(),
-        metadata.mtime_nsec(),
-    ))
 }
 
 fn display(path: &Path) -> Result<String, ErrorRecord> {
@@ -48,62 +28,48 @@ pub fn browse(
     host: &str,
     home: &Path,
     requested: &str,
-    cursor: Option<&str>,
+    prefix: &str,
     limit: usize,
 ) -> Result<FolderPage, ErrorRecord> {
-    if !(1..=200).contains(&limit) || requested.len() > 4096 {
+    if !(1..=200).contains(&limit) || requested.len() > 4096 || prefix.len() > 255 {
         return Err(error(
-            "Use a page limit from 1 to 200 and a path up to 4096 bytes",
+            "Use a limit from 1 to 200, a path up to 4096 bytes and a prefix up to 255 bytes",
         ));
     }
     let directory = crate::paths::working_directory(home, Some(requested), home)
         .map_err(|failure| error(format!("Folder unavailable: {failure}")))?;
-    let path = display(&directory)?;
-    let stamp = stamp(&directory)?;
-    let cursor = cursor
-        .map(|value| {
-            if value.len() > 32 * 1024 {
-                return Err(error("Folder cursor is too large; refresh the folder"));
-            }
-            let cursor: Cursor = serde_json::from_str(value)
-                .map_err(|_| error("Folder cursor is invalid; refresh the folder"))?;
-            if cursor.host != host || cursor.path != path || cursor.stamp != stamp {
-                return Err(error("Folder changed; refresh before loading more folders"));
-            }
-            Ok(cursor)
-        })
-        .transpose()?;
+    let prefix = prefix.to_lowercase();
     let started = Instant::now();
     let mut entries = BTreeMap::new();
+    let mut truncated = false;
     for (index, entry) in fs::read_dir(&directory)
         .map_err(|failure| error(format!("Cannot browse this folder: {failure}")))?
         .enumerate()
     {
         if index >= 20_000 || started.elapsed() > Duration::from_secs(2) {
-            return Err(error(
-                "Folder listing is too large; enter a more specific folder path",
-            ));
+            truncated = true;
+            break;
         }
-        let entry = entry.map_err(|failure| error(failure.to_string()))?;
+        let Ok(entry) = entry else {
+            continue;
+        };
         let Ok(name) = entry.file_name().into_string() else {
             continue;
         };
-        if cursor.as_ref().is_some_and(|cursor| name <= cursor.after) {
+        if !name.to_lowercase().starts_with(&prefix) {
             continue;
         }
-        let kind = entry
-            .file_type()
-            .map_err(|failure| error(failure.to_string()))?;
+        let Ok(kind) = entry.file_type() else {
+            continue;
+        };
         if !kind.is_dir() && !(kind.is_symlink() && entry.path().is_dir()) {
             continue;
         }
         entries.insert(name, (entry.path(), kind.is_symlink()));
-        if entries.len() > limit + 1 {
+        if entries.len() > limit {
             entries.pop_last();
+            truncated = true;
         }
-    }
-    if self::stamp(&directory)? != stamp {
-        return Err(error("Folder changed while browsing; refresh the folder"));
     }
     let mut page = FolderPage {
         host: host.into(),
@@ -112,40 +78,18 @@ pub fn browse(
                 .canonicalize()
                 .map_err(|failure| error(failure.to_string()))?,
         )?,
-        path: path.clone(),
+        path: display(&directory)?,
         parent: directory.parent().map(display).transpose()?,
         entries: Vec::new(),
-        next_cursor: None,
+        truncated,
     };
-    let mut bytes = 0;
     for (name, (path, symlink)) in entries {
-        let entry = FolderEntry {
+        page.entries.push(FolderEntry {
             name,
             path: display(&path)?,
             repository: !symlink && fs::symlink_metadata(path.join(".git")).is_ok(),
             symlink,
-        };
-        let size = serde_json::to_vec(&entry)
-            .map_err(|failure| error(failure.to_string()))?
-            .len();
-        if page.entries.len() >= limit || bytes + size > 256 * 1024 {
-            page.next_cursor = page
-                .entries
-                .last()
-                .map(|last| {
-                    serde_json::to_string(&Cursor {
-                        host: page.host.clone(),
-                        path: page.path.clone(),
-                        stamp,
-                        after: last.name.clone(),
-                    })
-                })
-                .transpose()
-                .map_err(|failure| error(failure.to_string()))?;
-            break;
-        }
-        bytes += size;
-        page.entries.push(entry);
+        });
     }
     Ok(page)
 }
@@ -219,7 +163,7 @@ mod tests {
             fs::create_dir_all(home.join(name))?;
         }
         fs::write(home.join("draft.txt"), "unsaved exact answer")?;
-        let first = browse("box-b", &home, "~", None, 2).map_err(|failure| failure.message)?;
+        let first = browse("box-b", &home, "~", "", 2).map_err(|failure| failure.message)?;
         assert_eq!(first.host, "box-b");
         assert_eq!(
             first.path,
@@ -234,30 +178,26 @@ mod tests {
             ["a-project", "b-folder"]
         );
         assert!(first.entries[0].repository);
-        assert!(browse("box-c", &home, "~", first.next_cursor.as_deref(), 2).is_err());
-        let second = browse("box-b", &home, "", first.next_cursor.as_deref(), 2)
-            .map_err(|failure| failure.message)?;
+        assert!(first.truncated);
+        let narrowed = browse("box-b", &home, "", "C-F", 2).map_err(|failure| failure.message)?;
         assert_eq!(
-            second
+            narrowed
                 .entries
                 .iter()
                 .map(|entry| entry.name.as_str())
                 .collect::<Vec<_>>(),
-            ["c-folder", "empty"]
+            ["c-folder"]
         );
-        assert_eq!(second.next_cursor, None);
+        assert!(!narrowed.truncated);
         assert!(
-            browse("box-b", &home, "~/empty", None, 200)
+            browse("box-b", &home, "~/empty", "", 200)
                 .map_err(|failure| failure.message)?
                 .entries
                 .is_empty()
         );
-        assert!(browse("box-b", &home, "~/empty", first.next_cursor.as_deref(), 2).is_err());
-        fs::create_dir(home.join("new"))?;
-        assert!(browse("box-b", &home, "~", first.next_cursor.as_deref(), 2).is_err());
-        assert!(browse("box-b", &home, "~/missing", None, 2).is_err());
-        assert!(browse("box-b", &home, "~/draft.txt", None, 2).is_err());
-        assert!(browse("box-b", &home, "~", None, 201).is_err());
+        assert!(browse("box-b", &home, "~/missing", "", 2).is_err());
+        assert!(browse("box-b", &home, "~/draft.txt", "", 2).is_err());
+        assert!(browse("box-b", &home, "~", "", 201).is_err());
         assert_eq!(
             fs::read_to_string(home.join("draft.txt"))?,
             "unsaved exact answer"
@@ -275,14 +215,14 @@ mod tests {
         fs::create_dir_all(external.join("nested"))?;
         symlink(&external, home.join("linked"))?;
         symlink(home.join("missing"), home.join("broken"))?;
-        let page = browse("box-b", &home, "~", None, 200).map_err(|failure| failure.message)?;
+        let page = browse("box-b", &home, "~", "", 200).map_err(|failure| failure.message)?;
         assert_eq!(page.entries.len(), 1);
         assert!(page.entries[0].symlink);
         assert_eq!(
             page.entries[0].path,
             display(&home.join("linked")).map_err(|failure| failure.message)?
         );
-        let selected = browse("box-b", &home, &page.entries[0].path, None, 200)
+        let selected = browse("box-b", &home, &page.entries[0].path, "", 200)
             .map_err(|failure| failure.message)?;
         assert_eq!(
             selected.path,

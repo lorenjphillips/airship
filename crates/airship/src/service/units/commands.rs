@@ -128,6 +128,33 @@ pub async fn dispatch(
         .map_err(unit_error)?
         .at_policy(policy_revision);
     let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
+    if invocation.command == CommandId::Start
+        && !dry_run
+        && let Some(request) = option(invocation, "request_id")
+    {
+        if !airship_engine::projects::valid_request(&request) {
+            return Err(error(
+                "invalid_value",
+                "request id must be 8 to 64 letters, digits or hyphens",
+            ));
+        }
+        match units::request(&service.writer, Request::Requested { request })
+            .await
+            .map_err(unit_error)?
+        {
+            Reply::Missing => {}
+            Reply::Complete {
+                operation_id,
+                result,
+            } => return Ok((result, Some(receipt(service, operation_id).await?))),
+            Reply::Accepted { unit, .. } => {
+                let mut receipt = receipt(service, unit.operation_id.clone()).await?;
+                receipt.job = Some(unit.operation_id.clone());
+                return Ok((Value::Null, Some(receipt)));
+            }
+            _ => return Err(error("internal", "unexpected launch request reply")),
+        }
+    }
     if !dry_run {
         let replay = units::request(
             &service.writer,

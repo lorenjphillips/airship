@@ -624,9 +624,9 @@ fn dispatch(
                     serde_json::from_str(s).map_err(|e| usage("internal", e.to_string(), None))
                 }),
         },
-        CommandId::Folders => Err(usage(
+        CommandId::Folders | CommandId::Projects | CommandId::LaunchOptions => Err(usage(
             "service_unavailable",
-            "Folder browsing requires the selected host service".into(),
+            "Folder and launch discovery requires the selected host service".into(),
             Some("airship service run"),
         )),
         CommandId::CheckpointLs

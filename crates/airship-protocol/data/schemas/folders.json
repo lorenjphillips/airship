@@ -2,13 +2,13 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/folders",
   "type": "object",
-  "required": ["host", "home", "path", "parent", "entries", "next_cursor"],
+  "required": ["host", "home", "path", "parent", "entries", "truncated"],
   "properties": {
     "host": {"type": "string"},
     "home": {"type": "string"},
     "path": {"type": "string"},
     "parent": {"type": ["string", "null"]},
-    "next_cursor": {"type": ["string", "null"]},
+    "truncated": {"type": "boolean"},
     "entries": {
       "type": "array",
       "maxItems": 200,
