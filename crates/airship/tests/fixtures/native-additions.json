@@ -34,6 +34,14 @@
       "/$defs/caller/required": "verified"
     },
     "status": {
+      "/$defs/status_host/properties/framework/properties/updated_at": {
+        "type": "integer",
+        "minimum": 0
+      },
+      "/$defs/status_host/properties/history_count": {
+        "type": "integer",
+        "minimum": 0
+      },
       "/$defs/unit/properties/wait_reason": {
         "type": [
           "string",

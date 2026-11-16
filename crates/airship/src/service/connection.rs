@@ -64,7 +64,7 @@ pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) ->
             host_id: service.host.clone(),
             generation: service.generation.clone(),
             capabilities: vec!["status".into(), "operations".into()],
-            limits: json!({"frame_bytes": 1048576, "schema_version": 2}),
+            limits: json!({"frame_bytes": 1048576, "schema_version": 2, "peers": bridge::health::peers(&service.home)}),
         },
     )
     .await?;

@@ -94,6 +94,14 @@ async fn connect_with_timeout(
     home: &Path,
     timeout: Duration,
 ) -> Result<(UnixStream, String, String), ErrorRecord> {
+    let (stream, generation, host, _) = greet(home, timeout).await?;
+    Ok((stream, generation, host))
+}
+
+pub(crate) async fn greet(
+    home: &Path,
+    timeout: Duration,
+) -> Result<(UnixStream, String, String, Value), ErrorRecord> {
     let mut stream =
         tokio::time::timeout(timeout, UnixStream::connect(home.join("run/service.sock")))
             .await
@@ -129,12 +137,13 @@ async fn connect_with_timeout(
             generation,
             host_id,
             supported_minor,
+            limits,
             ..
         } if !generation.is_empty()
             && airship_engine::config::valid_id(&host_id)
             && supported_minor.contains(&0) =>
         {
-            Ok((stream, generation, host_id))
+            Ok((stream, generation, host_id, limits))
         }
         Message::Reply { envelope, .. } if !envelope.ok => {
             let mut failure = envelope

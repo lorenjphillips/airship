@@ -939,6 +939,10 @@
             "$ref": "#/$defs/history"
           }
         },
+        "history_count": {
+          "type": "integer",
+          "minimum": 0
+        },
         "moves": {
           "type": "array",
           "items": {
@@ -982,6 +986,10 @@
                 "integer",
                 "null"
               ]
+            },
+            "updated_at": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         },

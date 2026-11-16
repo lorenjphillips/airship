@@ -1136,6 +1136,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Full view of every host";
         args: &[
             arg!("brief", ["--brief"], Bool, "only capacity and metrics (no screen captures)"),
+            arg!("no_history", ["--no-history"], Bool, "omit closed-unit history rows and report history_count (read rows with history ls)"),
             arg!("watch", ["--watch"], Bool, "stream status events until killed"),
             arg!(
                 "interval", ["--interval"], Duration, "seconds between --watch frames (min 2)",

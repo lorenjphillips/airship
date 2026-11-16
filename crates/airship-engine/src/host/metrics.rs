@@ -91,7 +91,8 @@ pub async fn collect(home: &Path) -> Metrics {
     let home = home.to_owned();
     let mut metrics = tokio::task::spawn_blocking(move || {
         let disk_free_gb = nix::sys::statvfs::statvfs(&home).ok().map(|stat| {
-            stat.blocks_available() as f64 * stat.fragment_size() as f64 / 1_000_000_000.0
+            (stat.blocks_available() as f64 * stat.fragment_size() as f64 / 100_000_000.0).round()
+                / 10.0
         });
         let mut metrics = Metrics {
             cpus: std::thread::available_parallelism().ok().map(usize::from),

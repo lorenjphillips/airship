@@ -45,7 +45,6 @@ pub(in crate::service) async fn watch(
         invocation.arguments.remove("interval");
         invocation.options.insert("host".into(), json!(host));
         tasks.spawn(async move {
-            let mut channel = None;
             let mut last = Value::Null;
             let presentation = Duration::from_secs_f64(interval);
             let mut next_presentation = tokio::time::Instant::now();
@@ -71,16 +70,11 @@ pub(in crate::service) async fn watch(
                         let data = reply.data;
                         return Ok(Envelope::success("status", &host, data));
                     }
-                    if channel.is_none() {
-                        channel = Some(connect_remote(&service, &host).await?);
-                    }
+                    let channel = connect_remote(&service, &host).await?;
                     revalidate(&service, &mut caller, &invocation).await?;
                     let policy_revision = framework::policy(&service).await?;
                     let key = airship_engine::operations::RequestKey::generate(now())
                         .map_err(storage_error)?;
-                    let channel = channel
-                        .as_mut()
-                        .ok_or_else(|| error("internal", "watch channel unavailable"))?;
                     let response = channel
                         .forward(
                             ForwardRequest {
@@ -94,13 +88,13 @@ pub(in crate::service) async fn watch(
                                     host: host.clone(),
                                     unit: None,
                                 },
-                                remaining: Duration::from_secs(30),
+                                remaining: WATCH_DEADLINE,
                                 policy_revision,
                             },
                             &caller,
                         )
                         .await
-                        .map_err(failure)?;
+                        .map_err(|failure| watch_failure(&service, &host, failure))?;
                     match response {
                         Message::Reply { envelope, .. } => Ok(envelope),
                         _ => Err(error("delegation_invalid", "invalid watch response")),
@@ -108,9 +102,6 @@ pub(in crate::service) async fn watch(
                 }
                 .await;
                 let present = force || tokio::time::Instant::now() >= next_presentation;
-                if result.is_err() {
-                    channel = None;
-                }
                 let (kind, data) = watch_frame(result, &host, force, present, &mut last);
                 if present {
                     if tx.send((host.clone(), kind, data)).await.is_err() {
@@ -180,6 +171,30 @@ pub(in crate::service) async fn watch(
             _ => return Err(io::Error::other("invalid watch refresh")),
         }
     }
+}
+
+const WATCH_DEADLINE: Duration = Duration::from_secs(8);
+
+fn watch_failure(service: &Service, host: &str, cause: transport::Error) -> ErrorRecord {
+    let record = match cause {
+        transport::Error::Deadline | transport::Error::Io(_) | transport::Error::Revoked => {
+            error("unreachable", format!("host stopped answering: {cause}"))
+        }
+        other => failure(other),
+    };
+    if record.code == "unreachable" {
+        health::record(&service.home, host, Some(&record));
+    }
+    record
+}
+
+#[cfg(test)]
+pub(super) fn frame_kind(
+    result: Result<Envelope, ErrorRecord>,
+    host: &str,
+    last: &mut Value,
+) -> &'static str {
+    watch_frame(result, host, false, true, last).0
 }
 
 fn watch_frame(

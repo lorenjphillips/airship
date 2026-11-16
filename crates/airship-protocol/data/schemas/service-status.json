@@ -26,6 +26,21 @@
     "schema_version": {
       "type": "integer",
       "minimum": 0
+    },
+    "peers": {
+      "description": "Last known reachability of each peer host this service has tried to reach since it started.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["host", "reachable", "since", "checked"],
+        "properties": {
+          "host": {"type": "string"},
+          "reachable": {"type": "boolean"},
+          "since": {"type": "integer", "minimum": 0},
+          "checked": {"type": "integer", "minimum": 0},
+          "error": {"type": ["object", "null"]}
+        }
+      }
     }
   }
 }
