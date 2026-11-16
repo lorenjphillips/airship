@@ -109,6 +109,7 @@ fn destination_environment_replaces_source_account_and_runtime_paths() {
             "/source-home/private-runtime".into(),
         ),
         ("TMPDIR".into(), "/source-temporary".into()),
+        ("AIRSHIP_ACCOUNT".into(), "claude:work".into()),
         ("PROJECT_FILE".into(), "/source-work/file".into()),
     ]);
     let destination = BTreeMap::from([
@@ -123,6 +124,7 @@ fn destination_environment_replaces_source_account_and_runtime_paths() {
     }
     assert!(!source.contains_key("CLAUDE_CONFIG_DIR"));
     assert!(!source.contains_key("TMPDIR"));
+    assert!(!source.contains_key("AIRSHIP_ACCOUNT"));
     assert_eq!(source["PROJECT_FILE"], "/source-work/file");
 }
 

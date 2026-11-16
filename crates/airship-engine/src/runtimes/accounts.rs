@@ -612,17 +612,6 @@ pub fn limit(data: &Value, account: &str, now: f64) -> Option<Value> {
     }))
 }
 
-pub fn handoff(transcript: Option<&Path>) -> String {
-    match transcript {
-        Some(path) => format!(
-            "This conversation continues from another account. The earlier transcript is at {}. Read it for context, then wait for the next instruction.",
-            path.display()
-        ),
-        None => "This conversation continues from another account. Wait for the next instruction."
-            .into(),
-    }
-}
-
 #[cfg(test)]
 #[path = "accounts_tests.rs"]
 mod tests;

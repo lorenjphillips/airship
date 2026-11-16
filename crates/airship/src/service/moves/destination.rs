@@ -57,6 +57,7 @@ pub(super) fn destination_environment(
         "TMPDIR",
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME",
+        airship_engine::runtimes::accounts::VARIABLE,
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
         "XDG_DATA_HOME",
