@@ -17,6 +17,7 @@ clap = { version = "=4.6.7", default-features = false, features = ["std", "help"
 unsafe_code = "forbid"
 
 [workspace.lints.clippy]
+dbg_macro = "deny"
 unwrap_used = "deny"
 expect_used = "deny"
 panic = "deny"
