@@ -62,7 +62,11 @@ pub fn valid_name(name: &str) -> bool {
 
 pub fn of(runtime: &str, env: &BTreeMap<String, String>) -> String {
     env.get(VARIABLE)
-        .filter(|value| value.split_once(':').is_some_and(|(owner, _)| owner == runtime))
+        .filter(|value| {
+            value
+                .split_once(':')
+                .is_some_and(|(owner, _)| owner == runtime)
+        })
         .cloned()
         .unwrap_or_else(|| id(runtime, DEFAULT))
 }
@@ -133,7 +137,7 @@ impl Registry {
         self.accounts
             .iter()
             .find(|account| account.id == selector)
-            .ok_or_else(|| error("account_not_found", format!("no account {selector}")))
+            .ok_or_else(|| error("invalid_value", format!("no account {selector}")))
     }
 
     pub fn select(&self, runtime: &str, selector: Option<&str>) -> Result<&Account, AdapterError> {
@@ -233,7 +237,11 @@ pub fn apply(
     inherited: Option<String>,
     env: &mut BTreeMap<String, String>,
 ) {
-    env.insert(VARIABLE.into(), account.id.clone());
+    if account.home.is_some() {
+        env.insert(VARIABLE.into(), account.id.clone());
+    } else {
+        env.remove(VARIABLE);
+    }
     let Some(adapter) = adapter else {
         return;
     };
@@ -437,8 +445,7 @@ fn codex_identity(auth: &Value) -> Identity {
             present(&tokens["access_token"]) || present(&tokens["refresh_token"]) || key,
         ),
         email: bounded(&claims["email"]),
-        plan: bounded(&scoped["chatgpt_plan_type"])
-            .or_else(|| key.then(|| "api-key".to_owned())),
+        plan: bounded(&scoped["chatgpt_plan_type"]).or_else(|| key.then(|| "api-key".to_owned())),
     }
 }
 
@@ -548,7 +555,11 @@ pub fn exhausted_until(usage: &Value, now: f64) -> Option<f64> {
         .as_array()
         .into_iter()
         .flatten()
-        .filter(|window| window["used_percent"].as_f64().is_some_and(|used| used >= 100.0))
+        .filter(|window| {
+            window["used_percent"]
+                .as_f64()
+                .is_some_and(|used| used >= 100.0)
+        })
         .filter_map(|window| future(&window["resets_at"]))
         .fold(None, |latest: Option<f64>, reset| {
             Some(latest.map_or(reset, |latest| latest.max(reset)))

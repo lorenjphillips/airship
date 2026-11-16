@@ -614,6 +614,57 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: sign-in
 | `--code` | false | browser return code; sent only to the native login process |
 | `--cancel` | false | cancel the specified attempt |
 
+## accounts ls
+
+Runtime accounts on a host with identity, plan, usage windows and limits
+
+Agent safe: true. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `--refresh` | false | probe native sign-in state now |
+
+## accounts add
+
+Create a named account home for a runtime on a host
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `runtime` | true | runtime |
+| `name` | true | account name (lowercase letters, digits, dashes) |
+
+## accounts default
+
+Use an account for new sessions of its runtime on a host
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | account id (runtime:name) |
+
+## accounts rm
+
+Remove a named account and its home (refused while a live unit uses it)
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | account id (runtime:name) |
+
+## accounts sign-in
+
+Run the native login for an account in a managed pane and return its unit
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: none.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `id` | true | account id (runtime:name) |
+
 ## _runtime-helper
 
 Run a bounded service-owned runtime helper
@@ -1073,6 +1124,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | `--cap` | false | add capabilities to an agent (+inbox,+refresh,+restart) |
 | `--set` | false | framework setting for this unit |
 | `--resume` | false | start on an existing session id |
+| `--account` | false | runtime account (default: the host default for the runtime) |
 
 ## adopt
 
@@ -1221,6 +1273,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
 | `--message` | false | send this once ready |
 | `--fresh` | false | start a new session instead |
+| `--account` | false | continue the same conversation under another account |
 
 ## refresh
 

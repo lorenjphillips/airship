@@ -338,6 +338,11 @@ pub async fn dispatch(
         {
             unused_native_session(service, &current).await?;
         }
+        let origin = super::accounts::Origin {
+            unit: current.id.clone(),
+            launch: current.launch_id.clone(),
+            session: current.session_id.clone(),
+        };
         let mut saved = current.spec;
         if let Some(pending) = super::super::observations::policy::pending(
             service,
@@ -367,6 +372,9 @@ pub async fn dispatch(
         saved.permissions = mode.into();
         saved.launch.permission = mode.into();
         saved.launch.prompt = None;
+        if let Some(selector) = option(invocation, "account") {
+            super::account_switch(service, &mut saved, &origin, &selector, dry_run).await?;
+        }
         saved.inputs.runtime_capabilities = context
             .runtimes
             .get(&saved.runtime)

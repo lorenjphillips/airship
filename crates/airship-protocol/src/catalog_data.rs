@@ -835,6 +835,51 @@ pub static COMMANDS: &[CommandSpec] = &[
         exits: &[0, 4, 5, 6, 7],
     },
     command! {
+        AccountsLs, ["accounts", "ls"], "models", Read, Remote,
+        "Runtime accounts on a host with identity, plan, usage windows and limits";
+        args: &[
+            arg!("refresh", ["--refresh"], Bool, "probe native sign-in state now"),
+        ],
+        exits: &[0, 7],
+    },
+    command! {
+        AccountsAdd, ["accounts", "add"], "models", Write, Remote,
+        "Create a named account home for a runtime on a host";
+        args: &[
+            arg!("runtime", [], String, "runtime", required: true, dynamic_choices: Some("runtimes")),
+            arg!("name", [], String, "account name (lowercase letters, digits, dashes)", required: true),
+        ],
+        agent_safe: false,
+        exits: &[0, 4, 6, 7],
+    },
+    command! {
+        AccountsDefault, ["accounts", "default"], "models", Write, Remote,
+        "Use an account for new sessions of its runtime on a host";
+        args: &[
+            arg!("id", [], String, "account id (runtime:name)", required: true),
+        ],
+        agent_safe: false,
+        exits: &[0, 4, 6, 7],
+    },
+    command! {
+        AccountsRm, ["accounts", "rm"], "models", Write, Remote,
+        "Remove a named account and its home (refused while a live unit uses it)";
+        args: &[
+            arg!("id", [], String, "account id (runtime:name)", required: true),
+        ],
+        agent_safe: false,
+        exits: &[0, 4, 5, 6, 7],
+    },
+    command! {
+        AccountsSignIn, ["accounts", "sign-in"], "models", Write, Remote,
+        "Run the native login for an account in a managed pane and return its unit";
+        args: &[
+            arg!("id", [], String, "account id (runtime:name)", required: true),
+        ],
+        agent_safe: false,
+        exits: &[0, 4, 5, 6, 7],
+    },
+    command! {
         InternalRuntimeHelper, ["_runtime-helper"], "models", Write, Local,
         "Run a bounded service-owned runtime helper";
         args: &[
@@ -1353,6 +1398,10 @@ pub static COMMANDS: &[CommandSpec] = &[
             ),
             arg!("set", ["--set"], String, "framework setting for this unit", repeatable: true, metavar: Some("key=value")),
             arg!("resume", ["--resume"], String, "start on an existing session id", metavar: Some("SID")),
+            arg!(
+                "account", ["--account"], String, "runtime account (default: the host default for the runtime)",
+                metavar: Some("NAME"),
+            ),
         ],
         dry_run: true,
         output_schema: Some("unit"),
@@ -1541,6 +1590,10 @@ pub static COMMANDS: &[CommandSpec] = &[
             ),
             arg!("message", ["--message"], String, "send this once ready", metavar: Some("T")),
             arg!("fresh", ["--fresh"], Bool, "start a new session instead"),
+            arg!(
+                "account", ["--account"], String, "continue the same conversation under another account",
+                metavar: Some("NAME"),
+            ),
         ],
         dry_run: true,
         exits: &[0, 4, 5, 6, 7, 9],

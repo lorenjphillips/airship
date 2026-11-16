@@ -28,12 +28,9 @@ fn encode(bytes: &[u8]) -> String {
     const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
     let mut text = String::new();
     for chunk in bytes.chunks(3) {
-        let block = chunk
-            .iter()
-            .enumerate()
-            .fold(0u32, |block, (index, byte)| {
-                block | u32::from(*byte) << (16 - 8 * index)
-            });
+        let block = chunk.iter().enumerate().fold(0u32, |block, (index, byte)| {
+            block | u32::from(*byte) << (16 - 8 * index)
+        });
         for index in 0..=chunk.len() {
             text.push(char::from(
                 ALPHABET[(block >> (18 - 6 * index) & 63) as usize],
@@ -60,14 +57,23 @@ fn registry_adds_selects_defaults_and_removes_named_homes() -> TestResult {
     assert!(fs::symlink_metadata(directory.join("skills"))?.is_symlink());
     assert!(!directory.join("auth.json").exists());
     assert_eq!(registry.select("codex", Some("work"))?.id, "codex:work");
-    assert_eq!(registry.select("codex", Some("codex:work"))?.id, "codex:work");
     assert_eq!(
-        registry.select("claude", Some("codex:work")).err().map(|e| e.code),
+        registry.select("codex", Some("codex:work"))?.id,
+        "codex:work"
+    );
+    assert_eq!(
+        registry
+            .select("claude", Some("codex:work"))
+            .err()
+            .map(|e| e.code),
         Some("invalid_value".into())
     );
     assert_eq!(
-        registry.select("codex", Some("absent")).err().map(|e| e.code),
-        Some("account_not_found".into())
+        registry
+            .select("codex", Some("absent"))
+            .err()
+            .map(|e| e.code),
+        Some("invalid_value".into())
     );
     for name in ["default", "Work", "a/b", "", "-x"] {
         assert!(
@@ -85,7 +91,10 @@ fn registry_adds_selects_defaults_and_removes_named_homes() -> TestResult {
     registry.set_default("codex:work")?;
     registry.save(&home.0)?;
     let reloaded = Registry::load(&home.0)?.with_runtimes(["claude", "codex"]);
-    assert_eq!(reloaded, registry.clone().with_runtimes(["claude", "codex"]));
+    assert_eq!(
+        reloaded,
+        registry.clone().with_runtimes(["claude", "codex"])
+    );
     assert_eq!(reloaded.select("codex", None)?.id, "codex:work");
     assert!(reloaded.is_default(reloaded.get("codex:work")?));
     assert!(reloaded.is_default(reloaded.get("claude:default")?));
@@ -190,8 +199,7 @@ fn codex_identity_reads_token_claims_without_exposing_tokens() -> TestResult {
 #[test]
 fn claude_identity_keeps_email_and_plan_from_native_status() {
     let status = json!({"loggedIn":true,"email":"operator@example.test","subscriptionType":"max","orgName":"Synthetic"});
-    let identity =
-        ReadAdapter::Claude.probed_identity(Some(0), status.to_string().as_bytes(), b"");
+    let identity = ReadAdapter::Claude.probed_identity(Some(0), status.to_string().as_bytes(), b"");
     assert_eq!(identity.signed_in, Some(true));
     assert_eq!(identity.email.as_deref(), Some("operator@example.test"));
     assert_eq!(identity.plan.as_deref(), Some("max"));
@@ -223,7 +231,10 @@ fn claude_session_is_copied_into_the_target_home() -> TestResult {
     let to = home.0.join("to");
     let project = from.join("projects").join(&key);
     fs::create_dir_all(project.join(session).join("subagents"))?;
-    fs::write(project.join(format!("{session}.jsonl")), "{\"type\":\"user\"}\n")?;
+    fs::write(
+        project.join(format!("{session}.jsonl")),
+        "{\"type\":\"user\"}\n",
+    )?;
     fs::write(project.join(session).join("subagents/agent.jsonl"), "{}\n")?;
     assert!(!ReadAdapter::Claude.carry_session(&from, &to, &workspace, "absent")?);
     assert!(ReadAdapter::Claude.carry_session(&from, &to, &workspace, session)?);
@@ -239,7 +250,9 @@ fn claude_session_is_copied_into_the_target_home() -> TestResult {
     )?;
     assert!(ReadAdapter::Claude.carry_session(&from, &to, &workspace, session)?);
     assert_eq!(
-        fs::read_to_string(copied.join(format!("{session}.jsonl")))?.lines().count(),
+        fs::read_to_string(copied.join(format!("{session}.jsonl")))?
+            .lines()
+            .count(),
         2
     );
     assert!(ReadAdapter::Claude.carry_session(&from, &from, &workspace, session)?);
@@ -275,7 +288,9 @@ fn codex_rollout_is_copied_to_the_same_relative_path_and_usage_is_read() -> Test
     )?);
     assert!(ReadAdapter::Codex.carry_session(&from, &to, Path::new("/synthetic"), session)?);
     assert!(to.join("sessions/2026/11/15").join(&name).is_file());
-    let usage = ReadAdapter::Codex.recent_usage(&to).ok_or("usage missing")?;
+    let usage = ReadAdapter::Codex
+        .recent_usage(&to)
+        .ok_or("usage missing")?;
     assert_eq!(usage["plan"], "pro");
     assert_eq!(usage["limit_until"], 4102444800.0);
     assert_eq!(exhausted_until(&usage, 1_800_000_000.0), Some(4102444800.0));
@@ -346,12 +361,21 @@ fn claude_limit_failures_flag_the_projection_until_the_next_prompt() {
         .unwrap_or_default();
     assert!(ordinary.get("limit").is_none());
     let prompt = ReadAdapter::Claude
-        .hook("UserPromptSubmit", &json!({"session_id":session}), session, 103)
+        .hook(
+            "UserPromptSubmit",
+            &json!({"session_id":session}),
+            session,
+            103,
+        )
         .unwrap_or_default();
     assert_eq!(prompt.get("limit"), Some(&Value::Null));
     assert!(claude::usage::limit_message("You're out of usage credits"));
-    assert!(claude::usage::limit_message("Claude usage limit reached. Resets at 5pm"));
-    assert!(!claude::usage::limit_message("Checking the limit of the array"));
+    assert!(claude::usage::limit_message(
+        "Claude usage limit reached. Resets at 5pm"
+    ));
+    assert!(!claude::usage::limit_message(
+        "Checking the limit of the array"
+    ));
 }
 
 #[test]
@@ -359,9 +383,20 @@ fn native_login_runs_with_the_file_store_for_named_codex_accounts() {
     assert_eq!(ReadAdapter::Claude.login_arguments(true), ["auth", "login"]);
     assert_eq!(
         ReadAdapter::Codex.login_arguments(true),
-        ["-c", "cli_auth_credentials_store=\"file\"", "login", "--device-auth"]
+        [
+            "-c",
+            "cli_auth_credentials_store=\"file\"",
+            "login",
+            "--device-auth"
+        ]
     );
-    assert_eq!(ReadAdapter::Codex.login_arguments(false), ["login", "--device-auth"]);
-    assert_eq!(ReadAdapter::Codex.status_arguments(false), ["login", "status"]);
+    assert_eq!(
+        ReadAdapter::Codex.login_arguments(false),
+        ["login", "--device-auth"]
+    );
+    assert_eq!(
+        ReadAdapter::Codex.status_arguments(false),
+        ["login", "status"]
+    );
     assert_eq!(ReadAdapter::Claude.home_variable(), "CLAUDE_CONFIG_DIR");
 }

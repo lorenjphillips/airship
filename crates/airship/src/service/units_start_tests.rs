@@ -385,3 +385,6 @@ fn delegated_unit_start_rejects_forged_request_identity() {
         }
     }
 }
+
+#[path = "units/accounts_tests.rs"]
+mod accounts;
