@@ -216,6 +216,9 @@ extension AirshipStore {
             if target.isPane { return !(status.other ?? []).contains { $0.paneRef == target.target } }
             return !(status.units ?? []).contains { $0.displayName == target.target }
         }
+        let kept = endedTerminals.filter { $0 == selected || terminals.peek($0) != nil }
+        if kept != endedTerminals { endedTerminals = kept }
+        terminalReconnects = terminalReconnects.filter { $0.key == selected || terminals.peek($0.key) != nil }
     }
 
     func releaseBackgroundTerminals() {

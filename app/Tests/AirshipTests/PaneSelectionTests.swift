@@ -130,3 +130,93 @@ final class PaneSelectionTests: XCTestCase {
         XCTAssertEqual(store.terminalModes[target!.id], true)
     }
 }
+
+@MainActor private final class FakeTerminal: CachedTerminal {
+    let attachment: TerminalAttachment
+    var ended = false
+    var closed = 0
+    init(_ attachment: TerminalAttachment) { self.attachment = attachment }
+    func close() { closed += 1 }
+}
+
+final class TerminalCacheTests: XCTestCase {
+    private func attachment(_ name: String, launch: String = "launch-1") -> TerminalAttachment {
+        var unit = Unit(name: name, role: "agent", runtime: "stub")
+        unit.unit_id = "unit-" + name; unit.launch_id = launch
+        return TerminalAttachment(target: TermTarget(host: "studio", target: name, title: name), unit: unit)
+    }
+
+    @MainActor func testSwitchingThreadsReusesTheSameSurfaceAndEvictsTheLeastRecent() {
+        let cache = TerminalCache<FakeTerminal>(capacity: 2)
+        var made = 0
+        func open(_ name: String, launch: String = "launch-1") -> FakeTerminal {
+            cache.terminal(for: attachment(name, launch: launch)) { made += 1; return FakeTerminal(attachment(name, launch: launch)) }
+        }
+        let a = open("a"), b = open("b")
+        XCTAssertTrue(open("a") === a, "switching back is a cache hit, not a new attach")
+        XCTAssertEqual(made, 2)
+        let c = open("c")
+        XCTAssertEqual(b.closed, 1, "the least recently shown surface is released")
+        XCTAssertEqual(a.closed + c.closed, 0)
+        XCTAssertEqual(Set(cache.keys), ["studio|a", "studio|c"])
+        XCTAssertEqual(cache.keys.count, 2, "the cache never exceeds its capacity")
+    }
+
+    @MainActor func testRestartedOrEndedSurfacesAreReplacedAndEveryReleaseCloses() {
+        let cache = TerminalCache<FakeTerminal>(capacity: 4)
+        let first = cache.terminal(for: attachment("a")) { FakeTerminal(attachment("a")) }
+        let restarted = cache.terminal(for: attachment("a", launch: "launch-2")) { FakeTerminal(attachment("a", launch: "launch-2")) }
+        XCTAssertFalse(first === restarted)
+        XCTAssertEqual(first.closed, 1)
+        restarted.ended = true
+        let reattached = cache.terminal(for: attachment("a", launch: "launch-2")) { FakeTerminal(attachment("a", launch: "launch-2")) }
+        XCTAssertFalse(reattached === restarted)
+        XCTAssertEqual(restarted.closed, 1)
+        let other = cache.terminal(for: attachment("b")) { FakeTerminal(attachment("b")) }
+        cache.release("studio|b")
+        XCTAssertEqual(other.closed, 1)
+        XCTAssertNil(cache.peek("studio|b"))
+        cache.releaseAll()
+        XCTAssertEqual(reattached.closed, 1)
+        XCTAssertTrue(cache.keys.isEmpty)
+    }
+
+    func testReconnectBacksOffThenStopsAndForgivesAfterAHealthyAttach() {
+        var policy = TerminalReconnect()
+        XCTAssertEqual(TerminalReconnect.delays.compactMap { _ in policy.next(lifetime: 0.2) }, TerminalReconnect.delays)
+        XCTAssertNil(policy.next(lifetime: 0.2), "an attach that keeps failing stops retrying and shows Reconnect")
+        XCTAssertEqual(policy.next(lifetime: TerminalReconnect.settled), TerminalReconnect.delays[0], "a link that dropped after working reconnects again")
+        policy.reset()
+        XCTAssertEqual(policy.next(lifetime: 0), TerminalReconnect.delays[0])
+    }
+
+    @MainActor func testModeIsTerminalFirstPersistedPerThreadAndSurvivesRelaunch() throws {
+        let suite = "airship-modes-\(UUID().uuidString)"
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { preferences.removePersistentDomain(forName: suite) }
+        func store() -> AirshipStore {
+            let store = AirshipStore(env: [:], runner: MockCLI(fixtures: nil), preferences: preferences)
+            store.inventory = [InventoryHost(id: "studio", local: true)]
+            store.frames["studio"] = HostStatus(id: "studio", units: [Unit(name: "worker", role: "agent", runtime: "stub", activity: "idle"), Unit(name: "other", role: "agent", runtime: "stub", activity: "idle"), Unit(name: "job", role: "lane", activity: "done")])
+            return store
+        }
+        let first = store()
+        defer { first.shutdown() }
+        first.openTerminal("studio", "worker")
+        let worker = try XCTUnwrap(first.terminal)
+        XCTAssertTrue(first.showsTerminal(worker), "threads open in the terminal")
+        first.terminalModes[worker.id] = false
+        let generation = first.termGeneration
+        first.visibility(false); first.visibility(true, locked: true); first.visibility(true)
+        first.terminalModes[worker.id] = true; first.terminalModes[worker.id] = false
+        XCTAssertEqual(first.termGeneration, generation, "hide, lock and mode toggles never rebuild the terminal")
+        let job = TermTarget(host: "studio", target: "job", title: "job")
+        XCTAssertFalse(first.showsTerminal(job), "finished command lanes keep their result view")
+        let second = store()
+        defer { second.shutdown() }
+        XCTAssertFalse(second.showsTerminal(worker), "the choice is remembered per thread")
+        XCTAssertTrue(second.showsTerminal(TermTarget(host: "studio", target: "other", title: "other")))
+        XCTAssertFalse(second.movesEnabled, "Move stays off until it is switched on")
+        XCTAssertFalse(ShellActions.enabled(.move, second))
+    }
+}

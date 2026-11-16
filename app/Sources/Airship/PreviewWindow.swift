@@ -941,7 +941,8 @@ private struct ChatBrowsingPreview: View {
     @Environment(AirshipStore.self) private var store
     var body: some View {
         RootView().onChange(of: store.chat.history.revision) { _, _ in
-            store.chat.history.browsing = true; store.chat.history.pending = 3
+            store.chat.history.browse()
+            store.chat.history.apply((0..<3).map { TranscriptEvent(id: "held-\($0)", kind: "assistant", text: "Synthetic held message") })
         }
     }
 }

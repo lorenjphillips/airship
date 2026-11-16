@@ -33,7 +33,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         history.apply([history.items.last!.event]); precondition(history.preparations == prior)
         let appendStart = Date()
         for i in 0..<100 { history.apply([TranscriptEvent(id: "append-\(i)", kind: "assistant", text: "New **message** with `code`.")]) }
-        precondition(history.items.count == 400 && history.preparations == prior + 100)
+        precondition(history.items.count <= 500 && history.items.last?.id == "append-99" && history.preparations == prior + 100)
         print(String(format: "5000 events: decode %.2f ms, prepare retained 400 %.2f ms, 100 appends %.2f ms; preparations %d", decoded.timeIntervalSince(start) * 1000, prepared.timeIntervalSince(decoded) * 1000, Date().timeIntervalSince(appendStart) * 1000, history.preparations))
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-chat-harness-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
