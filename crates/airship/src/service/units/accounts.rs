@@ -79,3 +79,45 @@ pub(super) async fn account_switch(
     }
     Ok(())
 }
+
+pub(super) async fn carry_stopped(
+    service: &Service,
+    unit: &units::Unit,
+    next: &Spec,
+) -> Result<(), ErrorRecord> {
+    let Some(session) = unit.session_id.clone() else {
+        return Ok(());
+    };
+    if units::plain::is_plain(next) || next.runner.is_some() || next.runtime != unit.spec.runtime {
+        return Ok(());
+    }
+    let Some(adapter) = service
+        .units
+        .as_ref()
+        .and_then(|context| context.runtimes.get(&next.runtime))
+        .map(|runtime| runtime.read_adapter())
+    else {
+        return Ok(());
+    };
+    let from = adapter.config_home(&unit.spec.launch.env);
+    let to = adapter.config_home(&next.launch.env);
+    if from == to {
+        return Ok(());
+    }
+    let cwd = PathBuf::from(&next.cwd);
+    tokio::task::spawn_blocking(move || adapter.carry_session(&from, &to, &cwd, &session))
+        .await
+        .map_err(|_| error("internal", "session copy worker failed"))?
+        .map_err(|failure| {
+            error(
+                &failure.code,
+                format!(
+                    "the conversation could not be copied to {}: {}; the unit is stopped under {} and `airship restart` resumes it there",
+                    accounts::of(&next.runtime, &next.launch.env),
+                    failure.message,
+                    accounts::of(&unit.spec.runtime, &unit.spec.launch.env)
+                ),
+            )
+        })?;
+    Ok(())
+}

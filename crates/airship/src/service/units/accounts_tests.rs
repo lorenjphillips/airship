@@ -137,6 +137,27 @@ fn accounts_select_the_runtime_home_for_new_units() -> TestResult {
         .ok_or("account in use was removed")?;
         assert_eq!(busy.code, "busy");
         assert!(directory.is_dir());
+        units::request(
+            &service.writer,
+            Request::Transition {
+                unit: defaulted.id.clone(),
+                operation: defaulted.operation_id.clone(),
+                phase: "stopped".into(),
+                diagnostic: None,
+            },
+        )
+        .await?;
+        let stopped = accounts(
+            &service,
+            &mut caller,
+            command(CommandId::AccountsRm, json!({"id":"claude:work"})),
+        )
+        .await
+        .err()
+        .ok_or("account of a stopped unit was removed")?;
+        assert_eq!(stopped.code, "busy");
+        assert!(stopped.message.contains("defaulted"));
+        assert!(directory.is_dir());
         accounts(
             &service,
             &mut caller,
@@ -224,6 +245,12 @@ fn restart_account_switch_carries_the_conversation_between_homes() -> TestResult
             std::fs::read_to_string(after.join(&transcript))?,
             "{\"type\":\"user\"}\n"
         );
+        let tail = "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n{\"type\":\"user\"}\n";
+        std::fs::write(before.join(&transcript), tail)?;
+        super::super::accounts::carry_stopped(&service, unit, &spec)
+            .await
+            .map_err(failure)?;
+        assert_eq!(std::fs::read_to_string(after.join(&transcript))?, tail);
         std::fs::write(
             after.join(&transcript),
             "{\"type\":\"user\"}\n{\"type\":\"assistant\"}\n",

@@ -188,6 +188,7 @@ pub(in crate::service) async fn execute_job(
         .map_err(|failure| error("internal", failure.to_string()))?
         .map_err(unit_error)?;
         if job.command == "restart" {
+            super::accounts::carry_stopped(service, &unit, &job.spec).await?;
             if job.spec.launch.resume_id.is_none()
                 && job.spec.runner.is_none()
                 && !units::plain::is_plain(&job.spec)
