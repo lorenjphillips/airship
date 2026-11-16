@@ -18,6 +18,38 @@ final class PreparationHeartbeat: @unchecked Sendable {
     }
 }
 @main struct TranscriptHarness {
+    @MainActor static func opaqueCursors() async throws {
+        func events(_ prefix: String, _ count: Int) -> [TranscriptEvent] { (0..<count).map { TranscriptEvent(id: "\(prefix)-\($0)", kind: "assistant", text: "Row \($0)") } }
+        let history = ChatHistory()
+        history.replace(TranscriptPage(session_id: "session", events: events("tail", 200), before: "t1.scope.1000", cursor: "t1.scope.9000.9000"))
+        precondition(history.before == "t1.scope.1000" && history.session == "session")
+        for event in events("live", 350) { history.apply([event]) }
+        precondition(history.items.count == 550 && history.items.first?.id == "tail-0" && history.before == "t1.scope.1000", "rows are never dropped without a page token for the new top")
+        precondition(history.wantsAnchor, "an oversized live window asks for a fresh page token")
+        history.anchorRequested()
+        precondition(!history.wantsAnchor, "one request is outstanding at a time")
+        history.anchor(TranscriptPage(session_id: "session", events: events("other", 400), before: "t1.scope.7000"))
+        precondition(history.items.count == 550 && history.before == "t1.scope.1000", "a page that does not line up with the rows changes nothing")
+        let top = history.items[150].id
+        history.anchor(TranscriptPage(session_id: "session", events: history.items.suffix(400).map(\.event), before: "t1.scope.5000"))
+        precondition(history.items.count == 400 && history.items.first?.id == top && history.before == "t1.scope.5000", "the window trims to the refreshed page and keeps its token")
+        history.browse()
+        let older = TranscriptPage(session_id: "session", events: events("older", 100), before: "t1.scope.4000")
+        history.apply(older.events ?? [], earlier: true); history.before = older.before; history.learn(older)
+        precondition(history.items.count == 500 && history.items.first?.id == "older-0" && history.before == "t1.scope.4000", "loading older history keeps every row")
+        history.follow()
+        precondition(history.items.count == 400 && history.items.first?.id == top && history.before == "t1.scope.5000", "returning to latest trims back to a known page boundary")
+        history.browse()
+        let again = TranscriptPage(session_id: "session", events: events("again", 100), before: nil)
+        history.apply(again.events ?? [], earlier: true); history.before = again.before; history.learn(again)
+        history.follow()
+        precondition(history.items.count == 400 && history.before == "t1.scope.5000", "the start of the transcript can be paged in again after a trim")
+        let epoch = history.epoch
+        history.reset()
+        precondition(history.epoch != epoch && history.session == nil && history.before == nil && !history.wantsAnchor)
+        print("Opaque transcript cursors page and trim without dropping rows.")
+    }
+
     @MainActor static func main() async throws {
         let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         let start = Date()
@@ -37,6 +69,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-chat-harness-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
+        try await opaqueCursors()
         let script = dir.appendingPathComponent("airship"), pidFile = dir.appendingPathComponent("pid")
         let body = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(pidFile.path) + "\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"transcript\",\"data\":{\"id\":\"one\",\"kind\":\"assistant\",\"text\":\"Hello\"}}}'\nwhile IFS= read -r line; do :; done\n"
         try body.write(to: script, atomically: true, encoding: .utf8)
@@ -106,16 +139,16 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let burstBody = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(burstPID.path) + "\ni=0\nwhile [ $i -lt 4000 ]; do printf '%s\\n' " + Shell.q(eventLine) + "; i=$((i+1)); done\nwhile IFS= read -r line; do :; done\n"
         try burstBody.write(to: burst, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: burst.path)
-        var overflow = false, largestBatch = 0
+        var overflow = false, largestBatch = 0, burstFailures = 0
         let bounded = Transcript(path: burst.path, target: TermTarget(host: "studio", target: "planner", title: "planner")) { lines in
             largestBatch = max(largestBatch, lines.count)
-            for line in lines { if case .failure(let error) = line, error.error?.details?["resync"]?.bool == true { overflow = true } }
+            for line in lines { if case .reset(let page) = line, page == nil { overflow = true }; if case .failure = line { burstFailures += 1 } }
         }
         bounded.start()
         func occupyMainActor() { Thread.sleep(forTimeInterval: 0.5) }
         occupyMainActor()
         for _ in 0..<100 where !overflow { try await Task.sleep(for: .milliseconds(10)) }
-        precondition(overflow && largestBatch <= ChatDeliveryLimit.events, "Slow display must receive bounded explicit resync instead of an unbounded callback backlog")
+        precondition(overflow && burstFailures == 0 && largestBatch <= ChatDeliveryLimit.events, "A burst past the delivery limit must ask for one page refetch instead of failing the chat or building an unbounded backlog")
         let burstProcess = Int32(try String(contentsOf: burstPID, encoding: .utf8))!
         bounded.stop(); try await Task.sleep(for: .milliseconds(1100))
         precondition(kill(burstProcess, 0) == -1, "Overflow left an owned reader alive")

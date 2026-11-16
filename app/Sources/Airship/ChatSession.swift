@@ -301,14 +301,14 @@ import Observation
                 if let page, !accepts(page, target: target, store: store, requiresSession: false) { return }
                 if let previous = transcriptSession, let replacement = page?.session_id,
                    replacement != previous, replacement == sessionIdentity(target, store: store) { automaticResets = 0 }
-                guard automaticResets < 1 else {
+                guard automaticResets < 1 || Date().timeIntervalSince(history.refetched) > ChatHistory.resetWindow else {
                     command = ["transcript", requestTarget(target, store: store), "--tail", "200"]
                     loseHistory(TranscriptParser.lostRecord(message: "Conversation history repeatedly requested a reload"))
                     return
                 }
-                automaticResets += 1
+                automaticResets += 1; history.refetched = Date()
                 close()
-                history.reset()
+                if page != nil { history.reset() }
                 transcriptSession = nil
                 let reset = token
                 Task { if reset == token { await open(target, store: store, restarting: false) } }
@@ -329,7 +329,7 @@ import Observation
         if !events.isEmpty, ["session_unknown", "transcript_missing"].contains(unavailableReason ?? "") {
             unavailable = nil; unavailableReason = nil
         }
-        history.apply(events); observeInputs(target: target)
+        history.apply(events); observeInputs(target: target); refreshAnchor(target, store: store)
     }
     private func loseHistory(_ error: Envelope) {
         close(); history.reset(); transcriptSession = nil; find.close()
