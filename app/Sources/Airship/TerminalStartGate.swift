@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct TerminalStartGate<Content: View>: View {
+    @Environment(AirshipStore.self) private var store
     let attachment: TerminalAttachment
     let generation: Int
     let unit: Unit?
@@ -31,7 +32,8 @@ struct TerminalStartGate<Content: View>: View {
 
     private func state(_ now: Double) -> TerminalGate.State {
         if bypass || opened == identity { return .attach }
-        return observed(now).state(started: unit?.started, activity: unit?.activity, now: now)
+        let dialog = unit?.blocked.map { !$0.terminalOnly && $0.fingerprint != nil && $0.options?.isEmpty == false } ?? false
+        return observed(now).state(started: unit?.started, activity: unit?.activity, dialog: dialog, now: now)
     }
 
     var body: some View {
@@ -53,10 +55,20 @@ struct TerminalStartGate<Content: View>: View {
             seenGeneration = generation
         }
         .task(id: identity + "|" + String(state == .attach)) {
-            if state == .attach { opened = identity; return }
+            if state == .attach {
+                let waited = opened != identity && !bypass
+                opened = identity
+                for pause in waited ? [1000, 1500] : [] {
+                    try? await Task.sleep(for: .milliseconds(pause))
+                    guard !Task.isCancelled else { return }
+                    store.refresh()
+                }
+                return
+            }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(200))
                 tick += 1
+                if tick % 5 == 0 { store.refresh() }
             }
         }
     }

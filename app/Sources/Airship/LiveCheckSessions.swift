@@ -127,11 +127,6 @@ extension LiveCheck {
         created.append(unit)
         record(name + ".start", ok: store.terminal?.id == target.id, ms: started, budget: session.host == local ? 2500 : 5000,
                detail: unit.label + " opened in " + (store.showsTerminal(target) ? "Terminal" : "Chat"))
-        let probe = unit
-        let trusted = Task { await wait(60, every: 0.1) { self.unit(probe)?.blocked?.kind == "trust" }.map { _ in (now - begun) * 1000 } }
-        defer { trusted.cancel() }
-        let bytes = store.showsTerminal(target) ? await firstBytes(unit) : nil
-        if store.showsTerminal(target) { record(name + ".terminal", ok: bytes != nil, ms: bytes.map { _ in (now - begun) * 1000 }, budget: (TerminalGate.limit + 4) * 1000, detail: "new thread terminal attached once the runtime settled, " + String(format: "%.1f", now - begun) + " s after the start request") }
         let opensTerminal = store.showsTerminal(target)
         func replied() -> Bool {
             if let row = self.unit(unit), let last = row.last_message, last.contains(word), row.activity != "working" { return true }
@@ -144,7 +139,7 @@ extension LiveCheck {
             await pause(0.4)
             await clearSelection()
             snapshot("new-trust-" + session.runtime)
-            record(name + ".trust.shown", ok: needs && answerable, ms: await trusted.value, budget: 8000,
+            record(name + ".trust.shown", ok: needs && answerable && (!opensTerminal || attached(unit) == nil), ms: asked.map { _ in (now - begun) * 1000 }, budget: 8000,
                    detail: "\(blocked.options?.count ?? 0) one-click options on the thread and in Needs You: " + (blocked.options ?? []).joined(separator: " | ").prefix(90))
             let options = blocked.options ?? []
             let choice = (options.firstIndex { $0.localizedCaseInsensitiveContains("(recommended)") } ?? options.firstIndex { $0.localizedCaseInsensitiveContains("yes") } ?? 0) + 1
@@ -155,6 +150,11 @@ extension LiveCheck {
                    detail: cleared != nil ? "one click chose option \(choice)" : "dialog still open: " + (store.toast?.message ?? self.unit(unit)?.blocked?.text ?? "").prefix(120))
         } else {
             record(name + ".trust.shown", ok: asked != nil, detail: asked != nil ? "no folder-trust dialog from this runtime (host permission mode \(store.permissions(unit.host)?.mode ?? "unknown")); the reply arrived directly" : "neither a trust dialog nor a reply appeared")
+        }
+        if opensTerminal {
+            let bytes = await firstBytes(unit)
+            record(name + ".terminal", ok: bytes != nil, ms: bytes.map { _ in (now - begun) * 1000 }, budget: (TerminalGate.limit + 8) * 1000,
+                   detail: "new thread terminal attached once the runtime settled, " + String(format: "%.1f", now - begun) + " s after the start request")
         }
         let answered = await wait(150, every: 0.1) { replied() }
         record(name + ".reply", ok: answered != nil, ms: answered.map { _ in (now - begun) * 1000 }, budget: 45000,
