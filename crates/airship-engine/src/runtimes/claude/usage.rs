@@ -66,6 +66,24 @@ pub fn epoch(value: &Value) -> Option<f64> {
     Some((days * 86400 + i64::from(hour) * 3600 + i64::from(minute) * 60 - offset) as f64 + second)
 }
 
+pub fn limit_message(text: &str) -> bool {
+    let head: String = text
+        .trim_start()
+        .chars()
+        .take(160)
+        .collect::<String>()
+        .to_lowercase()
+        .replace('\u{2019}', "'");
+    [
+        "you've hit your",
+        "you've reached your",
+        "you're out of usage credits",
+    ]
+    .iter()
+    .any(|prefix| head.starts_with(prefix))
+        || head.contains("usage limit reached")
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct UsageWindow {
     pub id: String,

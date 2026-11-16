@@ -542,6 +542,7 @@ fn deferred(
         diagnostic: Some("observation discovery continuation".into()),
         window: None,
         tokens: None,
+        usage: None,
         offset: state["offset"].as_u64().unwrap_or(0),
     }
 }

@@ -11,8 +11,11 @@ pub struct Snapshot {
     pub observed_at: Option<f64>,
     pub windows: Vec<Window>,
     pub reconcile: bool,
+    pub limit_until: Option<f64>,
     #[serde(skip)]
     plan_at: Option<f64>,
+    #[serde(skip)]
+    limit_at: Option<f64>,
 }
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct Window {
@@ -71,6 +74,10 @@ impl Snapshot {
             self.plan = Some(bounded(plan, 128));
             self.plan_at = Some(at);
         }
+        if limits.is_object() && self.limit_at.is_none_or(|old| old <= at) {
+            self.limit_at = Some(at);
+            self.limit_until = limit_until(limits);
+        }
         let bucket = limits["limit_id"]
             .as_str()
             .or(limits["quota_id"].as_str())
@@ -105,6 +112,42 @@ impl Snapshot {
             }
         }
     }
+}
+
+impl Snapshot {
+    pub fn public(&self) -> Value {
+        serde_json::json!({"plan":self.plan,"observed_at":self.observed_at,"windows":self.windows,"limit_until":self.limit_until})
+    }
+}
+
+fn limit_until(limits: &Value) -> Option<f64> {
+    let reached = limits["rate_limit_reached_type"].as_str()?;
+    let reset = |name: &str| limits[name]["resets_at"].as_f64();
+    let full = |name: &str| {
+        limits[name]["used_percent"]
+            .as_f64()
+            .is_some_and(|used| used >= 100.0)
+    };
+    let latest = |names: &[&str]| {
+        names
+            .iter()
+            .filter_map(|name| reset(name))
+            .fold(None, |latest: Option<f64>, value| {
+                Some(latest.map_or(value, |latest| latest.max(value)))
+            })
+    };
+    let exhausted: Vec<&str> = ["primary", "secondary"]
+        .into_iter()
+        .filter(|name| full(name))
+        .collect();
+    latest(&exhausted)
+        .or_else(|| {
+            ["primary", "secondary"]
+                .into_iter()
+                .find(|name| reached.contains(name))
+                .and_then(reset)
+        })
+        .or_else(|| latest(&["primary", "secondary"]))
 }
 
 fn bounded(s: &str, limit: usize) -> String {
