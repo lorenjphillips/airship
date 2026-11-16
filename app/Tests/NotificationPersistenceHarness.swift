@@ -1,6 +1,5 @@
 import Foundation
 
-// UI-only dependencies are inert; this harness never requests notifications or runs a command.
 enum Tone { case ok, bad, warn, neutral }
 enum AppIdentity { static let bundleID = "party.airship.test" }
 enum Shell {

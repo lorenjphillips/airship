@@ -1,9 +1,5 @@
 import SwiftUI
 
-// Marks (§3.9): the only non-text symbols besides the glyph set and the brand mark.
-
-/// `CheckMark("fail")`: a 14 pt ring per grade — fail `badFg` + close, wait `warnFg` + clock hand,
-/// warn `warnFg` + dot, info `text3` ring, pass `okFg` + check, pending `text4` ring, running an arc.
 struct CheckMark: View {
     let grade: String
     init(_ grade: String?) { self.grade = grade ?? "info" }
@@ -38,8 +34,6 @@ struct CheckMark: View {
     }
 }
 
-/// `PermissionMark("unattended")`: a 7 pt mark always paired with its label (§3.9). Full Access is the only
-/// one on a `warnSoft` pill. `stale` appends a 4 pt `warnDot` with the reason as its tooltip.
 struct PermissionMark: View {
     let mode: String
     var showLabel = true

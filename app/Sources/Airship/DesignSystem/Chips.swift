@@ -1,8 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// `AChip("checks pass", tone: .ok, hint: "…", url: …)` (§3.8): 18 h, `r1`, `captionMedium`, tone fill.
-/// With `url` it gains a trailing 10 pt `external` glyph and opens in the browser. Max width 160, never wraps.
 struct AChip: View {
     let text: String
     @Environment(\.aIncreasedContrast) private var increasedContrast
@@ -10,7 +8,6 @@ struct AChip: View {
     var hint: String? = nil
     var url: URL? = nil
     var loading = false
-    /// A chip that yields width to its neighbours (a move row's state chip truncates before the unit name).
     var flexible = false
     @State private var hover = false
     @FocusState private var focused: Bool
@@ -42,7 +39,6 @@ struct AChip: View {
     }
 }
 
-/// `Badge(3)` (§3.9): a 16 h `badFg` pill with the count in `onBad`. Hidden at zero.
 struct Badge: View {
     let count: Int
     init(_ count: Int) { self.count = count }
@@ -56,14 +52,12 @@ struct Badge: View {
     }
 }
 
-/// Chips in one row; beyond `limit` a neutral "+N" chip whose tooltip lists the rest.
 struct AChipRow: View {
     struct Item: Identifiable { let id: String; let text: String; let tone: Tone; let hint: String?; let url: URL?
         init(_ text: String, tone: Tone = .neutral, hint: String? = nil, url: URL? = nil) { id = text; self.text = text; self.tone = tone; self.hint = hint; self.url = url }
     }
     let items: [Item]
     var limit = 3
-    /// Inline mode (a unit row's second line): chips yield width and truncate instead of pushing the row wider.
     var compact = false
     var body: some View {
         HStack(spacing: Space.x4) {

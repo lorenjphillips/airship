@@ -220,7 +220,6 @@ final class ClientTests {
                 reply(request, payload: #"{"delivery":""# + delivery + #"","decision":{"host":"workshop","id":"d-123456abcdef","status":"answered","answer":"Answer"}}"#)
             }
             let receipt = try await client(transport).answer(target, text: "Answer \n")
-            // The CLI can strip trailing whitespace. Never mistake that for failure.
             try expectEqual(receipt.decision?.answer, "Answer")
         }
     }
@@ -278,7 +277,7 @@ final class ClientTests {
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         let request = URLRequest(url: URL(string: "https://controller.example/v1/status")!)
-        let task = session.dataTask(with: request) // Never resumed.
+        let task = session.dataTask(with: request)
         let followed = LockedBox(true)
         RedirectBlocker().urlSession(session, task: task, willPerformHTTPRedirection: HTTPURLResponse(url: request.url!, statusCode: 307, httpVersion: nil, headerFields: nil)!, newRequest: request) {
             followed.set($0 != nil)

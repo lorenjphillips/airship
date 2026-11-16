@@ -48,7 +48,6 @@ public struct Connection: Codable, Equatable, Sendable, CustomDebugStringConvert
         self.token = token
     }
 
-    // Keychain data goes through the same checks as manual entry.
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         try self.init(serverURL: container.decode(URL.self, forKey: .origin).absoluteString,
@@ -89,7 +88,6 @@ final class RedirectBlocker: NSObject, URLSessionTaskDelegate, Sendable {
 
 public final class HTTPSession: HTTPTransport, Sendable {
     private let session: URLSession
-    // The bridge may spend 45 seconds in the CLI before responding.
     static let requestTimeout: TimeInterval = 55
 
     public init() {
@@ -118,7 +116,6 @@ public final class HTTPSession: HTTPTransport, Sendable {
             throw MobileError(.invalidResponse, "Server response is too large.")
         }
         var data = Data()
-        // Bound accumulation even if a broken proxy sends an endless body.
         for try await byte in bytes {
             if data.count >= MobileClient.responseLimit { throw MobileError(.invalidResponse, "Server response is too large.") }
             data.append(byte)

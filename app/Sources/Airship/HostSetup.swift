@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// All setup content and host operations come from the CLI. Mock paths return before mutations.
 @MainActor extension AirshipStore {
     func machineBrief(runtime: String, hint: String) async -> Envelope {
         var args = ["host", "setup-prompt", "--runtime", runtime]
@@ -36,7 +35,6 @@ import SwiftUI
     }
 }
 
-/// Health stays visible after an add, including every passing row and actionable remedies.
 struct HostHealthSheet: View {
     @Environment(AirshipStore.self) private var store
     @Environment(\.dismiss) private var dismiss

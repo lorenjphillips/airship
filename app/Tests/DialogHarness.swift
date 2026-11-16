@@ -1,7 +1,6 @@
 import AppKit
 import Foundation
 
-/// Runs production Store, ChatSession and SessionLaunch with an injected CLI only.
 @MainActor private final class DialogRunner: CLIRunner {
     nonisolated let path: String? = "/synthetic/airship"
     var delayDialog = false
@@ -82,7 +81,6 @@ import Foundation
         store.chat.loading = true
         store.terminalModes[target.id] = true
         check(!store.chat.loading, "Terminal switch closes Chat synchronously")
-        // Simulate a late read after a mode change, before SwiftUI's workspace task runs.
         store.chat.dialog = nil
         runner.dialogRead?.resume(returning: runner.dialogResult); runner.dialogRead = nil
         await modeRead.value

@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Quiet composer chip. Its full value stays in the tooltip when space is tight.
 struct SessionChip: View {
     let value: String
     var editable = true

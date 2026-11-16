@@ -2,8 +2,6 @@ import SwiftUI
 import AppKit
 import GhosttyTerminal
 
-/// Original Airship palettes, distributed under this repository's MIT license. These are curated
-/// interpretations of familiar colour families, rather than copies of third-party theme files.
 struct AppTheme: Identifiable {
     let id: String
     let name: String
@@ -31,7 +29,6 @@ struct AppTheme: Identifiable {
                  "accentActive": Self.mix(accent, dark ? 0xFFFFFF : 0x000000, 0.18),
                  "accentText": accent, "accentSoft": Self.mix(canvas, accent, dark ? 0.16 : 0.08),
                  "onAccent": dark ? 0x101116 : 0xFFFFFF], uniquingKeysWith: { _, new in new })
-        // Every text tier stays AA on the surfaces it actually appears on, including warm and vivid themes.
         for key in ["text2", "text3", "accent", "accentText", "okFg", "warnFg", "badFg"] {
             let backgrounds = [canvas, sidebar, surface, c["hover"]!, inset, c["active"]!, c["accentSoft"]!,
                                key == "okFg" ? c["okSoft"]! : key == "warnFg" ? c["warnSoft"]! : key == "badFg" ? c["badSoft"]! : canvas]
@@ -69,7 +66,6 @@ struct TerminalPalette {
     let foreground: UInt32
     let cursor: UInt32
     let selection: UInt32
-    /// ANSI 0–15, including explicitly curated bright variants.
     let ansi: [UInt32]
 
     var configuration: TerminalConfiguration {
@@ -114,7 +110,6 @@ enum AppThemes {
                  text: 0xF4EDFF, secondary: 0xC8B9DC, muted: 0xB3A2CD, accent: 0xC5A0FF,
                  ansi: [0x221932,0xF183BA,0x89DFBB,0xDCC990,0x93ADFA,0xE394F2,0x7ADBE2,0xE8D9FA,0x8870A4,0xFFA8D4,0xAFF6D5,0xF4E1AF,0xB6C9FF,0xF9B7FF,0xA2F2F6,0xFCF5FF], gradient: 0x252747),
     ]
-    /// Also used by the headless preview audit on machines without XCTest.
     static func validationFailures() -> [String] {
         var failures: [String] = []
         for theme in all {
@@ -135,8 +130,6 @@ enum AppThemes {
     static func find(_ id: String) -> AppTheme? { all.first { $0.id == id } }
 }
 
-/// Observable preferences: changing a theme invalidates token consumers without rebuilding the view tree
-/// or the terminal's identity. NSColor providers capture immutable palettes, safe for AppKit to resolve.
 @Observable final class ThemeState {
     static let shared = ThemeState()
     static let key = "theme"

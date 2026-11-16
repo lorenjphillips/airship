@@ -1,9 +1,6 @@
 import SwiftUI
 import AppKit
 
-// MARK: Framework
-
-/// Settings → Framework: the active framework, its settings from `framework describe`, Validate → `CheckList`.
 struct FrameworkSettings: View {
     @Environment(AirshipStore.self) var store
     let frameworks: FrameworkList
@@ -50,7 +47,6 @@ private struct FrameworkSettingRow: View {
     @State private var value = ""
     @State private var seeded = false
     var body: some View {
-        // Framework keys surface humanised ("review.max_files" → "Max files"); the raw key stays in the Info popover.
         ASettingsRow(Fmt.humanize(item.key ?? "Setting"), info: item.description ?? "Framework setting", code: item.key, alignment: .center) {
             if item.type == "bool" || item.type == "boolean" {
                 ASwitch(value == "true" ? "On" : "Off", isOn: Binding(get: { value == "true" }, set: { value = $0 ? "true" : "false"; save() }))

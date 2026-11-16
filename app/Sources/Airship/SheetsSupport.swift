@@ -1,10 +1,6 @@
 import SwiftUI
 import AppKit
 
-// Small helpers shared by the sheets and Settings (owned with them). They compose design-system tokens and
-// components only; nothing here is a stock control.
-
-/// Code in a chip (§6.8): `monoCaption` on `inset`, `r1`, middle-truncated. Ignored-file examples, recovery commands.
 struct MonoChip: View {
     let text: String
     var maxWidth: CGFloat = 220
@@ -20,8 +16,6 @@ struct MonoChip: View {
     }
 }
 
-/// A command that must stay whole (a move's recovery command): `monoCaption` on `inset`, `r1`, wrapping up to
-/// `lines` lines across the sheet instead of truncating. The chip above is for ids and examples.
 struct MonoBlock: View {
     let text: String
     var lines = 3
@@ -37,8 +31,6 @@ struct MonoBlock: View {
     }
 }
 
-/// One soft line inside a sheet body (the Move sheet's permission note): tone fill, `r3`, one `small` line,
-/// optional `Info`. Unlike `ABanner` it carries no gutter of its own.
 struct ANote: View {
     var tone: Tone = .warn
     let text: String
@@ -57,8 +49,6 @@ struct ANote: View {
     }
 }
 
-/// A block label inside a sheet (Carries · Leaves · Plan · Checks · Events · Recovery): the same `captionMedium`
-/// `text2` style as the field labels around it (`ALabel`), so one sheet never mixes two label styles.
 struct ABlockLabel: View {
     let text: String
     var info: String? = nil
@@ -66,8 +56,6 @@ struct ABlockLabel: View {
     var body: some View { ALabel(text, info: info) }
 }
 
-/// A quiet `sm` button that opens an `AMenu` ("Another host ⌄" on a move row). `isPresented` lets a row's
-/// chord open the same menu.
 struct AMenuButton: View {
     let label: String
     let items: [AMenuItem]
@@ -85,7 +73,6 @@ struct AMenuButton: View {
     }
 }
 
-/// Chips that wrap onto further rows (plan chips, ignored examples). Rows never exceed the proposed width.
 struct AFlow: Layout {
     var spacing: CGFloat = Space.x4
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -109,7 +96,6 @@ struct AFlow: Layout {
     }
 }
 
-/// A field label above its control, the sheet form idiom (§3.4) for controls that carry no label of their own.
 struct ALabelled<Content: View>: View {
     let label: String
     var info: String? = nil
@@ -120,7 +106,6 @@ struct ALabelled<Content: View>: View {
     }
 }
 
-/// A short "Saved" confirmation shown for two seconds after a commit-on-change control saves (§6.10 Models).
 struct ASavedMark: View {
     let shown: Bool
     var body: some View {

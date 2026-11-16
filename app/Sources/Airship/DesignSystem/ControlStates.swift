@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Compact interaction matrix, captured without moving the pointer or stealing keyboard focus.
 struct ControlStatesPreview: View {
     private let states: [(String, APreviewState)] = [("Rest", .normal), ("Hover", .hover), ("Pressed", .pressed), ("Disabled", .normal), ("Keyboard", .focus)]
     private let rows = ["Take over", "Zoom", "Primary", "Secondary", "Ghost", "Destructive", "Icon", "Field", "Multiline", "Select", "Tabs", "Switch", "Checkbox", "Radio", "Disclosure", "Count", "Session", "Model", "Chat mode", "Prompt", "Interrupt", "Queue edit", "Attachment", "Slash row", "Find match", "File drop", "Choice", "Deny", "Tool", "Recommend", "Setup agent", "Usage", "API key", "Provider", "Move machine", "Move checkout", "Move folder", "Project folder"]

@@ -1,7 +1,5 @@
 import Foundation
 
-// A complete in-memory path through the same HTTP client and wire decoding as a connection.
-// It never opens a socket, invokes the CLI, or persists credentials or messages.
 public actor DemoTransport: HTTPTransport {
     private var offline = false
     private var answered: Set<String> = []

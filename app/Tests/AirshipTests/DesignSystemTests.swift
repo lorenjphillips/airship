@@ -2,10 +2,7 @@ import XCTest
 import SwiftUI
 @testable import Airship
 
-/// The design system's contract (docs/design/system.md §2 and §10): contrast pairs, token completeness,
-/// the appearance setting, the preview screens, and a main window built from native pieces.
 final class DesignSystemTests: XCTestCase {
-    /// Every pair in §2.1, measured on the lowest-contrast surface it is drawn on, light and dark.
     func testContrastPairsFromTheSpec() {
         let pairs: [(String, String)] = [
             ("text", "sidebar"), ("text", "active"),
@@ -107,15 +104,12 @@ final class DesignSystemTests: XCTestCase {
         XCTAssertEqual(PreviewWindow.windowSize(for: .window, size: .large, env: ["AIRSHIP_WIDTH": "900"]), CGSize(width: 900, height: 1000))
         XCTAssertEqual(PreviewWindow.windowSize(for: .sheet(.standard), size: .small, env: [:]), CGSize(width: 820, height: 540))
         XCTAssertEqual(PreviewWindow.windowSize(for: .sheet(.standard), size: .large, env: [:]), CGSize(width: 1440, height: 1000))
-        // Settings renders at both ends of its height range (§6.10), always 720 wide.
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .small, env: [:]), CGSize(width: 720, height: 480))
         XCTAssertEqual(PreviewWindow.windowSize(for: .settings, size: .large, env: [:]), CGSize(width: 720, height: 800))
         XCTAssertFalse(names.contains("models-host"), "host defaults live in Settings → Defaults, never in a sheet")
         for required in ["search", "search-empty", "main-selected", "checks", "moves", "moves-empty", "history", "history-empty", "sidebar-hidden", "terminal-explorer"] { XCTAssertTrue(names.contains(required), "missing preview screen \(required)") }
     }
 
-    /// The main window is built from the system's own pieces (app/AGENTS.md): a split view with a source-list
-    /// sidebar, a unified toolbar and the sidebar's search, not a hand-painted shell; and no modal alerts.
     func testShellUsesNativeChrome() throws {
         let sources = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Sources/Airship")
         func read(_ name: String) throws -> String { try String(contentsOf: sources.appendingPathComponent(name), encoding: .utf8) }

@@ -1,13 +1,10 @@
 import SwiftUI
 
-/// The hairline glyph set (§2.8): paths at 1.5 pt with round caps in a 12 pt (`sm`) or 16 pt (`md`) box.
-/// No SF Symbols anywhere; these appear only in icon buttons, inputs and list affordances.
 enum Glyph: String, CaseIterable, Identifiable {
     case chevronRight, chevronDown, chevronLeft, close, more, search, plus, minus, check, arrowRight, arrowUp, arrowDown, info, refresh, folder, file, sidebar, external, clock
 
     var id: String { rawValue }
 
-    /// Strokes in a unit square (0…1, y down).
     func path(in box: CGRect) -> Path {
         var p = Path()
         func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: box.minX + x * box.width, y: box.minY + y * box.height) }
@@ -45,7 +42,6 @@ enum GlyphSize { case sm, md
     var points: CGFloat { Space.scaled(self == .sm ? 12 : 16) }
 }
 
-/// Draws a glyph in `color` (default `text2`); callers switch to `text` on hover.
 struct GlyphView: View {
     let glyph: Glyph
     var size: GlyphSize = .md
@@ -60,7 +56,6 @@ struct GlyphView: View {
     }
 }
 
-/// The working arc: a 100° stroke orbiting at `m.spin`; a pulse under Reduce Motion.
 struct ASpinner: View {
     var size: CGFloat = 12
     var color: Color = P.accent
@@ -81,7 +76,6 @@ struct ASpinner: View {
     }
 }
 
-/// A 6–7 pt dot; `pulse` for the reconnecting indicator.
 struct ADot: View {
     var color: Color = P.text3
     var size: CGFloat = 7

@@ -393,7 +393,6 @@ import Observation
         guard let blocked, store.chatVisible else { clearDialog(); return }
         guard store.unit(target.host, target.target)?.blocked?.fingerprint == blocked.fingerprint else { return }
         dialogToken = UUID(); let reading = dialogToken
-        // Keep the current card during a read; a refresh must not flash it away.
         if dialog?.fingerprint != blocked.fingerprint { dialog = blocked; dialogOutput = nil }
         dialogFailure = nil
         let result = await read(["dialog", requestTarget(target, store: store)], host: target.host, store: store)

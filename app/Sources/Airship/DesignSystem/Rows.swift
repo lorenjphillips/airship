@@ -1,9 +1,5 @@
 import SwiftUI
 
-// Disclosures and Settings rows (§3.11).
-
-/// `ADisclosure("Shells", count: 3, isExpanded: $open) { … }`: 28 h quiet row with a rotating chevron;
-/// content indents to the text edge.
 struct ADisclosure<Content: View>: View {
     let title: String
     var count: Int? = nil
@@ -45,14 +41,10 @@ struct ADisclosure<Content: View>: View {
     private func toggle() { isExpanded.toggle() }
 }
 
-/// A Settings form row: label column 180 pt `small` `text2` right-aligned, control column fills and never
-/// pushes the pane wider (previews assert it through `LayoutAssert`). `stacked` puts the label above a control
-/// that needs the whole pane (the app-icon picker's six tiles in one row).
 struct ASettingsRow<Content: View>: View {
     static var labelWidth: CGFloat { 160 }
     let label: String
     var info: String? = nil
-    /// A `monoCaption` block in the Info popover (a framework setting's raw key).
     var code: String? = nil
     var alignment: VerticalAlignment = .firstTextBaseline
     var stacked = false
@@ -63,8 +55,6 @@ struct ASettingsRow<Content: View>: View {
     var body: some View {
         row.task(id: [rowWidth, contentWidth]) {
             guard LayoutAssert.enabled else { return }
-            // Both geometry callbacks must settle after zoom changes the pane's padding.
-            // Comparing a new content width with the prior proposal reports false overflow.
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
             guard !Task.isCancelled, rowWidth > 0 else { return }
             LayoutAssert.check("Settings row “\(label)”", content: contentWidth,

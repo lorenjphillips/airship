@@ -1,9 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// Hold ⌘Q to quit (app.md §13, system.md §3.19). A ⌘Q tap never quits: it shows a centred HUD whose bar fills over
-/// `duration`; keep holding and Airship quits, let go of Q or ⌘ first and the HUD fades after `linger`. Quit chosen
-/// with the mouse (Airship › Quit, the Dock) quits at once. Settings → General turns it off.
 struct QuitHold: Equatable {
     static let duration: TimeInterval = 1.0
     static let linger: TimeInterval = 1.5
@@ -11,23 +8,18 @@ struct QuitHold: Equatable {
 
     enum Step: Equatable { case pass, begin, swallow, cancel }
 
-    /// When the hold began (event timestamps: seconds since boot); nil while not holding.
     private(set) var startedAt: TimeInterval?
 
-    /// ⌘Q exactly: ⇧⌘Q (log out) and ⌥⌘Q stay the system's.
     static func matches(_ characters: String?, _ flags: NSEvent.ModifierFlags) -> Bool {
         characters?.lowercased() == "q" && flags.intersection(.deviceIndependentFlagsMask).subtracting([.capsLock, .numericPad, .function]) == .command
     }
 
-    /// A ⌘Q key-down. The first press starts the hold; key repeats and presses while holding are swallowed, so
-    /// the menu bar's Quit never sees them.
     mutating func press(at t: TimeInterval, isRepeat: Bool) -> Step {
         if startedAt != nil || isRepeat { return .swallow }
         startedAt = t
         return .begin
     }
 
-    /// Q or ⌘ let go (or the app lost focus) before the bar filled.
     mutating func release() -> Step {
         guard startedAt != nil else { return .pass }
         startedAt = nil
@@ -37,7 +29,6 @@ struct QuitHold: Equatable {
     func complete(at t: TimeInterval) -> Bool { startedAt.map { t - $0 >= Self.duration - 0.01 } ?? false }
 }
 
-/// Wires `QuitHold` to KeyRouter's monitors and owns the HUD panel.
 @MainActor final class HoldToQuit {
     static let shared = HoldToQuit()
     static var enabled: Bool { UserDefaults.standard.object(forKey: QuitHold.defaultsKey) as? Bool ?? true }
@@ -50,14 +41,11 @@ struct QuitHold: Equatable {
     private var resign: NSObjectProtocol?
     private var confirmed = false
 
-    /// A key-down from the router; true when it was ⌘Q and must not reach the menu bar.
     func keyDown(_ e: NSEvent) -> Bool {
         guard Self.enabled, QuitHold.matches(e.charactersIgnoringModifiers, e.modifierFlags) else { return false }
         if hold.press(at: e.timestamp, isRepeat: e.isARepeat) == .begin { begin() }
         return true
     }
-    /// From `applicationShouldTerminate`: a quit from the ⌘Q key waits for the hold; one from the mouse, the Dock or
-    /// an Apple event (`currentEvent` is not ⌘Q) goes ahead, and so does the hold's own `terminate` once it completes.
     func shouldTerminate(_ current: NSEvent?) -> Bool {
         if confirmed || !Self.enabled { return true }
         guard let e = current, e.type == .keyDown, QuitHold.matches(e.charactersIgnoringModifiers, e.modifierFlags) else { return true }
@@ -74,7 +62,6 @@ struct QuitHold: Equatable {
         withAnimation(.linear(duration: QuitHold.duration)) { hud.progress = 1 }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
-            // ⌘ let go without a flagsChanged reaching us (another app took a key, a synthetic event): cancel, never quit.
             guard self.hold.complete(at: ProcessInfo.processInfo.systemUptime), NSEvent.modifierFlags.contains(.command) else { self.cancel(); return }
             self.confirmed = true
             NSApp.terminate(nil)
@@ -147,7 +134,6 @@ struct QuitHold: Equatable {
     var progress: Double = 0
 }
 
-/// "Hold ⌘Q to Quit" over a 4 pt bar that fills while ⌘Q is held (system.md §3.19).
 struct QuitHUD: View {
     let model: QuitHUDModel
     var body: some View {

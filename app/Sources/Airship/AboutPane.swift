@@ -1,10 +1,6 @@
 import SwiftUI
 import AppKit
 
-// MARK: About
-
-/// Settings → About (§4.2, §6.10): the stacked lockup (`BrandLockup`, mark 48 pt over the drawn wordmark),
-/// versions, "Built by Marker.", and the licence texts in a `wide` sheet.
 struct AboutPane: View {
     @State private var document: AboutDocument?
     var body: some View {

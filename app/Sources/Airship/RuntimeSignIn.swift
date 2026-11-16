@@ -130,8 +130,6 @@ struct RuntimeSignInView: View {
     var loginBlocked = false
     var blockedSince: Double? = nil
     var blockedFingerprint: String? = nil
-    // A screen detector can refresh `since` without changing the dialog. Keep
-    // this visible block's first observation across ordinary status refreshes.
     @State private var firstBlockedSince: Double?
     private var recoverySince: Double? { firstBlockedSince ?? blockedSince }
     private var blockIdentity: String { "\(host)|\(runtime)|\(target ?? "")|\(blockedFingerprint ?? "")" }

@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Every token and component on one page, for the preview harness (`AIRSHIP_PREVIEW_SCREEN=design-system`)
-/// and for eyeballing light and dark side by side. Never shown in the app.
 struct DesignSystemGallery: View {
     @State private var text = ""
     @State private var filled = "planner"
@@ -15,7 +13,6 @@ struct DesignSystemGallery: View {
     @State private var radio = "ask"
 
     var body: some View {
-        // No ScrollView: the preview harness sizes the page to the content.
         VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: Space.x24) {
                 section("Colour") { swatches }

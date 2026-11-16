@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Programmatic work stays in the native detail region; Terminal is always an explicit action.
 struct LaneDetail: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
@@ -30,7 +29,6 @@ struct LaneDetail: View {
                     }
                     if unit.isCommand {
                         Text("Live log tail").textStyle(.caption).foregroundStyle(P.text2)
-                        // ASSUMED(Command logs use the CLI's bounded pane tail, with no durable-log promise.)
                         Text(lines.isEmpty ? "No retained output" : lines.joined(separator: "\n"))
                             .font(.appSystem(size: 12, design: .monospaced)).textSelection(.enabled)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -70,7 +68,6 @@ struct LaneDetail: View {
             ForEach(LaneResult.links(result), id: \.self) { link in
                 Link(link.label, destination: link.url).textStyle(.small).foregroundStyle(P.accentText)
             }
-            // ASSUMED(When a framework omits structured notes, show its recorded final text verbatim.)
             if let steps = detail?["exec"]?.object {
                 ForEach(steps.keys.sorted(), id: \.self) { key in
                     if let text = steps[key]?["last_message"]?.string, !text.isEmpty {

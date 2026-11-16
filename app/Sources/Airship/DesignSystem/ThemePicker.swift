@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// A miniature of the actual chrome and terminal, rather than a row of unrelated colour swatches.
 struct ThemePicker: View {
     @State private var themes = ThemeState.shared
     @Environment(\.colorScheme) private var scheme

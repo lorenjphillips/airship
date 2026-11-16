@@ -8,8 +8,6 @@ import ServiceManagement
     static func set(_ on: Bool) throws { if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() } }
 }
 
-/// Settings (⌘,, §6.10): a 180 pt rail of panes (⌘1–6) and a `canvas` pane with a title, hairline and label/control
-/// rows. 720 wide; the window's height (480–800) flows to the rail and the pane's scroll view.
 struct SettingsView: View {
     @Environment(AirshipStore.self) var store
     @AppStorage("cliPath") private var cliPath = ""
@@ -73,8 +71,6 @@ struct SettingsView: View {
         }
     }
 
-    // MARK: General
-
     private var general: some View {
         let local = store.inventory.first(where: \.isLocal)?.id
         let server = local.flatMap { store.frames[$0]?.tmux?.server }
@@ -130,9 +126,6 @@ struct SettingsView: View {
         return s
     }
 
-    /// Settings → Appearance (system.md §6.10): theme, app icon, app zoom, Reduce Motion (read-only).
-    /// Every row is `stacked` (label above its control) because the six icon tiles need the whole pane, and one
-    /// pane never mixes a stacked row with the 180 pt label column.
     private var appearance: some View {
         VStack(alignment: .leading, spacing: Space.x20) {
             ThemePicker()
@@ -148,14 +141,12 @@ struct SettingsView: View {
             }
         }
     }
-// MARK: About
 
     private var about: some View {
         AboutPane()
     }
 }
 
-/// One rail row: 32 h, `small`, selected `active` with the accent bar; the key cap appears on hover.
 private struct RailRow: View {
     let title: String
     let key: String
@@ -183,7 +174,6 @@ private struct RailRow: View {
     }
 }
 
-/// CLI path, version, Reinstall, and the path override behind "Advanced".
 private struct CLIRow: View {
     @Environment(AirshipStore.self) var store
     @Binding var cliPath: String

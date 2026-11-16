@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The CLI smoke test is deliberately separate from the UI tour. Results stay visible in General,
-/// including partial results on failure. It uses the existing CLI boundary and creates no app-side policy.
 struct SelfTestResult: Decodable {
     struct Step: Decodable {
         var name: String

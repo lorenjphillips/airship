@@ -1,13 +1,7 @@
 import SwiftUI
 import AppKit
 
-// MARK: Actions
-
-/// Every action the table names, performed against the store. Unit and host actions take the keyboard
-/// selection, else the open terminal's unit (§8.1 rule 3); `enabled` drives menu validation.
 @MainActor enum ShellActions {
-    /// Units in the sidebar's visual order: per host, each orchestrator with the units it started, then lanes
-    /// and agents, each by name (collapsed sections hide theirs).
     static func visualUnits(_ s: AirshipStore) -> [(String, Unit)] { SidebarTree.visibleUnits(s) }
 
     static func currentUnit(_ s: AirshipStore) -> (String, Unit)? {
@@ -32,7 +26,6 @@ import AppKit
         if case .decision(let id)? = ShellState.shared.selection, let d = s.decisions.first(where: { $0.1.id == id }) { return d }
         return s.decisions.first
     }
-    /// The Needs-you item ⌘⏎ and the digit keys answer: the selected decision, else the first item.
     static func currentItemID(_ s: AirshipStore) -> String? {
         if case .decision(let id)? = ShellState.shared.selection, s.decisions.contains(where: { $0.1.id == id }) { return "decision-" + id }
         return NeedsYou.items(s).first?.id
@@ -41,8 +34,6 @@ import AppKit
     static func enabled(_ id: ShortcutID, _ s: AirshipStore) -> Bool {
         let st = ShellState.shared
         let listLive = st.listFocused(s) && !st.terminalFocused && !st.explorerFocused
-        // A Terminal detail may briefly have the window, rather than Ghostty, as responder.
-        // Its visible unit controls still work by click; scoped Stop/Close keys stay with the runtime.
         let terminalDetail = s.terminal.map { s.showsTerminal($0) } == true && !st.sidebarFocused
         switch id {
         case .reconnect: return true
@@ -99,8 +90,6 @@ import AppKit
     private static var isUnitSelected: Bool { if case .unit? = ShellState.shared.selection { return true }; return false }
     static func recommendations(_ s: AirshipStore) -> [(String, Decision)] { s.decisions.filter { $0.1.action == nil && !$0.1.isMoving && !$0.1.isDeliveryUnknown && $0.1.recommendation?.isEmpty == false } }
 
-    /// Keys answer the same visible card and alternative order as the buttons. A recommendation has ⌘⏎;
-    /// digit 1 is the first remaining answer, never an invisible original-array entry.
     private static func currentAnswerItem(_ s: AirshipStore) -> NeedsItem? {
         guard s.terminal == nil, ShellState.shared.page == .needsYou, s.sheet == nil, !s.settingsOpen,
               !s.paletteOpen, let id = currentItemID(s) else { return nil }
@@ -135,8 +124,6 @@ import AppKit
         }
     }
 
-    /// Two-step destructive actions (§3.1): the first call arms and shows a toast with the verb; the same action
-    /// within `Motion.arm` seconds, or the toast's button, confirms.
     static func confirm(_ id: ShortcutID, _ s: AirshipStore, message: String, verb: String, action: @escaping () -> Void) {
         let st = ShellState.shared
         if let a = st.armed, a.id == id, a.key == message, Date().timeIntervalSince(a.at) < Motion.arm {
@@ -254,7 +241,6 @@ import AppKit
         case .copyName: if let (h, u) = currentUnit(s) { copyText("\(h):\(u.displayName)") }
         case .stop: if let (h, u) = currentUnit(s) { UnitActions.stop(h, u, s) }
         case .closeToHistory: if let (h, u) = currentUnit(s) { UnitActions.close(h, u, s) }
-        // ↑ ↓ move the sidebar's selection and the detail follows, leaving the keyboard in the sidebar.
         case .selectDown: st.panel.move(1); st.terminalAutofocus = false; st.show(s)
         case .selectUp: st.panel.move(-1); st.terminalAutofocus = false; st.show(s)
         case .selectFirst: st.panel.first(); st.terminalAutofocus = false; st.show(s)
@@ -275,9 +261,7 @@ import AppKit
         if KeyRouter.debug { NSLog("Airship keys: zoom level %d", ZoomState.shared.level) }
     }
 
-    /// Selectable rows in visual order, as the list reports them (`PanelSelection.order`).
     static func rows(_ s: AirshipStore) -> [RowID] { ShellState.shared.panel.order.compactMap(RowID.init(key:)) }
-    /// ⌥⌘↑↓: previous / next unit, and its terminal.
     private static func step(_ s: AirshipStore, _ delta: Int) {
         let st = ShellState.shared
         let key = st.shownKey(s)
@@ -301,7 +285,6 @@ import AppKit
     private static func stepDecision(_ s: AirshipStore, _ delta: Int) {
         let ds = s.decisions.compactMap(\.1.id); guard !ds.isEmpty else { return }
         let st = ShellState.shared
-        // Decisions live on the Needs You page: detach the terminal so it shows.
         st.page = .needsYou
         if s.terminal != nil { s.closeTerminal() }
         var i = 0

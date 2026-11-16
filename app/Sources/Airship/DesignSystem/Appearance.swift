@@ -1,9 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// The in-app Appearance setting (§6.10, §10): System / Light / Dark, stored in `UserDefaults("appearance")`
-/// and applied to `NSApp.appearance` so every window, sheet, popover and the terminal theme follow it.
-/// `AIRSHIP_APPEARANCE=light|dark|system` overrides the stored value for previews.
 enum Appearance: String, CaseIterable, Identifiable {
     case system, light, dark
 
@@ -24,7 +21,6 @@ enum Appearance: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The effective choice: the environment override, else the stored setting, else System.
     static func stored(defaults: UserDefaults = .standard, env: [String: String] = ProcessInfo.processInfo.environment) -> Appearance {
         if let raw = env["AIRSHIP_APPEARANCE"], let a = Appearance(rawValue: raw) { return a }
         return defaults.string(forKey: key).flatMap(Appearance.init(rawValue:)) ?? .dark
@@ -38,11 +34,9 @@ enum Appearance: String, CaseIterable, Identifiable {
         }
     }
 
-    /// Sets the app-wide appearance. Safe to call before the first window exists.
     @MainActor func apply() {
         ThemeState.shared.apply()
     }
 
-    /// Applies the stored (or overridden) appearance; called once at launch before the first window.
     @MainActor static func applyStored() { stored().apply() }
 }

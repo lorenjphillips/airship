@@ -1,10 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// Settings → Appearance → App icon (system.md §4.4): 48 pt tiles with names in `caption`, wrapping on an
-/// `inset` well so the row never widens the pane. Click, or ←/→ then Space or ⏎, applies the icon immediately
-/// through `AppIconManager` and stores `appIcon`. The current tile carries a `borderStrong` outline; the
-/// keyboard cursor carries the focus ring. The explanation lives on the Settings row's `Info`, not here.
 struct AppIconPicker: View {
     @AppStorage(AppIconManager.key) private var appIcon = AppIconManager.defaultID
     @State private var cursor = 0
@@ -45,9 +41,6 @@ struct AppIconPicker: View {
     }
 }
 
-/// One tile: the icon preview on a `hover`-able cell with a hairline `border` ring (so Paper reads as a tile on
-/// a light canvas), the name beneath. Previews come from the bundled `.icns`; without assets the cell shows the
-/// mark on a `surface` square so the picker still lays out.
 private struct AppIconTile: View {
     let icon: AppIcon
     let size: CGFloat

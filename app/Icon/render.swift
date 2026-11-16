@@ -1,13 +1,5 @@
-// Renders the app icon and the alternate icons from the Formation mark (docs/design/system.md §4.3–4.4).
-// Run from app/:
-//   swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon
-// Writes Resources/Airship.icns and Icon/icon-1024.png (the default tile, "Ink") and, for every variant in
-// `tiles`, Resources/AppIcons/<id>.png (1024 px) and Resources/AppIcons/<id>.icns (16–1024 with @2x reps).
-// `.build/Airship.iconset` is scratch. No PNG of the mark is ever a source: the geometry lives in Mark.swift.
 import AppKit
 import Foundation
-
-// MARK: - Variants
 
 struct Tile {
     enum Fill { case flat(UInt32), vertical(UInt32, UInt32), stops([(UInt32, CGFloat)]) }
@@ -16,17 +8,15 @@ struct Tile {
     let name: String
     let fill: Fill
     let mark: Mark
-    var innerStroke: (UInt32, CGFloat)? = nil   // colour, alpha: a 1 px inner highlight at the tile edge
-    var grid: (UInt32, CGFloat)? = nil          // colour, alpha: Blueprint's 64 px grid
+    var innerStroke: (UInt32, CGFloat)? = nil
+    var grid: (UInt32, CGFloat)? = nil
 }
 
 extension Tile.Mark {
-    /// At 32 px and below an outline turns to mud, so every tile uses the filled small variant there.
     var smallSize: Tile.Mark { if case .outline(let c) = self { return .fill(c) }; return self }
     var colour: UInt32 { switch self { case .fill(let c), .outline(let c): return c } }
 }
 
-/// Whole-pixel triads preserve three identical modules in tiny Dock/Finder reps.
 struct PixelMark {
     let rows: [(width: Int, notch: Int)]
     let moduleWidth: Int
@@ -57,28 +47,21 @@ struct PixelMark {
 let tiles: [Tile] = [
     Tile(id: "ink", name: "Ink", fill: .vertical(0x1C1C23, 0x0E0E12), mark: .fill(0xF5F5F7), innerStroke: (0xFFFFFF, 0.08)),
     Tile(id: "paper", name: "Paper", fill: .vertical(0xFAFAFA, 0xEFEFF1), mark: .fill(0x17171B), innerStroke: (0x000000, 0.06)),
-    // Graphite is the mid-grey tile with the dark mark, so it reads apart from Ink (dark tile, light mark) at every size.
     Tile(id: "graphite", name: "Graphite", fill: .vertical(0x9C9CA5, 0x7A7A83), mark: .fill(0x1B1B20), innerStroke: (0xFFFFFF, 0.12)),
     Tile(id: "indigo", name: "Indigo", fill: .vertical(0x5563E3, 0x3542B3), mark: .fill(0xFFFFFF), innerStroke: (0xFFFFFF, 0.10)),
     Tile(id: "dusk", name: "Dusk", fill: .stops([(0x1B1F3B, 0), (0x2B2A4A, 0.55), (0xC86B4A, 1)]), mark: .fill(0xFFF4E8), innerStroke: (0xFFFFFF, 0.08)),
     Tile(id: "blueprint", name: "Blueprint", fill: .flat(0x2440A7), mark: .outline(0xFFFFFF), innerStroke: (0xFFFFFF, 0.08), grid: (0xFFFFFF, 0.07)),
 ]
 
-// MARK: - Drawing
-
 func color(_ hex: UInt32, _ alpha: CGFloat = 1) -> NSColor {
     NSColor(srgbRed: CGFloat((hex >> 16) & 255) / 255, green: CGFloat((hex >> 8) & 255) / 255, blue: CGFloat(hex & 255) / 255, alpha: alpha)
 }
 
-/// The macOS icon shape: an 824 px continuous-corner square centred on the 1024 canvas (Apple's icon grid).
-/// Corners use the three-segment Bézier approximation of a continuous curve, not circular arcs.
 func squircle(_ r: CGRect, radius: CGFloat) -> NSBezierPath {
     let p = NSBezierPath()
     let k: [CGFloat] = [1.528665, 1.08849, 0.868407, 0.631494, 0.074911, 0.372824, 0.169060]
     let l = k[0] * radius
-    // Corner from a point on edge A (distance l from the corner) to a point on edge B, as 3 cubic segments.
     func corner(_ cx: CGFloat, _ cy: CGFloat, _ ax: CGFloat, _ ay: CGFloat, _ bx: CGFloat, _ by: CGFloat) {
-        // (ax, ay) and (bx, by) are unit directions from the corner along edge A and edge B.
         func pt(_ a: CGFloat, _ b: CGFloat) -> CGPoint { CGPoint(x: cx + ax * a * radius + bx * b * radius, y: cy + ay * a * radius + by * b * radius) }
         p.curve(to: pt(k[3], k[4]), controlPoint1: pt(k[1], 0), controlPoint2: pt(k[2], 0))
         p.curve(to: pt(k[4], k[3]), controlPoint1: pt(k[5], k[6]), controlPoint2: pt(k[6], k[5]))
@@ -93,7 +76,6 @@ func squircle(_ r: CGRect, radius: CGFloat) -> NSBezierPath {
     return p
 }
 
-/// Renders one tile at `pixels` × `pixels` (y-up AppKit context; the whole drawing is in 1024-canvas units).
 func render(_ tile: Tile, pixels: Int) -> NSBitmapImageRep {
     let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: pixels, pixelsHigh: pixels, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
     NSGraphicsContext.saveGraphicsState()
@@ -105,12 +87,10 @@ func render(_ tile: Tile, pixels: Int) -> NSBitmapImageRep {
     let scale = CGFloat(pixels) / 1024
     cg.scaleBy(x: scale, y: scale)
     let small = pixels <= 32
-    // At 16 and 32 px the tile snaps to whole device pixels so its edges and corners stay crisp.
     let inset: CGFloat = small ? (100 * scale).rounded() / scale : 100
     let tileRect = CGRect(x: inset, y: inset, width: 1024 - 2 * inset, height: 1024 - 2 * inset)
     let shape = squircle(tileRect, radius: small ? tileRect.width * 184.3 / 824 : 184.3)
 
-    // Soft drop shadow under the tile at large sizes (the Dock and Finder expect it in the asset).
     if pixels >= 128 {
         cg.saveGState()
         cg.setShadow(offset: CGSize(width: 0, height: -10), blur: 24, color: color(0x000000, 0.28).cgColor)
@@ -118,14 +98,13 @@ func render(_ tile: Tile, pixels: Int) -> NSBitmapImageRep {
         cg.restoreGState()
     }
 
-    // Tile fill.
     cg.saveGState()
     shape.addClip()
     switch tile.fill {
     case .flat(let c): color(c).setFill(); tileRect.fill()
     case .vertical(let top, let bottom): NSGradient(starting: color(top), ending: color(bottom))!.draw(in: tileRect, angle: -90)
     case .stops(let stops):
-        let g = NSGradient(colors: stops.map { color($0.0) }, atLocations: stops.map { $0.1 }, colorSpace: .sRGB)!   // first stop at the top
+        let g = NSGradient(colors: stops.map { color($0.0) }, atLocations: stops.map { $0.1 }, colorSpace: .sRGB)!
         g.draw(from: CGPoint(x: tileRect.midX, y: tileRect.maxY), to: CGPoint(x: tileRect.midX, y: tileRect.minY), options: [])
     }
     if let (gc, ga) = tile.grid, !small {
@@ -135,7 +114,6 @@ func render(_ tile: Tile, pixels: Int) -> NSBitmapImageRep {
         var y = tileRect.minY + 32; while y < tileRect.maxY { line.move(to: CGPoint(x: tileRect.minX, y: y)); line.line(to: CGPoint(x: tileRect.maxX, y: y)); y += 64 }
         line.stroke()
     }
-    // Inner highlight: a 1 px (at 1024, 2 px) stroke inside the edge, strongest along the top.
     if let (sc, sa) = tile.innerStroke, !small {
         let inner = squircle(tileRect.insetBy(dx: 1.5, dy: 1.5), radius: 183)
         inner.lineWidth = 3
@@ -148,8 +126,6 @@ func render(_ tile: Tile, pixels: Int) -> NSBitmapImageRep {
     }
     cg.restoreGState()
 
-    // The mark: 590 px overall width, centered on its visual axis. The 16 and 32 px reps are
-    // hand-set pixel grids (`PixelMark`); every other size draws the geometry table.
     if let grid = PixelMark.forSize(pixels) {
         grid.draw(in: cg, pixels: pixels, colour: color(tile.mark.smallSize.colour))
         NSGraphicsContext.restoreGraphicsState()
@@ -169,7 +145,7 @@ func render(_ tile: Tile, pixels: Int) -> NSBitmapImageRep {
         }
         cg.addPath(path); cg.setFillColor(color(c).cgColor); cg.fillPath()
     case .outline(let c):
-        cg.addPath(BrandMark.outline(in: box, lineWidth: 0.65, variant: variant, flipped: true))   // Keep the three outlined modules separate.
+        cg.addPath(BrandMark.outline(in: box, lineWidth: 0.65, variant: variant, flipped: true))
         cg.setFillColor(color(c).cgColor); cg.fillPath()
     }
     NSGraphicsContext.restoreGraphicsState()
@@ -193,8 +169,6 @@ extension NSBezierPath {
     }
 }
 
-// MARK: - Files
-
 @main enum Render {
     static let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
     static let fm = FileManager.default
@@ -202,7 +176,6 @@ extension NSBezierPath {
 
     static func png(_ rep: NSBitmapImageRep) -> Data { rep.representation(using: .png, properties: [:])! }
 
-    /// Pixel-doubles a rep `factor` times with no interpolation, for inspecting the small reps.
     static func magnified(_ rep: NSBitmapImageRep, by factor: Int) -> NSBitmapImageRep {
         let w = rep.pixelsWide * factor, h = rep.pixelsHigh * factor
         let out = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
@@ -243,7 +216,6 @@ extension NSBezierPath {
         try png(render(ink, pixels: 1024)).write(to: root.appendingPathComponent("Icon/icon-1024.png"))
         try writeIcns(ink, to: root.appendingPathComponent("Resources/Airship.icns"))
         try? fm.removeItem(at: iconset)
-        // The 16 and 32 px reps of every tile at 8×, nearest-neighbour, to check the pixel grids by eye (`.build/`, never shipped).
         for tile in tiles { for size in [16, 32] { try png(magnified(render(tile, pixels: size), by: 8)).write(to: root.appendingPathComponent(".build/icon-\(tile.id)-\(size)@8x.png")) } }
         for size in [16, 32] { try png(magnified(render(ink, pixels: size), by: 8)).write(to: root.appendingPathComponent(".build/icon-\(size)@8x.png")) }
         print("wrote Resources/Airship.icns, Icon/icon-1024.png and .build/icon-*@8x.png")

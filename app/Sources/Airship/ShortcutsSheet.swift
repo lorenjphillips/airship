@@ -1,15 +1,10 @@
 import SwiftUI
 import AppKit
 
-// MARK: ⌘/ reference
-
-/// The keyboard reference (§6.8): a filter field, the table grouped by scope in two columns, then the status
-/// legend. Generated from `Shortcuts.all`, so it cannot disagree with the menus.
 struct ShortcutsSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var filter = ""
     var initialFilter = ""
-    /// The body's width; below `oneColumnBelow` the groups stack in one column (a sheet clamped to a narrow window).
     @State private var bodyWidth: CGFloat = 520
     private static let oneColumnBelow: CGFloat = 720
     private static var capColumn: CGFloat { Space.scaled(120) }
@@ -23,7 +18,6 @@ struct ShortcutsSheet: View {
             list.filter { !$0.reference && ($0.chord != nil || $0.id == .removeHost) }
                 .filter { q.isEmpty || $0.scope.title.lowercased().contains(q) || (q == "conversation" && ([.chatMode, .focusComposer, .filter, .historySearch].contains($0.id) || $0.scope == .slash)) || $0.title.lowercased().contains(q) || (q == "zoom" && zoom.contains($0.id)) || $0.keys.joined().lowercased().contains(q) }
         }
-        // Small groups balance into two columns without a header ever losing its rows at the fold.
         let navigate: [ShortcutID] = [.filter, .focusList, .focusTerminal, .nextUnit, .previousUnit, .unitN, .hostN, .selectDown, .selectUp, .selectFirst, .selectLast, .cardContext]
         let terminal: [ShortcutID] = [.toggleTerminal, .reconnect]
         let sections: [(String, [Shortcut])] = [
@@ -60,8 +54,6 @@ struct ShortcutsSheet: View {
             AField(text: $filter, placeholder: "Filter", leading: .search, clearable: true)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { bodyWidth = $0 }
             let gs = groups
-            // ASheet owns scrolling, measured header/footer heights and the bottom fade.
-            // A second scroll viewport with fixed height estimates clips enlarged rows.
             VStack(alignment: .leading, spacing: Space.x16) {
                 if gs.isEmpty {
                     Text("No matches").textStyle(.small).foregroundStyle(P.text3).frame(maxWidth: .infinity, minHeight: 80, alignment: .center)
@@ -82,8 +74,6 @@ struct ShortcutsSheet: View {
         }.onAppear { filter = initialFilter }
     }
 
-    /// Splits the groups in order, whole, at the boundary that makes the taller column shortest; a header is
-    /// never separated from its rows.
     private func balanced(_ gs: [Group]) -> ([Group], [Group]) {
         func height(_ list: ArraySlice<Group>) -> Int { list.reduce(0) { $0 + $1.rows.count + 2 } }
         var best = gs.count, bestHeight = Int.max

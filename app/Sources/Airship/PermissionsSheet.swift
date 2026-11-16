@@ -4,7 +4,6 @@ enum PermissionMode: String, CaseIterable, Identifiable {
     case ask, auto, unattended
     var id: String { rawValue }
     var label: String { PermissionMark.label(rawValue) }
-    /// One short clause per mode (system.md §6.8).
     var explanation: String {
         switch self {
         case .ask: return "Agents ask before running tools"
@@ -12,7 +11,6 @@ enum PermissionMode: String, CaseIterable, Identifiable {
         case .unattended: return "Any command, no sandbox, no questions"
         }
     }
-    /// Lives behind the row's `Info`, never inline.
     var risk: String {
         switch self {
         case .ask: return "Work may wait for you at permission prompts."
@@ -27,7 +25,6 @@ enum PermissionMode: String, CaseIterable, Identifiable {
 enum PermissionApply {
     static let options: [(id: String, label: String)] = [("idle", "At next idle"), ("next-restart", "At next restart"), ("now", "Now")]
     static func label(_ id: String) -> String { options.first { $0.id == id }?.label ?? id }
-    /// The toast's tail: "3 restart at next idle".
     static func phrase(_ id: String) -> String { id == "now" ? "now" : id == "idle" ? "at next idle" : "at next restart" }
 }
 
@@ -48,8 +45,6 @@ struct PermissionChange: Equatable {
     }
 }
 
-/// The permission pill of a Settings row or sheet: a `PermissionMark` with its label on an `APill`
-/// that opens the Permissions sheet. Stale or degraded policy adds the warn dot with the reason as tooltip (§3.9).
 struct PermissionBadge: View {
     let host: String
     let permissions: HostPermissions?
@@ -81,8 +76,6 @@ struct PermissionBadge: View {
     }
 }
 
-/// Permissions (§6.8): three radio rows, Affects, Apply, typed confirmation when loosening, Undo in the footer.
-/// The primary stays disabled until the dry run for the current choice has returned.
 struct PermissionsSheet: View {
     @Environment(AirshipStore.self) var store
     @Environment(\.dismiss) var dismiss
@@ -127,10 +120,7 @@ struct PermissionsSheet: View {
     }
 
     private var subtitle: String { let l = store.label(host); return l == host ? host : "\(l) · \(host)" }
-    /// The host's mode as far as the sheet knows it: the dry run's `from` once it answers, else the store's
-    /// policy from the first frame. Nil until either is known, and the primary stays off until then.
     private var current: String? { change.previous ?? store.permissions(host)?.mode }
-    /// The chosen mode is the host's mode already: nothing to save, so the primary stays off (⌘⏎ is never a no-op).
     private var unchanged: Bool { current != nil && change.mode.rawValue == current }
     private var canSave: Bool { current != nil && change.canConfirm && change.samePolicy(as: reviewed) && !unchanged }
     private var primaryLabel: String { change.mode == .unattended ? "Turn on Full Access" : "Use \(change.mode.label)" }
@@ -221,7 +211,6 @@ struct PermissionsSheet: View {
             if previous.rank > requested.mode.rank { store.sheet = .permissionUndo(host, previous.rawValue) }
             else { store.perform(PermissionChange(host: host, mode: previous, apply: "idle").argv()) }
         }
-        // Edit › Undo (⌘Z) and the toast's Undo share one action for 30 s (§8.2).
         store.setToast(Toast(message: summary, hint: hints.isEmpty ? nil : hints.joined(separator: " · "), error: false, undo: undo), duration: 30)
         dismiss()
     }

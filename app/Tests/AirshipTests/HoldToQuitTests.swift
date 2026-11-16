@@ -2,7 +2,6 @@ import XCTest
 import AppKit
 @testable import Airship
 
-/// Hold ⌘Q to quit (system.md §3.19): a tap never quits, repeats never reach the menu bar, letting go cancels.
 final class HoldToQuitTests: XCTestCase {
     func testOnlyPlainCommandQMatches() {
         XCTAssertTrue(QuitHold.matches("q", .command))

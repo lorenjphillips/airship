@@ -1,8 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// A weak, window-scoped bridge lets the router deliver dialog keys before list navigation.
-/// Fields, the sidebar, terminals, sheets and the palette keep their own input.
 struct DialogKeys: NSViewRepresentable {
     var active: Bool
     var handle: (NSEvent) -> Bool

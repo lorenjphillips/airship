@@ -7,8 +7,6 @@ guard let descriptors = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) 
 let weighted = CTFontDescriptorCreateCopyWithAttributes(descriptor, [kCTFontVariationAttribute: [NSNumber(value: 0x77676874): NSNumber(value: 600)]] as CFDictionary)
 let font = CTFontCreateWithFontDescriptor(weighted, 100, nil)
 let line = CTLineCreateWithAttributedString(NSAttributedString(string: "airship", attributes: [.font: font, .kern: -1.5]))
-// The two i dots receive matching 45-degree upper-corner cuts.
-// Keep the original font metrics and every other letter contour unchanged.
 var iCharacter: UniChar = 105
 var iGlyph: CGGlyph = 0
 CTFontGetGlyphsForCharacters(font, &iCharacter, &iGlyph, 1)

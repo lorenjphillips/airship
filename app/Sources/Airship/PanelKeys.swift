@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// One chord written the way its key cap reads ("⌥⌘P", "⌘⏎", "⇧⌘A", "Space"), parsed once into a SwiftUI
-/// `KeyboardShortcut` (menus) and a `KeyPress` matcher (focus-scoped handlers), so the cap a tooltip or
-/// palette row shows and the key that fires cannot disagree (system.md §8.1).
 struct KeyChord: Equatable {
     let cap: String
     let key: KeyEquivalent
@@ -39,8 +36,6 @@ struct KeyChord: Equatable {
 }
 
 extension View {
-    /// Runs `action` when the chord is pressed while this view or a descendant has focus. Nothing routes while a
-    /// text field is first responder, because the field consumes its own keys first (§8.1 rule 4).
     func onChord(_ cap: String, _ action: @escaping () -> Void) -> some View {
         let chord = KeyChord(cap)
         return onKeyPress(phases: .down) { press in
@@ -49,15 +44,11 @@ extension View {
         }
     }
 
-    /// A menu key equivalent from a cap; no-op for `nil` or an unparsable cap.
     @ViewBuilder func chord(_ cap: String?) -> some View {
         if let cap, let c = KeyChord(cap) { keyboardShortcut(c.shortcut) } else { self }
     }
 }
 
-/// Native context-menu entries built from the same `AMenuItem`s an `AMenu` popover shows, so the two surfaces
-/// list identical actions and keys. A `checked` item is the system check-mark item (a `Toggle` inside a menu is
-/// AppKit's own check mark, not a control style).
 struct PanelMenuItems: View {
     let items: [AMenuItem]
     var body: some View {
@@ -84,8 +75,6 @@ struct PanelMenuItems: View {
 
 }
 
-/// The sidebar search (⌘F, §8.2) over unit, pane and history names, Needs-you items and move rows; an empty
-/// field matches everything, so the first screenful after typing is all matches.
 extension AirshipStore {
     var filterActive: Bool { !ShellState.shared.filterText.trimmingCharacters(in: .whitespaces).isEmpty }
     func matchesFilter(_ name: String) -> Bool {
@@ -98,20 +87,15 @@ extension AirshipStore {
             || (frame?.other ?? []).contains { matchesFilter($0.title) }
     }
 
-    /// True when any of the texts matches (a decision's question, asker or host).
     func matchesFilter(any texts: [String?]) -> Bool {
         guard filterActive else { return true }
         return texts.contains { $0.map(matchesFilter) ?? false }
     }
 }
 
-/// The selection (§10 "selection model"): one id over the sidebar's pages, units and panes, owned by
-/// `ShellState.shared.panel` so the router, the menu bar and the sidebar share it. `order` holds the unit and
-/// pane rows in visual order; ↑ ↓ ⌘↑ ⌘↓ move through it, ⎋ clears it. Ids are `RowID.key` strings.
 @MainActor @Observable final class PanelSelection {
     var id: String?
     var order: [String] = []
-    /// Every live list registers its scroll proxy; multiple windows can share the selection.
     var scrollers: [UUID: (String) -> Void] = [:]
     var scroll: ((String) -> Void)? {
         scrollers.isEmpty ? nil : { [scrollers] id in scrollers.values.forEach { $0(id) } }

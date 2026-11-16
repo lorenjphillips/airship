@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// A trailing `sm` `quiet` action on a toast or banner.
 struct AToastAction: Identifiable {
     let id: String
     let label: String
@@ -9,9 +8,6 @@ struct AToastAction: Identifiable {
     init(_ label: String, key: String? = nil, action: @escaping () -> Void) { id = label; self.label = label; self.key = key; self.action = action }
 }
 
-/// `AToast(tone: .bad, message: "Move failed", hint: "…", command: "airship …", actions: […], onClose: …)` (§3.14):
-/// `raised`, `r3`, `shadow.raised`, a 3 pt tone bar, one `small` line; errors add the hint and a `mono` command
-/// with "Copy ⇧⌘C" (bound on the button). Actions are `sm` and show their 14 pt caps. Width min(480, column − 32).
 struct AToast: View {
     var tone: Tone = .neutral
     let message: String

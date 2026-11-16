@@ -40,7 +40,6 @@ final class TransportQueue: @unchecked Sendable {
     func next() -> any HTTPTransport { lock.withLock { transports.removeFirst() } }
 }
 
-// Deliberately ignores cancellation to model a completion already racing with disconnect.
 actor GatedTransport: HTTPTransport {
     private var held: Set<String> = []
     private var pending: [String: (URLRequest, CheckedContinuation<HTTPResult, any Error>)] = [:]
@@ -405,7 +404,7 @@ final class StoreTests {
             if refusal.get() {
                 return reply(request, ok: false, error: #"{"kind":"refused","code":"answer_forgery","message":"Rejected"}"#)
             }
-            return reply(request) // Valid envelope, missing receipt: never acknowledge it.
+            return reply(request)
         }
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
         await store.connect(serverURL: "https://controller.example", token: "fixture-secret")
@@ -479,7 +478,7 @@ final class StoreTests {
         try expectEqual(store.decisions.count, 2)
         try expectFalse(store.canAnswer(decision))
         try expectTrue(store.canAnswer(healthyDecision))
-        try expectTrue(store.canSend(unit)) // Status is current even when this inbox failed.
+        try expectTrue(store.canSend(unit))
         try expectEqual(store.inboxIssue(on: unit.host)?.message, "Inbox unavailable")
         unknownHosts.set(true)
         await store.refresh()

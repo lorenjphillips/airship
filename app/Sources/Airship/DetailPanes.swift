@@ -1,12 +1,9 @@
 import SwiftUI
 import AppKit
 
-/// Helpers the sidebar and the pages share.
 @MainActor enum PanelNav {
-    /// Moves that need the operator (rolled back, frozen, cleanup pending), narrowed by the search; one per id.
     static func moveCount(_ store: AirshipStore) -> Int { moves(store).filter(\.isTerminal).count }
 
-    /// Every move any host reports, newest first, narrowed by the search; one per id.
     static func moves(_ store: AirshipStore) -> [MoveRecord] {
         var seen = Set<String>()
         let all: [MoveRecord] = store.hosts.flatMap { store.frames[$0]?.moves ?? [] }
@@ -14,13 +11,11 @@ import AppKit
             guard m.state != "done", store.matchesFilter(any: [m.unit, m.from, m.to]) else { return false }
             return m.id.map { seen.insert($0).inserted } ?? true
         }
-        // Stuck moves first, then the newest.
         func rank(_ m: MoveRecord) -> (Int, Double) { (m.isTerminal ? 0 : 1, -(m.updated ?? m.started ?? 0)) }
         return shown.sorted { rank($0) < rank($1) }
     }
 }
 
-/// The detail column (app.md §3): the selected unit's terminal, or the selected page.
 struct DetailView: View {
     @Environment(AirshipStore.self) private var store
     @State private var shell = ShellState.shared
@@ -47,9 +42,6 @@ struct DetailView: View {
     }
 }
 
-// MARK: Needs You
-
-/// The inbox (§6.3): every decision and dialog as a card, in a readable column on the leading edge.
 struct NeedsYouPane: View {
     @Environment(AirshipStore.self) private var store
 
@@ -80,7 +72,6 @@ struct NeedsYouPane: View {
                 }
                 .onChange(of: store.focusedDecision) { _, id in focus(id, proxy) }
                 .onAppear {
-                    // ⌥⌘J from a terminal closes it first; the request is waiting when this pane appears.
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { focus(store.focusedDecision, proxy) }
                 }
             }
@@ -94,7 +85,6 @@ struct NeedsYouPane: View {
     }
 }
 
-/// What the detail shows with nothing to answer: no machines, nothing running, or nothing needing you.
 struct EmptyPane: View {
     @Environment(AirshipStore.self) private var store
 
@@ -122,10 +112,6 @@ struct EmptyPane: View {
     }
 }
 
-// MARK: Moves
-
-/// Every move the hosts report (§6.3, app.md §9.4): unit, route, state, last update and the actions a stuck move
-/// offers. Double-click or ⏎ opens Details.
 struct MovesPane: View {
     @Environment(AirshipStore.self) private var store
     @State private var selection: String?
@@ -202,7 +188,6 @@ struct MovesPane: View {
         return s.isEmpty ? "—" : s + " ago"
     }
 
-    /// One control per row: the primary action, with the alternative in its menu (a pull-down with a primary action).
     @ViewBuilder private func actions(_ move: MoveRecord) -> some View {
         if let id = move.id {
             switch move.state {
@@ -259,12 +244,10 @@ struct MovesPane: View {
     }
 }
 
-/// A compact custom control sized to its label, for a table cell.
 struct RowControl: ViewModifier {
     func body(content: Content) -> some View { content.buttonStyle(.airship(size: .sm)).menuStyle(.borderlessButton).fixedSize() }
 }
 
-/// Bring back (§6.8): "Only if box-b is off or gone", Cancel · a destructive "box-b is down — bring back".
 struct BringBackSheet: View {
     @Environment(AirshipStore.self) var store
     @Environment(\.dismiss) var dismiss
@@ -285,9 +268,6 @@ struct BringBackSheet: View {
     }
 }
 
-// MARK: History
-
-/// Closed units on every host (app.md §5.1): name, host, when it closed, and Resume / Forget.
 struct HistoryPane: View {
     @Environment(AirshipStore.self) private var store
     @State private var selection: String?

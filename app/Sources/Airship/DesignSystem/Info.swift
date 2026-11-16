@@ -1,13 +1,10 @@
 import SwiftUI
 import AppKit
 
-/// The ring's size (§3.10): `md` (14 pt, 1.25 pt stroke) after `body` and `heading` text; `sm` (12 pt, 1 pt)
-/// after `small`, `caption`, `captionMedium`, `micro` and mono text, where a 14 pt ring would outweigh the line.
 enum InfoSize {
     case sm, md
     var ring: CGFloat { self == .sm ? 12 : 14 }
     var stroke: CGFloat { self == .sm ? 1 : 1.25 }
-    /// The size that suits text in `style`.
     static func after(_ style: AType) -> InfoSize {
         switch style {
         case .display, .title, .heading, .body, .bodyMedium: return .md
@@ -16,9 +13,6 @@ enum InfoSize {
     }
 }
 
-/// `Info("…", code: "airship …", link: URL, size: .sm)` (§3.10): the `info` glyph placed after the label it
-/// explains. Hover shows the tooltip; click or ⏎ opens a `raised` popover with the text, an optional
-/// `monoCaption` block and an optional "Learn more" link. Any sentence over ~60 characters lives here.
 struct Info: View {
     let text: String
     var code: String? = nil
@@ -61,7 +55,6 @@ struct Info: View {
     }
 }
 
-/// The body of every popover (§3.10): `raised`, 10 × 12 padding, max width 280.
 struct APopoverBody<Content: View>: View {
     var maxWidth: CGFloat = 280
     @ViewBuilder let content: Content
@@ -74,7 +67,6 @@ struct APopoverBody<Content: View>: View {
     }
 }
 
-/// A label with an optional trailing `Info` sized to the label's type; the field-label row used above inputs and in Settings.
 struct ALabel: View {
     let text: String
     var info: String? = nil
@@ -92,7 +84,6 @@ struct ALabel: View {
     }
 }
 
-/// Explanations belong in help; a visible info control is reserved for consequential side effects.
 enum InfoPurpose {
     static func isRisk(_ text: String) -> Bool {
         let value = text.lowercased()

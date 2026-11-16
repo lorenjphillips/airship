@@ -17,7 +17,6 @@ final class ThemeTests: XCTestCase {
             for background in ["accent", "accentHover", "accentActive"] {
                 XCTAssertGreaterThanOrEqual(P.contrast(theme.chrome["onAccent"]!, theme.chrome[background]!), 4.5, theme.id)
             }
-            // Chrome attention remains amber; decorative accents never enter the orange family.
             let attention = theme.chrome["warnFg"]!, accent = theme.chrome["accent"]!
             XCTAssertGreaterThan((attention >> 16) & 255, attention & 255, theme.id)
             XCTAssertTrue((accent & 255) > ((accent >> 16) & 255) || ((accent >> 8) & 255) > ((accent >> 16) & 255), theme.id)

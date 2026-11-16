@@ -1,8 +1,3 @@
-// The airship mark, "Formation": three identical chevrons in a balanced triad (brand/README.md,
-// docs/design/system.md §4). One geometry table drives everything that draws it: the icon renderer
-// (`Icon/render.swift`, compiled together with this file), the app header and About screen (this file is
-// symlinked into `Sources/Airship/DesignSystem/BrandMark.swift`), and the generated SVGs under `brand/` (Icon/export.swift).
-// Coordinates are a 24-unit grid, origin top-left, y down. Never redraw the mark from a PNG.
 import CoreGraphics
 import Foundation
 #if canImport(SwiftUI)
@@ -10,11 +5,8 @@ import SwiftUI
 #endif
 
 enum BrandMark {
-    /// One geometry, with stronger small-size strokes and no tiny corner fillets.
     enum Variant { case standard, small, tiny }
 
-    /// Formation: three identical 45-degree chevrons whose centers form an equilateral triangle.
-    /// Values are grid units on a 24 × 24 canvas. Every surface exports this same table.
     struct Geometry {
         let moduleWidth: CGFloat = 8
         let rise: CGFloat = 4
@@ -44,7 +36,6 @@ enum BrandMark {
                       height: g.rowDrop + g.rise + g.thickness)
     }
 
-    /// Leader, lower-left, lower-right. Translation is the only difference between modules.
     static func polygons(_ v: Variant = .standard) -> [(points: [CGPoint], radii: [CGFloat])] {
         let g = geometry(v)
         let module = [CGPoint(x: 0, y: g.rise), CGPoint(x: g.moduleWidth / 2, y: 0),
@@ -56,8 +47,6 @@ enum BrandMark {
         }
     }
 
-    /// The mark as one path, scaled so the 24-unit grid fills `rect` (y down, as in SwiftUI and SVG).
-    /// Pass `flipped: true` for an AppKit context whose y axis points up.
     static func path(in rect: CGRect, variant: Variant = .standard, flipped: Bool = false) -> CGPath {
         let scale = min(rect.width, rect.height) / 24
         var t = CGAffineTransform(translationX: rect.minX + (rect.width - 24 * scale) / 2, y: rect.minY + (rect.height - 24 * scale) / 2)
@@ -76,7 +65,6 @@ enum BrandMark {
         return path
     }
 
-    /// The outline variant: the same shapes stroked (Blueprint icon). `lineWidth` is in grid units.
     static func outline(in rect: CGRect, lineWidth: CGFloat, variant: Variant = .standard, flipped: Bool = false) -> CGPath {
         let scale = min(rect.width, rect.height) / 24
         return path(in: rect, variant: variant, flipped: flipped).copy(strokingWithWidth: lineWidth * scale, lineCap: .round, lineJoin: .round, miterLimit: 10)
@@ -85,9 +73,6 @@ enum BrandMark {
     private static func midpoint(_ a: CGPoint, _ b: CGPoint) -> CGPoint { CGPoint(x: (a.x + b.x) / 2, y: (a.y + b.y) / 2) }
 }
 
-/// Manrope SemiBold with -0.015 em tracking and custom 45-degree i-dot cuts, converted to filled outlines.
-/// Regenerate from Icon/Fonts/manrope-latin-variable.woff2 with Icon/generate-wordmark.sh.
-/// No font loading or raster image is required by any logo surface.
 enum BrandWordmark {
     static let size = CGSize(width: 57.61670, height: 18.3)
     static let baseline: CGFloat = 13.77216
@@ -126,9 +111,6 @@ enum BrandWordmark {
 }
 
 #if canImport(SwiftUI)
-/// The mark as a SwiftUI `Shape`; fill it with `P.text` in app chrome. Sizes at or under 16 pt use the `small`
-/// variant. `tight` fits the mark's own bounds to the rect instead of the 24-unit canvas,
-/// which the lockups use to place the mark on the wordmark's baseline (system.md §4.2).
 struct BrandMarkShape: Shape {
     var variant: BrandMark.Variant? = nil
     var tight = false
@@ -142,7 +124,6 @@ struct BrandMarkShape: Shape {
     }
 }
 
-/// Filled outlines of the typeset wordmark.
 struct BrandWordmarkShape: Shape {
     func path(in rect: CGRect) -> Path {
         let scale = min(rect.width / BrandWordmark.size.width, rect.height / BrandWordmark.size.height)

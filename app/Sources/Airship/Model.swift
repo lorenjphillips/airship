@@ -1,26 +1,17 @@
 import Foundation
 
-// Decodable mirror of `airship/v1` (docs/protocol.md, cli.md §9). Every property is optional, unknown
-// keys are ignored, and a field of the wrong type decodes as missing: a newer or older CLI never
-// breaks decoding, it only hides that part of the UI.
-
 extension KeyedDecodingContainer {
-    /// Synthesized `Decodable` conformances in this module resolve to this overload, so a mistyped
-    /// optional field becomes `nil` instead of failing the whole frame.
     func decodeIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
         try? decode(T.self, forKey: key)
     }
-    /// Arrays drop the elements that don't decode instead of failing as a whole.
     func decodeIfPresent<T: Decodable>(_ type: [T].Type, forKey key: Key) throws -> [T]? {
         (try? decode([Lossy<T>].self, forKey: key))?.compactMap(\.value)
     }
-    // The standard library has concrete overloads for these, which win over the generic one.
     func decodeIfPresent(_ type: String.Type, forKey key: Key) throws -> String? { try? decode(String.self, forKey: key) }
     func decodeIfPresent(_ type: Bool.Type, forKey key: Key) throws -> Bool? { try? decode(Bool.self, forKey: key) }
     func decodeIfPresent(_ type: Double.Type, forKey key: Key) throws -> Double? { try? decode(Double.self, forKey: key) }
     func decodeIfPresent(_ type: Int.Type, forKey key: Key) throws -> Int? {
         if let i = try? decode(Int.self, forKey: key) { return i }
-        // A whole number sent as 3.0 still counts.
         if let d = try? decode(Double.self, forKey: key), d == d.rounded(), abs(d) < 9e15 { return Int(d) }
         return nil
     }
@@ -31,7 +22,6 @@ private struct Lossy<T: Decodable>: Decodable {
     init(from d: Decoder) { value = try? T(from: d) }
 }
 
-/// Any JSON value, for `data` payloads, `details` and free-form fields.
 enum JSONValue: Codable, Equatable, Hashable, Sendable {
     case null, bool(Bool), number(Double), string(String), array([JSONValue]), object([String: JSONValue])
 
@@ -70,7 +60,6 @@ enum JSONValue: Codable, Equatable, Hashable, Sendable {
     var object: [String: JSONValue]? { if case .object(let o) = self { return o }; return nil }
     var isNull: Bool { self == .null }
 
-    /// A short human rendering (setting values, details).
     var display: String {
         switch self {
         case .null: return "—"
@@ -82,14 +71,11 @@ enum JSONValue: Codable, Equatable, Hashable, Sendable {
         }
     }
 
-    /// Decode a typed view of this value; `nil` when it doesn't fit.
     func decode<T: Decodable>(_ type: T.Type) -> T? {
         guard let data = try? JSONEncoder().encode(self) else { return nil }
         return try? JSONDecoder().decode(T.self, from: data)
     }
 }
-
-// MARK: Envelope
 
 struct CLIError: Codable, Equatable, Sendable {
     var kind: String?
@@ -118,7 +104,6 @@ struct Envelope: Codable, Equatable, Sendable {
     var code: String? { error?.code }
     func data<T: Decodable>(as type: T.Type) -> T? { data?.decode(T.self) }
 
-    /// A failure the app made itself (spawn failed, timeout, unreadable output).
     static func local(_ code: String, _ message: String, hint: String? = nil, command: String? = nil) -> Envelope {
         Envelope(schema: Schema.id, ok: false, command: command, host: nil, data: nil,
                  error: CLIError(kind: "internal", code: code, message: message, hint: hint, details: nil), warnings: [])
@@ -131,10 +116,8 @@ struct Envelope: Codable, Equatable, Sendable {
 
 enum Schema {
     static let id = "airship/v1"
-    /// Oldest CLI this app speaks to.
     static let minCLI = "1.0.0"
 
-    /// Dotted-number comparison; pre-release suffixes ("1.0.0rc1", "1.0.0-dev") compare by their numbers.
     static func version(_ a: String, atLeast b: String) -> Bool {
         func parts(_ s: String) -> [Int] {
             s.split(separator: ".").map { Int($0.prefix { $0.isNumber }) ?? 0 }
@@ -147,8 +130,6 @@ enum Schema {
         return true
     }
 }
-
-// MARK: Status
 
 struct StatusData: Codable { var ts: Double?; var hosts: [HostStatus]? }
 
@@ -175,7 +156,6 @@ struct HostCapacity: Codable, Equatable {
     var tags: [String]?
     var min_free_pct: Double?
 
-    /// "2/4 · heavy 1/1"
     var label: String? {
         guard let slots else { return nil }
         var s = "\(used ?? 0)/\(slots)"
@@ -193,7 +173,6 @@ struct HostPermissions: Codable, Equatable {
     var policy_stale: Bool?
     var supported: [String: [String]]?
     var degraded: [String: String]?
-    /// `host show` only: the exact flags per runtime per mode.
     var flags: [String: [String: [String]]]?
 }
 
@@ -229,7 +208,6 @@ struct FrameworkStatus: Codable, Equatable {
     var warnings: [JSONValue]?
     var stale_s: Double?
 
-    /// Warning codes, whether the host sent strings or `{code, message}` objects.
     var warningCodes: [String] {
         (warnings ?? []).compactMap { $0.string ?? $0["code"]?.string }
     }
@@ -322,7 +300,6 @@ struct Blocked: Codable, Equatable {
         default: return "Open Terminal to review the problem and continue."
         }
     }
-    /// Login uses account recovery; trust and pickers continue in Terminal, without numbered answers.
     var terminalOnly: Bool { kind == "login" || kind == "trust" || kind == "picker" }
 }
 
@@ -448,7 +425,6 @@ struct OtherPane: Codable, Equatable, Identifiable {
     var permissions: UnitPermissions?
     var adoptable: Adoptable?
 
-    /// `<server>:<pane>`, the id the CLI's pane targets take.
     var paneRef: String { id ?? "\(server ?? "default"):\(pane_id ?? "")" }
     var title: String { [session, target].compactMap { $0 }.first ?? paneRef }
     var statusLabel: String {
@@ -571,12 +547,9 @@ struct Check: Codable, Equatable, Hashable {
     var operator_only: Bool?
     var leavable: Bool?
 
-    /// `level`, or a framework hook's `status`.
     var grade: String { (level ?? status ?? "info").lowercased() }
     var heading: String { title ?? message ?? id ?? "" }
 }
-
-// MARK: On-demand reads
 
 struct InventoryHost: Codable, Equatable, Identifiable {
     var id: String?
@@ -612,7 +585,6 @@ struct Role: Codable, Equatable {
     var requires_unattended: String?
     var name_template: String?
 
-    /// Whether `value` is a valid ref for this role (no pattern accepts anything non-empty).
     func accepts(ref value: String) -> Bool {
         let v = value.trimmingCharacters(in: .whitespaces)
         guard !v.isEmpty else { return false }
@@ -939,7 +911,6 @@ extension MessageQueue {
     }
 }
 
-/// CLI descriptors contain paths on the unit host, never paths to open directly on this Mac.
 struct ChatAttachment: Codable, Equatable, Sendable, Identifiable {
     var name: String?
     var host_path: String?

@@ -14,7 +14,6 @@ struct NotificationLedger: Codable {
     static func laneKey(host: String, unit: String, started: Double?) -> String { "lane:\(host):\(unit):\(started ?? 0)" }
 }
 
-/// `UNAuthorizationStatus` as Settings shows it: a short label and a tone, never the raw enum.
 enum NotificationState: String {
     case notAsked = "Not asked", allowed = "Allowed", denied = "Denied", provisional = "Provisional"
     init(_ status: UNAuthorizationStatus) {
@@ -26,12 +25,10 @@ enum NotificationState: String {
         }
     }
     var tone: Tone { switch self { case .allowed: return .ok; case .denied: return .bad; case .provisional: return .warn; case .notAsked: return .neutral } }
-    /// What Settings offers next to the state.
     var action: String? { switch self { case .notAsked: return "Enable"; case .denied: return "Open System Settings"; default: return nil } }
 }
 
 @MainActor @Observable final class Notifier: NSObject, UNUserNotificationCenterDelegate {
-    /// The state as a label ("Not asked", "Allowed", "Denied", "Provisional"); `state` carries the tone.
     var authorization: String { state.rawValue }
     var state = NotificationState.notAsked
     private var ledger = NotificationLedger()
@@ -52,7 +49,6 @@ enum NotificationState: String {
             Task { @MainActor in
                 guard let self else { return }
                 self.state = NotificationState(settings.authorizationStatus)
-                // Ask once, on the first launch: macOS shows its own prompt and remembers the answer.
                 if settings.authorizationStatus == .notDetermined, !self.asked { self.asked = true; self.requestAuthorization() }
             }
         }
@@ -62,7 +58,6 @@ enum NotificationState: String {
         if state == .denied { openSystemSettings(); return }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { [weak self] _, _ in Task { @MainActor in self?.checkAuthorization() } }
     }
-    /// System Settings → Notifications for this app (the only way back from "Denied").
     func openSystemSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=" + AppIdentity.bundleID) { NSWorkspace.shared.open(url) }
     }

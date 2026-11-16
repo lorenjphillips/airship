@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// "Adopt as orchestrator" (§6.8): one line, the name, the host's permission line, "Adopt at idle" ⌘⏎.
 struct AdoptSheet: View {
     @Environment(AirshipStore.self) var store
     @Environment(\.dismiss) var dismiss
@@ -32,7 +31,6 @@ struct AdoptSheet: View {
     }
 }
 
-/// "Send to planner" (⌘⏎ sends, ⏎ is a newline) and "Rename planner" (field prefilled) (§6.8).
 struct UnitTextSheet: View {
     @Environment(AirshipStore.self) var store
     @Environment(\.dismiss) var dismiss
@@ -49,7 +47,6 @@ struct UnitTextSheet: View {
     }
     var body: some View {
         ASheet(rename ? "Rename \(unit.displayName)" : "Send to \(unit.displayName)", subtitle: store.label(host), width: .narrow, busy: rename ? busy : message.busy, onCancel: { dismiss() }) {
-            // The prefilled name opens selected, so typing replaces it (§6.8).
             if rename { AField("Name", text: $text, placeholder: unit.displayName, selectAllOnFocus: true, autofocus: true, onSubmit: submit) }
             else {
                 if let receipt = message.receipt {
@@ -71,7 +68,6 @@ struct UnitTextSheet: View {
             }
             if rename, let error { ErrorBlock(message: error.error?.message ?? "Rename failed", hint: error.error?.hint, command: "airship " + Shell.join(CLIArgs.full(["rename", unit.commandTarget, text], host: host))) }
         } footer: {
-            // ⌘⏎ is never a no-op: renaming to the current name stays disabled (§6.8).
             ASheetActions(primary: rename ? "Rename" : "Send", disabled: rename ? text.isEmpty || busy || sameName : !message.canSubmit, loading: rename ? busy : message.busy,
                           disabledReason: sameName ? "Same name" : rename ? "Type the new name" : message.receipt?.fenced == true ? "Inspect the previous message before sending again" : "Type a message", onCancel: { dismiss() }, onPrimary: submit)
         }

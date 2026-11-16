@@ -92,7 +92,6 @@ final class TerminalClipboardTests: XCTestCase {
         try await settle()
         XCTAssertEqual(session.readViewportText(), bottom)
 
-        // Fullscreen programs (Claude/tmux) own scrolling through mouse reports.
         session.receive("\u{1b}[?1049h\u{1b}[?1003h\u{1b}[?1006h")
         try await settle()
         XCTAssertTrue(view.isMouseCaptured)
@@ -114,7 +113,7 @@ final class TerminalClipboardTests: XCTestCase {
         view.sendMouseButton(state: GHOSTTY_MOUSE_RELEASE, button: GHOSTTY_MOUSE_LEFT, modifiers: .shift)
         try await settle()
         XCTAssertTrue(board.string(forType: .string)?.contains("LOCAL-GHOSTTY-SELECTION") == true)
-        _ = output.take() // Pointer-motion reports may still be emitted; selection is local.
+        _ = output.take()
 
         controller.setTerminalConfiguration(TerminalConfiguration().fontSize(16))
         try await settle()

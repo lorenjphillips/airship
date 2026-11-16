@@ -1,9 +1,6 @@
 import SwiftUI
 import AppKit
 
-// MARK: Move details
-
-/// Move details (`wide`): the phase stepper, timings, events in `mono`, recovery commands with Copy, Close.
 struct MoveDetailView: View {
     @Environment(\.dismiss) var dismiss
     let id: String
@@ -17,7 +14,6 @@ struct MoveDetailView: View {
     }
 }
 
-/// The body of the details sheet and of the move chip's hover popover.
 struct MoveDetailContent: View {
     @Environment(AirshipStore.self) var store
     let id: String
@@ -43,8 +39,6 @@ struct MoveDetailContent: View {
                 if !recovery.isEmpty {
                     VStack(alignment: .leading, spacing: Space.x8) {
                         ABlockLabel("Recovery")
-                        // A recovery command is destructive and about to be copied: every flag stays visible, so the
-                        // command wraps in a full-width mono block instead of middle-truncating in a chip.
                         ForEach(Array(recovery.enumerated()), id: \.offset) { _, r in
                             let command = r.command?.array.map { Shell.join($0.compactMap(\.string)) } ?? r.command?.string ?? ""
                             VStack(alignment: .leading, spacing: Space.x4) {
@@ -70,7 +64,6 @@ struct MoveDetailContent: View {
     }
 }
 
-/// A rail at full width, a three-column sequence in narrow sheets; phase names and timings stay whole.
 struct MovePhaseStepper: View {
     let detail: MoveShow
     private var timings: [String: Int] {
@@ -96,7 +89,6 @@ struct MovePhaseStepper: View {
             .accessibilityElement(children: .combine)
     }
 
-    /// Dots plus the current (or failed, or last done) phase label only.
     private var dots: some View {
         let focus = failed ?? current ?? MovePhase.order.last(where: { done.contains($0) }) ?? MovePhase.order.first ?? ""
         return HStack(spacing: Space.x8) {

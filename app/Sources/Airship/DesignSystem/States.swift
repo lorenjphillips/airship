@@ -1,10 +1,5 @@
 import SwiftUI
 
-// Designed states (§3.15–3.16, §9): every list, card, sheet and pane has an explicit empty, loading and error state.
-
-/// `ErrorBlock(message:, hint:, command:, retry:)`: 1px `badFg` 40 % outline, `r3`, 12 pt padding; the
-/// full-strength outline with Increase Contrast; envelope message in `badFg`, the hint in `text2`, a `mono` command with "Copy ⇧⌘C" (the chord is bound on
-/// the button, so it fires inside a sheet too), optional "Try again".
 struct ErrorBlock: View {
     @Environment(\.aIncreasedContrast) private var increasedContrast
     let message: String
@@ -35,8 +30,6 @@ struct ErrorBlock: View {
     }
 }
 
-/// A compact empty-state group centered in the space its parent offers, including detail panes.
-/// In a content-sized surface (such as a settings scroll view), it keeps its natural height.
 struct EmptyState<Content: View>: View {
     var inset: CGFloat = Space.x32
     var spacing: CGFloat = Space.x16
@@ -51,7 +44,6 @@ struct EmptyState<Content: View>: View {
     }
 }
 
-/// One action of an `EmptyBlock`, drawn with its existing secondary button style.
 struct AEmptyAction: Identifiable {
     let id: String
     let label: String
@@ -60,8 +52,6 @@ struct AEmptyAction: Identifiable {
     init(_ label: String, key: String? = nil, action: @escaping () -> Void) { id = label; self.label = label; self.key = key; self.action = action }
 }
 
-/// Centered heading, optional detail and a compact centered action row. Actions stack when
-/// the available width cannot fit the row; typography, buttons and key caps stay unchanged.
 struct EmptyBlock: View {
     let title: String
     var detail: String? = nil
@@ -92,8 +82,6 @@ struct EmptyBlock: View {
     }
 }
 
-/// `LoadingBlock()`: three skeleton rows (`inset` bars, widths 60/40/50 %) pulsing, shown only after 300 ms.
-/// Never a centred spinner for lists.
 struct LoadingBlock: View {
     var rows: [CGFloat] = [0.6, 0.4, 0.5]
     var delay: TimeInterval = 0.3
@@ -120,17 +108,12 @@ struct LoadingBlock: View {
     }
 }
 
-/// `ABanner(tone: .warn, text: "Evacuate this Mac?", info: "…", actions: […], onClose: …)` (§3.15): full width
-/// inside the gutter (`inset: false` for a column that already has its own), `warnSoft` / `accentSoft`, `r3`.
-/// The tone lives on the leading dot only; the title is `bodyMedium` `text`, the detail `caption` `text2`, and
-/// every line starts at one inner edge. Up to two `sm` `quiet` actions.
 struct ABanner: View {
     var tone: Tone = .warn
     let text: String
     var detail: String? = nil
     var info: String? = nil
     var actions: [AToastAction] = []
-    /// The close button's tooltip, with its key when the banner owns one ("Dismiss  esc").
     var closeHelp = "Dismiss"
     var inset = true
     var onClose: (() -> Void)? = nil
@@ -140,7 +123,7 @@ struct ABanner: View {
             HStack(spacing: Space.x8) { line; Spacer(minLength: Space.x8); buttons }
             VStack(alignment: .leading, spacing: Space.x6) {
                 HStack(alignment: .top) { line; Spacer(minLength: 0); closeButton }
-                HStack(spacing: Space.x4) { actionButtons }.padding(.leading, Space.x8)   // the quiet label (8 pt pad) lands on the text edge
+                HStack(spacing: Space.x4) { actionButtons }.padding(.leading, Space.x8)
             }
         }
         .padding(.vertical, 10).padding(.horizontal, Space.x12)
@@ -150,7 +133,6 @@ struct ABanner: View {
         .accessibilityElement(children: .contain)
         .accessibilityLabel(text)
     }
-    /// The Info ring sits on the title's line, centred on it, whether or not a detail line follows.
     private var line: some View {
         HStack(alignment: .top, spacing: Space.x8) {
             Circle().fill(P.tone(tone).dot).frame(width: 8, height: 8).frame(height: 18)

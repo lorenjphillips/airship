@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// What a unit is doing (`unit.activity`), drawn as its row's status mark (system.md §3.9). Colour says the
-/// state; the shape says whether it is moving (spinning arc) or waiting on the operator (still ring), so nothing
-/// relies on hue alone.
 enum Activity: String, CaseIterable, Identifiable {
     case needsYou = "needs_you", asked, starting, working, refreshing, moving, idle, running, shell, done, failed, stopped, unknown
     var id: String { rawValue }
@@ -25,7 +22,6 @@ enum Activity: String, CaseIterable, Identifiable {
         }
     }
 
-    /// One line for the legend (⌘/) and the end of each tooltip.
     var meaning: String {
         switch self {
         case .needsYou: return "Blocked on you: a permission or question dialog, or an open decision"
@@ -44,7 +40,6 @@ enum Activity: String, CaseIterable, Identifiable {
         }
     }
 
-    /// The mark's colour: the vivid `Dot` tokens, never text colours (§3.9).
     var color: Color {
         switch self {
         case .needsYou, .failed: return P.badDot
@@ -58,13 +53,11 @@ enum Activity: String, CaseIterable, Identifiable {
     var flagged: Bool { self == .needsYou || self == .asked }
 }
 
-/// A row's activity plus what the tooltip needs.
 struct ActivityInfo {
     var activity: Activity
     var reason: String = ""
     var since: Double?
     var runtime: String?
-    /// Set while the host isn't reporting: the dot dims and stops pulsing.
     var staleNote: String?
 
     init(activity: Activity, reason: String = "", since: Double? = nil, runtime: String? = nil, staleNote: String? = nil) {
@@ -76,7 +69,6 @@ struct ActivityInfo {
                   since: since, runtime: runtime, staleNote: staleNote)
     }
 
-    /// Two lines: what it is doing (with age and reason), then what that means.
     var tooltip: String {
         let who = runtime.map { $0 == "codex" ? "Codex · " : $0 == "claude" ? "Claude · " : "" } ?? ""
         let age = Fmt.elapsed(since: since)
@@ -94,7 +86,6 @@ struct ActivityInfo {
     }
 }
 
-/// One status dot in a fixed column. Meaning lives in the tooltip, never in a competing shape.
 struct StatusGlyph: View {
     let info: ActivityInfo
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -116,15 +107,12 @@ struct StatusGlyph: View {
     }
 }
 
-/// The working pulse (opacity 1 → 0.5 → 1 over 3.2 s) as a Core Animation layer animation: the render
-/// server drives it, so a list of working units costs the app no per-frame work.
 private struct PulseDot: NSViewRepresentable {
     let color: NSColor
 
     final class Dot: NSView {
         var color: NSColor = .clear { didSet { needsDisplay = true } }
         override func draw(_ dirtyRect: NSRect) { color.setFill(); NSBezierPath(ovalIn: bounds).fill() }
-        // Layers can drop animations when a reused row leaves the window; re-add on the way back.
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard window != nil, let layer, layer.animation(forKey: "pulse") == nil else { return }
@@ -171,8 +159,6 @@ enum Fmt {
         return f.string(from: Date(timeIntervalSince1970: t))
     }
 
-    /// A framework key as a label (§6.10): the namespace goes, underscores become spaces, sentence case:
-    /// `review.max_files` → "Max files", `strict` → "Strict". The raw key stays in the `Info` popover.
     static func humanize(_ key: String) -> String {
         let leaf = key.split(separator: ".").last.map(String.init) ?? key
         let words = leaf.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ").trimmingCharacters(in: .whitespaces)
@@ -180,7 +166,6 @@ enum Fmt {
         return String(first).uppercased() + words.dropFirst()
     }
 
-    /// Raw values a check may carry from the CLI: `True` → yes, `None` → —, `(3, 7)` → 3.7 (§3.17).
     static func clean(_ s: String) -> String {
         var out = s
         for (pattern, replacement) in [("\\bTrue\\b", "yes"), ("\\bFalse\\b", "no"), ("\\bNone\\b", "—"), ("\\((\\d+), (\\d+)\\)", "$1.$2")] {

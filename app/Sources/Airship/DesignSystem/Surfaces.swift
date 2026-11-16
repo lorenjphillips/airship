@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// Deterministic interaction states for mock previews; never changes application actions.
 enum APreviewState { case normal, hover, pressed, focus }
 private struct APreviewStateKey: EnvironmentKey { static let defaultValue = APreviewState.normal }
 extension EnvironmentValues {
@@ -40,7 +39,6 @@ struct ASidebarRow: ViewModifier {
     }
 }
 
-/// A quiet count, shared by navigation, disclosure rows and attention indicators.
 struct ACount: View {
     let count: Int
     var tone: Tone = .neutral
@@ -52,8 +50,6 @@ struct ACount: View {
     }
 }
 
-/// Styles the existing list/table without replacing delegates, selection, accessibility or keyboard
-/// handling. The window structure stays native.
 struct AListChrome: NSViewRepresentable {
     var sidebar = true
     var tableWidth: CGFloat? = nil
@@ -85,7 +81,6 @@ struct AListChrome: NSViewRepresentable {
         let tables = NSHashTable<NSTableView>.weakObjects()
         deinit { for o in observers { NotificationCenter.default.removeObserver(o) } }
         func start() {
-            // SwiftUI installs search and table views after the first hosting-view layout.
             timer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] timer in
                 guard let self else { timer.invalidate(); return }
                 self.polish(); self.passes += 1
@@ -125,7 +120,6 @@ struct AListChrome: NSViewRepresentable {
                         let fractions: [CGFloat] = table.tableColumns.count == 5 ? [0.23, 0.19, 0.26, 0.12, 0.20] : [0.30, 0.17, 0.17, 0.36]
                         if table.tableColumns.count == fractions.count {
                             table.columnAutoresizingStyle = .noColumnAutoresizing
-                            // The inset table adds 16 pt between content columns and 16 pt at each edge.
                             let contentWidth = max(240, width - 32 - CGFloat(fractions.count - 1) * 16)
                             for (column, fraction) in zip(table.tableColumns, fractions) {
                                 column.minWidth = 32; column.maxWidth = 10000; column.width = floor(contentWidth * fraction)
@@ -163,7 +157,6 @@ struct ATableFinish: ViewModifier {
     }
 }
 
-/// Borderless menu trigger sized to the toolbar's custom icon buttons.
 struct AToolbarMenuLabel: View {
     let symbol: String
     var width: CGFloat = 28

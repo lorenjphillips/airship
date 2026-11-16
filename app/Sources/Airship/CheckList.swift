@@ -13,8 +13,6 @@ enum CheckGrouping {
 
 func copyText(_ text: String) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(text, forType: .string) }
 
-/// `CheckList(checks:)` (system.md §3.17): rows with a `CheckMark`, heading, detail and remedy; the command as a
-/// `mono` chip with "Copy fix ⇧⌘C". Grouped fail → wait → warn → info; passes collapse into "N passed".
 struct CheckList: View {
     let checks: [Check]
     @State private var passedOpen = false
@@ -42,7 +40,6 @@ struct CheckList: View {
     }
 }
 
-/// One check: 28 h minimum, mark at x = 0, `small` heading in `text`, detail and remedy in `small` `text2`.
 struct CheckRow: View {
     let check: Check
     var body: some View {

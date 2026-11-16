@@ -46,7 +46,6 @@ struct HistorySearchPage: Decodable {
         if let page = response.data(as: HistorySearchPage.self) {
             let seen = Set(results.map(\.id))
             results += (page.results ?? []).filter { !seen.contains($0.id) }
-            // Keep the native result list bounded; a new query starts a fresh window.
             if results.count > 300 { results = Array(results.suffix(300)) }
             before = page.before; indexing = page.complete == false
             for warning in page.warnings ?? [] where !warnings.contains(warning) && warnings.count < 20 { warnings.append(warning) }
@@ -124,7 +123,6 @@ enum FindText {
                   let end = AttributedString.Index(range.upperBound, within: result) else { continue }
             result[start..<end].foregroundColor = P.accentText
             result[start..<end].backgroundColor = P.accentSoft
-            // Text reads SwiftUI's line style; the AppKit style is a separate attribute.
             result[start..<end].swiftUI.underlineStyle = .single
             result[start..<end].appKit.underlineStyle = ordinal == active ? .double : .single
         }

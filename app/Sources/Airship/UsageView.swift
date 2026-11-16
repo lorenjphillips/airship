@@ -38,7 +38,6 @@ struct UsageIndicator: View {
     }
 }
 
-/// Anchored to the sidebar-footer Usage button; Esc or a click outside closes it.
 struct UsagePopover: View {
     var hosts: [HostUsage]
 

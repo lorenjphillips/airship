@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// An invisible, zero-size key binding for a sheet-scoped shortcut (⌘1–3 for a segmented control, ⌘R for
-/// "Check again", ⌘1–6 for Settings panes). It is a `Button` only so SwiftUI routes the key; it never draws.
 struct ShortcutKey: View {
     let key: KeyEquivalent
     var modifiers: EventModifiers = .command

@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// Disclosure headers share button feedback without changing their 36 pt geometry.
 struct AChatToolStyle: ButtonStyle {
     @State private var hover = false
     @State private var focus = AFocus.shared

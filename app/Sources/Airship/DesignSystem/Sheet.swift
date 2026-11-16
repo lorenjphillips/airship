@@ -1,8 +1,5 @@
 import SwiftUI
 
-/// Sheet widths: two sizes only. `form` 480 for create and settings-like sheets, `wide` 600 for move and
-/// details; `ASheet` clamps them to the presenting window − 32 (never below 280). `narrow` and `standard` are
-/// the old names and both map to `form`.
 enum ASheetWidth {
     case form, wide
     static let narrow = ASheetWidth.form
@@ -11,8 +8,6 @@ enum ASheetWidth {
     static let minimum: CGFloat = 280
 }
 
-/// The width of the window a sheet is presented over, when the presenter can say (the main and Settings windows
-/// and the preview stage set it); `ASheet` otherwise asks AppKit for the sheet's parent window.
 private struct SheetPresenterWidthKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
 private struct SheetPresenterHeightKey: EnvironmentKey { static let defaultValue: CGFloat? = nil }
 extension EnvironmentValues {
@@ -20,11 +15,6 @@ extension EnvironmentValues {
     var sheetPresenterWidth: CGFloat? { get { self[SheetPresenterWidthKey.self] } set { self[SheetPresenterWidthKey.self] = newValue } }
 }
 
-/// `ASheet("Permissions · Studio", width: .standard, busy: false) { body } footer: { … }`:
-/// Legacy subtitle arguments remain title help only; the visible header contains one title.
-/// title row (one `title` per sheet, optional `Info`), optional one-line subtitle, hairline, scrolling body
-/// with gutter (16 pt) padding, hairline, footer. ⎋ cancels through `onCancel`. Errors render in the body as an
-/// `ErrorBlock`, never as a toast while the sheet is open.
 struct ASheet<Content: View, Footer: View>: View {
     let title: String
     var subtitle: String? = nil
@@ -47,7 +37,6 @@ struct ASheet<Content: View, Footer: View>: View {
         self.title = title; self.subtitle = subtitle; self.subtitleMono = subtitleMono; self.width = width; self.info = info; self.busy = busy; self.onCancel = onCancel; self.titleTrailing = AnyView(titleTrailing()); self.content = content(); self.footer = footer()
     }
 
-    /// The sheet's width: its class, clamped to the presenting window − 32 (§3.12) when that window is known.
     private var frameWidth: CGFloat {
         guard let available = presenterWidth ?? Self.presenterWindowWidth else { return width.points }
         return max(ASheetWidth.minimum, min(width.points, available - 32))
@@ -65,7 +54,6 @@ struct ASheet<Content: View, Footer: View>: View {
             .padding(.horizontal, Space.sheetPad).padding(.top, Space.x16).padding(.bottom, Space.x12)
             .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { headerHeight = $0 }
             Hairline()
-            // Keep 40 pt clear above and below; only the body scrolls.
             let limit = max(Space.x40, (presenterHeight ?? Self.presenterWindow?.contentLayoutRect.height ?? 760) - 80 - headerHeight - footerHeight - 2)
             ScrollView {
                 VStack(alignment: .leading, spacing: Space.formGap) { content }
@@ -76,7 +64,6 @@ struct ASheet<Content: View, Footer: View>: View {
             }
             .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height - $0.contentOffset.y - $0.containerSize.height > 1 } action: { _, v in moreBelow = v }
             .overlay(alignment: .bottom) {
-                // A 16 pt fade above the pinned footer while more content is below.
                 LinearGradient(colors: [P.canvas.opacity(0), P.canvas], startPoint: .top, endPoint: .bottom)
                     .frame(height: Space.gutter).opacity(moreBelow ? 1 : 0).allowsHitTesting(false)
                     .animation(Motion.hover, value: moreBelow)
@@ -100,9 +87,6 @@ struct ASheet<Content: View, Footer: View>: View {
         .accessibilityLabel(title)
     }
 
-    /// The window a sheet is attached to: the key window's sheet parent once the sheet is up, the key window
-    /// itself while it is still the presenter (first layout), else the main window. Nil when no window is known,
-    /// so a sheet rendered on its own (previews) keeps its class width.
     @MainActor static var presenterWindow: NSWindow? {
         let key = NSApp.keyWindow
         if let parent = key?.sheetParent { return parent }
@@ -120,7 +104,6 @@ struct ASheet<Content: View, Footer: View>: View {
 
 }
 
-/// The standard right-aligned footer: optional leading content, Cancel ⎋ and the one primary ⌘⏎.
 struct ASheetActions<Leading: View>: View {
     var cancel = "Cancel"
     let primary: String
@@ -152,9 +135,6 @@ extension ASheetActions where Leading == EmptyView {
     }
 }
 
-/// Presents `content` the way the app presents sheets: centred over a `scrim`, `r4`, `shadow.float`, clamped
-/// to the stage's width − 32. Used by the preview harness to show a sheet in context; the live app uses `.sheet`
-/// with the same look.
 struct ASheetStage<Content: View>: View {
     @ViewBuilder var content: Content
     var body: some View {

@@ -31,13 +31,11 @@ private final class SlowListings: @unchecked Sendable {
         let original = ExplorerListings.Context(root: "/synthetic/old", hidden: false, cwd: nil)
         loader.configure(original, directories: [original.root, "/synthetic/dir"])
         try await until { slow.count == 1 }
-        // The actor can execute a heartbeat while filesystem work is deliberately blocked.
         var heartbeat = false
         Task { @MainActor in heartbeat = true }
         try await until { heartbeat }
         for _ in 0..<100 { loader.refresh() }
         precondition(slow.count == 1, "polls overlapped")
-        // Change each part of the context while a scan is blocked. Only the final request survives.
         loader.configure(.init(root: original.root, hidden: true, cwd: nil), directories: [original.root])
         loader.configure(.init(root: original.root, hidden: true, cwd: "/synthetic/unit"), directories: [original.root])
         let current = ExplorerListings.Context(root: "/synthetic/new", hidden: true, cwd: "/synthetic/unit")
@@ -49,7 +47,6 @@ private final class SlowListings: @unchecked Sendable {
         slow.gate.signal()
         try await until { slow.count == 3 }
         precondition(loader.children[current.root]?.first?.name == "scan2")
-        // Collapse/reexpand during the directory scan: the old expansion must not publish.
         loader.configure(current, directories: [current.root])
         loader.configure(current, directories: [current.root, "/synthetic/dir"])
         for _ in 0..<100 { loader.refresh() }
@@ -58,7 +55,6 @@ private final class SlowListings: @unchecked Sendable {
         precondition(loader.children["/synthetic/dir"] == nil, "collapsed expansion result was applied")
         slow.gate.signal()
         try await until { loader.children["/synthetic/dir"]?.first?.name == "scan4" }
-        // A coalesced root poll may already be running. Closing cancels queued work and publication.
         loader.refresh()
         try await until { slow.count == 5 }
         let beforeStop = loader.children
@@ -67,7 +63,6 @@ private final class SlowListings: @unchecked Sendable {
         try await Task.sleep(nanoseconds: 50_000_000)
         precondition(slow.count == 5 && loader.children == beforeStop, "stop published or started work")
 
-        // Reopen before a canceled scan returns, even with identical context: its token is obsolete.
         loader.configure(current, directories: [current.root])
         try await until { slow.count == 6 }
         loader.stop()

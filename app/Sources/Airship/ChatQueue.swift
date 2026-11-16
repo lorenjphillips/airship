@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// The feed owns delivery state; the transcript owns user messages, so queued sends
-/// never create a second optimistic copy of a transcript event.
 struct ChatQueue: View {
     @Environment(AirshipStore.self) private var store
     let target: TermTarget

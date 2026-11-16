@@ -2,7 +2,6 @@ import AppKit
 import CoreGraphics
 import Foundation
 
-// iOS applies its own icon mask. Draw Ink edge to edge, using the canonical Formation paths.
 @main
 struct MobileIconRenderer {
     static func main() throws {

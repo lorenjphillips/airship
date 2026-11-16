@@ -133,7 +133,6 @@ public final class MobileStore {
         demoTransport = demo
         isDemo = true
         demoOffline = false
-        // This connection is memory-only and never reaches URLSession or the Keychain.
         guard let next = try? Connection(serverURL: "https://demo.invalid", token: "demo-only") else {
             connectionError = MobileError(.invalidInput, "The demo connection could not be created.")
             return
@@ -302,8 +301,6 @@ public final class MobileStore {
             guard generation == ticket else { return false }
             guard !Task.isCancelled else { writeStates[key] = .uncertain(.uncertain); return false }
             writeStates[key] = .succeeded(message)
-            // String equality folds canonically equivalent Unicode. Only clear the
-            // exact UTF-8 bytes submitted, leaving edits made during this write alone.
             if draft(for: key).utf8.elementsEqual(text.utf8) { drafts[key] = nil }
             return true
         } catch {
@@ -419,15 +416,11 @@ public final class MobileStore {
                     }
                     next += decisions.filter { inboxHostErrors[$0.host ?? ""] != nil }
                 } else {
-                    // Without failed-host identities no absence is authoritative.
                     inboxError = MobileError(.server, partial.message ?? "Inbox is incomplete. Refresh before answering.")
                     let received = Set(next.compactMap(\.reference))
                     next += decisions.filter { $0.reference.map { !received.contains($0) } ?? true }
                 }
             }
-            // An older GET can complete after a successful answer. IDs are unique:
-            // ignore stale open rows for acknowledged answers. A later uncertain
-            // delivery must remain visible even after a queued receipt.
             decisions = next.filter { decision in
                 decision.status == "delivery_unknown" || (decision.reference.map { !acknowledgedAnswers.contains($0) } ?? true)
             }

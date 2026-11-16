@@ -1,14 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// The headless preview harness (docs/spec/app.md §18). With `AIRSHIP_MOCK=1 AIRSHIP_PREVIEW=1` the app opens a
-/// borderless window showing one screen, optionally snapshots it to `AIRSHIP_SNAPSHOT=<png>` and exits.
-///
-/// - `AIRSHIP_PREVIEW_SCREEN=<name>` picks a screen from `screens`; `AIRSHIP_PREVIEW_LIST=1` prints the names and exits.
-/// - `AIRSHIP_SIZE=small|default|large` or `AIRSHIP_WIDTH` / `AIRSHIP_HEIGHT` set the window; sheets, Settings and pages take
-///   their natural size, and sheets at `large` are staged over the main window the way the app presents them.
-/// - `AIRSHIP_APPEARANCE=light|dark|system`, `AIRSHIP_SNAPSHOT_DELAY=<s>`, `AIRSHIP_KEYS=cmd+k,down,return`.
-/// - The older switches (`AIRSHIP_TERM`, `AIRSHIP_PALETTE`, `AIRSHIP_PERMSHEET`, …) still map onto screens.
 @MainActor enum PreviewWindow {
     static var window: NSWindow?
     static var ownsScopedKeys = false
@@ -24,7 +16,6 @@ import AppKit
         let note: String
         var settle: TimeInterval = 2
         var prepare: @MainActor (AirshipStore) async -> Void = { _ in }
-        /// Key events played after the window is up (the `AIRSHIP_KEYS` syntax); the environment overrides it.
         var keys: String? = nil
         let make: @MainActor (AirshipStore) -> AnyView
     }
@@ -35,7 +26,6 @@ import AppKit
         @MainActor func openUnit(_ s: AirshipStore, _ name: String) {
             if let (h, u) = unit(s, name) {
                 ShellState.shared.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: false)
-                // Existing composer/approval scenes model an operator who has taken over.
                 if u.needsTakeover, let target = s.terminal { s.takenOver.insert(s.takeoverKey(target)) }
                 if let target = s.terminal, !target.isPane { s.terminalModes[target.id] = false }
             }
@@ -47,8 +37,6 @@ import AppKit
             }
         }
         func sheet(_ v: some View) -> AnyView { AnyView(v) }
-        /// A small synthetic project for the Explorer preview: under the throwaway HOME that render-all.sh sets
-        /// (`CFFIXED_USER_HOME`), else under the temporary directory, never in a real home folder.
         func explorerTree() -> String {
             let env = ProcessInfo.processInfo.environment
             let base = env["CFFIXED_USER_HOME"] ?? (NSTemporaryDirectory() as NSString).appendingPathComponent("airship-explorer-preview")
@@ -197,7 +185,6 @@ import AppKit
             Screen(name: "chat-find-" + state, kind: .window, note: "Synthetic conversation find: " + state, prepare: { s in
                 openUnit(s, "build-auth")
                 s.findPreview = state
-                // Matching previews follow the real find navigation; only zero matches need a reading anchor.
                 s.chatPreviewAnchor = state == "zero" ? "event-111" : nil
             }) { s in AnyView(RootView().environment(s)) }
         }
@@ -260,7 +247,6 @@ import AppKit
             Screen(name: "chat-working", kind: .window, note: "Conversation with subtle activity and Stop", prepare: { s in openUnit(s, "planner"); (s.cli as? MockCLI)?.useTranscriptFixture("transcript-working"); s.chat.draft = "Summarize the retry change and the remaining tradeoffs." }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-empty", kind: .window, note: "Empty fresh session with prompt and chips", prepare: { s in await freshSession(s); (s.cli as? MockCLI)?.useTranscriptFixture("transcript-empty") }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "chat-terminal", kind: .window, note: "Terminal mode, existing Ghostty attachment", prepare: { s in openUnit(s, "planner"); if let t = s.terminal { s.terminalModes[t.id] = true } }) { s in AnyView(RootView().environment(s)) },
-            // Main window: the sidebar and the detail its selection drives
             Screen(name: "main", kind: .window, note: "Needs You: the inbox of decisions and dialogs beside the sidebar") { s in AnyView(RootView().environment(s)) },
             Screen(name: "decisions", kind: .window, note: "Needs You with the second decision selected (⌥⌘J): its card answers ⌘⏎ and the digits", prepare: { s in
                 if let id = s.decisions.dropFirst().first?.1.id { ShellState.shared.selection = .decision(id: id) }
@@ -342,13 +328,11 @@ import AppKit
             Screen(name: "toast-error", kind: .window, note: "an error toast with hint and command", prepare: { s in
                 s.toast = Toast(message: "Move failed at verify", hint: "Destination unreachable. Still on box-a, work intact.", command: "airship move resume mv-frozen", error: true, retry: {}, retryLabel: "Retry")
             }) { s in AnyView(RootView().environment(s)) },
-            // Setup / onboarding (the first-run states of app.md §4)
             Screen(name: "setup-location", kind: .window, note: "app needs to move to Applications", prepare: { s in setenv("AIRSHIP_SETUP", "app", 1); s.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-cli", kind: .window, note: "CLI not installed", prepare: { $0.onboarding = 1 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-update", kind: .window, note: "CLI too old", prepare: { $0.onboarding = 2 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-tmux", kind: .window, note: "tmux missing or too old", prepare: { $0.onboarding = 3 }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "setup-init", kind: .window, note: "init pending", prepare: { $0.onboarding = 4 }) { s in AnyView(RootView().environment(s)) },
-            // Terminal
             Screen(name: "other-terminals", kind: .window, note: "unmanaged remote terminals: idle shell, working agent and waiting runtime", prepare: { s in
                 ShellState.shared.openPanes.insert("box-a")
                 ShellState.shared.activate(RowID.pane(host: "box-a", ref: "default:%0").key, s, focusTerminal: false)
@@ -383,11 +367,9 @@ import AppKit
                 openUnit(s, "planner")
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "terminal-ended", kind: .window, note: "the terminal after attach ended", settle: 3.5, prepare: { s in openUnit(s, "planner"); if let t = s.terminal { s.terminalModes[t.id] = true }; s.termEnded = true }) { s in AnyView(RootView().environment(s)) },
-            // Palette
             Screen(name: "palette", kind: .window, note: "⌘K with an empty query", prepare: { $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "palette-query", kind: .window, note: "⌘K ranking a query", prepare: { $0.paletteQuery = "plan"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "palette-empty", kind: .window, note: "⌘K with no matches", prepare: { $0.paletteQuery = "qzx"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
-            // Sheets
             Screen(name: "shortcuts-chat", kind: .sheet(.wide), note: "Conversation keyboard reference") { s in sheet(ShortcutsSheet(initialFilter: "conversation").environment(s)) },
             Screen(name: "palette-chat", kind: .window, note: "Conversation commands and catalog caps", prepare: { s in openUnit(s, "build-auth"); s.paletteQuery = "conversation"; s.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "shortcuts", kind: .sheet(.wide), note: "⌘/ keyboard reference and the status legend") { s in sheet(ShortcutsSheet().environment(s)) },
@@ -543,7 +525,6 @@ import AppKit
             Screen(name: "checks", kind: .sheet(.standard), note: "Doctor sheet with a failing and a warning check", prepare: { s in let e = await s.cli.run(["doctor"]); s.doctorChecks = e.data(as: CheckReport.self)?.checks ?? [] }) { s in
                 sheet(ChecksSheet(checks: s.doctorChecks).environment(s))
             },
-            // In-app tour: every stop, plus the first-setup invitation and a zero-unit path.
             Screen(name: "tour-sidebar", kind: .window, note: "Guided tour step 1; no runtimes or CLI actions", prepare: { s in
                 clearUnits(s); GuidedTour.shared.start(s, at: 0)
             }) { s in AnyView(RootView().environment(s)) },
@@ -572,7 +553,6 @@ import AppKit
             Screen(name: "settings-appearance-sync", kind: .settings, note: "Appearance with optional OS sync enabled", prepare: { s in
                 s.settingsTab = "Appearance"; ThemeState.shared.choose("sync")
             }) { s in AnyView(SettingsView().environment(s)) },
-            // Settings
             Screen(name: "settings-general", kind: .settings, note: "Settings · General", prepare: { $0.settingsTab = "General" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-appearance", kind: .settings, note: "Settings · Appearance (theme and app icon)", prepare: { $0.settingsTab = "Appearance" }) { s in AnyView(SettingsView().environment(s)) },
             Screen(name: "settings-hosts", kind: .settings, note: "Settings · Hosts", prepare: { $0.settingsTab = "Hosts" }) { s in AnyView(SettingsView().environment(s)) },
@@ -631,8 +611,6 @@ import AppKit
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-hover", kind: .window, note: "forced sidebar hover") { s in AnyView(RootView().environment(s).environment(\.aPreviewState, .hover)) },
             Screen(name: "palette-themes", kind: .window, note: "searchable theme commands", prepare: { s in s.paletteQuery = "Theme:"; s.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
-            // Design system pages
-            // The Quit HUD mid-hold, on `raised` (behind-window blur can't be cached into a snapshot).
             Screen(name: "quit-hud", kind: .page, note: "the Hold ⌘Q to Quit HUD, 60 % held") { _ in
                 let m = QuitHUDModel(); m.progress = 0.6
                 return AnyView(QuitHUD(model: m).frame(width: 248, height: 76).background(P.raised, in: RoundedRectangle(cornerRadius: Radius.r4, style: .continuous)).padding(Space.x24).background(P.canvas))
@@ -651,19 +629,14 @@ import AppKit
             [Screen(name: "theme-\(theme.id)-main", kind: .window, note: "\(theme.name) · inbox", prepare: { _ in ThemeState.shared.choose(theme.id) }) { s in AnyView(RootView().environment(s)) },
              Screen(name: "theme-\(theme.id)-terminal", kind: .window, note: "\(theme.name) · Ghostty palette", settle: 3.5, prepare: { s in ThemeState.shared.choose(theme.id); openUnit(s, "planner") }) { s in AnyView(RootView().environment(s)) }]
         }
-        // Grouped sums keep this closure within the type checker's budget.
         let featureScreens: [Screen] = commandScreens + chatWorkScreens + attachmentScreens + findScreens + searchScreens
         return folderScreens + programmaticScreens + signInScreens + blockedScreens + featureScreens + staticScreens + themeScreens
     }()
 
     static func screen(named name: String) -> Screen? { screens.first { $0.name == name } }
 
-    /// Before the app starts: renders use the system's default (blue) accent whatever this Mac is set to, and
-    /// draw as the active app, since a headless launch can never become frontmost.
     static func prepareProcess() {
         let env = ProcessInfo.processInfo.environment
-        // Process-local accessibility probe: NSAppearance's accessibility names alias Aqua on some SDKs
-        // unless this flag is set. Never write the machine's accessibility preferences.
         if env["AIRSHIP_PREVIEW_CONTRAST"] == "high",
            let method = class_getInstanceMethod(NSWorkspace.self, #selector(getter: NSWorkspace.accessibilityDisplayShouldIncreaseContrast)) {
             let increased: @convention(block) (AnyObject) -> Bool = { _ in true }
@@ -681,7 +654,6 @@ import AppKit
         }
     }
 
-    /// The screen the environment asks for: `AIRSHIP_PREVIEW_SCREEN`, else the older switches, else `main`.
     static func requestedScreen(env: [String: String]) -> String {
         if let name = env["AIRSHIP_PREVIEW_SCREEN"], !name.isEmpty { return name }
         if env["AIRSHIP_PERMSHEET"] != nil { return "permissions" }
@@ -694,7 +666,6 @@ import AppKit
         return "main"
     }
 
-    /// Window size for a screen: explicit `AIRSHIP_WIDTH`/`AIRSHIP_HEIGHT` win; otherwise the size class, and `nil` means "fit the content".
     static func windowSize(for kind: Kind, size: Size, env: [String: String]) -> CGSize? {
         let w = env["AIRSHIP_WIDTH"].flatMap(Double.init) ?? env["AIRSHIP_SIDEBAR_WIDTH"].flatMap(Double.init)
         let h = env["AIRSHIP_HEIGHT"].flatMap(Double.init) ?? env["AIRSHIP_PREVIEW_HEIGHT"].flatMap(Double.init)
@@ -705,8 +676,8 @@ import AppKit
         switch kind {
         case .window: return pick(CGSize(width: 820, height: 540), CGSize(width: 1180, height: 760), CGSize(width: 1440, height: 1000))
         case .sheet: return size != .standard ? pick(CGSize(width: 820, height: 540), .zero, CGSize(width: 1440, height: 1000)) : (w != nil || h != nil ? CGSize(width: w ?? 480, height: h ?? 600) : nil)
-        case .settings: return pick(CGSize(width: 720, height: 480), CGSize(width: 720, height: 560), CGSize(width: 720, height: 800))   // the window's height range (§6.10)
-        case .page: return w != nil || h != nil ? CGSize(width: w ?? 820, height: h ?? 1000) : nil   // natural size
+        case .settings: return pick(CGSize(width: 720, height: 480), CGSize(width: 720, height: 560), CGSize(width: 720, height: 800))
+        case .page: return w != nil || h != nil ? CGSize(width: w ?? 820, height: h ?? 1000) : nil
         }
     }
 
@@ -775,8 +746,6 @@ import AppKit
             ? NSAppearance(named: dark ? .accessibilityHighContrastDarkAqua : .accessibilityHighContrastAqua) : base
         NSApp.appearance = appearance
         var root = screen.make(store)
-        // A sheet at `large`, or at an explicit window size, is staged over the main window the way the app
-        // presents it, so it clamps to that window's width (§3.12); otherwise it renders at its natural size.
         let explicitSize = env["AIRSHIP_WIDTH"] != nil || env["AIRSHIP_HEIGHT"] != nil
         if case .sheet = screen.kind, size != .standard || explicitSize {
             root = AnyView(ZStack { RootView().environment(store).disabled(true); ASheetStage { root } })
@@ -784,25 +753,17 @@ import AppKit
         var isPage = false
         if case .page = screen.kind {
             isPage = true
-            // Measure after width is known. NSHostingView's initial fittingSize can overestimate a
-            // wrapping page by thousands of points, leaving empty bands in an otherwise valid PNG.
             root = AnyView(root.fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGSize.self) { $0.size } action: { pageContentSize = $0 })
         }
-        // The public contrast value is read-only. Its SDK-exposed writable backing key is used only by
-        // this mock harness; shipping controls always read colorSchemeContrast supplied by macOS.
         if env["AIRSHIP_PREVIEW_CONTRAST"] == "high" { root = AnyView(root.environment(\._colorSchemeContrast, .increased)) }
         let host = NSHostingView(rootView: root)
-        // An explicit size pins the window; otherwise the hosting view sizes it to the content (sheets, Settings, pages).
         let explicit = windowSize(for: screen.kind, size: size, env: env)
         if explicit != nil { host.sizingOptions = [] }
-        // Sheets open at 640 pt so their inner scroll areas lay out, then the hosting view shrinks the window to fit.
         var isSheet = false, isWindow = false
         if case .sheet = screen.kind { isSheet = true }
         if case .window = screen.kind { isWindow = true }
         let frame = explicit ?? CGSize(width: max(200, host.fittingSize.width), height: max(isSheet ? 640 : 120, host.fittingSize.height))
-        // The main window is a real titled window with a unified toolbar, as the app shows it (the hosting view
-        // bridges the SwiftUI toolbar and title onto it); sheets, Settings and pages have no decorations.
         let style: NSWindow.StyleMask = isWindow ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView] : []
         let w = PreviewKeyWindow(contentRect: NSRect(x: 160, y: 100, width: frame.width, height: frame.height), styleMask: style, backing: .buffered, defer: false)
         if isWindow {
@@ -816,7 +777,6 @@ import AppKit
         if isWindow && !AWindowChrome.usesNativeSurfaces { w.titlebarAppearsTransparent = true }
         w.makeKeyAndOrderFront(nil)
         window = w
-        // Retire the launch window so one rendered row owns focus and each key is exercised once.
         for other in NSApp.windows where other !== w { other.close() }
         NSApp.activate(ignoringOtherApps: true)
         if let keys = env["AIRSHIP_KEYS"] ?? screen.keys { playKeys(keys) }
@@ -828,7 +788,6 @@ import AppKit
                     w.setContentSize(CGSize(width: frame.width, height: measured.height.rounded(.up)))
                     host.layoutSubtreeIfNeeded()
                 }
-                // A titled window is captured with its frame view, so the title bar, toolbar and traffic lights show.
                 let target: NSView = isWindow ? (w.contentView?.superview ?? host) : host
                 if let rep = target.bitmapImageRepForCachingDisplay(in: target.bounds) {
                     target.cacheDisplay(in: target.bounds, to: rep)
@@ -884,7 +843,6 @@ import AppKit
                         try? data.write(to: URL(fileURLWithPath: out).deletingPathExtension().appendingPathExtension("json"))
                     }
                 }
-                // Layout assertions (§10): a component wider than its slot fails the render after the snapshot is written.
                 if !LayoutAssert.violations.isEmpty {
                     for v in LayoutAssert.violations { NSLog("Airship preview %@: layout violation: %@", screen.name, v) }
                     exit(3)
@@ -908,7 +866,6 @@ import AppKit
         }
         override var canBecomeKey: Bool { true }
         override var canBecomeMain: Bool { true }
-        // A headless render cannot activate the app; draw the window as the frontmost one, the way it is used.
         override var isKeyWindow: Bool { true }
         override var isMainWindow: Bool { true }
     }
@@ -938,7 +895,6 @@ import AppKit
     }
 }
 
-/// Keep synthetic pending-message state outside the production chat and store.
 private struct ChatBrowsingPreview: View {
     @Environment(AirshipStore.self) private var store
     var body: some View {
@@ -1054,7 +1010,6 @@ private struct SessionReliabilityPreview: View {
     }
 }
 
-/// Native transcript ownership remains intact; this synthetic row is preview-only.
 private struct AttachmentPreviewRoot: View {
     @Environment(AirshipStore.self) private var store
     let sent: Bool

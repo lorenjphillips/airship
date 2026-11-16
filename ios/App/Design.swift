@@ -2,8 +2,6 @@ import AirshipMobileCore
 import SwiftUI
 import UIKit
 
-// Shared brand colours from docs/design/system.md. Native iOS controls keep their
-// platform behaviour, touch targets and Dynamic Type; desktop control sizes do not apply.
 enum MobilePalette {
     static let canvas = pair(0xFFFFFF, 0x0E0F12)
     static let sidebar = pair(0xF7F7F8, 0x14151A)

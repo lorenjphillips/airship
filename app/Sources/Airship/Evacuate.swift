@@ -3,9 +3,6 @@ import IOKit.ps
 import SwiftUI
 import AppKit
 
-// MARK: Evacuate
-
-/// Evacuate (`default`, ⌥⌘E): include orchestrators, When, the plan rows, Cancel · "Evacuate N units" ⌘⏎.
 struct EvacuateSheet: View {
     @Environment(AirshipStore.self) var store
     @Environment(\.dismiss) var dismiss
@@ -56,7 +53,6 @@ struct EvacuateSheet: View {
     }
     private func load() async {
         let key = requestKey; busy = false; loadedKey = nil; error = nil
-        // A read, not an action: no toast behind the sheet (§3.12); failures stay in the ErrorBlock below.
         let e = await store.cli.run(argv(dry: true))
         guard key == requestKey else { return }
         if e.succeeded { plan = e.data(as: EvacuatePlan.self) ?? EvacuatePlan(); loadedKey = key }
@@ -65,12 +61,10 @@ struct EvacuateSheet: View {
     private func argv(dry: Bool) -> [String] { ["evacuate", host, "--when", when] + (include ? ["--include-orchestrators"] : []) + (dry ? ["--dry-run"] : ["--operator"]) }
 }
 
-/// The evacuate offer (§6.9): an `ABanner(warn)` above Needs-you with Plan ⌥⌘E and Snooze ⌥⇧⌘E.
 struct EvacuateBanner: View {
     @Environment(AirshipStore.self) var store
     let reason: String
     var body: some View {
-        // esc dismisses the banner once nothing else (toast, filter, selection) claims it (§8.2).
         ABanner(tone: .warn, text: "Evacuate this Mac?", detail: reason, info: "Moves take a few minutes and need this Mac awake.",
                 actions: [AToastAction("Plan", key: Shortcuts.key(.evacuate)) { if let host = store.inventory.first(where: \.isLocal)?.id { store.sheet = .evacuate(host) } },
                           AToastAction("Snooze 30m", key: Shortcuts.key(.snoozeEvacuate)) { PowerWatch.snooze(store: store) }],
@@ -81,7 +75,6 @@ struct EvacuateBanner: View {
 @MainActor enum PowerWatch {
     static var assertion: IOPMAssertionID = 0
     static var snoozedUntil = Date.distantPast
-    /// Snooze the offer for 30 minutes (the banner's button, ⌥⇧⌘E and the palette share it).
     static func snooze(store: AirshipStore) { snoozedUntil = Date().addingTimeInterval(1800); store.evacuateOffer = nil }
     static func updateAssertion(store: AirshipStore) {
         let local = store.inventory.first(where: \.isLocal)?.id

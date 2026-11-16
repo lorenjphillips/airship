@@ -1,11 +1,6 @@
 import SwiftUI
 import AppKit
 
-// MARK: Sidebar (app.md §3, system.md §6.1)
-
-/// The window's source list: Needs You, Moves and History, then one collapsible section per host with its
-/// units (lanes nested under the orchestrator that started them) and its other panes. Selecting a row drives
-/// the detail: units open their native conversation or lane detail, panes open Terminal, pages show that page.
 struct SidebarView: View {
     @Environment(AirshipStore.self) private var store
     @State private var shell = ShellState.shared
@@ -13,8 +8,6 @@ struct SidebarView: View {
     var filterFocus: FocusState<Bool>.Binding
 
     var body: some View {
-        // A source list must take the split column's proposal, rather than letting
-        // a search field or a long row impose its intrinsic minimum on the column.
         GeometryReader { geometry in
             sourceList.frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
         }
@@ -77,7 +70,6 @@ struct SidebarView: View {
         .id(RowID.page(page).key)
     }
 
-    /// Shown while the status feed is down; rows keep their last state (app.md §2.2).
     private var reconnecting: some View {
         HStack(spacing: 6) {
             ProgressView().controlSize(.small)
@@ -88,8 +80,6 @@ struct SidebarView: View {
         .help("The status feed is restarting · rows show their last state")
     }
 }
-
-// MARK: Order
 
 @MainActor enum SidebarTree {
     static func tree(_ host: String, _ s: AirshipStore) -> SessionTree {
@@ -141,10 +131,6 @@ struct SidebarView: View {
     }
 }
 
-// MARK: Host section
-
-/// One host: its header (label and permission mode, the host menu), notices (not reporting, framework
-/// unavailable, drop state), its units, arriving moves and the collapsed "Other Terminals" group.
 struct SidebarHostSection: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -178,7 +164,6 @@ struct SidebarHostSection: View {
                     .foregroundStyle(P.text2)
                     .help("Arriving from \(move.from ?? "another host") · \(MovePhase.label(move.phase))")
                 }
-                // One empty state speaks for every empty host (the detail's); "No units" marks an empty host among busy ones.
                 if (status?.units ?? []).isEmpty, (status?.other ?? []).isEmpty, !store.allHostsEmpty, !store.filterActive {
                     Text("No units").foregroundStyle(P.text2)
                 }
@@ -201,7 +186,6 @@ struct SidebarHostSection: View {
     }
 
     @ViewBuilder private func notices(_ status: HostStatus?) -> some View {
-        // While the whole feed is down the sidebar's Reconnecting line speaks for every host.
         if store.feedUp, store.isStale(host), status != nil {
             TimelineView(.periodic(from: .now, by: 5)) { c in
                 Label("Not reporting · \(Fmt.elapsed(since: store.lastSeen[host]?.timeIntervalSince1970, now: c.date))", systemImage: "exclamationmark.triangle")
@@ -256,8 +240,6 @@ struct SidebarHostSection: View {
     }
 }
 
-/// The host header: its label plus a nondefault permission mode (amber for Full Access).
-/// Default policy remains in help and the Permissions sheet. Right-click for the host menu.
 struct SidebarHostHeader: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -302,8 +284,6 @@ struct SidebarHostHeader: View {
     }
 }
 
-/// Nondefault host policy as quiet text; Full Access is amber. Default policy is omitted, with a small
-/// warning dot only when a pending or degraded policy needs attention.
 struct HostModeIndicator: View {
     let mode: String?
     var note: String? = nil
@@ -321,7 +301,6 @@ struct HostModeIndicator: View {
     }
 }
 
-/// The host menu (header right-click, the Host menu bar menu shares the actions).
 @MainActor enum HostMenu {
     static func items(_ host: String, _ store: AirshipStore) -> [AMenuItem] {
         [AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(host) },
@@ -333,11 +312,6 @@ struct HostModeIndicator: View {
     }
 }
 
-// MARK: Unit row
-
-/// A unit on one line: its status mark, its name, and on the right either how many things it is waiting on you
-/// for, or how long it has been in its state. Everything else (reason, runtime, model, framework chips, move
-/// state) is in the tooltip and the Details popover (⌘I).
 struct UnitSidebarRow: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -364,7 +338,6 @@ struct UnitSidebarRow: View {
                         .help(store.launchCatalog.snapshot.account(host: host, id: account)?.identity ?? account)
                         .accessibilityLabel("Account " + AccountID.name(account))
                 }
-                // ASSUMED(The minimal tree keeps activity dots and plain counts instead of aggregate status chips.)
                 if childCount > 0 {
                     Text(String(childCount)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)
                     SidebarDisclosure(open: ShellState.shared.expandedParents.contains(host + ":" + unit.displayName), label: unit.displayName) {
@@ -388,7 +361,6 @@ struct UnitSidebarRow: View {
             PanelMenuItems(items: menuTail)
         }
         .popover(isPresented: $details, arrowEdge: .trailing) { PanelUnitDetails(host: host, unit: unit) }
-        // The toolbar's Details answers for the unit whose terminal is open; the row for any other.
         .onChange(of: ShellState.shared.detailsRequest) { _, r in
             if r == rowID, !isOpen { ShellState.shared.detailsRequest = nil; details = true }
         }
@@ -397,7 +369,6 @@ struct UnitSidebarRow: View {
 
     private var isOpen: Bool { store.terminal?.host == host && store.terminal?.target == unit.displayName }
 
-    /// Open decisions this unit asked plus its own blocking dialog.
     private var attention: Int {
         let decisions = (store.frames[host]?.decisions ?? []).filter { ($0.status == nil || $0.status == "open") && $0.asker?.unit == unit.displayName }.count
         return decisions + (unit.blocked != nil ? 1 : 0)
@@ -408,7 +379,6 @@ struct UnitSidebarRow: View {
         return s.isEmpty ? nil : s
     }
 
-    /// Activity and reason, runtime · model · effort · context, then every chip the row no longer draws.
     private var tooltip: String {
         let specs = [unit.runtime.map { $0 == "codex" ? "Codex" : $0 == "claude" ? "Claude" : $0 }, unit.model, unit.effort,
                      unit.ctx_limit.map { l in (unit.ctx_tokens.map { "\(Fmt.tokens($0)) of " } ?? "") + "\(Fmt.tokens(l)) context" }].compactMap { $0 }
@@ -448,7 +418,6 @@ struct UnitSidebarRow: View {
     }
 }
 
-/// Immediate, reversible unit actions shared by buttons, menus, the palette and keyboard.
 @MainActor enum UnitActions {
     static func stop(_ host: String, _ unit: Unit, _ s: AirshipStore) {
         Task { await run(host, unit, s, closing: false) }
@@ -457,7 +426,6 @@ struct UnitSidebarRow: View {
         Task { await run(host, unit, s, closing: true) }
     }
     static func run(_ host: String, _ unit: Unit, _ s: AirshipStore, closing: Bool) async {
-        // Mock actions only reach the injected runner; never construct a live CLI here.
         let name = unit.displayName
         let selection = s.terminal.map { s.chat.projectionIdentity($0, store: s) }
         let generation = s.termGeneration
@@ -494,7 +462,6 @@ struct UnitSidebarRow: View {
     }
 }
 
-/// How many things a unit waits on you for: a small orange count (orange is attention, §1.3).
 struct AttentionBadge: View {
     let count: Int
     var body: some View {
@@ -504,7 +471,6 @@ struct AttentionBadge: View {
     }
 }
 
-/// The chips a unit carries (app.md §6.1), as text and tone, for tooltips and the Details popover.
 @MainActor enum UnitChips {
     static func items(_ unit: Unit) -> [AChipRow.Item] {
         var items = (unit.framework?.chips ?? []).compactMap { c in c.text.map { AChipRow.Item($0, tone: Tone(c.tone), hint: c.hint, url: c.url.flatMap(URL.init(string:))) } }
@@ -524,8 +490,6 @@ struct AttentionBadge: View {
     }
 }
 
-/// The unit details popover (⌘I, Details in the menus and the toolbar): activity, runtime · model · effort ·
-/// context, session id (click copies), started, folder, and every chip.
 struct PanelUnitDetails: View {
     @Environment(AirshipStore.self) var store
     let host: String
@@ -560,7 +524,6 @@ struct PanelUnitDetails: View {
     }
 }
 
-/// The toolbar's Details (ⓘ, ⌘I) for the unit whose terminal is open: the same popover as the row's.
 struct UnitDetailsButton: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -576,10 +539,6 @@ struct UnitDetailsButton: View {
     }
 }
 
-// MARK: Pane row
-
-/// A tmux pane Airship does not manage, on one line: mark, title, activity. Selecting it attaches; the
-/// menu adopts it (in place, or as an orchestrator) or moves it.
 struct PaneSidebarRow: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -636,9 +595,6 @@ struct PaneSidebarRow: View {
     }
 }
 
-// MARK: New
-
-/// The kinds of unit (and a machine) the toolbar's New menu, the File menu and the empty state create.
 @MainActor enum NewMenu {
     static func items(_ store: AirshipStore) -> [AMenuItem] {
         [AMenuItem("New thread…", key: Shortcuts.key(.new)) { store.beginNew() },
@@ -647,7 +603,6 @@ struct PaneSidebarRow: View {
     }
 }
 
-/// Trailing disclosure occupies a fixed slot and never changes the leading text edge.
 struct SidebarDisclosure: View {
     let open: Bool
     let label: String
@@ -668,8 +623,6 @@ struct SidebarDisclosure: View {
     }
 }
 
-/// The sidebar's filter (⌘F): a plain SwiftUI field drawn entirely from theme tokens, so it never inherits
-/// AppKit search-field bezels, insets or clipping (Increase Contrast included). ⎋ clears it, then leaves it.
 struct SidebarFilter: View {
     @Binding var text: String
     var focused: FocusState<Bool>.Binding

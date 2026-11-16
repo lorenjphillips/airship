@@ -1,7 +1,5 @@
 import Foundation
 
-// Runs the bundled-CLI installer logic without an XCTest installation (app/Tests/check.sh dist compiles it with
-// swiftc against Model, CLI, Feed and CLIInstall). The XCTest twin is AirshipTests/CLIInstallTests.swift.
 @main struct CLIInstallHarness {
     static func check(_ condition: Bool, _ what: String) { if !condition { fatalError("CLIInstall regression: " + what) } }
 

@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 
-/// Production zoom persistence and limits without AppKit, windows or XCTest.
 @main struct ZoomHarness {
     static func main() {
         var checks = 0

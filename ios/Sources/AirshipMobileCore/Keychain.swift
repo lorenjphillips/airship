@@ -8,7 +8,6 @@ public protocol CredentialStore {
     func remove() throws
 }
 
-// Injected in tests: no test needs to open a user's Keychain.
 @MainActor
 protocol KeychainAccess {
     func read(_ query: [String: Any]) -> (OSStatus, Data?)

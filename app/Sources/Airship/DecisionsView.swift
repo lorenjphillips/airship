@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// One thing that needs the operator: an open decision or a runtime dialog on a unit or an unmanaged pane.
 enum NeedsItem: Identifiable {
     case decision(String, Decision)
     case dialog(host: String, target: String, blocked: Blocked, adoptFirst: Bool, canAnswer: Bool, owner: Unit? = nil)
@@ -14,9 +13,7 @@ enum NeedsItem: Identifiable {
     var host: String { switch self { case .decision(let h, _): return h; case .dialog(let h, _, _, _, _, _): return h } }
 }
 
-/// What the Needs You inbox lists (app.md §6.3): every open decision, then every blocking dialog, oldest first.
 @MainActor enum NeedsYou {
-    /// Every open item, narrowed by the sidebar search (question, asker, unit or host) while it holds text.
     static func items(_ store: AirshipStore) -> [NeedsItem] {
         let decisions = store.decisions.map { NeedsItem.decision($0.0, $0.1) }
         let blocked = store.units.filter { $0.1.blocked != nil }.sorted { ($0.1.blocked?.since ?? 0) < ($1.1.blocked?.since ?? 0) }
@@ -33,8 +30,6 @@ enum NeedsItem: Identifiable {
     }
 }
 
-/// A card in the inbox: a rounded, hairline-bordered surface with compact 10 pt padding. `current` marks the
-/// item ⌘⏎ and the digit keys answer (an accent border).
 struct InboxCard<Content: View>: View {
     var current = false
     var dimmed = false
@@ -48,8 +43,6 @@ struct InboxCard<Content: View>: View {
     }
 }
 
-/// A decision (§6.3): the question, who asked and when, its Context, the recommendation, the answers as
-/// buttons (Accept is the prominent one, ⌘⏎ on the current card) and a free answer. Moving decisions queue.
 struct DecisionCard: View {
     @Environment(AirshipStore.self) var store
     let host: String
@@ -220,7 +213,6 @@ struct DecisionCard: View {
     }
 }
 
-/// Runtime choices preserve the original ordinal and fingerprint; terminal-only dialogs never answer here.
 struct DialogCard: View {
     @Environment(AirshipStore.self) var store
     let host: String
@@ -366,7 +358,6 @@ struct DialogCard: View {
     }
 }
 
-/// Binds a button's key equivalent only when `enabled`, so exactly one card answers ⌘⏎.
 struct DefaultChord: ViewModifier {
     let enabled: Bool
     let key: KeyEquivalent

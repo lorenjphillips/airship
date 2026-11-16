@@ -1,8 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// View anchors use AppKit conversion so toolbar items and the Settings window share the same coordinates.
-/// These probes observe geometry only; they never replace native control delegates or event routing.
 enum TourTarget: Hashable { case sidebar, new, palette, palettePanel, terminal, details, appearance }
 private final class WeakTourView { weak var view: NSView?; init(_ view: NSView) { self.view = view } }
 
@@ -64,13 +62,10 @@ private final class WeakTourView { weak var view: NSView?; init(_ view: NSView) 
         store.paletteOpen = index == 2
         if index == 2 { store.paletteQuery = "" }
         else if index != 5 {
-            // The coach mark owns the keyboard. Keep an existing terminal attached without sending
-            // tutorial keystrokes into it; finish restores the saved responder.
             (ShellState.shared.mainWindow ?? PreviewWindow.window ?? NSApp?.keyWindow)?.makeFirstResponder(nil)
         }
         if index == 5 {
             store.settingsTab = "Appearance"
-            // Preview Settings is hosted in the snapshot window, not a second off-screen window.
             if !store.mock {
                 store.settingsOpen = true
                 ShellSettingsWindow.shared.set(open: true, store: store)
@@ -113,8 +108,6 @@ extension View {
     func tourAnchor(_ target: TourTarget) -> some View { background(TourProbe(target: target).allowsHitTesting(false)) }
 }
 
-/// A modeless, theme-aware coach mark. The scrim blocks accidental underlying actions while Next/Back
-/// expose actual UI. Escape always closes, even when the palette's search field has keyboard focus.
 struct TourStage: View {
     @Environment(AirshipStore.self) private var store
     @State private var tour = GuidedTour.shared
@@ -143,7 +136,7 @@ struct TourStage: View {
                             .offset(cardOrigin(spotlight, geo.size))
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture { } // Keep clicks off the live controls during the tour.
+                    .onTapGesture { }
                 }
             }
             .background(TourProbe(root: { if root !== $0 { root = $0 } }))
@@ -201,8 +194,6 @@ private struct SpotlightCutout: Shape {
     }
 }
 
-/// A labeled example in the real detail region when no terminal is open. No fixtures enter the store,
-/// no session is started, and nothing here can execute. The same real toolbar anchors are used when available.
 struct TourTerminalExample: View {
     @State private var tour = GuidedTour.shared
     var body: some View {

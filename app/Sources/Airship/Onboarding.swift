@@ -1,18 +1,10 @@
 import SwiftUI
 import AppKit
 
-// First run (docs/design/system.md §7): one Setup screen with a live checklist instead of five states. The
-// store still decides *that* setup is needed (`store.onboarding` 1–4 from `Store.launch`); this screen shows
-// every row at once, installs the bundled CLI through the CLI's own installer, runs `init` and re-checks.
-// `AIRSHIP_SETUP=<row>` previews the screen with that row failing (cli · update · tmux · claude · codex · init).
-
-/// The entry point `PanelView` renders while `store.onboarding != nil`.
 struct Onboarding: View {
     let step: Int
     var body: some View { SetupScreen(step: step) }
 }
-
-// MARK: Rows
 
 enum SetupRowState { case pending, running, pass, warn, fail }
 
@@ -23,7 +15,6 @@ struct SetupRow: Identifiable {
     var status: String
     var info: String? = nil
     var code: String? = nil
-    /// A shorter status for narrow columns; defaults to the status without its "installed ·" prefix.
     var shortStatus: String? = nil
     var id: String { kind.rawValue }
     var short: String { shortStatus ?? (status.hasPrefix("installed · ") ? String(status.dropFirst("installed · ".count)) : status) }
@@ -40,15 +31,11 @@ struct SetupRow: Identifiable {
     }
 }
 
-/// What `runtimes ls` reports per runtime (cli.md §runtimes).
 struct RuntimeRow: Codable { var name: String?; var installed: Bool?; var version: String?; var logged_in: Bool?; var remedy: String? }
 struct RuntimeList: Codable { var runtimes: [RuntimeRow]? }
 
-/// A failed step: shown as an `ErrorBlock` under its row.
 struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: String?; var command: String? }
 
-/// Derives the checklist from the store's doctor report, the bundled installer's probes and `runtimes ls`,
-/// and runs the setup sequence: install → init → rehost → re-check.
 @MainActor @Observable final class SetupModel {
     var runtimes: [RuntimeRow] = []
     var runtimesProbed = false
@@ -65,8 +52,6 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
         mock = env["AIRSHIP_MOCK"] == "1" || env["AIRSHIP_PREVIEW"] == "1"
         preview = env["AIRSHIP_SETUP"]
     }
-
-    // MARK: Derivation
 
     func rows(_ s: AirshipStore, step: Int) -> [SetupRow] {
         [cliRow(s, step), tmuxRow(s, step), runtimeRow(s, step, "claude"), runtimeRow(s, step, "codex")]
@@ -129,13 +114,10 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
         }
     }
 
-    /// A command inside a remedy sentence ("run `claude auth login`"), else the sentence itself when it looks like one.
     private func commandIn(_ remedy: String) -> String? {
         if let open = remedy.firstIndex(of: "`"), let close = remedy[remedy.index(after: open)...].firstIndex(of: "`") { return String(remedy[remedy.index(after: open)..<close]) }
         return remedy.split(separator: " ").count <= 3 ? remedy : nil
     }
-
-    // MARK: Probes
 
     func probe(_ s: AirshipStore, step: Int) async {
         if mock { return }
@@ -146,11 +128,8 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
         }
     }
 
-    // MARK: The primary
-
     func needsInstall(_ step: Int) -> Bool { step <= 2 }
 
-    /// Install → init → rehost → re-check, stopping at the first failure with an `ErrorBlock` under its row.
     func run(_ s: AirshipStore, step: Int) async {
         guard !busy, !needsAppMove else { return }
         busy = true; failure = nil

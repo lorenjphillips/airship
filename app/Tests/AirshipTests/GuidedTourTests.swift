@@ -51,7 +51,6 @@ final class GuidedTourTests: XCTestCase {
         let tour = GuidedTour()
         tour.start(store)
         tour.go(5, store)
-        // Mock previews host Settings in their snapshot window; simulate the real window state.
         store.settingsOpen = true
         tour.go(4, store)
         XCTAssertFalse(store.settingsOpen)

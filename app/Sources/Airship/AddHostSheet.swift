@@ -127,7 +127,6 @@ struct AddHostSheet: View {
     }
 }
 
-/// Synthetic state only; preview never starts sessions or contacts a machine.
 enum HostSetupPreview {
     static let checks = [
         Check(id: "ssh", level: "pass", title: "Secure connection", detail: "box-b"),

@@ -48,7 +48,6 @@ final class FeedLifecycleTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(Date().timeIntervalSince(start), 0.9)
     }
 
-    /// Restarts and stops must detach the old pipe: a handler left on a dead pipe fires forever and pins a core.
     @MainActor func testRestartsLeaveNoSpinningPipeMonitors() async throws {
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-feed-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -60,7 +59,7 @@ final class FeedLifecycleTests: XCTestCase {
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         var frame: XCTestExpectation? = expectation(description: "first frame")
         let feed = Feed(path: script.path, fixtures: nil, onLine: { line in
-            switch line { case .host, .beat: frame?.fulfill(); frame = nil; default: break }   // repeats dedupe to beats
+            switch line { case .host, .beat: frame?.fulfill(); frame = nil; default: break }
         }, onState: { _ in })
         feed.start(interval: 5)
         await fulfillment(of: [frame!], timeout: 3)

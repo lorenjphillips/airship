@@ -1,8 +1,5 @@
 import Foundation
 
-/// The app's only way to act: spawn the local `airship` CLI and read its JSON envelope. No ssh, git
-/// or tmux here; remote hosts are the CLI's business (`--host`).
-
 struct ShellResult: Sendable {
     var status: Int32
     var out: Data
@@ -19,7 +16,6 @@ final class ShellCancellation: @unchecked Sendable {
 }
 
 enum Shell {
-    /// Single-quote for a POSIX shell.
     static func q(_ s: String) -> String {
         if !s.isEmpty, s.allSatisfy({ $0.isLetter || $0.isNumber || "-_./:=@%+,".contains($0) }), s.allSatisfy(\.isASCII) {
             return s
@@ -29,7 +25,6 @@ enum Shell {
 
     static func join(_ argv: [String]) -> String { argv.map(q).joined(separator: " ") }
 
-    /// PATH for anything the app spawns: GUI apps start with a bare system PATH.
     static func path(_ base: String?) -> String {
         let extra = ["/opt/homebrew/bin", "/usr/local/bin"]
         let parts = (base ?? "/usr/bin:/bin:/usr/sbin:/sbin").split(separator: ":").map(String.init)
@@ -80,8 +75,6 @@ enum Shell {
         var bytes = [UInt8](repeating: 0, count: 65536)
         let deadline = ProcessInfo.processInfo.systemUptime + timeout
         while true {
-            // Drain output and send stdin within the same deadline. A child that
-            // closes or stops reading input must not crash or strand this worker.
             if inputOpen, let writer = inputPipe?.fileHandleForWriting {
                 if inputOffset < inputBytes.count {
                     let written = inputBytes.withUnsafeBytes {
@@ -112,7 +105,6 @@ enum Shell {
                 }
                 return ShellResult(status: -2, out: output[0], err: String(decoding: output[1], as: UTF8.self) + "\n" + (cancellation?.cancelled == true ? "Command cancelled" : "timed out after \(timeout) s"), timedOut: cancellation?.cancelled != true)
             }
-            // Sleep until there is output, EOF or exit; never spin while a command runs.
             let remaining = max(0, deadline - ProcessInfo.processInfo.systemUptime)
             if eof.allSatisfy({ $0 }) && !inputOpen {
                 exited = done.wait(timeout: .now() + min(remaining, 0.05)) == .success
@@ -127,7 +119,6 @@ enum Shell {
     }
 }
 
-/// Where things live on this Mac.
 enum AirshipPaths {
     static func home(_ env: [String: String] = ProcessInfo.processInfo.environment) -> String {
         if let h = env["AIRSHIP_HOME"], !h.isEmpty { return (h as NSString).expandingTildeInPath }
@@ -165,7 +156,6 @@ enum CLILocator {
     }
 }
 
-/// Argument and timeout rules shared by the real and mock runners.
 enum CLIArgs {
     static func connectionRead(_ args: [String]) -> Bool {
         if args.contains(where: { ["--repair", "--canary", "--live"].contains($0.split(separator: "=", maxSplits: 1).first.map(String.init) ?? "") }) { return false }
@@ -210,9 +200,7 @@ enum CLIArgs {
         return GateLane(host: target ?? "local", kind: kind)
     }
 
-    /// `args` plus `--host <h>` (unless already given) and `--json`.
     static func full(_ args: [String], host: String?) -> [String] {
-        // Option values may themselves look like globals or the argv separator.
         let valued: Set<String> = ["--accepts", "--access", "--account", "--request-id", "--path", "--prefix", "--app", "--apply", "--around", "--as", "--asker", "--attach", "--attach-range", "--attachment", "--attempt", "--base", "--base-url", "--before", "--block", "--branch", "--cap", "--carry", "--choose", "--code", "--confirm", "--context", "--conversation-revision", "--ctx-limit", "--cwd", "--dest-down", "--effort", "--emulate", "--evacuate-target", "--extends", "--extra-path", "--file", "--fingerprint", "--for", "--format", "--framework", "--full", "--header", "--heavy-slots", "--host", "--https-origin", "--ids", "--interval", "--key", "--launch-id", "--label", "--last-message", "--leave", "--limit", "--lines", "--message", "--min-disk-gb", "--min-free-pct", "--model", "--name", "--note", "--only", "--option", "--parallel", "--parent", "--permissions", "--port", "--prompt", "--prompt-file", "--provider", "--question", "--rec", "--rename", "--render", "--resume", "--revision", "--role", "--runtime", "--session", "--set", "--slots", "--ssh", "--state", "--status", "--statusline-command", "--tag", "--tags", "--tail", "--text", "--tier", "--timeout", "--to", "--unattended", "--unit", "--until", "--wait", "--weight", "--when", "--wire-api"]
         var options: [String] = [], tail: [String] = []
         var hasHost = false, hasJSON = false, i = 0
@@ -246,7 +234,6 @@ enum CLIArgs {
         return env
     }
 
-    /// The final envelope in a command's stdout: the last line carrying `ok` (event lines precede it).
     static func envelope(from out: Data) -> Envelope? {
         let lines = out.split(separator: UInt8(ascii: "\n"))
         for line in lines.reversed() {
@@ -286,7 +273,6 @@ protocol CLIRunner: AnyObject, Sendable {
     var path: String? { get }
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope
-    /// Start a long job with its output in `log`, never a pipe, so quitting the app never kills it.
     func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope
 }
 
@@ -395,7 +381,6 @@ final class CLI: CLIRunner, @unchecked Sendable {
     }
 }
 
-/// `AIRSHIP_MOCK=1`: reads come from `Fixtures/<command>.json`, actions return ok and are recorded.
 final class MockCLI: CLIRunner, @unchecked Sendable {
     let path: String? = "/mock/airship"
     let fixtures: URL?
@@ -415,8 +400,6 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
 
     private func record(_ argv: [String]) { lock.withLock { _calls.append(argv) } }
 
-    /// Fixture names to try, most specific first: `move check … --to box-b` → `move-check-dest`, `move-check`;
-    /// `move show mv-frozen` → `move-show-mv-frozen`, `move-show`.
     static func fixtureNames(_ args: [String]) -> [String] {
         let words = args.prefix { !$0.hasPrefix("-") && !$0.contains(":") }
         var names: [String] = []
@@ -468,7 +451,6 @@ final class MockCLI: CLIRunner, @unchecked Sendable {
     }
 }
 
-/// Synthetic fixtures (app/Fixtures). Times are stored as negative "seconds ago" so renders look live.
 enum Fixtures {
     static let timeKeys: Set<String> = ["observed_at", "resets_at", "ts", "since", "created", "started", "closed", "changed_at", "activity_since",
                                         "updated", "moved_at", "self_heal_at", "roster_at", "cooldown_until", "answered", "delivered_at", "last_used"]
@@ -488,7 +470,6 @@ enum Fixtures {
         }
     }
 
-    /// `AIRSHIP_FIXTURES`, else the nearest `Fixtures/status.jsonl` above the executable or the cwd.
     static func directory(env: [String: String] = ProcessInfo.processInfo.environment) -> URL? {
         if let p = env["AIRSHIP_FIXTURES"] { return URL(fileURLWithPath: p) }
         let fm = FileManager.default

@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// A readable answer with a stable key column and the complete payload in help.
 struct AChoiceRow: View {
     let label: String
     var number: Int? = nil

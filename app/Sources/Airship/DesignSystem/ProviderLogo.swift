@@ -1,7 +1,6 @@
 import SwiftUI
 import AppKit
 
-/// Official monochrome vendor marks; custom providers use a neutral model glyph.
 struct ProviderLogo: View {
     let brand: String?
     var body: some View {

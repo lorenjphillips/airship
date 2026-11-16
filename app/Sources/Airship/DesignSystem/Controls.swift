@@ -1,10 +1,6 @@
 import SwiftUI
 import AppKit
 
-// Inputs and selection controls (§3.4–3.7). None of these wrap a stock macOS control style.
-
-/// `AField("Name", text: $name, placeholder: "planner", mono: false, error: nil, info: "…")` (§3.4):
-/// 28 h, `surface` fill, 1px `borderStrong`, label above in `captionMedium`. Errors appear beneath in `badFg`.
 struct AField: View {
     var label: String? = nil
     @Binding var text: String
@@ -14,11 +10,8 @@ struct AField: View {
     var info: String? = nil
     var leading: Glyph? = nil
     var clearable = false
-    /// A `caption` `text3` note inside the field's trailing edge ("= 280K", "%").
     var trailing: String? = nil
-    /// A prefilled value opens selected, so typing replaces it (the Rename sheet).
     var selectAllOnFocus = false
-    /// Takes focus when it appears (the one field of a sheet).
     var autofocus = false
     var onSubmit: (() -> Void)? = nil
     @Environment(\.aPreviewState) private var preview
@@ -42,7 +35,6 @@ struct AField: View {
                     .onSubmit { onSubmit?() }
                     .onAppear { if autofocus { DispatchQueue.main.async { focused = true } } }
                     .onChange(of: focused) { _, on in
-                        // The field editor is first responder once focus lands; select on the next turn.
                         guard on, selectAllOnFocus else { return }
                         DispatchQueue.main.async { (NSApp.keyWindow?.firstResponder as? NSTextView)?.selectAll(nil) }
                     }
@@ -78,7 +70,6 @@ struct ASecretField: View {
     }
 }
 
-/// `ATextArea("Goal", text: $goal, placeholder: "…")` (§3.4): 2–6 lines, then scrolls; `mono` for arguments.
 struct ATextArea: View {
     var label: String? = nil
     @Binding var text: String
@@ -117,7 +108,6 @@ struct ATextArea: View {
     }
 }
 
-/// `ASwitch("Open at login", isOn: $on, info: "…")` (§3.5): 26 × 16 track, the whole row is the hit target.
 struct ASwitch: View {
     let label: String
     @Binding var isOn: Bool
@@ -153,8 +143,6 @@ struct ASwitch: View {
     private func toggle() { guard enabled else { return }; withAnimation(Motion.hover) { isOn.toggle() } }
 }
 
-/// `ACheck("New worktree", isOn: $on, info: "…")` (§3.5): 14 × 14 `r1` box, `accent` fill with the check glyph.
-/// `code` adds a `monoCaption` block to the Info popover (a framework flag's raw name).
 struct ACheck: View {
     let label: String
     @Binding var isOn: Bool
@@ -192,7 +180,6 @@ struct ACheck: View {
     private func toggle() { guard enabled else { return }; withAnimation(Motion.hover) { isOn.toggle() } }
 }
 
-/// A radio row (Permissions, Add machine): 36 h, 14 pt radio glyph, title `bodyMedium`, one `small` clause.
 struct ARadioRow<Mark: View>: View {
     let title: String
     var detail: String? = nil
@@ -248,7 +235,6 @@ extension ARadioRow where Mark == EmptyView {
     }
 }
 
-/// One entry of an `AMenu` / `APopup`.
 struct AMenuItem: Identifiable {
     let id: String
     let title: String
@@ -259,7 +245,6 @@ struct AMenuItem: Identifiable {
     var destructive = false
     var disabledReason: String? = nil
     var separatorBefore = false
-    /// A toggle that is currently on: the check column in `AMenu`, the system check mark in a context menu.
     var checked = false
     let action: () -> Void
     init(_ title: String, id: String? = nil, subtitle: String? = nil, key: String? = nil, destructive: Bool = false, disabledReason: String? = nil, separatorBefore: Bool = false, checked: Bool = false, modelDisplay: ModelDisplay? = nil, sectionTitle: String? = nil, action: @escaping () -> Void) {
@@ -267,7 +252,6 @@ struct AMenuItem: Identifiable {
     }
 }
 
-/// The custom menu (§3.7) for popups and the header's more-menu: `raised`, 6 pt padding, 28 h rows, key caps right.
 struct AMenu: View {
     let items: [AMenuItem]
     var selected: String? = nil
@@ -319,11 +303,6 @@ private struct AMenuRow: View {
     }
 }
 
-/// `APopup(label: "Host", value: "Studio", items: […])` (§3.6): a `secondary` button showing the value with a
-/// trailing chevron; opens an `AMenu`, or the custom `popover` content a caller supplies (the Model row's
-/// controls). The label sits above the control in `captionMedium` `text2` (the sheet form idiom, §3.4);
-/// `stacked: false` puts it to the left for inline rows. `muted` draws an inherited value in `text2`, and
-/// `badge` adds a neutral chip after it ("default").
 struct APopup: View {
     var modelDisplay: ModelDisplay? = nil
     var label: String? = nil
@@ -336,7 +315,6 @@ struct APopup: View {
     var stacked = true
     var muted = false
     var badge: String? = nil
-    /// The control's widest point; the Model row widens it so a model id, effort, context and chip fit.
     var maxWidth: CGFloat = 240
     var custom: AnyView? = nil
     @Environment(\.isEnabled) private var enabled
@@ -349,7 +327,6 @@ struct APopup: View {
     init(label: String? = nil, value: String, items: [AMenuItem], selected: String? = nil, size: AButtonSize = .md, info: String? = nil, help: String? = nil, stacked: Bool = true, muted: Bool = false, badge: String? = nil, modelDisplay: ModelDisplay? = nil) {
         self.modelDisplay = modelDisplay; self.label = label; self.value = value; self.items = items; self.selected = selected; self.size = size; self.info = info; self.help = help; self.stacked = stacked; self.muted = muted; self.badge = badge
     }
-    /// A popup whose popover is custom content instead of a menu.
     init<Popover: View>(label: String? = nil, value: String, size: AButtonSize = .md, info: String? = nil, help: String? = nil, stacked: Bool = true, muted: Bool = false, badge: String? = nil, maxWidth: CGFloat = 240, @ViewBuilder popover: () -> Popover) {
         self.label = label; self.value = value; self.items = []; self.size = size; self.info = info; self.help = help; self.stacked = stacked; self.muted = muted; self.badge = badge; self.maxWidth = maxWidth; self.custom = AnyView(popover())
     }
@@ -425,7 +402,6 @@ struct APopup: View {
 
 }
 
-/// A compact numeric stepper (terminal font size): `mono` value with −/+ icon buttons.
 struct AStepper: View {
     var label: String? = nil
     @Binding var value: Double
@@ -447,16 +423,11 @@ struct AStepper: View {
     }
 }
 
-// MARK: Form column
-
-/// Set inside a sheet body: popups fill the field column so every control shares both edges.
 private struct AFormFillKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var aFormFill: Bool { get { self[AFormFillKey.self] } set { self[AFormFillKey.self] = newValue } }
 }
 
-/// One form row: the label with an optional accessory (permission mark, info) immediately after it, then the
-/// control filling the field column.
 struct AFormRow<Content: View, Accessory: View>: View {
     let label: String
     var info: String? = nil

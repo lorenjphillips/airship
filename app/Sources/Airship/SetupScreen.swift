@@ -1,8 +1,6 @@
 import SwiftUI
 import AppKit
 
-// MARK: Screen
-
 struct SetupScreen: View {
     @Environment(AirshipStore.self) var store
     let step: Int
@@ -38,7 +36,6 @@ struct SetupScreen: View {
                         }
                     }
                     if regression {
-                        // The collapsed passes read as one more row: pass mark in the mark column, text at the text edge.
                         let passed = rows.filter { $0.state == .pass }.count
                         HStack(spacing: Space.x8) {
                             CheckMark("pass").frame(width: 16, alignment: .leading)
@@ -60,7 +57,6 @@ struct SetupScreen: View {
                             .help(Shortcuts.help("Check again", .reconnect))
                     }
                     .buttonStyle(.airship())
-                    // Why the primary waits, inline, with somewhere for the copied fix to go (§7.3).
                     if let reason = primaryBlock(rows), rows.contains(where: { $0.state == .fail && $0.kind == .tmux }) {
                         HStack(spacing: Space.x8) {
                             Text(reason).textStyle(.caption).foregroundStyle(P.text2).lineLimit(2)
@@ -80,7 +76,6 @@ struct SetupScreen: View {
                     .padding(.leading, -(Space.textEdge - Space.x8 - 16))
                 }
             }
-            // A readable column on the leading edge, with the window's standard margins.
             .frame(maxWidth: 520, alignment: .leading)
             .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, Space.x24)
             .frame(maxWidth: .infinity, alignment: .topLeading)
@@ -106,7 +101,6 @@ struct SetupScreen: View {
         if model.needsInstall(step) { return step == 2 ? "Update and set up" : "Install and set up" }
         return noRuntime ? "Set up anyway" : "Set up"
     }
-    /// Why the primary is disabled, as its tooltip; nil when it can run.
     private func primaryBlock(_ rows: [SetupRow]) -> String? {
         if model.needsAppMove { return "Move Airship to Applications first" }
         if rows.first(where: { $0.kind == .tmux })?.state == .fail { return "Install tmux first" }
@@ -115,9 +109,6 @@ struct SetupScreen: View {
     }
 }
 
-/// One 28 h checklist row, three parts: mark + name (+ info right after it) | status in `caption` with the tone
-/// colour (sans) | one trailing `sm` action slot, so every action ends on the column edge. Installing and
-/// updating belong to the primary button alone.
 private struct SetupRowView: View {
     let row: SetupRow
 
@@ -133,7 +124,6 @@ private struct SetupRowView: View {
                 status(row.short)
             }
             .frame(maxWidth: .infinity, alignment: .trailing)
-            // The slot is a real view even when empty, so every status ends on the same edge.
             ZStack(alignment: .trailing) {
                 Color.clear.frame(width: 80, height: 24)
                 action

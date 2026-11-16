@@ -1,6 +1,5 @@
 import SwiftUI
 
-/// The leading 16 pt mark of a palette row (system.md §3.18).
 enum PaletteMark {
     case none, plus, info, status(ActivityInfo), permission(String?), decision, dialog
 }
@@ -12,7 +11,6 @@ struct PaletteCommand: Identifiable {
     var subtitle: String? = nil
     var keywords = ""
     var searchOnly = false
-    /// The key cap shown at the right, written as the cap reads ("⌥⌘P"); the chord itself is routed elsewhere.
     var key: String? = nil
     var mark: PaletteMark = .none
     var destructive = false
@@ -35,16 +33,13 @@ enum PaletteScoring {
     }
 }
 
-/// Pure grouping, recents and sizing rules of the palette (testable without a store).
 enum PaletteLayout {
     static let recentsKey = "paletteRecents", recentsLimit = 5, rowH: CGFloat = 32, headerH: CGFloat = Space.groupH + Space.x2, listPad: CGFloat = Space.x8
-    /// Stable partition by group, groups in order of first appearance.
     static func grouped(_ rows: [PaletteCommand]) -> [PaletteCommand] {
         var order: [String] = []
         for r in rows where !order.contains(r.group) { order.append(r.group) }
         return order.flatMap { g in rows.filter { $0.group == g } }
     }
-    /// Empty query: a "Recent" group of still-resolving ids first (most recent first), then the rest without those.
     static func withRecents(_ rows: [PaletteCommand], all: [PaletteCommand], recents: [String]) -> [PaletteCommand] {
         var seen = Set<String>()
         let recent: [PaletteCommand] = recents.compactMap { id in
@@ -53,11 +48,9 @@ enum PaletteLayout {
         }.prefix(recentsLimit).map { $0 }
         return recent + rows.filter { !seen.contains($0.id) }
     }
-    /// `id` moved to the front, de-duplicated, capped.
     static func recording(_ id: String, in recents: [String]) -> [String] { Array(([id] + recents.filter { $0 != id }).prefix(recentsLimit)) }
     static func headerCount(_ rows: [PaletteCommand]) -> Int { rows.indices.filter { $0 == 0 || rows[$0 - 1].group != rows[$0].group }.count }
     static func contentHeight(_ rows: [PaletteCommand]) -> CGFloat { CGFloat(rows.count) * rowH + CGFloat(headerCount(rows)) * headerH + listPad }
-    /// min(content, available): the list scrolls past it; the footer stays outside.
     static func listHeight(content: CGFloat, available: CGFloat) -> CGFloat { min(content, max(rowH * 2, available)) }
     static func loadRecents(_ defaults: UserDefaults = .standard) -> [String] {
         guard let a = defaults.object(forKey: recentsKey) as? [Any] else { return [] }
@@ -69,8 +62,6 @@ enum PaletteLayout {
     }
 }
 
-/// Every action as a palette entry with its key cap (§3.18). Groups, in the order shown with an empty query:
-/// CREATE · NEEDS YOU · UNITS · HOSTS · OTHER PANES · HISTORY (search only) · AIRSHIP.
 @MainActor enum Palette {
     static let groups = ["Conversation", "Create", "Needs you", "Units", "Hosts", "Other Terminals", "History", "Airship"]
 
@@ -95,7 +86,6 @@ enum PaletteLayout {
         c.append(PaletteCommand(id: "add-host", group: "Create", title: "Add machine…", keywords: "host ssh remote", key: Shortcuts.key(.addHost), mark: .plus) { s.sheet = .addHost })
         for (host, decision) in s.decisions {
             guard let id = decision.id else { continue }
-            // No key cap: ⌥⌘J is "Next decision", not a chord to this one (caps only name chords that run that exact command).
             c.append(PaletteCommand(id: "decision-\(id)", group: "Needs you", title: decision.question ?? id, subtitle: "\(decision.asker?.unit ?? "operator") · \(s.label(host))", keywords: "answer decision inbox", mark: .decision) { s.revealDecision(id) })
         }
         for (host, unit) in s.units where unit.blocked != nil {
@@ -212,8 +202,6 @@ enum PaletteLayout {
     }
 }
 
-/// ⌘K (§3.18): width min(560, window − 32), `raised`, `r4`, `shadow.float`, over a `scrim`. Up to 8 rows of 32 h,
-/// grouped under `micro` headers with an empty query, one ranked list with a query.
 struct CommandPaletteView: View {
     @Environment(AirshipStore.self) var store
     @FocusState private var focused: Bool
@@ -233,7 +221,6 @@ struct CommandPaletteView: View {
     private func card(width: CGFloat, availableHeight: CGFloat) -> some View {
         @Bindable var store = store
         let rows = Palette.results(store)
-        // Chrome: input 44 + 2 hairlines + footer 28; 96 stays clear of the window.
         let listH = PaletteLayout.listHeight(content: PaletteLayout.contentHeight(rows), available: GuidedTour.shared.step == 2 ? PaletteLayout.headerH + PaletteLayout.rowH * 2 + PaletteLayout.listPad : availableHeight - 96 - 44 - 28 - 2)
         let compact = width < 420
         return VStack(spacing: 0) {
@@ -294,8 +281,6 @@ struct CommandPaletteView: View {
     }
 }
 
-/// One palette row (32 h): leading mark, title `body`, subtitle `caption` after "·", right: the key cap, right-aligned at the row's trailing inset.
-/// Selected: `hover` fill and the accent bar. Destructive entries draw `badFg`.
 struct PaletteRow: View {
     let cmd: PaletteCommand
     let selected: Bool

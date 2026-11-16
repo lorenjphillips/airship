@@ -1,10 +1,6 @@
 import SwiftUI
 import AppKit
 
-// MARK: Move sheet
-
-/// Move (`wide`, ⇧⌘M or drop): When, permissions on the destination, CARRIES · LEAVES · PLAN, the checks,
-/// Cancel · Check again ⌘R · Move ⌘⏎.
 struct MoveSheet: View {
     @Environment(AirshipStore.self) var store
     @Environment(\.dismiss) var dismiss

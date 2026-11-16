@@ -1,7 +1,5 @@
 import SwiftUI
 
-// Buttons (§3.1–3.3). Every button in the app is one of these; no stock macOS button style is used.
-
 enum AButtonKind { case primary, secondary, quiet, destructive, destructiveFilled, link
     static let ghost = AButtonKind.quiet }
 
@@ -13,10 +11,6 @@ enum AButtonSize {
     var type: AType { self == .sm ? .captionMedium : .bodyMedium }
 }
 
-/// `AButton("Reconnect", kind: .secondary, size: .md, key: "⌘R") { … }`
-/// The tooltip is mandatory and carries the key; the cap shows at every size (14 pt at `sm`) unless the column
-/// is compact; `loading` swaps the label for an arc and keeps the width.
-/// `glyph` draws a hairline glyph before the label (the footer's `+ New`), never a typed symbol.
 struct AButton: View {
     let label: String
     var kind: AButtonKind = .secondary
@@ -55,7 +49,6 @@ struct AButton: View {
             HStack(spacing: Space.x4) {
                 if let glyph { GlyphView(glyph: glyph, size: .sm, color: glyphColor).padding(.leading, -Space.x2) }
                 Text(label).lineLimit(1).fixedSize(horizontal: true, vertical: false)
-                // Every size shows its cap (a 14 pt one at `sm`); only a narrow column (< 360 pt) drops them.
                 if let key, (!compact || prominentKey), kind != .link {
                     KeyCap(key, dim: !prominentKey, onFill: dimmed ? nil : kind == .primary ? P.onAccent : kind == .destructiveFilled ? P.onBad : nil, compact: size == .sm).padding(.leading, Space.x2)
                 }
@@ -105,7 +98,6 @@ struct AButtonStyle: ButtonStyle {
         .animation(Motion.hover, value: hovering)
     }
 
-    /// Disabled (not loading): a neutral fill and a `text3` label for every kind, no accent or destructive wash.
     private var dimmed: Bool { !enabled && !loading }
 
     private func foreground(pressed: Bool, hovering: Bool) -> Color {
@@ -141,7 +133,6 @@ struct AButtonStyle: ButtonStyle {
     }
 }
 
-/// Shared icon control for the custom glyph set and the toolbar's SF Symbols.
 struct AIconButton: View {
     var glyph: Glyph = .info
     var symbol: String? = nil
@@ -201,9 +192,6 @@ extension ButtonStyle where Self == AButtonStyle {
     }
 }
 
-/// `APill(help: "Permissions · Asks first  ⌥⌘P") { PermissionMark(…) }` (§3.9): a clickable pill around a mark
-/// or a short label, 20 h, `r2`; hover `hover`, pressed `active`, focus ring, mandatory tooltip with the key.
-/// Used by the host header's permission pill, Settings' permission cells and the footer's Full Access count.
 struct APill<Content: View>: View {
     var help: String
     var key: String? = nil
@@ -242,7 +230,6 @@ struct APillStyle: ButtonStyle {
     }
 }
 
-/// One segment of `ASegmented`.
 struct ASegment<T: Hashable>: Identifiable {
     let value: T
     let label: String
@@ -250,8 +237,6 @@ struct ASegment<T: Hashable>: Identifiable {
     init(_ value: T, _ label: String) { self.value = value; self.label = label }
 }
 
-/// Segmented control (§3.3): `inset` track, sliding `pill` with a hairline in both appearances, ←/→ and 1–n
-/// when focused. Max four segments.
 struct ASegmented<T: Hashable>: View {
     let segments: [ASegment<T>]
     @Binding var selection: T
@@ -314,15 +299,11 @@ struct ASegmented<T: Hashable>: View {
 }
 
 extension ASegmented where T == String {
-    /// `ASegmented(["System", "Light", "Dark"], selection: $theme)` with the labels as values.
     init(_ labels: [String], selection: Binding<String>, size: AButtonSize = .md) {
         self.init(labels.map { ASegment($0, $0) }, selection: selection, size: size)
     }
 }
 
-// MARK: Environment
-
-/// Set by narrow columns (< 360 pt) so buttons drop their key caps.
 private struct ACompactKey: EnvironmentKey { static let defaultValue = false }
 extension EnvironmentValues {
     var aCompact: Bool { get { self[ACompactKey.self] } set { self[ACompactKey.self] = newValue } }

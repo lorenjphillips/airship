@@ -38,7 +38,6 @@ enum DefaultContextSelection {
     static func argv(runtime: String, context: String, percent: String) -> [String] {
         ["models", "ctx", runtime, !context.isEmpty ? context : percent == "auto" ? "auto" : "\(percent)%"]
     }
-    /// One field holds the refresh point: "70" (percent), "auto", or an absolute token count above 100.
     static func argv(runtime: String, field: String) -> [String] {
         let v = field.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: "%", with: "")
         if let n = Int(v), n > 100 { return argv(runtime: runtime, context: String(n), percent: "") }
@@ -50,10 +49,6 @@ enum DefaultContextSelection {
     }
 }
 
-// MARK: Shared pickers
-
-/// The model popup (§6.8): grouped roster, the inherit/default item first, Codex's "Show hidden", Claude's
-/// "Add model id…" which turns the popup into a `mono` field.
 struct ModelPopup: View {
     @Binding var model: String
     let models: [ModelEntry]
@@ -103,7 +98,6 @@ struct ModelPopup: View {
     }
 }
 
-/// Effort as a segmented control ("Default" + efforts; a popup above four or when `compact`).
 struct EffortControl: View {
     @Binding var effort: String
     let efforts: [String]
@@ -124,7 +118,6 @@ struct EffortControl: View {
     }
 }
 
-/// "Window 1M · assumed" with "Set window…" revealing a `mono` field; `onSet` receives the token count.
 struct WindowCaption: View {
     let model: ModelEntry?
     var onlyAssumed = false
@@ -151,9 +144,6 @@ struct WindowCaption: View {
     private func commit() { if let n = Int(text) { onSet?(n); editing = false } }
 }
 
-// MARK: Settings → Defaults
-
-/// The usual choices stay visible; role, host, context and framework details share one disclosure.
 struct DefaultsSettings: View {
     @Environment(AirshipStore.self) var store
     @State private var host = ""
@@ -281,7 +271,6 @@ struct DefaultsSettings: View {
     }
 }
 
-/// Shared model and effort row; inherited values remain empty overrides.
 private struct DefaultModelCell: View {
     @Environment(AirshipStore.self) var store
     let runtime: String
@@ -345,8 +334,6 @@ private struct DefaultModelCell: View {
     }
 }
 
-/// "Refresh at [70 %  = 280K]" once per runtime; saves on ⏎ (`models ctx`). The unit and the computed limit live
-/// inside the field as trailing captions; "auto" and absolute counts show no "%".
 private struct ContextDefaultRow: View {
     @Environment(AirshipStore.self) var store
     let runtime: String
@@ -369,7 +356,6 @@ private struct ContextDefaultRow: View {
         .animation(Motion.fast, value: saved)
         .task(id: defaults) { field = DefaultContextSelection.field(runtime: runtime, defaults: defaults) }
     }
-    /// "%" only for a percentage, then the computed limit.
     private var trailing: String? {
         let v = field.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: "%", with: "")
         let percent = Int(v).map { $0 <= 100 } ?? (v.isEmpty && runtime != "codex")

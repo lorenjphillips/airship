@@ -1,8 +1,6 @@
 import Foundation
 import Observation
 
-/// One app-wide zoom, shared by type, spacing, native editors and the live terminal.
-/// Native window geometry stays in points; content reflows inside it.
 @Observable final class ZoomState {
     static let shared = ZoomState()
     static let key = "appZoomLevel"

@@ -30,17 +30,12 @@ struct AirshipApp: App {
         .windowToolbarStyle(.unified)
         .defaultSize(width: 1180, height: 760)
         .commands {
-            // View › Show/Hide Sidebar (⌃⌘S) from the system.
             SidebarCommands()
             ShellMenus(store: store)
         }
     }
 }
 
-// MARK: Menu bar (system.md §6.11), generated from `Shortcuts.all`
-
-/// Every menu item reads its title, key and enabled state from the shortcut table, so menus, tooltips, the
-/// palette and the ⌘/ sheet cannot disagree.
 struct ShellMenus: Commands {
     let store: AirshipStore
     var body: some Commands {
@@ -65,7 +60,6 @@ struct ShellMenus: Commands {
     }
 
     @CommandsBuilder private var edit: some Commands {
-        // One Edit › Undo: visible unit recovery takes priority; permission recovery yields to editors.
         CommandGroup(replacing: .undoRedo) {
             let canUndo = ShellActions.enabled(.undoAction, store)
             Button(canUndo ? (store.toast?.undoLabel ?? "Undo") : "Undo") {
@@ -165,7 +159,6 @@ struct ShellMenus: Commands {
     @CommandsBuilder private var viewAndHelp: some Commands {
         CommandGroup(before: .toolbar) {
             Menu("Appearance") {
-                // ⌃⌘1–3 (the `appearance` digit range), expanded here the way Go expands ⌘1–9.
                 ForEach(Array(Appearance.allCases.enumerated()), id: \.element) { i, a in
                     Button(a.label) { ShellActions.perform(.appearance, store, n: i + 1) }
                         .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: Shortcuts.find(.appearance).chord?.mods.event ?? [.control, .command])
@@ -206,8 +199,6 @@ struct ShellMenus: Commands {
         }
     }
 }
-
-// MARK: App delegate
 
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     var store: AirshipStore?
@@ -253,11 +244,9 @@ struct ShellMenus: Commands {
         }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
-    /// A ⌘Q that reached Quit anyway (a view took it as a key equivalent) still has to be held (system.md §3.19).
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         HoldToQuit.shared.shouldTerminate(NSApp.currentEvent) ? .terminateNow : .terminateCancel
     }
-    /// Clicking the Dock icon with the window closed brings it back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows, let w = ShellState.shared.mainWindow ?? NSApp.windows.first(where: { $0.canBecomeMain }) { w.makeKeyAndOrderFront(nil) }
         return true
@@ -265,7 +254,6 @@ struct ShellMenus: Commands {
     func applicationWillTerminate(_ notification: Notification) { store?.shutdown(); router?.stop(); network?.cancel(); healthTimer?.invalidate() }
 }
 
-/// `AIRSHIP_DUMP_MENU=1`: print the menu bar as "Menu › Item<TAB>keys" and exit, for the conflict audit.
 @MainActor enum ShellMenuDump {
     static func printAndExit() {
         func keys(_ item: NSMenuItem) -> String {
@@ -291,11 +279,6 @@ struct ShellMenus: Commands {
     }
 }
 
-// MARK: Root layout (system.md §5)
-
-/// The main window: a `NavigationSplitView` with the source-list sidebar and a detail driven by its selection,
-/// a unified toolbar carrying the selected unit's actions, New and Search, and the sidebar's filter field (⌘F).
-/// First-run setup takes the whole window until it is done.
 struct RootView: View {
     @Environment(AirshipStore.self) var store
     @State private var shell = ShellState.shared
@@ -320,8 +303,6 @@ struct RootView: View {
                         .navigationSplitViewColumnWidth(min: 220, ideal: 260, max: 380)
                 } detail: {
                     DetailView()
-                        // The native inspector consumes detail width too. A fixed 440 pt
-                        // minimum over-constrains narrow three-column windows.
                         .frame(minWidth: 0, maxWidth: .infinity)
                         .navigationTitle(titleBinding)
                         .toolbar { ShellToolbar() }
@@ -346,12 +327,10 @@ struct RootView: View {
             if old != nil && new == nil && !store.mock { GuidedTour.shared.offer() }
         }
         .sheet(item: Binding(get: { store.settingsOpen ? nil : store.sheet }, set: { store.sheet = $0 })) { sheet in appSheetView(sheet, store: store).environment(store) }
-        // Sheets clamp to the window they are attached to (§3.12).
         .environment(\.sheetPresenterWidth, windowWidth)
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
         .onChange(of: store.terminal) { _, term in
             if let term { shell.lastTerminal = term }
-            // Closing the terminal (⌘W) shows the page again; the selection follows so ⌘⏎ answers there.
             else if store.pendingSession == nil, case .unit? = shell.selection { shell.panel.id = RowID.page(shell.page).key }
             else if store.pendingSession == nil, case .pane? = shell.selection { shell.panel.id = RowID.page(shell.page).key }
         }
@@ -367,7 +346,6 @@ struct RootView: View {
         }
     }
 
-    /// The single window title names what the detail shows; state stays in Details and tooltips.
     private var title: String {
         if store.pendingSession != nil { return "New thread" }
         if let t = store.terminal { return t.title }
@@ -384,7 +362,6 @@ struct RootView: View {
         Task { await store.action(["rename", unit.commandTarget, name], host: host, silent: true) }
     }
 
-    /// The sidebar's outline view (the first table view down the leading edge).
     static func sidebarTable(in view: NSView?) -> NSTableView? {
         guard let view else { return nil }
         if let table = view as? NSTableView { return table }
@@ -392,17 +369,12 @@ struct RootView: View {
         return nil
     }
 
-    /// The ⌘K palette over a scrim; clicking the scrim closes it (§3.18).
     private var paletteStage: some View {
-        // The palette draws its own scrim and sizes its card to min(560, width - 32); it gets the whole window,
-        // with no horizontal padding, so the scrim runs edge to edge.
         CommandPaletteView().padding(.top, GuidedTour.shared.step == 2 ? 44 : 48).frame(maxWidth: .infinity, maxHeight: .infinity).transition(Motion.enter)
     }
 
-    /// Bottom-centre of the detail, 480 wide at most (§3.14).
     @ViewBuilder private var toast: some View {
         if let t = store.toast {
-            // Errors `bad`; an armed two-step confirm `warn`; everything else is a success in `ok` (§3.14).
             AToast(tone: t.error ? .bad : ShellState.shared.armed != nil ? .warn : .ok, message: t.message, hint: t.hint, command: t.command,
                    actions: t.undo != nil ? [AToastAction(t.undoLabel, key: Shortcuts.key(.undoAction)) { ShellActions.perform(.undoAction, store) }] : t.retry.map { [AToastAction(t.retryLabel, action: $0)] } ?? [],
                    onClose: { store.toast = nil; ShellState.shared.armed = nil })
@@ -412,8 +384,6 @@ struct RootView: View {
     }
 }
 
-/// The window toolbar: the selected unit's actions (Explorer, Details, Restart, Move…, Stop), Accept All on the
-/// Needs You page, then New (⌘N; its menu picks the kind) and Search (⌘K).
 struct ShellToolbar: ToolbarContent {
     @Environment(AirshipStore.self) private var store
 
@@ -471,7 +441,6 @@ struct ShellToolbar: ToolbarContent {
     private var toolbarButtonKind: AButtonKind { AWindowChrome.usesNativeSurfaces ? .quiet : .secondary }
 }
 
-/// The sheet a `store.sheet` value presents; shared by the main window and the Settings window.
 @MainActor @ViewBuilder func appSheetView(_ sheet: AppSheet, store: AirshipStore) -> some View {
     switch sheet {
     case .removeHost(let h): RemoveHostSheet(host: store.inventory.first { $0.id == h } ?? InventoryHost(id: h))
@@ -492,7 +461,6 @@ struct ShellToolbar: ToolbarContent {
     }
 }
 
-/// Doctor / framework results (§6.8 "Checks"): the check list in a `standard` sheet with Copy report and Done.
 struct ChecksSheet: View {
     @Environment(AirshipStore.self) var store
     let checks: [Check]
@@ -516,9 +484,6 @@ struct ChecksSheet: View {
     }
 }
 
-// MARK: Windows
-
-/// Finds the hosting window for the sizer, the router and full-screen support.
 struct ShellWindowAccessor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSView {
         let v = NSView()
@@ -535,8 +500,6 @@ struct ShellWindowAccessor: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) { view.window?.backgroundColor = P.nsColor("canvas") }
 }
 
-/// Settings in its own window (§5.1, §6.10): 720 wide, height 480–800, reopens on the last pane. Secondary
-/// sheets (Permissions, Model & context) present on this window while it is open.
 @MainActor final class ShellSettingsWindow: NSObject, NSWindowDelegate {
     static let shared = ShellSettingsWindow()
     private var window: NSWindow?
@@ -548,7 +511,6 @@ struct ShellWindowAccessor: NSViewRepresentable {
     }
 
     private func show(_ store: AirshipStore) {
-        // Already open: front it without rebuilding (the pane keeps its scroll and fields).
         if let window, window.isVisible { window.makeKeyAndOrderFront(nil); return }
         @Bindable var store = store
         let root = SettingsView().environment(store)

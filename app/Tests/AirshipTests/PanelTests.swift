@@ -2,15 +2,11 @@ import XCTest
 import SwiftUI
 @testable import Airship
 
-/// The list column's keyboard layer: chord parsing, the keys the panel binds, and the reserved set (system.md §8.4).
 final class PanelTests: XCTestCase {
-    /// Every chord the panel's rows, cards, menus and palette entries carry (PanelView, OtherPanes, DecisionsView,
-    /// CommandPalette). Scopes: `list` keys route only to the focused row or card; `global` ones are window-wide.
     static let listChords = ["⏎", "⎋", "Space", "⌘I", "⌘O", "⌘⏎", "⇧⌘⏎", "⌥⌘,", "⌥⌘R", "⌥⌘A", "⌃⌘R", "⇧⌘R", "⇧⌘M", "⌘C", "⌃⌘.", "⌘.", "⌘⌫", "⌥⌘B",
                              "⌥⌘P", "⌥⇧⌘,", "⇧⌘D", "⌥⌘⌫", "⌥⌘E", "↑", "↓", "⌘↑", "⌘↓", "⌥⌘J", "⌥⇧⌘J", "←", "→"]
     static let globalChords = ["⌘K", "⌘/", "⌘,", "⌘N", "⇧⌘N", "⌃⌘N", "⌥⌘N", "⌥⇧⌘N", "⌘R", "⌘W", "⌘F", "⌃⌘T", "⇧⌘A", "⇧⌘C", "⌘T", "⌃⌘1", "⌥⇧⌘E"]
 
-    /// Keys macOS or text editing own; never bound by the app (§8.4).
     static let reserved = ["⌘Q", "⌘H", "⌥⌘H", "⌘M", "⌥⌘M", "⌘Tab", "⌘Space", "⌥⌘Space", "⌃⌘F", "⌃⌘Q", "⌃⌘D", "⌃⌘Space", "⌥⌘D", "⌥⌘Esc",
                            "⇧⌘3", "⇧⌘4", "⇧⌘5", "⇧⌘6", "⇧⌘/", "⌥⌘8", "⌥⌘I", "⌥⌘T",
                            "⌘A", "⌘Z", "⇧⌘Z", "⌘X", "⌘V", "⌘E", "⌘G", "⌘J", "⌥⌘C", "⌥⌘V", "⌥⇧⌘V", "⇧⌘T", "⌘B", "⌘U",
@@ -43,11 +39,9 @@ final class PanelTests: XCTestCase {
     func testNoPanelChordIsReserved() {
         let bound = Set(Self.listChords + Self.globalChords)
         XCTAssertTrue(bound.isDisjoint(with: Self.reserved), "reserved keys bound: \(bound.intersection(Self.reserved).sorted())")
-        // Plain ⌘-letter editing keys are list-only (§8.1 rule 4): only ⌘C is bound, and only on a focused row.
         XCTAssertTrue(Self.globalChords.allSatisfy { !["⌘C", "⌘.", "⌘⌫", "⌘⏎"].contains($0) })
     }
 
-    /// ⌘. is macOS's Cancel: the table reserves it, Stop lives on ⌃⌘., and the only row handlers for ⌘. disarm or deselect.
     func testCommandPeriodOnlyCancels() throws {
         XCTAssertTrue(Shortcuts.reservedSystem.contains(Chord(".")))
         XCTAssertEqual(Shortcuts.key(.stop), "⌃⌘.")
@@ -76,7 +70,6 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(byId["filter"]?.key, Shortcuts.key(.filter))
         XCTAssertEqual(byId["appearance-dark"]?.key, "⌃⌘3")
         XCTAssertEqual(byId["tour"]?.key, Shortcuts.key(.tour))
-        // A decision row carries no cap: ⌥⌘J is "Next decision", not a chord to that decision (§3.18).
         for c in all where c.id.hasPrefix("decision-") { XCTAssertNil(c.key, "decision rows show no key cap") }
         for c in all { if let k = c.key { XCTAssertNotNil(KeyChord(k), "palette entry \(c.id) has an unparsable key \(k)") } }
         for c in all { XCTAssertTrue(Palette.groups.contains(c.group), "palette entry \(c.id) in unknown group \(c.group)") }
@@ -98,7 +91,6 @@ final class PanelTests: XCTestCase {
         XCTAssertEqual(Fmt.clean("Nonesuch"), "Nonesuch")
     }
 
-    /// Framework keys surface as labels; the raw key stays in the Info popover (§6.10).
     func testFrameworkKeysAreHumanised() {
         XCTAssertEqual(Fmt.humanize("review.max_files"), "Max files")
         XCTAssertEqual(Fmt.humanize("strict"), "Strict")
@@ -119,8 +111,6 @@ final class PanelTests: XCTestCase {
         }
     }
 
-    /// One selection model (system.md §10): the router's `ShellState.selection` and the rows' `PanelSelection`
-    /// are the same storage, and every row kind round-trips through `RowID.key`.
     @MainActor func testRouterAndRowsShareOneSelection() {
         let st = ShellState.shared
         let ids: [RowID] = [.unit(host: "studio", name: "planner"), .pane(host: "box-a", ref: "default:%7"), .history(host: "box-b", id: "h-1"), .decision(id: "d-1"), .host("studio")]

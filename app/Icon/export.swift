@@ -1,5 +1,3 @@
-// Export the canonical Formation geometry to font-independent web and marketing assets.
-// swiftc -O Icon/Mark.swift Icon/export.swift -o /tmp/airship-brand && /tmp/airship-brand brand/
 import AppKit
 import CoreGraphics
 import CoreText
@@ -87,7 +85,6 @@ import Foundation
             try icon.write(to: dest.appendingPathComponent("icon-\(size).png"))
             if size == 180 { try icon.write(to: dest.appendingPathComponent("apple-touch-icon.png")) }
         }
-        // Social preview: mark, path-drawn wordmark and the approved product sentence.
         let social = "<rect width=\"1200\" height=\"630\" fill=\"\(ink)\"/><g transform=\"translate(450 72) scale(12.5)\">\(paths(color: paper))</g><g transform=\"translate(\(number((1200-BrandWordmark.size.width*6.5)/2)) 377) scale(6.5)\">\(word(paper))</g><text x=\"600\" y=\"552\" text-anchor=\"middle\" fill=\"#ABABAB\" font-family=\"Helvetica,Arial,sans-serif\" font-size=\"24\">Connect your machines. Unleash your agents.</text>"
         try write("social-card.svg", svg(social, box: "0 0 1200 630", label: "airship: Connect your machines. Unleash your agents."))
         let socialPNG = png(size: 1200, height: 630, background: true, markColor: white) { ctx in

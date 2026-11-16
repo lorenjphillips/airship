@@ -141,7 +141,6 @@ enum ConnectionPhase: String {
         }
         sessionPreferences.set(saved, forKey: Self.terminalModesKey)
     }
-    // ASSUMED(Take over lasts only for this app process and this unit session identity.)
     var takenOver: Set<String> = []
     private var selectedUnit: (String, Unit)?
     private var retainedUnits: [String: Unit] = [:]
@@ -283,7 +282,6 @@ enum ConnectionPhase: String {
         if next != staleHosts { staleHosts = next }
     }
     var unattendedCount: Int { hosts.filter { permissions($0)?.mode == "unattended" }.count }
-    /// Every host has reported and none runs a unit: the list shows one empty state instead of per-host "No units" (§6.7).
     var allHostsEmpty: Bool { !hosts.isEmpty && units.isEmpty && hosts.allSatisfy { frames[$0] != nil } }
 
     func launch() async {
@@ -514,15 +512,12 @@ enum ConnectionPhase: String {
                 if historyUnits[id] != current { historyUnits[id] = current; reloadHistory(id) }
             }
             if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
-            // A completed choose is newer than any frame already in flight.
             for key in Array(clearedDialogs.keys) where key.hasPrefix(id + "|") {
                 let target = String(key.dropFirst(id.count + 1))
                 let index = visible.units?.firstIndex { $0.displayName == target }
                 if let index, visible.units?[index].blocked?.fingerprint == clearedDialogs[key] {
                     visible.units?[index].blocked = nil
                     if visible.units?[index].activity == "needs_you" { visible.units?[index].activity = "unknown" }
-                    // Consume the fence and request an authoritative read. Never
-                    // hide a genuinely repeated dialog behind a permanent tombstone.
                     clearedDialogs.removeValue(forKey: key)
                     refresh()
                 } else { clearedDialogs.removeValue(forKey: key) }
@@ -608,8 +603,6 @@ enum ConnectionPhase: String {
         for host in hosts { notifier.unreachable(host, duration: isStale(host) ? now.timeIntervalSince(lastSeen[host] ?? now) : 0) }
     }
 
-    /// Runs a command, refreshes the feed and reports the result. A bare success ("Done", no message) stays quiet
-    /// while a sheet is open or when the caller asks for `silent` (§3.12: nothing toasts behind a sheet).
     @discardableResult func action(_ args: [String], host: String? = nil, silent: Bool = false) async -> Envelope {
         let e = await cli.run(args, host: host)
         feed?.refresh()
@@ -626,7 +619,6 @@ enum ConnectionPhase: String {
         return e
     }
     func perform(_ args: [String], host: String? = nil) { Task { await action(args, host: host) } }
-    /// The line a toast would show for an envelope: its error, its `message`, or its warnings; empty for a bare success.
     func message(of e: Envelope) -> String {
         e.error?.message ?? e.data?["message"]?.string ?? (e.warnings ?? []).compactMap(\.message).joined(separator: " · ")
     }
@@ -677,7 +669,6 @@ enum ConnectionPhase: String {
     }
     func closeTerminal() { saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
-    /// The open unit's folder when it runs on this Mac; the Explorer marks it.
     var terminalFolder: String? {
         guard let t = terminal, inventory.first(where: { $0.id == t.host })?.isLocal == true else { return nil }
         return unit(t.host, t.target)?.dir

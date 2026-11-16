@@ -1,7 +1,6 @@
 import Foundation
 import SwiftUI
 
-// Standalone coverage for command-line-tools hosts without XCTest.
 struct TermTarget: Equatable, Sendable { var host: String; var target: String; var title: String }
 final class PreparationHeartbeat: @unchecked Sendable {
     let started = DispatchSemaphore(value: 0)

@@ -1,7 +1,5 @@
 import Foundation
 
-/// Who this app is: the bundle id every other identifier derives from, and the versions the
-/// build stamped into Info.plist. `AIRSHIP_BUNDLE_ID` overrides for isolated test bundles.
 enum AppIdentity {
     static let defaultBundleID = "party.airship.app"
     static var isDevelopment: Bool { Bundle.main.bundleIdentifier == "party.airship.app.dev" }
@@ -13,8 +11,6 @@ enum AppIdentity {
 
     static var bundleID: String { bundleID() }
 
-    /// The id a distributed bundle must carry (`AIRSHIP_BUNDLE_ID` for test copies): the
-    /// "Open at login" gate compares the running bundle against this, never against itself.
     static func expectedBundleID(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
         if let id = env["AIRSHIP_BUNDLE_ID"], !id.isEmpty { return id }
         return defaultBundleID
@@ -22,7 +18,6 @@ enum AppIdentity {
 
     static var expectedBundleID: String { expectedBundleID() }
 
-    /// The LaunchAgent label `server rehost app` writes and `TmuxHost` answers to.
     static var tmuxLabel: String { bundleID + ".tmux" }
 
     static func canHostServer(at url: URL = Bundle.main.bundleURL) -> Bool {
@@ -35,7 +30,6 @@ enum AppIdentity {
         ["server", "rehost", "app", "--app", url.path]
     }
 
-    /// `CFBundleShortVersionString`; nil when running from a bare SwiftPM binary.
     static func version(bundle: Bundle = .main) -> String? {
         bundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
     }

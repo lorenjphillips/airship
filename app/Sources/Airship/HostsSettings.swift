@@ -1,9 +1,6 @@
 import SwiftUI
 import AppKit
 
-// MARK: Hosts
-
-/// Settings → Hosts: a table of Host · SSH · Permissions · Status · Version with a hover `more` menu, "Add…" beneath.
 struct HostsSettings: View {
     @Environment(AirshipStore.self) var store
     @State private var removing: InventoryHost?
@@ -108,7 +105,6 @@ private struct HostTableRow: View {
     }
 }
 
-/// Sessions at once: the host's slot limit (`host set --slots`). Each live session takes a slot, idle or not.
 struct HostSlotsRow: View {
     static let range: ClosedRange<Double> = 1...64
     @Environment(AirshipStore.self) var store
@@ -135,7 +131,6 @@ struct HostSlotsRow: View {
         .task(id: value) {
             let next = Int(value)
             guard next > 0, next != configured, !store.mock else { return }
-            // Coalesce quick − / + presses into one config push.
             do { try await Task.sleep(for: .milliseconds(600)) } catch { return }
             let e = await store.cli.run(command(next))
             failure = e.succeeded ? nil : e
@@ -146,7 +141,6 @@ struct HostSlotsRow: View {
     private func command(_ slots: Int) -> [String] { ["host", "set", host.id ?? "", "--slots", String(slots)] }
 }
 
-/// Remove host (`narrow`, §6.8): "Stops showing box-a · units keep running", Cancel · `destructiveFilled` "Remove" ⌘⏎.
 struct RemoveHostSheet: View {
     @Environment(AirshipStore.self) var store
     @Environment(\.dismiss) var dismiss

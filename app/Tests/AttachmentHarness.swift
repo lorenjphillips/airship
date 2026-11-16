@@ -66,11 +66,11 @@ import CryptoKit
         store.terminal = a; chat.selectDraft(a, store: store); chat.draft = "Read carefully"; chat.keepAttachment(file, target: a)
         chat.send(a, store: store)
         store.terminal = b; chat.selectDraft(b, store: store); chat.draft = "Other conversation"
-        chat.keepAttachment(file, target: a) // Simulate a provider finishing after selection changed.
+        chat.keepAttachment(file, target: a)
         await finishSend(a)
         precondition(chat.draft == "Other conversation" && chat.draftAttachments.isEmpty)
         store.terminal = a; chat.selectDraft(a, store: store)
-        precondition(chat.draft.isEmpty && chat.draftAttachments == [file] && chat.inputs.last?.attachments == [file] && chat.inputs.last?.text == "Read carefully") // Changed draft cannot be cleared by old send.
+        precondition(chat.draft.isEmpty && chat.draftAttachments == [file] && chat.inputs.last?.attachments == [file] && chat.inputs.last?.text == "Read carefully")
         let sends = runner.calls.filter { $0.first == "send" }
         precondition(sends.count == 1 && sends[0].contains("/synthetic/notes with spaces.md:2:4") && sends[0].contains("--queue"))
         runner.response = .local("attachment_upload_failed", "Upload failed", hint: "Check the host and retry")

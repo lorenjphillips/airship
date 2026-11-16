@@ -1,7 +1,5 @@
 import Foundation
 
-// Mirrors docs/protocol.md and app/Sources/Airship/Model.swift. Data fields are optional;
-// missing, unknown and mistyped fields must not discard an otherwise useful fleet frame.
 extension KeyedDecodingContainer {
     func decodeIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
         try? decode(type, forKey: key)
@@ -134,7 +132,6 @@ public struct UnitStatus: Codable, Equatable, Sendable {
         }
     }
 
-    // Never use a tmux target (unit.target) as an API target. Always qualify the unit name.
     public func reference(on hostID: String) -> UnitReference? {
         if let host, host != hostID { return nil }
         if let name {

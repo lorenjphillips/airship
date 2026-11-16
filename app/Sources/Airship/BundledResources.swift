@@ -1,8 +1,6 @@
 import Foundation
 import GhosttyTerminal
 
-/// Distribution probe: exercise the actual dependency accessors without starting
-/// AppKit, a terminal, or a runtime. The release test denies the build directory.
 enum BundledResources {
     static func checkIfRequested() {
         guard ProcessInfo.processInfo.environment["AIRSHIP_CHECK_RESOURCES"] == "1" else { return }

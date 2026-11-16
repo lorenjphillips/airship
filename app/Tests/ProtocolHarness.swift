@@ -1,6 +1,5 @@
 import Foundation
 
-// Runs the actual protocol/process sources without an XCTest installation.
 @main struct ProtocolHarness {
     static func main() async throws {
         let decoder = JSONDecoder()
@@ -51,7 +50,6 @@ import Foundation
         let start = ProcessInfo.processInfo.systemUptime
         let timeout = await Shell.run("/bin/sh", ["-c", "trap '' TERM; while :; do :; done"], timeout: 0.1)
         precondition(timeout.timedOut && ProcessInfo.processInfo.systemUptime - start < 3)
-        // A child can exit while a grandchild keeps stdout open. The timeout covers EOF too.
         let inherited = await Shell.run("/bin/sh", ["-c", "/bin/sleep 1 & exit 0"], timeout: 0.1)
         precondition(inherited.timedOut)
         let missing = await Shell.run("/nonexistent/airship-test", [], timeout: 1)
@@ -179,7 +177,6 @@ import Foundation
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
-        // An unresponsive CLI retains stdin without reading it. It exits on its own as a safety bound.
         try "#!/bin/sh\nexec /bin/sleep 2\n".write(to: script, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
         var launches = 0
@@ -187,7 +184,6 @@ import Foundation
         feed.start(interval: 5)
         for _ in 0..<100 where launches == 0 { try await Task.sleep(nanoseconds: 5_000_000) }
         let start = ProcessInfo.processInfo.systemUptime
-        // More than the pipe capacity, even on systems that grow pipes dynamically.
         for _ in 0..<20000 { feed.refresh() }
         feed.restart()
         for _ in 0..<600 where launches < 2 { try await Task.sleep(nanoseconds: 5_000_000) }

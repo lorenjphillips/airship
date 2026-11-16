@@ -59,17 +59,14 @@ enum FeedParser {
     }
 }
 
-/// Restart delays after the feed exits: 1, 2, 5, 10, 10… s.
 enum Backoff {
     static let steps: [TimeInterval] = [1, 2, 5, 10]
     static func delay(attempt: Int) -> TimeInterval { steps[min(max(attempt, 0), steps.count - 1)] }
 }
 
-/// 5 s while the window is visible, 15 s hidden or locked; switching restarts the feed at most once per 30 s.
 enum IntervalPolicy {
     static let minGap: TimeInterval = 30
     static func desired(visible: Bool, locked: Bool) -> Int { visible && !locked ? 5 : 15 }
-    /// Seconds to wait before a switch may restart the feed (0 = now).
     static func wait(lastRestart: Date?, now: Date) -> TimeInterval {
         guard let last = lastRestart else { return 0 }
         return max(0, minGap - now.timeIntervalSince(last))
@@ -125,7 +122,6 @@ final class Feed: @unchecked Sendable {
     private var mockHosts: [String] = []
     private var mockTimer: DispatchSourceTimer?
 
-    /// `path`: the CLI; `fixtures`: play back `status.jsonl` instead (mock mode).
     init(path: String?, fixtures: URL?, onLine: @escaping Handler, onState: @escaping StateHandler, onInterval: @escaping @MainActor (Int) -> Void = { _ in }) {
         self.path = path
         self.fixtures = fixtures
@@ -163,14 +159,11 @@ final class Feed: @unchecked Sendable {
         }
     }
 
-    /// Ask every host for an immediate frame (after each action).
     func refresh() {
         queue.async {
             guard !self.stopped else { return }
             if self.fixtures != nil { self.emitMockBeats(); return }
             guard let stdin = self.stdin else { self.attempt = 0; self.relaunch(); return }
-            // A full pipe already contains pending refreshes. Never block the
-            // queue that owns reconnect, stdout consumption and shutdown.
             let bytes = Array("refresh\n".utf8)
             let count = bytes.withUnsafeBytes { write(stdin.fileDescriptor, $0.baseAddress, $0.count) }
             if count < 0 && (errno == EAGAIN || errno == EINTR) { return }
@@ -201,8 +194,6 @@ final class Feed: @unchecked Sendable {
         }
     }
 
-    // MARK: Process (on `queue`)
-
     private func relaunch() {
         generation += 1
         teardown()
@@ -210,8 +201,6 @@ final class Feed: @unchecked Sendable {
         launch()
     }
 
-    /// Detach and end the current process. A pipe's readability handler fires on every pass of its
-    /// monitor once the writer is gone, so a handler left installed on a dead pipe spins a core forever.
     private func teardown() {
         stdout?.readabilityHandler = nil
         try? stdout?.close()
@@ -248,7 +237,6 @@ final class Feed: @unchecked Sendable {
         buffer = Data()
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] fh in
             let chunk = fh.availableData
-            // EOF: stop monitoring here, whatever the generation; a stale pipe must never keep firing.
             if chunk.isEmpty { fh.readabilityHandler = nil; return }
             guard let self else { fh.readabilityHandler = nil; return }
             self.queue.async {
@@ -351,8 +339,6 @@ final class Feed: @unchecked Sendable {
         DispatchQueue.main.async { MainActor.assumeIsolated { if delivery.accepts(epoch) { h(up) } } }
     }
 
-    // MARK: Mock playback
-
     private func playMock(_ dir: URL) {
         let url = dir.appendingPathComponent("status.jsonl")
         guard let text = try? String(contentsOf: url, encoding: .utf8) else {
@@ -366,7 +352,7 @@ final class Feed: @unchecked Sendable {
                let d = try? JSONEncoder().encode(Fixtures.relativize(v)) { line = d }
             switch FeedParser.parse(line) {
             case .host(let id, _, _): if !mockHosts.contains(id) { mockHosts.append(id) }
-            case .hostError(let id, _, _): mockHosts.removeAll { $0 == id }   // stays "not reporting"
+            case .hostError(let id, _, _): mockHosts.removeAll { $0 == id }
             default: break
             }
             handle(line)

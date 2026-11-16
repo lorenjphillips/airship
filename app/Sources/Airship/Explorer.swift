@@ -2,8 +2,6 @@ import SwiftUI
 import AppKit
 import Observation
 
-/// A local file source for the selected unit, hosted by the window's native trailing inspector.
-/// The CLI uploads local files before paths are inserted into a remote session.
 struct ExplorerPane: View {
     @Environment(AirshipStore.self) private var store
     @AppStorage("explorerHidden") private var showHidden = false
@@ -74,7 +72,6 @@ struct ExplorerPane: View {
         .task(id: listingContext) {
             guard !Task.isCancelled else { return }
             syncListings()
-            // Refreshes coalesce with expansion/reveal work; only one directory scan runs at a time.
             while !Task.isCancelled {
                 listings.refresh()
                 do { try await Task.sleep(nanoseconds: 3_000_000_000) }
@@ -112,7 +109,6 @@ struct ExplorerPane: View {
         syncListings()
     }
 
-    /// Inserts every selected path into the open unit, in the mode it is showing (the ⌘-key twin of the menu item).
     private func insertSelection() {
         guard !selection.isEmpty, let target = store.terminal else { return }
         store.dropFiles(DroppedFiles(urls: selection.sorted().map { URL(fileURLWithPath: $0) }), on: target)
@@ -134,7 +130,6 @@ struct ExplorerPane: View {
         listings.configure(listingContext, directories: [root] + expanded.sorted())
     }
 
-    /// Keep disclosure state while loading ancestors, then scroll once the target row exists.
     private func reveal(_ proxy: ScrollViewProxy) {
         pendingReveal = cwd
         if let cwd { selection = [cwd] }
@@ -156,9 +151,6 @@ struct ExplorerPane: View {
     }
 }
 
-/// Single-flight directory loader. Blocking enumeration and Finder sorting never run on the main actor.
-/// Invalidating a request does not release its slot until the blocking call returns: repeated context
-/// changes cannot create a growing set of detached scans. Pending work is bounded by wanted folders.
 @MainActor @Observable
 final class ExplorerListings {
     struct Context: Equatable, Hashable, Sendable {
@@ -237,8 +229,6 @@ struct FileEntry: Identifiable, Equatable, Sendable {
     let isDir: Bool
     var id: String { path }
 
-    /// Folders first, then files, in Finder order. `.git` and `.DS_Store` never show; other hidden items on
-    /// request, or when they lead to `keep` (the unit's folder, e.g. under the hidden `/private`).
     static func list(_ dir: String, hidden: Bool, keep: String? = nil) -> [FileEntry] {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isHiddenKey]
         let items = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: keys)) ?? []
@@ -246,7 +236,6 @@ struct FileEntry: Identifiable, Equatable, Sendable {
             let name = u.lastPathComponent
             if name == ".git" || name == ".DS_Store" { return nil }
             let v = try? u.resourceValues(forKeys: Set(keys))
-            // Built from `dir`, not `u.path`: Foundation resolves symlinks there (/var → /private/var).
             let path = (dir as NSString).appendingPathComponent(name)
             let onPath = keep.map { $0 == path || $0.hasPrefix(path + "/") } ?? false
             if !hidden, v?.isHidden ?? name.hasPrefix("."), !onPath { return nil }
@@ -255,7 +244,6 @@ struct FileEntry: Identifiable, Equatable, Sendable {
         .sorted { $0.isDir != $1.isDir ? $0.isDir : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    /// The folders strictly between `root` and `path`, outermost first.
     static func ancestors(of path: String, below root: String) -> [String] {
         var out: [String] = []
         var p = (path as NSString).deletingLastPathComponent
@@ -272,7 +260,6 @@ struct FileEntry: Identifiable, Equatable, Sendable {
     }
 }
 
-/// One file or folder: its icon and name, middle-truncated; the open unit's folder carries the unit's name.
 private struct ExplorerRow: View {
     let entry: FileEntry
     let isCwd: Bool
@@ -303,8 +290,6 @@ private struct ExplorerRow: View {
 
 }
 
-/// Typing dropped paths the way Terminal does: a backslash before anything a shell would split on, a trailing
-/// space so the next word starts clean.
 enum DropPaths {
     static func escape(_ path: String) -> String {
         let special = Set(" \t\\'\"()[]{}&;|<>*?$`!#~")
@@ -314,8 +299,6 @@ enum DropPaths {
     static func typed(_ paths: [String]) -> String { paths.map(escape).joined(separator: " ") + " " }
 }
 
-/// The native inspector spans the titlebar only when outside the navigation structure.
-/// Keep the older system's established under-toolbar presentation.
 struct ExplorerPresentation: ViewModifier {
     @Environment(AirshipStore.self) private var store
     let fullHeight: Bool
@@ -327,8 +310,6 @@ struct ExplorerPresentation: ViewModifier {
             )) {
                 ExplorerPane().inspectorColumnWidth(min: 200, ideal: 260, max: 420)
                     .toolbar {
-                        // The collapsed inspector keeps its toolbar items in the window, beside the main
-                        // toolbar's own toggle, so this one exists only while the Explorer is open.
                         if fullHeight && store.explorerOpen {
                             ToolbarItem(placement: .primaryAction) { ExplorerToggle() }.airshipToolbarChrome()
                         }

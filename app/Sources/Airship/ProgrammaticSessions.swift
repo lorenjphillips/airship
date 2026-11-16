@@ -2,9 +2,7 @@ import Foundation
 
 extension Unit {
     var isCommand: Bool { kind == "command" || (roleName == "lane" && runtime?.isEmpty != false) }
-    // ASSUMED(A recorded result ends programmatic input before activity catches up.)
     var isFinished: Bool { ["done", "failed", "stopped"].contains(activity ?? "") || result?.object?.isEmpty == false }
-    // ASSUMED(All lanes and parented agents are programmatic, including orphaned children.)
     var isProgrammatic: Bool { roleName == "lane" || parent?.isEmpty == false || kind == "runner" }
     var takeoverIdentity: String { (session_id ?? "unknown") + "|" + (started.map { String($0) } ?? "unknown") }
     func allowsComposition(takenOver: Bool) -> Bool {
@@ -13,12 +11,10 @@ extension Unit {
     var needsTakeover: Bool { isProgrammatic && !isCommand && !isFinished }
 }
 
-/// Host-local parent graph. Invalid references and cycles remain accessible as roots.
 struct SessionTree {
     struct Row {
         var unit: Unit
         var depth: Int
-        // ASSUMED(Parent counts show direct children; each nested branch owns its count.)
         var childCount: Int
     }
     let units: [Unit]
@@ -36,7 +32,6 @@ struct SessionTree {
             } else { name = raw }
             if name != unit.displayName && names.contains(name) { links[unit.displayName] = name }
         }
-        // ASSUMED(Cyclic parent records are roots rather than hiding any units.)
         let original = links
         for name in original.keys {
             var seen = Set<String>(), cursor: String? = name
@@ -64,7 +59,6 @@ struct SessionTree {
     }
 }
 
-/// Format optional framework notes without imposing a framework schema on the core.
 enum LaneResult {
     static func commitText(_ result: JSONValue?) -> String? {
         guard let commits = result?["commits"], !commits.isNull, commits.array?.isEmpty != true else { return nil }
