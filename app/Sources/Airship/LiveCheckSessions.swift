@@ -127,8 +127,11 @@ extension LiveCheck {
         created.append(unit)
         record(name + ".start", ok: store.terminal?.id == target.id, ms: started, budget: session.host == local ? 2500 : 5000,
                detail: unit.label + " opened in " + (store.showsTerminal(target) ? "Terminal" : "Chat"))
+        let probe = unit
+        let trusted = Task { await wait(60, every: 0.1) { self.unit(probe)?.blocked?.kind == "trust" }.map { _ in (now - begun) * 1000 } }
+        defer { trusted.cancel() }
         let bytes = store.showsTerminal(target) ? await firstBytes(unit) : nil
-        if store.showsTerminal(target) { record(name + ".terminal", ok: bytes != nil, ms: bytes, budget: 3000, detail: "new thread terminal attached") }
+        if store.showsTerminal(target) { record(name + ".terminal", ok: bytes != nil, ms: bytes.map { _ in (now - begun) * 1000 }, budget: (TerminalGate.limit + 4) * 1000, detail: "new thread terminal attached once the runtime settled, " + String(format: "%.1f", now - begun) + " s after the start request") }
         let opensTerminal = store.showsTerminal(target)
         func replied() -> Bool {
             if let row = self.unit(unit), let last = row.last_message, last.contains(word), row.activity != "working" { return true }
@@ -141,7 +144,7 @@ extension LiveCheck {
             await pause(0.4)
             await clearSelection()
             snapshot("new-trust-" + session.runtime)
-            record(name + ".trust.shown", ok: needs && answerable, ms: asked.map { _ in (now - begun) * 1000 }, budget: 8000,
+            record(name + ".trust.shown", ok: needs && answerable, ms: await trusted.value, budget: 8000,
                    detail: "\(blocked.options?.count ?? 0) one-click options on the thread and in Needs You: " + (blocked.options ?? []).joined(separator: " | ").prefix(90))
             let options = blocked.options ?? []
             let choice = (options.firstIndex { $0.localizedCaseInsensitiveContains("(recommended)") } ?? options.firstIndex { $0.localizedCaseInsensitiveContains("yes") } ?? 0) + 1

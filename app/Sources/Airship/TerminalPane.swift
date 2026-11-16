@@ -47,13 +47,17 @@ struct TerminalPane: View {
                     UnitComposerBar(term: term, unit: unit).padding(.horizontal, Space.x12).padding(.top, Space.x4).padding(.bottom, Space.x8)
                 }
             }
-            TerminalHost(attachment: attachment, cache: store.terminals, cli: store.cli.path, mock: store.mock,
-                         banner: AirshipTerminal.mockScreen(term, runtime: store.mock ? store.unitForDisplay(term)?.runtime : nil, underway: true),
-                         fontSize: fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus, drops: store.fileDrops,
-                         onEnded: { [weak store] lifetime in store?.terminalEnded(attachment.key, lifetime: lifetime) },
-                         onSubmit: {})
-                .id(attachment.key + "|" + attachment.process + "|" + String(store.termGeneration))
-                .padding(.leading, Space.x12).padding(.trailing, Space.x4).padding(.top, Space.x4).padding(.bottom, Space.x8)
+            TerminalStartGate(attachment: attachment, generation: store.termGeneration, unit: store.unitForDisplay(term),
+                              bypass: store.mock || store.unitForDisplay(term) == nil || store.terminals.peek(attachment.key).map { $0.attachment == attachment && !$0.ended } ?? false) {
+                TerminalHost(attachment: attachment, cache: store.terminals, cli: store.cli.path, mock: store.mock,
+                             banner: AirshipTerminal.mockScreen(term, runtime: store.mock ? store.unitForDisplay(term)?.runtime : nil, underway: true),
+                             fontSize: fontSize, themeRevision: ThemeState.shared.revision, autofocus: ShellState.shared.terminalAutofocus, drops: store.fileDrops,
+                             onEnded: { [weak store] lifetime in store?.terminalEnded(attachment.key, lifetime: lifetime) },
+                             onSubmit: {})
+                    .id(attachment.key + "|" + attachment.process + "|" + String(store.termGeneration))
+            }
+            .id(attachment.key)
+            .padding(.leading, Space.x12).padding(.trailing, Space.x4).padding(.top, Space.x4).padding(.bottom, Space.x8)
         }
         .animation(Motion.fast, value: store.endedTerminals.contains(term.id))
         .background(P.canvas)
