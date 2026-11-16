@@ -646,8 +646,7 @@ pub(crate) fn observe_with_source(
     Observation {
         activity: activity.into(),
         reason,
-        since: super::usage::epoch(&record["statusUpdatedAt"])
-            .map(|v| v as i64)
+        since: super::usage::epoch_seconds(&record["statusUpdatedAt"])
             .or_else(|| state["updated"].as_i64()),
         blocked: block,
         draft: input_draft(frame),

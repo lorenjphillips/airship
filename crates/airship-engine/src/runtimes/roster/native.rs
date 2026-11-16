@@ -144,21 +144,26 @@ pub fn toml_model(bytes: &[u8]) -> Option<String> {
 
 pub fn help_metadata(help: &[u8]) -> Value {
     let help = std::str::from_utf8(help).unwrap_or_default();
-    let efforts = help
+    let mut described = help
         .lines()
-        .find(|line| line.contains("--effort"))
-        .map(|line| {
-            line.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
-                .filter(|word| {
-                    matches!(
-                        *word,
-                        "low" | "medium" | "high" | "max" | "xhigh" | "minimal" | "none"
-                    )
-                })
-                .map(String::from)
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        .skip_while(|line| !line.contains("--effort"))
+        .take(4);
+    let mut efforts = Vec::new();
+    if let Some(first) = described.next() {
+        let continued = described.take_while(|line| !line.trim_start().starts_with('-'));
+        for line in std::iter::once(first).chain(continued) {
+            efforts.extend(
+                line.split(|ch: char| !ch.is_ascii_alphanumeric() && ch != '-')
+                    .filter(|word| {
+                        matches!(
+                            *word,
+                            "low" | "medium" | "high" | "max" | "xhigh" | "minimal" | "none"
+                        )
+                    })
+                    .map(String::from),
+            );
+        }
+    }
     json!({"models":parse_help_models(help.as_bytes()),"efforts":efforts,"auto":help.contains("approve-for-me")||help.contains("permission-prompts")})
 }
 pub fn load_native(
@@ -190,7 +195,11 @@ pub fn load_native(
         super::super::ReadAdapter::Claude => {
             let mut roster = Roster::default();
             let mut add = |id: &str, source: &str| {
-                if id.is_empty() || id.len() > 1024 || id.chars().any(char::is_control) {
+                if id.is_empty()
+                    || id.len() > 1024
+                    || id.starts_with('<')
+                    || id.chars().any(char::is_control)
+                {
                     return;
                 }
                 if let Some(model) = roster.models.iter_mut().find(|model| model.id == id) {

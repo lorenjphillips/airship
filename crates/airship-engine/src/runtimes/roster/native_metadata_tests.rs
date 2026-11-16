@@ -64,3 +64,17 @@ fn native_metadata_uses_explicit_model_fields_and_version_scoped_cache()
     );
     Ok(())
 }
+#[test]
+fn help_metadata_reads_effort_levels_from_wrapped_help() {
+    let wrapped = b"  --debug-file <path>   Write debug logs\n  --effort <level>      Effort level for the current session\n                        (low, medium, high, xhigh, max)\n  --environment <id>    Create a session with a high priority\n";
+    assert_eq!(
+        help_metadata(wrapped)["efforts"],
+        json!(["low", "medium", "high", "xhigh", "max"])
+    );
+    let single = b"  --effort <level>  One of low, medium or high\n  --model <model>   Model with max context\n";
+    assert_eq!(
+        help_metadata(single)["efforts"],
+        json!(["low", "medium", "high"])
+    );
+    assert_eq!(help_metadata(b"  --model <model>\n")["efforts"], json!([]));
+}
