@@ -37,6 +37,11 @@ enum NotificationState: String {
     private var focus: [String: () -> Void] = [:]
     private let persistence = DispatchQueue(label: "airship.notification-state")
     private var asked = false
+    private var live: Set<String> = []
+    private var epoch = Date()
+    private var checked = Date()
+    static let silence: TimeInterval = 30
+    static let gap: TimeInterval = 60
     init(url: URL?, enabled: Bool) {
         self.url = url; self.enabled = enabled
         if let url, let data = try? Data(contentsOf: url) { ledger = (try? JSONDecoder().decode(NotificationLedger.self, from: data)) ?? NotificationLedger() }
@@ -62,6 +67,7 @@ enum NotificationState: String {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=" + AppIdentity.bundleID) { NSWorkspace.shared.open(url) }
     }
     func consume(host: String, frame: HostStatus, focus handler: @escaping (String?) -> Void, decisionFocus: @escaping (String) -> Void = { _ in }) {
+        live.insert(host)
         for event in (frame.events ?? []).sorted(by: { ($0.seq ?? 0) < ($1.seq ?? 0) }) {
             guard let seq = event.seq else { continue }
             let id = "\(host):\(seq)"
@@ -82,9 +88,17 @@ enum NotificationState: String {
         }
         save()
     }
-    func unreachable(_ host: String, duration: Double) {
-        if duration > 30 { appEvent(key: "unreachable:\(host)", title: "Not reporting · \(host)", body: "No status for \(Int(duration)) s") }
-        else if duration == 0, ledger.keys.remove("unreachable:\(host)") != nil { save() }
+    func settle(now: Date = Date()) { epoch = now; checked = now }
+    func unreachable(_ host: String, stale: Bool, seen: Date?, now: Date = Date()) {
+        if now.timeIntervalSince(checked) > Self.gap { epoch = now }
+        checked = now
+        guard stale else {
+            if ledger.keys.remove("unreachable:\(host)") != nil { save() }
+            return
+        }
+        guard live.contains(host), let seen else { return }
+        let duration = now.timeIntervalSince(max(seen, epoch))
+        if duration > Self.silence { appEvent(key: "unreachable:\(host)", title: "Not reporting · \(host)", body: "No status for \(Int(duration)) s") }
     }
     func appEvent(key: String, title: String, body: String) {
         guard ledger.take(key: key) else { return }

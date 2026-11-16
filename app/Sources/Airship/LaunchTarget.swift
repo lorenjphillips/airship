@@ -45,6 +45,21 @@ struct LaunchTarget: Codable, Equatable, Sendable {
     }
 }
 
+enum LaunchRequest {
+    static func id(_ current: String, attempted: [String]?, next: [String]) -> String {
+        attempted == nil || attempted == next ? current : UUID().uuidString
+    }
+}
+
+enum StagedFiles {
+    static func kept(_ count: Int, on title: String) -> String {
+        "\(count) file\(count == 1 ? "" : "s") kept in the chat draft of \(title)"
+    }
+    static func hint(terminal: Bool) -> String {
+        terminal ? "Nothing was typed or sent. Switch the thread to chat to send them." : "Nothing was sent. Open the thread to send them."
+    }
+}
+
 enum LaunchIssue: Equatable {
     case unreachable, full, notInstalled, signedOut
 

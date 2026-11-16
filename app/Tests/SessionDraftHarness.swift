@@ -9,6 +9,8 @@ import Foundation
     var starts: [String: Int] = [:]
     var heldOptions: CheckedContinuation<Envelope, Never>?
     var holdOptions = false
+    var heldStart: CheckedContinuation<Void, Never>?
+    var holdStart = false
 
     static func models() -> JSONValue {
         .array([.object(["id": .string("alpha-large"), "label": .string("Alpha Large"), "efforts": .array([.string("low"), .string("high")])]),
@@ -50,6 +52,7 @@ import Foundation
                 failure.error?.kind = "usage"
                 return failure
             }
+            if holdStart { await withCheckedContinuation { heldStart = $0 } }
             if let startFailure { return startFailure }
             let request = value("--request-id")
             starts[request, default: 0] += 1
@@ -169,6 +172,73 @@ import Foundation
         ShellState.shared.selection = .unit(host: "studio", name: "fresh-1")
         store.closeTerminal(); store.beginNew()
         check(store.pendingSession?.target.host == "studio" && store.pendingSession?.target.cwd == "/workspace/other", "New from a selected thread inherits its machine and folder")
+        store.closeTerminal(); ShellState.shared.selection = nil
+
+        store.beginNew(host: "studio", folder: "/workspace/project")
+        let edited = store.pendingSession!
+        edited.text = "First wording"
+        runner.startFailure = .local("timeout", "The CLI timed out")
+        await store.launchDraft(edited)
+        let firstID = edited.requestID
+        await store.launchDraft(edited)
+        check(edited.requestID == firstID && option(runner.calls.last { $0.first == "start" }, "--request-id") == firstID, "An unchanged retry after an unknown outcome repeats the request id")
+        edited.text = "Second wording"
+        await store.launchDraft(edited)
+        let secondID = edited.requestID
+        check(secondID != firstID && option(runner.calls.last { $0.first == "start" }, "--request-id") == secondID, "An edited prompt after an unknown outcome is a new request")
+        store.editDraft(edited) { $0.model = "alpha-small"; $0.effort = "low" }
+        runner.startFailure = nil
+        await store.launchDraft(edited)
+        let rotated = runner.calls.last { $0.first == "start" }
+        check(option(rotated, "--request-id") != secondID && option(rotated, "--request-id") != firstID && option(rotated, "--prompt") == "Second wording" && option(rotated, "--model") == "alpha-small"
+              && store.unitForDisplay(edited.opened!)?.unit_id == "unit-" + edited.requestID, "Changed options start the edited request instead of returning the earlier session")
+
+        let notes = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("session-draft-notes-" + UUID().uuidString + ".md")
+        try Data("synthetic notes".utf8).write(to: notes)
+        defer { try? FileManager.default.removeItem(at: notes) }
+        store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew()
+        let parked = store.pendingSession!
+        parked.text = "Keep these files"; parked.attach([notes])
+        store.closeTerminal(); store.beginNew()
+        let staged = store.pendingSession!
+        check(staged !== parked && staged.text == "Keep these files" && staged.attachments.map(\.path) == [notes.path], "Leaving a draft keeps its staged files with its text")
+        runner.holdStart = true
+        let flight = Task { await store.launchDraft(staged) }
+        for _ in 0..<200 where runner.heldStart == nil { await Task.yield() }
+        store.openTerminal("studio", "fresh-1", unit: unit)
+        check(store.pendingSession == nil && runner.heldStart != nil, "The user can leave a draft while its start is in flight")
+        runner.holdStart = false
+        runner.heldStart?.resume(); runner.heldStart = nil
+        await flight.value
+        let away = staged.opened!
+        let scope = "studio|unit:unit-" + staged.requestID
+        check(store.terminal?.target == "fresh-1" && store.chat.attachments(for: away, scope: scope).map(\.path) == [notes.path], "Files staged on a draft the user left are attached to the new thread's chat draft")
+        check(store.toast?.message.contains("1 file kept in the chat draft of " + away.title) == true && store.toast?.error == false && store.terminalModes[away.id] == false, "The kept files are announced and the thread opens in chat")
+        check(!runner.calls.contains { $0.first == "send" || $0.first == "upload" }, "Staged files are never sent or uploaded on their own")
+        store.toast = nil
+        store.deliver([notes], draft: nil, target: away)
+        check(store.toast?.error == true && store.toast?.message.contains("not added to " + away.title) == true && store.chat.attachments(for: away, scope: scope).count == 1 && store.fileTransfers.isEmpty,
+              "A drop whose thread is no longer shown is reported and never lands on the thread shown now")
+        store.closeTerminal(); ShellState.shared.selection = nil; store.beginNew()
+        let dropped = store.pendingSession!
+        store.deliver([notes], draft: dropped, target: nil)
+        check(dropped.attachments.map(\.path) == [notes.path], "A drop made on a draft is staged on that draft once its files load")
+        dropped.attachments = []; store.saveNewDraft(dropped)
+        var typedPaths: [String] = []
+        let pasteObserver = NotificationCenter.default.addObserver(forName: .airshipPasteTerminal, object: nil, queue: .main) { note in
+            if let value = note.object as? String { typedPaths.append(value) }
+        }
+        defer { NotificationCenter.default.removeObserver(pasteObserver) }
+        dropped.attach([notes])
+        await store.launchDraft(dropped, terminal: true)
+        let typed = dropped.opened!
+        check(store.showsTerminal(typed) && typedPaths.isEmpty && store.fileTransfers[typed.id]?.busy == true && store.fileTransfers[typed.id]?.failed == false,
+              "Files staged for a Terminal start wait for the terminal to mount instead of being typed into nothing")
+        store.closeTerminal()
+        for _ in 0..<200 where store.fileTransfers[typed.id]?.failed != true { try await Task.sleep(for: .milliseconds(10)) }
+        check(typedPaths.isEmpty && store.fileTransfers[typed.id]?.failed == true && store.fileTransfers[typed.id]?.command == Shell.join([notes.path]) && store.fileTransfers[typed.id]?.copyLabel == "Copy paths",
+              "Files that could not be typed stay visible as copyable paths")
+        ShellState.shared.selection = nil
         store.closeTerminal(); ShellState.shared.selection = nil
 
         let old = DraftRunner(); old.rejectRequestID = true

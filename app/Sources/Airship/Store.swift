@@ -287,9 +287,7 @@ enum ConnectionPhase: String {
     func launch() async {
         active = true
         let id = UUID(); launchID = id
-        feed?.stop()
-        feed = nil
-        feedUp = false
+        stopFeed()
         connection = frames.isEmpty ? .starting : .reconnecting
         connectionFailure = nil
         onboarding = nil
@@ -304,10 +302,10 @@ enum ConnectionPhase: String {
         await loadSupporting(id)
     }
 
-    private func loadSupporting(_ id: UUID) async {
+    private func loadSupporting(_ id: UUID, attempt: Int = 0) async {
         supportingLoading = true
         defer { if launchID == id { supportingLoading = false } }
-        async let versionRead = cli.run(["version"])
+        async let versionRead = cli.retrying(["version"])
         async let doctorRead = cli.run(["doctor"])
         async let inventoryRead = reloadInventory(report: false)
         async let frameworkRead = reloadFramework(report: false)
@@ -339,9 +337,10 @@ enum ConnectionPhase: String {
         onboarding = nil
         supportingLoaded = inventory.succeeded && framework.succeeded
         if supportingLoaded, feedUp { connectionFailure = nil }
-        if let failed = [("doctor", doctor), ("host ls", inventory), ("framework describe", framework)].first(where: { !$0.1.succeeded }) {
+        if attempt == 0, let failed = [("doctor", doctor), ("host ls", inventory), ("framework describe", framework)].first(where: { !$0.1.succeeded }) {
             show(failed.1, args: failed.0.split(separator: " ").map(String.init))
         }
+        if !supportingLoaded, attempt < Backoff.steps.count, [inventory, framework].contains(where: CLIArgs.connectionFailure) { Task { try? await Task.sleep(for: .seconds(Backoff.delay(attempt: attempt))); if launchID == id, !supportingLoaded, !supportingLoading { await loadSupporting(id, attempt: attempt + 1) } } }
     }
 
     private func stopFeed() { feed?.stop(); feed = nil; feedUp = false }
@@ -463,9 +462,9 @@ enum ConnectionPhase: String {
         let id = launchID
         let reading = UUID(); readGenerations["history|" + host] = reading
         Task {
-            let e = await cli.run(["history", "ls", "--limit", "200"], host: host)
-            guard launchID == id, readGenerations["history|" + host] == reading, e.succeeded,
-                  let records = e.data(as: HistoryList.self)?.records, frames[host] != nil else { return }
+            let e = await cli.retrying(["history", "ls", "--limit", "200"], host: host) { self.launchID == id && self.readGenerations["history|" + host] == reading }
+            guard launchID == id, readGenerations["history|" + host] == reading, frames[host] != nil else { return }
+            guard e.succeeded, let records = e.data(as: HistoryList.self)?.records else { if CLIArgs.transientFailure(e) { historyUnits.removeValue(forKey: host) }; return }
             frames[host]?.history = records
             if let status = frames[host], status.reachable != false, status.error == nil { snapshots.save(host: host, status: status) }
         }
@@ -509,7 +508,7 @@ enum ConnectionPhase: String {
             if visible.history == nil, feedsEnabled, !mock {
                 visible.history = frames[id]?.history
                 let current = Set((visible.units ?? []).map { $0.unit_id ?? $0.displayName })
-                if historyUnits[id] != current { historyUnits[id] = current; reloadHistory(id) }
+                if historyUnits[id] != current || reconnected { historyUnits[id] = current; reloadHistory(id) }
             }
             if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
             for key in Array(clearedDialogs.keys) where key.hasPrefix(id + "|") {
@@ -600,7 +599,7 @@ enum ConnectionPhase: String {
         let blockedOthers = hosts.reduce(0) { $0 + (frames[$1]?.other ?? []).filter { $0.runtime != nil && $0.blocked != nil }.count }
         let n = decisions.filter { $0.1.status == "open" || $0.1.isDeliveryUnknown }.count + units.filter { $0.1.blocked != nil }.count + blockedOthers
         if !mock { NSApp.dockTile.badgeLabel = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil }
-        for host in hosts { notifier.unreachable(host, duration: isStale(host) ? now.timeIntervalSince(lastSeen[host] ?? now) : 0) }
+        for host in hosts { notifier.unreachable(host, stale: isStale(host), seen: lastSeen[host], now: now) }
     }
 
     @discardableResult func action(_ args: [String], host: String? = nil, silent: Bool = false) async -> Envelope {
@@ -746,7 +745,7 @@ enum ConnectionPhase: String {
     }
     func wake() {
         laneDetails.invalidate()
-        updateHealth()
+        notifier.settle(); updateHealth()
         releaseBackgroundTerminals()
         resumeAfterWake = true
         if feed == nil { recoverConnection() } else { feed?.restart() }

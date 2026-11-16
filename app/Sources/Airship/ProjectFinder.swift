@@ -12,9 +12,8 @@ import AppKit
     func load(host: String, directory: String, runner: any CLIRunner) {
         let key = Self.key(host, directory)
         guard pages[key] == nil, !loading.contains(key), !requested.contains(key) else { return }
-        requested.insert(key)
+        requested.insert(key); loading.insert(key); failures[key] = nil
         Task {
-            loading.insert(key); failures[key] = nil
             let result = await runner.run(["folders", "--path", directory, "--limit", "200"], host: host, timeout: 12)
             loading.remove(key); requested.remove(key)
             if result.succeeded, let page = result.data(as: ProjectFolderPage.self) { pages[key] = page }
@@ -51,7 +50,7 @@ struct ProjectFinder: View {
         AFinder(placeholder: "Find a project, or type a path", tabs: tabs, width: Space.scaled(520), listHeight: Space.scaled(300), initialQuery: initialQuery,
                 emptyText: store.launchCatalog.projects.isEmpty ? "No projects indexed yet. Type a path such as ~/work" : "No matching projects",
                 loading: store.launchCatalog.refreshing,
-                sections: sections, onQuery: nil, onStep: nil, onComplete: complete,
+                sections: sections, onQuery: nil, onState: request, onStep: nil, onComplete: complete,
                 onSelect: { item, keys in select(item, keys) }, onClose: close) {
             Hairline()
             HStack(spacing: Space.x12) {
@@ -66,6 +65,12 @@ struct ProjectFinder: View {
             .padding(.horizontal, Space.x12).frame(height: Space.scaled(32))
         }
         .onDisappear { panel?.cancel(nil); panel = nil }
+    }
+
+    private func request(_ state: FinderState) {
+        let query = state.query.trimmingCharacters(in: .whitespaces)
+        guard ProjectPath.looksLikePath(query) else { return }
+        completion.load(host: pathHost(state), directory: ProjectPath.split(query).directory, runner: store.cli)
     }
 
     private func sections(_ state: FinderState) -> [FinderSection] {
@@ -94,7 +99,6 @@ struct ProjectFinder: View {
 
     private func pathSections(_ query: String, host: String) -> [FinderSection] {
         let parts = ProjectPath.split(query)
-        completion.load(host: host, directory: parts.directory, runner: store.cli)
         let listing = completion.entries(host: host, query: query)
         var items: [FinderItem] = []
         if let failure = listing.failure {

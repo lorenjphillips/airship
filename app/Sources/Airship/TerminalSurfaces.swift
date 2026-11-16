@@ -50,6 +50,7 @@ import GhosttyTerminal
     private(set) var ended = false
     var onEnded: ((TimeInterval) -> Void)?
     private let started = Date()
+    var settled: Bool { Date().timeIntervalSince(started) >= 1 }
     private let exitMarker = FileManager.default.temporaryDirectory.appendingPathComponent("airship-term-\(UUID().uuidString)")
     private var exitTimer: Timer?
     private var session: InMemoryTerminalSession?

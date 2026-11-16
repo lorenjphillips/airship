@@ -76,7 +76,7 @@ final class NativeChecks {
     }
 
     func harnesses() throws {
-        let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    /// The mark's colour") + "}\n")
+        let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
         func sources(_ names: [String]) -> [String] { names.map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path } }
         func harness(_ name: String) -> String { app.appendingPathComponent("Tests/" + name + ".swift").path }
         let protocolSources = sources(["Model", "CLI", "Feed", "CLIInstall"])
@@ -86,11 +86,12 @@ final class NativeChecks {
         try drafts()
         try compile("programmatic", sources: sources(["Model", "ProgrammaticSessions"]) + [labels, harness("ProgrammaticHarness")])
         try compile("composer", sources: sources(["ComposerCommand"]) + [harness("ComposerCommandsHarness")])
-        try compile("launch", sources: protocolSources + sources(["ModelDisplay", "ProjectFolders", "FuzzyMatch", "LaunchOptions", "LaunchTarget", "ProjectIndex", "ComposerRows", "DesignSystem/FinderState"]) + [labels, harness("LaunchHarness")], arguments: [work.appendingPathComponent("launch-options.json").path])
+        let completion = try write("FolderCompletion.swift", "import Foundation\nimport Observation\n" + slice(text("Sources/Airship/ProjectFinder.swift"), from: "@MainActor @Observable final class FolderCompletion", to: "struct ProjectFinder: View"))
+        try compile("launch", sources: protocolSources + sources(["ModelDisplay", "ProjectFolders", "FuzzyMatch", "LaunchOptions", "LaunchTarget", "ProjectIndex", "ComposerRows", "DesignSystem/FinderState"]) + [labels, completion, harness("LaunchHarness")], arguments: [work.appendingPathComponent("launch-options.json").path])
         try compile("zoom", sources: sources(["DesignSystem/Zoom"]) + [harness("ZoomHarness")])
         try compile("notifications", sources: sources(["Model", "Notifier"]) + [labels, harness("NotificationPersistenceHarness")], arguments: [work.appendingPathComponent("ledger.json").path])
         try compile("icons", sources: sources(["DesignSystem/AppIconAssets", "DesignSystem/AppIconManager"]) + [harness("IconHarness")])
-        let loader = try slice(text("Sources/Airship/Explorer.swift"), from: "@MainActor @Observable\nfinal class ExplorerListings", to: "/// One file or folder:")
+        let loader = try slice(text("Sources/Airship/Explorer.swift"), from: "@MainActor @Observable\nfinal class ExplorerListings", to: "private struct ExplorerRow:")
         let explorer = try write("ExplorerListings.swift", "import Foundation\nimport Observation\n" + loader)
         let fixture = work.appendingPathComponent("explorer-fixture")
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
@@ -107,7 +108,7 @@ final class NativeChecks {
             try content.write(to: path, atomically: false, encoding: .utf8)
             return path.path
         }
-        let labels = try scratch("MoveActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    /// The mark's colour") + "}\n")
+        let labels = try scratch("MoveActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
         let moveState = try scratch("MoveState.swift", "import Foundation\n" + slice(text("Sources/Airship/Moves.swift"), from: "struct MoveSource:", to: "enum MovePhase"))
         try compile("moves", sources: [app.appendingPathComponent("Sources/Airship/Model.swift").path, labels, moveState, app.appendingPathComponent("Tests/MoveHarness.swift").path])
     }
@@ -127,7 +128,7 @@ final class NativeChecks {
     }
 
     func permissions() throws {
-        let model = try slice(text("Sources/Airship/PermissionsSheet.swift"), from: "enum PermissionMode:", to: "/// The permission pill")
+        let model = try slice(text("Sources/Airship/PermissionsSheet.swift"), from: "enum PermissionMode:", to: "struct PermissionBadge:")
         let label = try slice(text("Sources/Airship/DesignSystem/Marks.swift"), from: "    static func label(", to: "    var body:")
         let wire = try String(contentsOf: app.deletingLastPathComponent().appendingPathComponent("ios/Sources/AirshipMobileCore/Wire.swift"), encoding: .utf8)
         let mobile = try slice(wire, from: "public struct Permissions:", to: "public struct UnitStatus:")
@@ -189,7 +190,7 @@ final class NativeChecks {
     }
 
     func transcript() throws {
-        let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    /// The mark's colour") + "}\n")
+        let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
         let sources = ["Model", "CLI", "Feed", "CLIInstall", "Transcript", "Markdown", "ChatHistory"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
         try compile("transcript", sources: sources + [labels, app.appendingPathComponent("Tests/TranscriptHarness.swift").path], arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
     }

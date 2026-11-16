@@ -259,6 +259,30 @@ import Foundation
         check(LimitNotice.detail(until: nil, alternative: base.accounts["studio"]?[1]).contains("team") && LimitNotice.detail(until: nil, alternative: nil).contains("No other"), "The limit card offers the alternative or says none exists")
         let blocked = try? JSONDecoder().decode(Blocked.self, from: Data(#"{"kind":"limit","until":1794800600,"account":"codex:work"}"#.utf8))
         check(blocked?.until == 1_794_800_600 && blocked?.account == "codex:work", "Limit blocks decode their reset and account")
+        let prompt = AccountCommands.removalPrompt(name: "work", runtime: "Codex", machine: "Studio")
+        check(prompt.contains("Remove work?") && prompt.contains("Codex sign-in") && prompt.contains("on Studio") && prompt.contains("cannot be undone"), "Removing an account names the account, what is deleted and where")
+        check(AccountCommands.removalHint(code: "busy")?.contains("Nothing was removed") == true && AccountCommands.removalHint(code: "not_found") == nil, "A refusal because threads use the account says what to do")
+        let attempt = ["start", "--role", "worker", "--host", "studio", "--prompt", "Fix the build"]
+        let first = LaunchRequest.id("request-1", attempted: nil, next: attempt)
+        check(first == "request-1" && LaunchRequest.id(first, attempted: attempt, next: attempt) == "request-1", "A pure retry repeats the request id")
+        let edited = LaunchRequest.id(first, attempted: attempt, next: Array(attempt.dropLast()) + ["Fix the tests"])
+        check(edited != "request-1" && !edited.isEmpty && LaunchRequest.id(first, attempted: attempt, next: attempt + ["--worktree"]) != "request-1", "An edited prompt or option after an attempt gets a fresh request id")
+        check(StagedFiles.kept(2, on: "planner").contains("2 files") && StagedFiles.kept(1, on: "planner").contains("1 file kept") && StagedFiles.hint(terminal: true).contains("Nothing was typed"), "Files that could not be placed stay on the thread's draft with a notice")
+        let folders = LaunchRunner(), completion = FolderCompletion()
+        func settled(_ query: String) async { while completion.entries(host: "studio", query: query).loading { await Task.yield() } }
+        folders.responses["folders"] = .local("not_found", "No such folder")
+        completion.load(host: "studio", directory: "/missing", runner: folders)
+        await settled("/missing/x")
+        for _ in 0..<50 { _ = completion.entries(host: "studio", query: "/missing/x") }
+        check(folders.calls.count == 1 && completion.entries(host: "studio", query: "/missing/x").failure?.error?.message == "No such folder", "A failed folder listing is attempted once and shown inline")
+        completion.load(host: "studio", directory: "/missing", runner: folders)
+        await settled("/missing/xy")
+        check(folders.calls.count == 2 && completion.entries(host: "studio", query: "/missing/xy").failure != nil, "A changed query retries the failed listing once")
+        folders.responses["folders"] = .success(.object(["host": .string("studio"), "home": .string("/example"), "path": .string("/example/work"), "entries": .array([.object(["name": .string("airship"), "path": .string("/example/work/airship"), "repository": .bool(true), "symlink": .bool(false)])])]))
+        completion.load(host: "studio", directory: "/example/work", runner: folders)
+        await settled("/example/work/")
+        completion.load(host: "studio", directory: "/example/work", runner: folders)
+        check(folders.calls.count == 3 && completion.entries(host: "studio", query: "/example/work/air").rows.map(\.name) == ["airship"], "A loaded folder page is reused and filtered by prefix")
         print("launch harness: \(checks) checks passed")
     }
 }

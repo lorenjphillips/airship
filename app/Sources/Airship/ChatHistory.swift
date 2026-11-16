@@ -53,7 +53,12 @@ final class ChatPreparation: @unchecked Sendable {
     private(set) var items: [ChatItem] = []
     private var indices: [String: Int] = [:]
     private var held: [TranscriptEvent] = []
-    private var cursorPrefix: String?
+    private var anchors: [String: String] = [:]
+    private var anchorAttempt = 0
+    private(set) var epoch = 0
+    private(set) var session: String?
+    static let resetWindow: TimeInterval = 30
+    @ObservationIgnored var refetched = Date.distantPast
     private(set) var preparations = 0
     private(set) var expanded: Set<String> = []
     var before: String?
@@ -62,8 +67,8 @@ final class ChatPreparation: @unchecked Sendable {
     var revision = 0
 
     func reset() {
-        items = []; indices = [:]; held = []; cursorPrefix = nil; expanded = []
-        before = nil; browsing = false; revision += 1
+        items = []; indices = [:]; held = []; anchors = [:]; anchorAttempt = 0; expanded = []
+        before = nil; browsing = false; revision += 1; epoch += 1; session = nil
     }
 
     func browse() { browsing = true }
@@ -116,29 +121,37 @@ final class ChatPreparation: @unchecked Sendable {
         }
         reindex()
         expanded = expanded.filter { indices[$0] != nil }
+        anchors = [:]; anchorAttempt = 0; epoch += 1; session = page.session_id
         learn(page)
         before = page.before; browsing = false; held = []; revision += 1
     }
 
     func learn(_ page: TranscriptPage) {
-        if let before = page.before, let first = page.events?.first?.id, before.hasSuffix(first) {
-            cursorPrefix = String(before.dropLast(first.count))
-        } else if let cursor = page.cursor, let last = page.events?.last?.id, cursor.hasSuffix(last) {
-            cursorPrefix = String(cursor.dropLast(last.count))
-        }
+        if let before = page.before, let first = page.events?.first?.id { anchors[first] = before }
+    }
+
+    var wantsAnchor: Bool {
+        !browsing && items.count - Self.limit > Self.slack && items.count >= anchorAttempt + Self.slack
+    }
+
+    func anchorRequested() { anchorAttempt = items.count }
+
+    func anchor(_ page: TranscriptPage) {
+        learn(page)
+        guard !browsing else { return }
+        let count = items.count
+        trim(force: true)
+        if items.count != count { reindex(); revision += 1 }
     }
 
     private func trim(force: Bool = false) {
         let overflow = items.count - Self.limit
         guard overflow > 0, force || overflow > Self.slack else { return }
-        guard cursorPrefix != nil || items.count > Self.limit * 4 else { return }
-        drop(overflow)
-    }
-
-    private func drop(_ count: Int) {
-        for item in items.prefix(count) { expanded.remove(item.id) }
-        items.removeFirst(count)
-        before = items.first.flatMap { first in cursorPrefix.map { $0 + first.id } }
+        guard let (id, index) = anchors.compactMap({ id, _ in indices[id].map { (id, $0) } }).filter({ $0.1 > 0 && $0.1 <= overflow }).max(by: { $0.1 < $1.1 }),
+              let token = anchors[id] else { return }
+        for item in items.prefix(index) { expanded.remove(item.id); anchors.removeValue(forKey: item.id) }
+        items.removeFirst(index)
+        before = token; anchorAttempt = 0
     }
 
     private func reindex() {

@@ -168,6 +168,11 @@ enum CLIArgs {
         !envelope.succeeded && ["service_unavailable", "unreachable", "timeout"].contains(envelope.code ?? "")
     }
 
+    static let retryPauses: [TimeInterval] = [1, 2, 5, 10]
+    static func transientFailure(_ envelope: Envelope) -> Bool {
+        !envelope.succeeded && ["unreachable", "timeout"].contains(envelope.code ?? "")
+    }
+
     static let readTimeout: TimeInterval = 8
     static let bulkReadTimeout: TimeInterval = 15
 
@@ -281,6 +286,16 @@ extension CLIRunner {
         .local("internal", "This runner does not support secure input")
     }
     func run(_ args: [String], host: String? = nil) async -> Envelope { await run(args, host: host, timeout: nil) }
+
+    @MainActor func retrying(_ args: [String], host: String? = nil, pauses: [TimeInterval] = CLIArgs.retryPauses, while current: @MainActor () -> Bool = { true }) async -> Envelope {
+        var result = await run(args, host: host)
+        for pause in pauses where CLIArgs.transientFailure(result) && current() {
+            try? await Task.sleep(for: .seconds(pause))
+            guard current(), !Task.isCancelled else { break }
+            result = await run(args, host: host)
+        }
+        return result
+    }
 }
 
 struct GateLane: Hashable, Sendable {

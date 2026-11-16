@@ -11,6 +11,7 @@ struct AFinder<Footer: View>: View {
     var loading = false
     let sections: (FinderState) -> [FinderSection]
     var onQuery: ((String) -> Void)? = nil
+    var onState: ((FinderState) -> Void)? = nil
     var onStep: ((FinderItem, Int) -> Bool)? = nil
     var onComplete: ((FinderState, FinderItem?) -> String?)? = nil
     let onSelect: (FinderItem, FinderKeys) -> Void
@@ -80,13 +81,15 @@ struct AFinder<Footer: View>: View {
             seeded = true
             state.query = initialQuery
             state.settle(items)
+            onState?(state)
         }
         .onChange(of: state.query) { _, value in
             state.index = 0
             onQuery?(value)
+            onState?(state)
             state.settle(FinderState.flatten(sections(state)))
         }
-        .onChange(of: state.tab) { _, _ in state.settle(FinderState.flatten(sections(state))) }
+        .onChange(of: state.tab) { _, _ in onState?(state); state.settle(FinderState.flatten(sections(state))) }
         .onChange(of: items.map(\.id)) { _, _ in state.settle(items) }
         .onExitCommand(perform: onClose)
         .accessibilityElement(children: .contain)

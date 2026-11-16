@@ -350,9 +350,7 @@ final class Transcript: @unchecked Sendable {
         if pendingLines.count + deliveringEvents > ChatDeliveryLimit.events || pendingBytes + deliveringBytes > ChatDeliveryLimit.bytes {
             generation += 1; stopped = true; teardown()
             cancelDelivery()
-            var failure = Envelope.local("store_busy", "Conversation display fell behind", hint: "Reconnect to load the latest native conversation. No input was retried.")
-            failure.error?.details = .object(["resync": .bool(true)])
-            pendingLines = [.failure(failure), .ended]; pendingBytes = 1024
+            pendingLines = [.reset(nil)]; pendingBytes = 1024
         }
         scheduleDelivery()
     }
