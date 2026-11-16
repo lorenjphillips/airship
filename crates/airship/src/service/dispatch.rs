@@ -575,7 +575,11 @@ async fn dispatch_inner(
             let status = service.status().await?;
             json!({"hosts": [delivery::host_status(service, &status, flag(invocation, "brief")).await?]})
         }
-        CommandId::Whoami => public_whoami(caller, &service.host)?,
+        CommandId::Whoami => {
+            let mut whoami = public_whoami(caller, &service.host)?;
+            whoami["service"] = service.gauges().await;
+            whoami
+        }
         CommandId::Guide => server_cmds::guide(service, caller, invocation)?,
         CommandId::Ask => {
             if caller.restrictions().oneshot {
@@ -614,8 +618,9 @@ async fn dispatch_inner(
                     let unit = units::snapshot(service)
                         .await?
                         .units
-                        .into_iter()
+                        .iter()
                         .find(|unit| unit.id == *unit_id && unit.closed.is_none())
+                        .cloned()
                         .ok_or_else(|| error("caller_unverified", "unit unavailable"))?;
                     if unit.spec.oneshot {
                         return Err(error("lane_cannot_ask", "oneshot units cannot ask"));

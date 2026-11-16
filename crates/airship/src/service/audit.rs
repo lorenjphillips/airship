@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Background {
     moves: Option<(u64, bool)>,
+    active: Option<(u64, bool)>,
+    swept: Option<std::time::Instant>,
     delivery: Option<(u64, bool)>,
     tags: Option<(u64, bool)>,
 }
@@ -42,43 +44,57 @@ async fn pending(
 }
 
 impl Background {
-    pub(super) async fn moves(&mut self, service: &Service) -> Result<(), ErrorRecord> {
-        if pending(
+    pub(super) async fn moves(&mut self, service: &Service) -> Result<bool, ErrorRecord> {
+        let active = pending(
             service,
-            &mut self.moves,
-            DbRequest::Moves(airship_engine::moves::Request::List { active_only: false }),
+            &mut self.active,
+            DbRequest::Moves(airship_engine::moves::Request::List { active_only: true }),
         )
-        .await?
+        .await?;
+        let due = self
+            .swept
+            .is_none_or(|swept| swept.elapsed() >= Duration::from_secs(5));
+        if due {
+            self.swept = Some(std::time::Instant::now());
+        }
+        if active
+            || due
+                && pending(
+                    service,
+                    &mut self.moves,
+                    DbRequest::Moves(airship_engine::moves::Request::List { active_only: false }),
+                )
+                .await?
         {
             super::moves::poll(service).await?;
         }
-        Ok(())
+        Ok(active)
     }
 
-    pub(super) async fn delivery(&mut self, service: &Service) -> Result<(), ErrorRecord> {
-        if pending(
+    pub(super) async fn delivery(&mut self, service: &Service) -> Result<bool, ErrorRecord> {
+        let pending = pending(
             service,
             &mut self.delivery,
             DbRequest::Delivery(airship_engine::delivery::Request::WorkUnits),
         )
-        .await?
-        {
+        .await?;
+        if pending {
             super::delivery::poll(service).await?;
         }
-        Ok(())
+        Ok(pending)
     }
 
-    pub(super) async fn tags(&mut self, service: &Service) -> Result<(), ErrorRecord> {
-        if pending(
+    pub(super) async fn tags(&mut self, service: &Service) -> Result<bool, ErrorRecord> {
+        let pending = pending(
             service,
             &mut self.tags,
             DbRequest::ConfigControl(airship_engine::config::control::Request::PendingTags),
         )
-        .await?
-        {
+        .await?;
+        if pending {
             super::config::tags(service).await?;
         }
-        Ok(())
+        Ok(pending)
     }
 }
 
@@ -245,7 +261,7 @@ mod tests {
             maintenance_owner: false,
             identity_maintenance: false.into(),
             upgrade_maintenance: false.into(),
-            config_retry: false.into(),
+            connections: Default::default(),
             uninstall: Default::default(),
         };
         let runtime =

@@ -192,8 +192,9 @@ async fn unit(service: &Service, id: &str) -> Result<airship_engine::units::Unit
     units::snapshot(service)
         .await?
         .units
-        .into_iter()
+        .iter()
         .find(|unit| unit.id == id && unit.closed.is_none())
+        .cloned()
         .ok_or_else(|| error("unit_not_found", "move unit is unavailable"))
 }
 

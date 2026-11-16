@@ -58,7 +58,7 @@ fn status_fixture(root: &Path) -> Result<(), Box<dyn std::error::Error>> {
                 roots: Default::default(), units: None, generation: String::new(), stop,
                 ingress: Arc::new(Semaphore::new(1024)), jobs: Default::default(), tick_gate: Default::default(),
                 maintenance: false.into(), maintenance_owner: false, identity_maintenance: false.into(),
-                upgrade_maintenance: false.into(), config_retry: false.into(), uninstall: Default::default(),
+                upgrade_maintenance: false.into(), connections: Default::default(), uninstall: Default::default(),
             };
             let generation = service.status().await.map_err(|e| io::Error::other(e.message))?.cursor.generation;
             let caller = identity::verify_local(PeerCredentials {uid, gid: uid, pid: Some(42)}, &Inspector(uid), &scope("fixture-host", uid, &[]))?;

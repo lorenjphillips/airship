@@ -102,7 +102,7 @@ pub async fn dispatch(
                     .parse::<usize>()
                     .unwrap_or(20)
                     .min(1000);
-                json!({"records":snapshot.history.into_iter().filter(|row|name.is_empty()||row.record["name"]==name).take(limit).map(|row|row.record).collect::<Vec<_>>()})
+                json!({"records":snapshot.history.iter().filter(|row|name.is_empty()||row.record["name"]==name).take(limit).cloned().map(|row|row.record).collect::<Vec<_>>()})
             }
             _ => return Err(error("bad_args", "unknown unit read")),
         };
@@ -328,8 +328,9 @@ pub async fn dispatch(
         let current = snapshot(service)
             .await?
             .units
-            .into_iter()
+            .iter()
             .find(|unit| unit.name == name && unit.closed.is_none())
+            .cloned()
             .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
         if units::conversation::state(&service.writer, &current.id, &current.launch_id)
             .await
@@ -344,8 +345,9 @@ pub async fn dispatch(
             &snapshot(service)
                 .await?
                 .units
-                .into_iter()
+                .iter()
                 .find(|unit| unit.name == name && unit.closed.is_none())
+                .cloned()
                 .ok_or_else(|| error("unit_not_found", "unit was not found"))?
                 .id,
         )

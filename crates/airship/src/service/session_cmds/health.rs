@@ -38,8 +38,9 @@ pub(in crate::service) async fn health(
     for unit in units::snapshot(service)
         .await?
         .units
-        .into_iter()
+        .iter()
         .filter(|unit| unit.closed.is_none())
+        .cloned()
     {
         let original = state(service, &unit.id).await?;
         let mut public = engine_units::public_unit(&unit);

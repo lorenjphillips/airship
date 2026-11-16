@@ -241,22 +241,23 @@ async fn launch_sign_in(
         attempt,
         argv,
     };
-    let mut jobs = service.jobs.lock().await;
-    while jobs.try_join_next().is_some() {}
-    jobs.spawn(async move {
-        if job.run(rx).await.is_err() {
-            let _ = sign_in_request(
-                &job.writer,
-                signin::Request::Complete {
-                    runtime: job.runtime.clone(),
-                    attempt: job.attempt.id.clone(),
-                    state: "failed".into(),
-                },
-            )
-            .await;
-        }
-        sign_in_workers().lock().await.remove(&worker_key);
-    });
+    service
+        .jobs
+        .spawn(async move {
+            if job.run(rx).await.is_err() {
+                let _ = sign_in_request(
+                    &job.writer,
+                    signin::Request::Complete {
+                        runtime: job.runtime.clone(),
+                        attempt: job.attempt.id.clone(),
+                        state: "failed".into(),
+                    },
+                )
+                .await;
+            }
+            sign_in_workers().lock().await.remove(&worker_key);
+        })
+        .await;
     Ok(())
 }
 pub async fn sign_in(

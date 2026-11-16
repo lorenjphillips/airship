@@ -21,6 +21,8 @@ use public::public_operation;
 use public::public_whoami;
 
 mod audit;
+mod jobs;
+use jobs::Jobs;
 #[path = "../bridge_service/mod.rs"]
 mod bridge;
 mod checkpoints;
@@ -134,13 +136,13 @@ struct Service {
     generation: String,
     stop: watch::Sender<bool>,
     ingress: Arc<Semaphore>,
-    jobs: tokio::sync::Mutex<JoinSet<()>>,
+    jobs: Jobs,
     tick_gate: tokio::sync::Mutex<()>,
     maintenance: std::sync::atomic::AtomicBool,
     maintenance_owner: bool,
     identity_maintenance: std::sync::atomic::AtomicBool,
     upgrade_maintenance: std::sync::atomic::AtomicBool,
-    config_retry: std::sync::atomic::AtomicBool,
+    connections: std::sync::atomic::AtomicUsize,
     uninstall: std::sync::Mutex<Option<airship_engine::install::uninstall::Plan>>,
 }
 
@@ -213,6 +215,12 @@ impl ReplySink<'_> {
 }
 
 impl Service {
+    async fn gauges(&self) -> Value {
+        json!({
+            "jobs": self.jobs.reap().await,
+            "connections": self.connections.load(std::sync::atomic::Ordering::Acquire),
+        })
+    }
     async fn current_roots(&self) -> Result<Vec<ManagedRoot>, ErrorRecord> {
         self.current_roots_checked(|| async { Ok(()) }).await
     }

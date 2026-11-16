@@ -7,8 +7,9 @@ pub(in crate::service) async fn movable_units(
     let mut result = Vec::new();
     for unit in snapshot
         .units
-        .into_iter()
+        .iter()
         .filter(|unit| unit.closed.is_none() && unit.phase == "live")
+        .cloned()
     {
         if !airship_engine::units::move_hooks::moving(&service.writer, &unit.id)
             .await

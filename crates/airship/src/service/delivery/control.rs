@@ -68,8 +68,9 @@ pub(super) async fn control_frame_scoped(
     let root = units::snapshot(service)
         .await?
         .launches
-        .into_iter()
+        .iter()
         .find(|launch| launch.id == unit.launch_id)
+        .cloned()
         .and_then(|launch| launch.root)
         .ok_or_else(|| error("not_running", "launch root unavailable"))?;
     let process = root.managed().map_err(storage_error)?.process;

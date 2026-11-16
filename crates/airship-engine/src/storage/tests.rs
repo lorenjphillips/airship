@@ -362,6 +362,29 @@ fn same_key_is_one_decision_event_and_result_and_conflicts() -> TestResult {
 }
 
 #[test]
+fn reopening_survives_a_renumbered_home_device_but_not_a_foreign_generation() -> TestResult {
+    let fixture = Fixture::new()?;
+    let writer = fixture.writer()?;
+    let generation = status(&writer)?.cursor.generation;
+    drop(writer);
+    let path = fixture.paths.home().join("engine.json");
+    let uid = std::fs::metadata(&fixture.root)?.uid();
+    let mut selector =
+        crate::migrate::selector::load(fixture.paths.home(), uid)?.ok_or("selector missing")?;
+    assert_eq!(selector.generation, generation);
+    selector.home_identity = "1:1".into();
+    crate::migrate::selector::save(fixture.paths.home(), &selector)?;
+    let writer = fixture.writer()?;
+    assert_eq!(status(&writer)?.cursor.generation, generation);
+    drop(writer);
+    assert!(std::fs::read_to_string(&path)?.contains("\"1:1\""));
+    selector.generation = random_hex(16)?;
+    crate::migrate::selector::save(fixture.paths.home(), &selector)?;
+    assert!(matches!(fixture.writer(), Err(Error::MigrationRequired)));
+    Ok(())
+}
+
+#[test]
 fn committed_but_unpublished_reopens_and_replays_once() -> TestResult {
     let fixture = Fixture::new()?;
     let mut database = fixture.database()?;

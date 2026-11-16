@@ -1,0 +1,94 @@
+mod support;
+
+use serde_json::Value;
+use std::time::{Duration, Instant};
+use support::Fixture;
+
+fn activity(fixture: &Fixture) -> Option<String> {
+    fixture.run(&["ls"])?["data"]["units"]
+        .as_array()?
+        .iter()
+        .find(|unit| unit["name"] == "probe")?["activity"]
+        .as_str()
+        .map(String::from)
+}
+
+fn wait_for(
+    fixture: &Fixture,
+    accepted: impl Fn(&str) -> bool,
+) -> Result<String, Box<dyn std::error::Error>> {
+    let started = Instant::now();
+    loop {
+        let current = activity(fixture).unwrap_or_default();
+        if accepted(&current) {
+            return Ok(current);
+        }
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err(format!("unit stayed {current:?}").into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn hosted(fixture: &Fixture) -> bool {
+    fixture
+        .tmux(&["list-sessions", "-F", "#{session_name}"])
+        .is_some_and(|output| {
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|name| name == "probe")
+        })
+}
+
+fn succeeded(reply: Option<Value>) -> Result<(), Box<dyn std::error::Error>> {
+    let reply = reply.ok_or("command produced no envelope")?;
+    if reply["ok"] == true {
+        Ok(())
+    } else {
+        Err(reply["error"].to_string().into())
+    }
+}
+
+#[test]
+fn units_recover_after_their_terminal_server_dies() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::start("term", "20")?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    let work = fixture.root.join("work");
+    let work = work.to_str().ok_or("temporary path is not text")?;
+    succeeded(fixture.run(&[
+        "start",
+        "probe",
+        "--runtime",
+        "stub",
+        "--cwd",
+        work,
+        "--idle",
+    ]))?;
+    wait_for(&fixture, |activity| activity == "idle")?;
+    assert!(hosted(&fixture));
+
+    fixture.tmux(&["kill-server"]).ok_or("tmux unavailable")?;
+    wait_for(&fixture, |activity| activity == "stopped")?;
+    succeeded(fixture.run(&["restart", "probe"]))?;
+    wait_for(&fixture, |activity| activity == "idle")?;
+    assert!(hosted(&fixture));
+
+    fixture.tmux(&["kill-server"]).ok_or("tmux unavailable")?;
+    succeeded(fixture.run(&["restart", "probe"]))?;
+    wait_for(&fixture, |activity| activity == "idle")?;
+    assert!(hosted(&fixture));
+
+    fixture.tmux(&["kill-server"]).ok_or("tmux unavailable")?;
+    succeeded(fixture.run(&["stop", "probe"]))?;
+    assert_eq!(
+        wait_for(&fixture, |activity| activity == "stopped")?,
+        "stopped"
+    );
+    assert_eq!(
+        fixture.gauges().ok_or("service stopped answering")?["jobs"],
+        1
+    );
+    Ok(())
+}

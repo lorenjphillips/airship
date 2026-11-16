@@ -557,6 +557,36 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 event(&transaction, &unit, "acceptance_expired", effective)?;
             }
         }
+        Request::RetireJobs => {
+            let mut statement=transaction.prepare("SELECT j.operation,j.unit,j.command,j.phase,u.id IS NOT NULL AND u.operation_id=j.operation FROM unit_jobs j LEFT JOIN units u ON u.id=j.unit WHERE j.phase NOT IN ('accepted','finished','cancelled') AND (u.id IS NULL OR u.operation_id<>j.operation OR (u.closed IS NOT NULL AND j.command<>'close')) LIMIT 1024")?;
+            let orphans = statement
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, String>(3)?,
+                        row.get::<_, bool>(4)?,
+                    ))
+                })?
+                .collect::<std::result::Result<Vec<_>, _>>()?;
+            drop(statement);
+            for (operation, unit, command, phase, current) in orphans {
+                let (outcome, message) = if matches!(phase.as_str(), "ready" | "prepared") {
+                    ("not_attempted", "unit job was retired before any effect")
+                } else if current {
+                    ("superseded", "unit closed before this job finished")
+                } else {
+                    ("superseded", "a later operation replaced this unit job")
+                };
+                transaction.execute(
+                    "UPDATE unit_jobs SET phase='cancelled' WHERE operation=?1",
+                    [&operation],
+                )?;
+                transaction.execute("UPDATE operations SET phase='failed',outcome=?1,result=?2,revision=revision+1,updated_at=?3 WHERE id=?4 AND phase<>'succeeded'",params![outcome,serde_json::json!({"command":command,"error":{"code":"busy","message":message}}).to_string(),db(now)?,operation])?;
+                event(&transaction, &unit, "job_retired", now)?;
+            }
+        }
         Request::BindSession {
             unit,
             launch,
@@ -988,8 +1018,8 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 .find(|saved| {
                     saved.id == unit
                         && saved.launch_id == launch
-                        && saved.closed.is_some()
-                        && saved.phase == "closed"
+                        && (saved.closed.is_some() && saved.phase == "closed"
+                            || saved.closed.is_none() && saved.phase == "stopped")
                 })
                 .ok_or(Error::RevisionChanged)?;
             if let Some(current) = saved.pane {

@@ -297,8 +297,9 @@ pub(super) async fn prepare_intent(
     let process = units::snapshot(service)
         .await?
         .launches
-        .into_iter()
+        .iter()
         .find(|launch| launch.id == unit.launch_id)
+        .cloned()
         .and_then(|launch| launch.root)
         .ok_or_else(|| error("not_running", "launch root unavailable"))?;
     let control = if message.is_some() && matches!(channel, "terminal" | "tick") {
