@@ -66,3 +66,54 @@ fn fanout_framework_failure_keeps_validation_exit() -> TestResult {
     assert_eq!(report.data["checks"][0]["title"], "box-b.fixture");
     Ok(())
 }
+
+#[test]
+fn missed_deadline_on_a_connected_peer_is_a_timeout_not_unreachability() -> TestResult {
+    let home = std::env::temp_dir().join(format!(
+        "as-deadline-{}",
+        airship_engine::operations::random_hex(8)?
+    ));
+    let runtime = crate::client::runtime().map_err(|failure| failure.message)?;
+    runtime.block_on(async {
+        let short = Some(Duration::from_millis(20));
+        let cold = within_deadline(&home, "box-a", "box-b", short, std::future::pending())
+            .await
+            .err()
+            .ok_or("missing deadline")?;
+        assert_eq!(cold.code, "unreachable");
+        assert_eq!(health::peers(&home)[0]["reachable"], false);
+        let connected = within_deadline(&home, "box-a", "box-b", short, async {
+            health::record(&home, "box-b", None);
+            std::future::pending().await
+        })
+        .await
+        .err()
+        .ok_or("missing deadline")?;
+        assert_eq!(connected.code, "timeout");
+        assert_eq!(health::peers(&home)[0]["reachable"], true);
+        Ok::<_, Box<dyn std::error::Error + Send + Sync>>(())
+    })?;
+    let spec = |id| {
+        catalog::COMMANDS
+            .iter()
+            .find(|spec| spec.id == id)
+            .ok_or("command missing")
+    };
+    let invocation = |command, arguments: Value| Invocation {
+        command,
+        arguments: arguments.as_object().cloned().unwrap_or_default(),
+        options: Default::default(),
+    };
+    assert_eq!(
+        fanout_deadline(spec(CommandId::Ls)?, &invocation(CommandId::Ls, json!({}))),
+        Some(FANOUT_DEADLINE)
+    );
+    for command in [CommandId::Usage, CommandId::ModelsLs, CommandId::Projects] {
+        assert_eq!(
+            fanout_deadline(spec(command)?, &invocation(command, json!({}))),
+            Some(REPORT_DEADLINE),
+            "{command:?}"
+        );
+    }
+    Ok(())
+}

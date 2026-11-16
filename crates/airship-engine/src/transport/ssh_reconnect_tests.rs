@@ -81,12 +81,13 @@ impl Fixture {
     }
 
     async fn connect(&self, route: &SshRoute) -> Result<MultiplexedChannel> {
-        Box::pin(route.connect_persistent(
+        Box::pin(route.connect_persistent_within(
             &self.origin,
             &self.trust,
             &self.peer.endpoint().identity,
             &self.pool,
             false,
+            Duration::from_secs(2),
         ))
         .await
     }

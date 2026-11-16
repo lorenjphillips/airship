@@ -150,9 +150,12 @@ async fn connect_with_context(
     context: Context,
     bulk: bool,
 ) -> Result<transport::MultiplexedChannel, ErrorRecord> {
-    let connected = async {
-        let peer = context.trust.enrollment(host).map_err(failure)?;
-        ssh(&service.home, host, &peer)?
+    let home = service.home.clone();
+    let host = host.to_owned();
+    let peer = context.trust.enrollment(&host).map_err(failure)?;
+    let route = ssh(&home, &host, &peer)?;
+    tokio::spawn(async move {
+        let connected = route
             .connect_persistent(
                 &context.identity,
                 &context.trust,
@@ -161,10 +164,11 @@ async fn connect_with_context(
                 bulk,
             )
             .await
-            .map_err(failure)
-    }
-    .await;
-    health::observe(&service.home, host, connected)
+            .map_err(failure);
+        health::observe(&home, &host, connected)
+    })
+    .await
+    .map_err(|_| error("internal", "peer connection worker failed"))?
 }
 
 const FANOUT_DEADLINE: Duration = Duration::from_secs(3);
@@ -175,28 +179,45 @@ fn fanout_deadline(spec: &catalog::CommandSpec, invocation: &Invocation) -> Opti
         return None;
     }
     Some(match spec.id {
-        CommandId::Search | CommandId::Doctor | CommandId::FrameworkValidate => REPORT_DEADLINE,
+        CommandId::Search
+        | CommandId::Doctor
+        | CommandId::FrameworkValidate
+        | CommandId::Usage
+        | CommandId::ModelsLs
+        | CommandId::Projects
+        | CommandId::LaunchOptions
+        | CommandId::AccountsLs => REPORT_DEADLINE,
+        _ if flag(invocation, "refresh") => REPORT_DEADLINE,
         _ => FANOUT_DEADLINE,
     })
 }
 
 async fn within_deadline(
-    service: &Service,
+    home: &Path,
+    local: &str,
     host: &str,
     deadline: Option<Duration>,
     request: impl std::future::Future<Output = Result<Envelope, ErrorRecord>>,
 ) -> Result<Envelope, ErrorRecord> {
-    let Some(deadline) = deadline.filter(|_| host != service.host) else {
+    let Some(deadline) = deadline.filter(|_| host != local) else {
         return request.await;
     };
+    let started = now();
     match tokio::time::timeout(deadline, request).await {
         Ok(result) => result,
+        Err(_) if health::reached_since(home, host, started) => Err(error(
+            "timeout",
+            format!(
+                "host is connected but did not answer within {} s",
+                deadline.as_secs()
+            ),
+        )),
         Err(_) => {
             let failure = error(
                 "unreachable",
                 format!("host did not answer within {} s", deadline.as_secs()),
             );
-            health::record(&service.home, host, Some(&failure));
+            health::record(home, host, Some(&failure));
             Err(failure)
         }
     }
@@ -716,7 +737,7 @@ async fn fanout(
                     .await
                     .unwrap_or_else(|_| Err(error("timeout", "search host deadline exceeded")))
             } else {
-                within_deadline(&service, &host, deadline, result).await
+                within_deadline(&service.home, &service.host, &host, deadline, result).await
             };
             (host, result)
         });

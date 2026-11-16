@@ -176,14 +176,21 @@ pub(in crate::service) async fn watch(
 const WATCH_DEADLINE: Duration = Duration::from_secs(8);
 
 fn watch_failure(service: &Service, host: &str, cause: transport::Error) -> ErrorRecord {
+    watch_failure_record(&service.home, host, cause)
+}
+
+fn watch_failure_record(home: &Path, host: &str, cause: transport::Error) -> ErrorRecord {
     let record = match cause {
-        transport::Error::Deadline | transport::Error::Io(_) | transport::Error::Revoked => {
+        transport::Error::Deadline
+        | transport::Error::Io(_)
+        | transport::Error::Revoked
+        | transport::Error::OutcomeUnknown => {
             error("unreachable", format!("host stopped answering: {cause}"))
         }
         other => failure(other),
     };
     if record.code == "unreachable" {
-        health::record(&service.home, host, Some(&record));
+        health::record(home, host, Some(&record));
     }
     record
 }
@@ -238,6 +245,21 @@ fn watch_frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_status_forward_marks_the_host_unreachable() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let home = std::env::temp_dir().join(format!(
+            "as-stalled-{}",
+            airship_engine::operations::random_hex(8)?
+        ));
+        let record = watch_failure_record(&home, "box-b", transport::Error::OutcomeUnknown);
+        assert_eq!(record.code, "unreachable");
+        assert_eq!(health::peers(&home)[0]["reachable"], false);
+        let refused = watch_failure_record(&home, "box-c", transport::Error::Capacity);
+        assert_ne!(refused.code, "unreachable");
+        Ok(())
+    }
 
     fn frame(units: Value) -> Result<Envelope, ErrorRecord> {
         Ok(Envelope::success(

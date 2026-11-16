@@ -118,6 +118,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         peer: &HostHome,
         pool: &ChannelPool,
     ) -> Result<Self> {
+        Self::connect_within(stream, identity, trust, peer, pool, Duration::from_secs(2)).await
+    }
+
+    pub async fn connect_within(
+        stream: S,
+        identity: &ServiceIdentity,
+        trust: &TrustStore,
+        peer: &HostHome,
+        pool: &ChannelPool,
+        deadline: Duration,
+    ) -> Result<Self> {
         let permit = pool.reserve()?;
         let authority = trust.lease(identity, peer)?;
         let provider = Arc::new(rustls::crypto::ring::default_provider());
@@ -177,7 +188,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
                 _permit: Some(permit),
             })
         };
-        let result = tokio::time::timeout(Duration::from_secs(2), guard(&authority, attempt))
+        let result = tokio::time::timeout(deadline, guard(&authority, attempt))
             .await
             .map_err(|_| Error::Deadline)
             .and_then(|value| value);
