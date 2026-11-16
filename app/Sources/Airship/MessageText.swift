@@ -247,7 +247,17 @@ extension NSAttributedString.Key {
 }
 
 final class RoundedTextBlock: NSTextTableBlock {
+    #if compiler(>=6.2)
+    override func drawBackground(withFrame frame: NSRect, in controlView: NSView?, characterRange: NSRange, layoutManager: NSLayoutManager) {
+        drawRounded(frame)
+    }
+    #else
     override func drawBackground(withFrame frame: NSRect, in controlView: NSView, characterRange: NSRange, layoutManager: NSLayoutManager) {
+        drawRounded(frame)
+    }
+    #endif
+
+    private func drawRounded(_ frame: NSRect) {
         let path = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5), xRadius: Radius.r3, yRadius: Radius.r3)
         if let backgroundColor { backgroundColor.setFill(); path.fill() }
         if let border = borderColor(for: .minX) { border.setStroke(); path.lineWidth = 1; path.stroke() }
