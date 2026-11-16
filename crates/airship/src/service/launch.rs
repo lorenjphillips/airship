@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 const INDEX: &str = "launch:projects";
 const REFRESH: Duration = Duration::from_secs(540);
+const RETRY: Duration = Duration::from_secs(30);
 const HISTORY: usize = 300;
 
 static SCAN: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
@@ -115,7 +116,7 @@ pub(super) async fn list(
     service: &Service,
     home: &Path,
     refresh: bool,
-) -> Result<Vec<Project>, ErrorRecord> {
+) -> Result<(Vec<Project>, Vec<Recent>), ErrorRecord> {
     let index = if refresh { None } else { saved(service).await? };
     let mut index = match index {
         Some(index) => index,
@@ -125,7 +126,7 @@ pub(super) async fn list(
     let root = home.to_owned();
     tokio::task::spawn_blocking(move || {
         projects::merge(&root, &mut index, &recents);
-        index
+        (index, recents)
     })
     .await
     .map_err(|failure| error("internal", failure.to_string()))
@@ -133,12 +134,20 @@ pub(super) async fn list(
 
 pub(super) async fn projects(service: &Service, invocation: &Invocation) -> DispatchResult {
     let home = home()?;
-    let rows: Vec<Value> = list(service, &home, flag(invocation, "refresh"))
-        .await?
+    let (index, recents) = list(service, &home, flag(invocation, "refresh")).await?;
+    let recents: BTreeMap<&str, &Recent> = recents
+        .iter()
+        .map(|recent| (recent.cwd.as_str(), recent))
+        .collect();
+    let rows: Vec<Value> = index
         .into_iter()
         .map(|project| {
             let mut row = json!(project);
             row["host"] = json!(service.host);
+            if let Some(recent) = recents.get(project.path.as_str()) {
+                row["last"] = json!({"runtime": recent.runtime, "account": recent.account,
+                    "model": recent.model, "effort": recent.effort});
+            }
             row
         })
         .collect();
@@ -231,15 +240,29 @@ pub(super) async fn options(service: &Service) -> DispatchResult {
     ))
 }
 
-async fn refresh(service: &Service) {
-    runtime_cmds::refresh_rosters(service).await;
+async fn index(service: &Service) {
     if let (Ok(home), Ok(used)) = (home(), used(service).await) {
         let _ = rebuild(service, &home, used).await;
     }
 }
 
+async fn rosters(service: &Service) -> bool {
+    runtime_cmds::refresh_rosters(service).await;
+    let mut loaded = false;
+    if let Some(context) = &service.units {
+        for runtime in context.read_adapters.keys() {
+            loaded |= runtime_cmds::saved_roster(service, runtime)
+                .await
+                .is_ok_and(|saved| saved.2.is_some());
+        }
+    }
+    loaded
+}
+
 pub(super) async fn run(service: Arc<Service>) {
     let mut stop = service.stop.subscribe();
+    let mut indexed: Option<tokio::time::Instant> = None;
+    let mut retry = RETRY;
     while !*stop.borrow() {
         let maintenance = service
             .maintenance
@@ -247,9 +270,18 @@ pub(super) async fn run(service: Arc<Service>) {
         let work = async {
             if maintenance {
                 tokio::time::sleep(Duration::from_secs(5)).await;
-            } else {
-                refresh(&service).await;
+                return;
+            }
+            if indexed.is_none_or(|at| at.elapsed() >= REFRESH) {
+                index(&service).await;
+                indexed = Some(tokio::time::Instant::now());
+            }
+            if rosters(&service).await {
+                retry = RETRY;
                 tokio::time::sleep(REFRESH).await;
+            } else {
+                tokio::time::sleep(retry).await;
+                retry = (retry * 2).min(REFRESH);
             }
         };
         if let Left(_) = race(stop.changed(), work).await {

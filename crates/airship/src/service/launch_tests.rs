@@ -116,7 +116,7 @@ fn projects_serve_the_saved_index_and_merge_recents_without_rescanning() -> Test
         std::fs::create_dir_all(home.join("code/alpha/.git"))?;
         std::fs::write(home.join("code/alpha/.git/HEAD"), "ref: refs/heads/main\n")?;
         std::fs::create_dir_all(home.join("notes"))?;
-        let listed = super::super::launch::list(&service, &home, false)
+        let (listed, _) = super::super::launch::list(&service, &home, false)
             .await
             .map_err(failure)?;
         assert_eq!(listed.len(), 1);
@@ -134,7 +134,7 @@ fn projects_serve_the_saved_index_and_merge_recents_without_rescanning() -> Test
         )
         .await
         .map_err(failure)?;
-        let listed = super::super::launch::list(&service, &home, false)
+        let (listed, _) = super::super::launch::list(&service, &home, false)
             .await
             .map_err(failure)?;
         assert_eq!(
@@ -145,9 +145,10 @@ fn projects_serve_the_saved_index_and_merge_recents_without_rescanning() -> Test
             [("notes", false, 1), ("alpha", true, 0)]
         );
         assert!(listed[0].last_used.is_some());
-        let refreshed = super::super::launch::list(&service, &home, true)
+        let (refreshed, recents) = super::super::launch::list(&service, &home, true)
             .await
             .map_err(failure)?;
+        assert_eq!(recents.len(), 1);
         assert_eq!(
             refreshed
                 .iter()
