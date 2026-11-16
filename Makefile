@@ -6,15 +6,22 @@ export RUST_TEST_THREADS ?= 8
 -include local.mk
 export DEPLOY_HOSTS
 
-.PHONY: check test build app app-mock deploy scrub lint-boundary clean version check-version sync-version release-artifacts
+.PHONY: check lint check-app test build app app-mock deploy scrub lint-boundary clean version check-version sync-version release-artifacts
 
 check:
+	$(MAKE) lint
 	$(CARGO) fmt --all --check
 	$(CARGO) clippy --workspace --all-targets -- -D warnings
 	$(MAKE) test
 	$(CARGO) xtask lint-boundary
 	$(CARGO) xtask docs --check
 	$(CARGO) xtask scrub --tree
+
+lint:
+	$(CARGO) xtask lint < /dev/null
+
+check-app:
+	./app/Tests/check.sh harnesses
 
 test:
 	AIRSHIP_TEST_NO_SERVICES=1 $(CARGO) test --workspace < /dev/null
