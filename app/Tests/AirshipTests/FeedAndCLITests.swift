@@ -4,15 +4,17 @@ import XCTest
 final class FeedAndCLITests: XCTestCase {
     func testFeedFramesBeatsErrorsAndSchema() {
         let frame = Data(#"{"schema":"airship/v1","event":{"type":"host","host":"box-a","ts":1,"data":{"units":[{"name":"x"}]}}}"#.utf8)
-        let (line, hash) = FeedParser.parse(frame)
+        let line = FeedParser.parse(frame)
         guard case .host(let id, let status, let ts) = line else { return XCTFail("Expected host") }
-        XCTAssertEqual(id, "box-a"); XCTAssertEqual(status.units?.first?.name, "x"); XCTAssertEqual(ts, 1); XCTAssertNotNil(hash)
-        var diff = FrameDiff(); XCTAssertTrue(diff.isNew(id, hash!)); XCTAssertFalse(diff.isNew(id, hash!)); diff.forget(id); XCTAssertTrue(diff.isNew(id, hash!))
-        guard case .beat(let host, _) = FeedParser.parse(Data(#"{"event":{"type":"host_beat","host":"box-a"}}"#.utf8)).0 else { return XCTFail("Expected beat") }
+        XCTAssertEqual(id, "box-a"); XCTAssertEqual(status.units?.first?.name, "x"); XCTAssertEqual(ts, 1)
+        var diff = FrameDiff(); XCTAssertTrue(diff.isNew(id, status)); XCTAssertFalse(diff.isNew(id, status)); diff.forget(id); XCTAssertTrue(diff.isNew(id, status))
+        var later = status; later.ts = 99; later.stale_s = 12; XCTAssertFalse(diff.isNew(id, later), "Volatile clocks are not content")
+        later.units?[0].activity = "idle"; XCTAssertTrue(diff.isNew(id, later))
+        guard case .beat(let host, _) = FeedParser.parse(Data(#"{"event":{"type":"host_beat","host":"box-a"}}"#.utf8)) else { return XCTFail("Expected beat") }
         XCTAssertEqual(host, "box-a")
-        guard case .hostError(_, let error, _) = FeedParser.parse(Data(#"{"event":{"type":"host_error","host":"box-a","error":{"code":"transport","message":"offline"}}}"#.utf8)).0 else { return XCTFail("Expected error") }
+        guard case .hostError(_, let error, _) = FeedParser.parse(Data(#"{"event":{"type":"host_error","host":"box-a","error":{"code":"transport","message":"offline"}}}"#.utf8)) else { return XCTFail("Expected error") }
         XCTAssertEqual(error.message, "offline")
-        guard case .invalid = FeedParser.parse(Data(#"{"schema":"airship/v2","event":{"type":"host"}}"#.utf8)).0 else { return XCTFail("Reject schema") }
+        guard case .invalid = FeedParser.parse(Data(#"{"schema":"airship/v2","event":{"type":"host"}}"#.utf8)) else { return XCTFail("Reject schema") }
     }
     func testBackoffAndIntervalSwitchBudget() {
         XCTAssertEqual((0...5).map(Backoff.delay), [1,2,5,10,10,10])
@@ -30,6 +32,13 @@ final class FeedAndCLITests: XCTestCase {
         XCTAssertEqual(result["AIRSHIP_CLIENT"], "app"); XCTAssertNil(result["TMUX"]); XCTAssertNil(result["TMUX_PANE"]); XCTAssertNil(result["AIRSHIP_UNIT"])
         XCTAssertEqual(CLIArgs.full(["answer", "d", "--operator"], host: "box-a"), ["answer", "d", "--operator", "--host", "box-a", "--json"])
         XCTAssertEqual(CLIArgs.timeout(for: ["host", "add"]), 120); XCTAssertEqual(CLIArgs.timeout(for: ["send"]), 30)
+        XCTAssertEqual(CLIArgs.timeout(for: ["status"]), 8); XCTAssertEqual(CLIArgs.timeout(for: ["host", "ls"]), 8)
+        XCTAssertEqual(CLIArgs.timeout(for: ["transcript", "worker", "--tail", "200"]), 15)
+        XCTAssertEqual(CLIArgs.timeout(for: ["dialog", "worker", "--choose", "1"]), 30); XCTAssertEqual(CLIArgs.timeout(for: ["doctor", "--repair"]), 30)
+        XCTAssertEqual(CLIArgs.lane(for: ["status"], host: "box-a", timeout: 8), GateLane(host: "box-a", kind: .read))
+        XCTAssertEqual(CLIArgs.lane(for: ["send", "worker", "--host", "box-b"], host: nil, timeout: 30), GateLane(host: "box-b", kind: .action))
+        XCTAssertEqual(CLIArgs.lane(for: ["upload", "file"], host: "box-a", timeout: 660), GateLane(host: "box-a", kind: .transfer))
+        XCTAssertEqual(CLIArgs.lane(for: ["version"], host: nil, timeout: 8).host, "local")
     }
     func testLastEnvelopeWinsOverProgress() {
         let out = Data("{\"schema\":\"airship/v1\",\"event\":{\"type\":\"phase\"}}\n{\"ok\":false,\"error\":{\"code\":\"frozen\",\"message\":\"work safe\"}}\n".utf8)

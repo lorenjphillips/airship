@@ -204,10 +204,10 @@ final class NativeChecks {
         let launcher = sources.appendingPathComponent("AirshipApp.swift")
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
-        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness"] {
+        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness", "AppDataHarness"] {
             try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
         }
-        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
+        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await AppDataHarness.main(); try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         let package = try text("Package.swift")
         guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
         try (String(package[..<end.lowerBound]) + "    ]\n)\n").write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)

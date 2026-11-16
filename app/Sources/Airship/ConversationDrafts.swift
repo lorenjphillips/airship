@@ -1,6 +1,6 @@
 import Foundation
 
-struct ConversationInput: Codable, Identifiable {
+struct ConversationInput: Codable, Identifiable, Equatable {
     enum Phase: String, Codable {
         case submitting, accepted, queued, attempted, delivered, unknown, notAttempted, drafted, cancelled
     }
@@ -148,10 +148,8 @@ struct ConversationInput: Codable, Identifiable {
     }
 }
 
-/// Local UI state, scoped by host and unit. Session changes advance the identity without
-/// discarding an unsent draft. Mock stores never read or write durable preferences.
 @MainActor final class ConversationDrafts {
-    struct Draft: Codable {
+    struct Draft: Codable, Equatable {
         var text = ""
         var session: String?
         var slashSelection = 0
@@ -174,50 +172,152 @@ struct ConversationInput: Codable, Identifiable {
         var title: String { draft.title ?? "Previous conversation" }
         func canRecover(on host: String) -> Bool { self.host == host || (draft.attachments ?? []).isEmpty }
     }
+    static let delay: TimeInterval = 0.3
+    private static let live = NSHashTable<ConversationDrafts>.weakObjects()
+
     private let defaults: UserDefaults
-    init(defaults: UserDefaults = .standard) { self.defaults = defaults }
     private var values: [String: Draft] = [:]
+    private var stored: Set<String> = []
+    private var dirty: Set<String> = []
     private var durable = false
+    private var indexDirty = false
+    private var pending: Task<Void, Never>?
+    private let writer: DraftWriter
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        writer = DraftWriter(defaults: defaults)
+        Self.live.add(self)
+    }
+
     func configure(durable: Bool) {
         guard self.durable != durable else { return }
+        if !durable { flush() }
         self.durable = durable
-        if durable, let data = defaults.data(forKey: "conversationDrafts.v1"),
-           let saved = try? JSONDecoder().decode([String: Draft].self, from: data) { values = saved }
+        guard durable else { return }
+        values.removeAll(); stored.removeAll(); dirty.removeAll(); indexDirty = false
+        for other in Self.live.allObjects where other !== self && other.defaults === defaults { other.flush() }
+        if let index = defaults.stringArray(forKey: DraftWriter.indexKey) { stored = Set(index); return }
+        guard let data = defaults.data(forKey: DraftWriter.legacyKey),
+              let saved = try? JSONDecoder().decode([String: Draft].self, from: data) else { return }
+        values = saved
+        stored = Set(saved.keys)
+        dirty = stored
+        indexDirty = true
+        flush()
+        defaults.removeObject(forKey: DraftWriter.legacyKey)
     }
-    func get(_ key: String) -> Draft { values[key] ?? Draft() }
+
+    private func load(_ key: String) -> Draft? {
+        if let value = values[key] { return value }
+        guard durable, stored.contains(key), let data = defaults.data(forKey: DraftWriter.storageKey(key)),
+              let saved = try? JSONDecoder().decode(Draft.self, from: data) else { return nil }
+        values[key] = saved
+        return saved
+    }
+
+    func get(_ key: String) -> Draft { load(key) ?? Draft() }
+
     func recoverable(excluding key: String?) -> [Recovery] {
-        values.compactMap { id, draft in
-            id != key && (!draft.text.isEmpty || !(draft.attachments ?? []).isEmpty) ? Recovery(id: id, draft: draft) : nil
+        Set(values.keys).union(stored).compactMap { id in
+            guard id != key, let draft = load(id), !draft.text.isEmpty || !(draft.attachments ?? []).isEmpty else { return nil }
+            return Recovery(id: id, draft: draft)
         }.sorted { ($0.host, $0.title, $0.id) < ($1.host, $1.title, $1.id) }
     }
+
     func recover(_ entry: Recovery, into key: String) -> Bool {
-        guard entry.id != key, var source = values[entry.id], var destination = values[key],
+        guard entry.id != key, var source = load(entry.id), var destination = load(key),
               source.text == entry.draft.text, source.attachments == entry.draft.attachments,
               entry.canRecover(on: String(key.prefix { $0 != "|" })),
               destination.text.isEmpty, (destination.attachments ?? []).isEmpty else { return false }
         destination.text = source.text; destination.attachments = source.attachments
         destination.attachmentFailure = nil; destination.attachmentCommand = []
         source.text = ""; source.attachments = []; source.attachmentFailure = nil; source.attachmentCommand = []
-        var updated = values; updated[entry.id] = source; updated[key] = destination
-        guard let encoded = try? JSONEncoder().encode(updated) else { return false }
-        if durable { defaults.set(encoded, forKey: "conversationDrafts.v1") }
-        values = updated
+        store(source, key: entry.id); store(destination, key: key)
+        flush()
         return true
     }
+
     func migrate(_ legacy: String, to key: String, unitID: String?) -> String {
-        guard legacy != key, values[key] == nil, let saved = values[legacy] else { return key }
+        guard legacy != key, load(key) == nil, let saved = load(legacy) else { return key }
         if (saved.inputs ?? []).contains(where: { $0.unitID == nil || $0.unitID != unitID }) { return legacy }
-        values[key] = saved; values.removeValue(forKey: legacy)
-        if durable, let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: "conversationDrafts.v1") }
+        values.removeValue(forKey: legacy)
+        dirty.remove(legacy)
+        if durable, stored.remove(legacy) != nil {
+            indexDirty = true
+            writer.drain()
+            defaults.removeObject(forKey: DraftWriter.storageKey(legacy))
+        }
+        store(saved, key: key)
+        flush()
         return key
     }
+
     func put(_ value: Draft, key: String, consumingTextFrom source: String? = nil, matchingText: String? = nil) {
         var saved = value
         if let inputs = saved.inputs { saved.inputs = ConversationInput.retained(inputs) }
-        if let source, source != key, var draft = values[source], draft.text == matchingText, (draft.attachments ?? []).isEmpty {
-            draft.text = ""; values[source] = draft
+        if let source, source != key, var draft = load(source), draft.text == matchingText, (draft.attachments ?? []).isEmpty {
+            draft.text = ""; store(draft, key: source)
         }
-        values[key] = saved
-        if durable, let data = try? JSONEncoder().encode(values) { defaults.set(data, forKey: "conversationDrafts.v1") }
+        store(saved, key: key)
+    }
+
+    private func store(_ value: Draft, key: String) {
+        if load(key) == value { return }
+        values[key] = value
+        guard durable else { return }
+        dirty.insert(key)
+        if stored.insert(key).inserted { indexDirty = true }
+        guard pending == nil else { return }
+        pending = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.delay * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.write()
+        }
+    }
+
+    private func batch() -> DraftBatch {
+        pending?.cancel(); pending = nil
+        var drafts: [String: Draft] = [:]
+        for key in dirty { drafts[key] = values[key] }
+        dirty.removeAll()
+        defer { indexDirty = false }
+        return DraftBatch(drafts: drafts, index: indexDirty ? stored.sorted() : nil)
+    }
+
+    private func write() {
+        pending = nil
+        guard durable, !dirty.isEmpty || indexDirty else { return }
+        writer.save(batch())
+    }
+
+    func flush() {
+        guard durable else { return }
+        let work = dirty.isEmpty && !indexDirty ? nil : batch()
+        writer.drain()
+        if let work { writer.saveNow(work) }
+    }
+}
+
+struct DraftBatch: @unchecked Sendable {
+    var drafts: [String: ConversationDrafts.Draft]
+    var index: [String]?
+}
+
+final class DraftWriter: @unchecked Sendable {
+    static let legacyKey = "conversationDrafts.v1"
+    static let indexKey = "conversationDrafts.v2.index"
+    static func storageKey(_ key: String) -> String { "conversationDrafts.v2." + key }
+    private let defaults: UserDefaults
+    private let queue = DispatchQueue(label: "airship.drafts", qos: .utility)
+    init(defaults: UserDefaults) { self.defaults = defaults }
+    func save(_ batch: DraftBatch) { queue.async { self.saveNow(batch) } }
+    func drain() { queue.sync {} }
+    func saveNow(_ batch: DraftBatch) {
+        let encoder = JSONEncoder()
+        for (key, draft) in batch.drafts {
+            if let data = try? encoder.encode(draft) { defaults.set(data, forKey: Self.storageKey(key)) }
+        }
+        if let index = batch.index { defaults.set(index, forKey: Self.indexKey) }
     }
 }

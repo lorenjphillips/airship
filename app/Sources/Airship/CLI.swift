@@ -178,15 +178,36 @@ enum CLIArgs {
         !envelope.succeeded && ["service_unavailable", "unreachable", "timeout"].contains(envelope.code ?? "")
     }
 
-    /// Commands that start sessions get the long timeout (§2.3).
+    static let readTimeout: TimeInterval = 8
+    static let bulkReadTimeout: TimeInterval = 15
+
+    static func isRead(_ args: [String]) -> Bool {
+        if args.contains("--dry-run") { return true }
+        let first = args.first ?? "", head = args.prefix(2).joined(separator: " ")
+        if ["status", "version", "show", "peek", "transcript", "search", "usage", "launch-options", "projects", "unit-commands", "ls"].contains(first) { return true }
+        if first == "dialog" { return !args.contains("--choose") }
+        if first == "doctor" { return connectionRead(args) }
+        return ["host ls", "host show", "framework describe", "framework ls", "models ls", "models defaults", "config get", "service status",
+                "queue ls", "move check", "move ls", "move show", "history ls", "decisions ls", "accounts ls", "providers ls", "runtimes ls", "runtimes sign-in-status", "operation ls", "operation show"].contains(head)
+    }
+
     static func timeout(for args: [String]) -> TimeInterval {
-        let head = args.prefix(2).joined(separator: " ")
+        let first = args.first ?? "", head = args.prefix(2).joined(separator: " ")
         if head == "service ensure" { return 90 }
         if head == "host approve" { return 600 }
-        if ["start", "adopt", "init", "tour"].contains(args.first ?? "") || ["host add", "host propose", "host check", "history resume", "host deploy"].contains(head) {
+        if ["start", "adopt", "init", "tour"].contains(first) || ["host add", "host propose", "host check", "history resume", "host deploy"].contains(head) {
             return 120
         }
+        if ["transcript", "search", "unit-commands", "projects", "doctor"].contains(first), isRead(args) { return bulkReadTimeout }
+        if isRead(args) { return readTimeout }
         return 30
+    }
+
+    static func lane(for args: [String], host: String?, timeout: TimeInterval) -> GateLane {
+        var target = host
+        if target == nil, let index = args.firstIndex(of: "--host"), index + 1 < args.count { target = args[index + 1] }
+        let kind: GateLane.Kind = timeout >= 120 ? .transfer : isRead(args) ? .read : .action
+        return GateLane(host: target ?? "local", kind: kind)
     }
 
     /// `args` plus `--host <h>` (unless already given) and `--json`.
@@ -276,32 +297,51 @@ extension CLIRunner {
     func run(_ args: [String], host: String? = nil) async -> Envelope { await run(args, host: host, timeout: nil) }
 }
 
-/// At most 4 actions at once (§2.3).
-actor ActionGate {
-    private var running = 0
-    private var waiting: [(UUID, CheckedContinuation<Bool, Never>)] = []
-    let limit: Int
-    init(limit: Int = 4) { self.limit = limit }
+struct GateLane: Hashable, Sendable {
+    enum Kind: Hashable, Sendable { case read, action, transfer }
+    var host: String
+    var kind: Kind
+    var limit: Int {
+        switch kind {
+        case .read: 4
+        case .action: 3
+        case .transfer: 2
+        }
+    }
+}
 
-    func enter() async -> Bool {
+actor ActionGate {
+    private var running: [GateLane: Int] = [:]
+    private var waiting: [GateLane: [(UUID, CheckedContinuation<Bool, Never>)]] = [:]
+    private let limit: Int?
+    init(limit: Int? = nil) { self.limit = limit }
+
+    func enter(_ lane: GateLane = GateLane(host: "local", kind: .action)) async -> Bool {
         guard !Task.isCancelled else { return false }
-        if running < limit { running += 1; return true }
+        if running[lane, default: 0] < (limit ?? lane.limit) { running[lane, default: 0] += 1; return true }
         let id = UUID()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 if Task.isCancelled { continuation.resume(returning: false) }
-                else { waiting.append((id, continuation)) }
+                else { waiting[lane, default: []].append((id, continuation)) }
             }
-        } onCancel: { Task { await self.cancel(id) } }
+        } onCancel: { Task { await self.cancel(id, lane) } }
     }
 
-    private func cancel(_ id: UUID) {
-        guard let index = waiting.firstIndex(where: { $0.0 == id }) else { return }
-        waiting.remove(at: index).1.resume(returning: false)
+    private func cancel(_ id: UUID, _ lane: GateLane) {
+        guard let index = waiting[lane]?.firstIndex(where: { $0.0 == id }) else { return }
+        waiting[lane]?.remove(at: index).1.resume(returning: false)
     }
 
-    func leave() {
-        if waiting.isEmpty { running -= 1 } else { waiting.removeFirst().1.resume(returning: true) }
+    func leave(_ lane: GateLane = GateLane(host: "local", kind: .action)) {
+        if let next = waiting[lane]?.first {
+            waiting[lane]?.removeFirst()
+            next.1.resume(returning: true)
+        } else {
+            running[lane] = max(0, running[lane, default: 0] - 1)
+        }
+        if waiting[lane]?.isEmpty == true { waiting.removeValue(forKey: lane) }
+        if running[lane] == 0 { running.removeValue(forKey: lane) }
     }
 }
 
@@ -316,19 +356,23 @@ final class CLI: CLIRunner, @unchecked Sendable {
         guard let path else {
             return .local("cli_missing", "airship CLI not found", hint: "install it, then Check again", command: CLIArgs.command(args))
         }
-        guard await gate.enter() else { return .local("cancelled", "Read cancelled") }
-        guard !Task.isCancelled else { await gate.leave(); return .local("cancelled", "Read cancelled") }
-        let r = await Shell.run(path, argv, env: CLIArgs.environment(), timeout: timeout ?? CLIArgs.timeout(for: args))
-        await gate.leave()
+        let limit = timeout ?? CLIArgs.timeout(for: args)
+        let lane = CLIArgs.lane(for: args, host: host, timeout: limit)
+        guard await gate.enter(lane) else { return .local("cancelled", "Read cancelled") }
+        guard !Task.isCancelled else { await gate.leave(lane); return .local("cancelled", "Read cancelled") }
+        let r = await Shell.run(path, argv, env: CLIArgs.environment(), timeout: limit)
+        await gate.leave(lane)
         if let env = CLIArgs.envelope(from: r.out) { return env }
         return CLIArgs.missingResult(r, args: argv)
     }
 
     func runInput(_ args: [String], host: String?, input: String) async -> Envelope {
         guard let path else { return .local("cli_missing", "airship CLI not found") }
-        guard await gate.enter() else { return .local("cancelled", "Command cancelled before launch") }
-        let result = await Shell.run(path, CLIArgs.full(args, host: host), env: CLIArgs.environment(), timeout: CLIArgs.timeout(for: args), input: input)
-        await gate.leave()
+        let limit = CLIArgs.timeout(for: args)
+        let lane = CLIArgs.lane(for: args, host: host, timeout: limit)
+        guard await gate.enter(lane) else { return .local("cancelled", "Command cancelled before launch") }
+        let result = await Shell.run(path, CLIArgs.full(args, host: host), env: CLIArgs.environment(), timeout: limit, input: input)
+        await gate.leave(lane)
         return CLIArgs.envelope(from: result.out) ?? CLIArgs.missingResult(result, args: CLIArgs.full(args, host: host))
     }
 
