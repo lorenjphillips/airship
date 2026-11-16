@@ -203,9 +203,10 @@ pub(super) async fn dispatch_request(
                     let mut caller = origin.fan_out_copy(&NativeProcessInspector,&scope(&service.host,service.uid,&service.current_roots().await?),&framework::roots(service).await?).map_err(fan_out_refusal)?;
                     let mut resolved = invocation.clone();
                     resolved.arguments.insert("to".into(),json!(destination));
-                    let report = match preflight_destination(service,&mut caller,&resolved,source).await {
-                        Ok((_,_,_,report))=>report,
-                        Err(failure)=>json!({"verdict":"fail","checks":[moves::options::check("dest.reachable","fail",failure.message,"Restore the destination service")]}),
+                    let report = match tokio::time::timeout(Duration::from_secs(5), preflight_destination(service,&mut caller,&resolved,source)).await {
+                        Ok(Ok((_,_,_,report)))=>report,
+                        Ok(Err(failure))=>json!({"verdict":"fail","checks":[moves::options::check("dest.reachable","fail",failure.message,"Restore the destination service")]}),
+                        Err(_)=>json!({"verdict":"fail","checks":[moves::options::check("dest.reachable","fail","destination did not answer within 5 s","Restore the destination service")]}),
                     };
                     Ok((destination,report))
                 }

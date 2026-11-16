@@ -47,6 +47,16 @@ async fn transition(
     Box::pin(resolve_effect(service, *attempt, replay)).await
 }
 
+fn start_rejected(phase: moves::Phase, failure: &ErrorRecord) -> bool {
+    use airship_protocol::errors::ExitKind;
+    phase == moves::Phase::Start
+        && matches!(
+            failure.kind,
+            ExitKind::Usage | ExitKind::NotFound | ExitKind::Refused | ExitKind::NoCapacity
+        )
+        && failure.code != "operation_outcome_unknown"
+}
+
 pub(super) async fn resolve_effect(
     service: &Service,
     attempt: moves::Attempt,
@@ -108,24 +118,37 @@ pub(super) async fn resolve_effect(
     };
     let (outcome, evidence, message) = match &result {
         Ok(evidence) => (moves::Outcome::Completed, evidence.clone(), None),
-        Err(failure) => (
-            if matches!(
-                attempt.step.key.phase,
-                moves::Phase::Quiesce
-                    | moves::Phase::Snapshot
-                    | moves::Phase::Transfer
-                    | moves::Phase::Prepare
-            ) || attempt.step.key.phase == moves::Phase::Verify
-                && (failure.message.starts_with("resumed session is blocked")
-                    || SystemClock.now().saturating_sub(destination.updated) > 60)
-            {
-                moves::Outcome::Failed
-            } else {
-                moves::Outcome::Unknown
-            },
-            moves::Evidence::None,
-            Some(failure.message.chars().take(4096).collect::<String>()),
-        ),
+        Err(failure) => {
+            let rejected = start_rejected(attempt.step.key.phase, failure);
+            (
+                if matches!(
+                    attempt.step.key.phase,
+                    moves::Phase::Quiesce
+                        | moves::Phase::Snapshot
+                        | moves::Phase::Transfer
+                        | moves::Phase::Prepare
+                ) || attempt.step.key.phase == moves::Phase::Verify
+                    && (failure.message.starts_with("resumed session is blocked")
+                        || SystemClock.now().saturating_sub(destination.updated) > 60)
+                    || rejected
+                {
+                    moves::Outcome::Failed
+                } else {
+                    moves::Outcome::Unknown
+                },
+                moves::Evidence::None,
+                Some(
+                    if rejected {
+                        format!("start rejected ({}): {}", failure.code, failure.message)
+                    } else {
+                        failure.message.clone()
+                    }
+                    .chars()
+                    .take(4096)
+                    .collect::<String>(),
+                ),
+            )
+        }
     };
     let fault_id = attempt.step.key.move_id.clone();
     let fault_phase = attempt.step.key.phase;
@@ -795,4 +818,23 @@ pub(in crate::service) async fn poll(service: &Service) -> Result<(), ErrorRecor
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deterministic_start_rejections_are_terminal_and_transport_faults_are_not() {
+        let rejected = error("invalid_value", "pane");
+        assert!(start_rejected(moves::Phase::Start, &rejected));
+        assert!(start_rejected(
+            moves::Phase::Start,
+            &error("operator_only", "refused")
+        ));
+        assert!(!start_rejected(moves::Phase::Verify, &rejected));
+        for code in ["internal", "unreachable", "operation_outcome_unknown"] {
+            assert!(!start_rejected(moves::Phase::Start, &error(code, "fault")));
+        }
+    }
 }

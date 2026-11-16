@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 #[derive(Default)]
 pub(super) struct Background {
     moves: Option<(u64, bool)>,
+    moves_swept: Option<tokio::time::Instant>,
     delivery: Option<(u64, bool)>,
     tags: Option<(u64, bool)>,
 }
@@ -27,7 +28,9 @@ async fn pending(
         .await
         .map_err(storage_error)?
     {
-        DbReply::Moves(airship_engine::moves::Reply::Records(records)) => !records.is_empty(),
+        DbReply::Moves(airship_engine::moves::Reply::Records(records)) => {
+            records.iter().any(|record| !record.state.terminal())
+        }
         DbReply::Delivery(airship_engine::delivery::Reply::PendingUnits(units)) => {
             !units.is_empty()
         }
@@ -43,13 +46,14 @@ async fn pending(
 
 impl Background {
     pub(super) async fn moves(&mut self, service: &Service) -> Result<(), ErrorRecord> {
-        if pending(
+        let active = pending(
             service,
             &mut self.moves,
-            DbRequest::Moves(airship_engine::moves::Request::List { active_only: false }),
+            DbRequest::Moves(airship_engine::moves::Request::List { active_only: true }),
         )
-        .await?
-        {
+        .await?;
+        if active || sweep_due(self.moves_swept) {
+            self.moves_swept = Some(tokio::time::Instant::now());
             super::moves::poll(service).await?;
         }
         Ok(())
@@ -80,6 +84,12 @@ impl Background {
         }
         Ok(())
     }
+}
+
+const MOVE_SWEEP: Duration = Duration::from_secs(60);
+
+fn sweep_due(swept: Option<tokio::time::Instant>) -> bool {
+    swept.is_none_or(|at| at.elapsed() >= MOVE_SWEEP)
 }
 
 #[derive(Default)]
@@ -207,6 +217,17 @@ mod tests {
             DbReply::Units(reply) => Ok(reply),
             _ => Err(storage::Error::Closed),
         }
+    }
+
+    #[test]
+    fn move_sweep_runs_at_start_and_then_once_a_minute() {
+        let now = tokio::time::Instant::now();
+        assert!(sweep_due(None));
+        assert!(!sweep_due(Some(now)));
+        assert!(
+            now.checked_sub(MOVE_SWEEP)
+                .is_none_or(|past| sweep_due(Some(past)))
+        );
     }
 
     #[test]
