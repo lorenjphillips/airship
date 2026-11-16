@@ -59,6 +59,7 @@ pub async fn move_job(
         privileged_used: false,
         helper: None,
         served: None,
+        refusal: None,
     })
 }
 
