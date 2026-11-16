@@ -246,7 +246,21 @@ pub fn initialize(
         ]),
     })
 }
-pub(super) async fn snapshot(service: &Service) -> Result<Snapshot, ErrorRecord> {
+pub(super) async fn snapshot(service: &Service) -> Result<Arc<Snapshot>, ErrorRecord> {
+    let Some(context) = service.units.as_ref() else {
+        return read_snapshot(service).await.map(Arc::new);
+    };
+    let mut cached = context.snapshot.lock().await;
+    let revision = background_revision(service).await?;
+    if let Some((_, snapshot)) = cached.as_ref().filter(|(saved, _)| *saved == revision) {
+        return Ok(snapshot.clone());
+    }
+    let snapshot = Arc::new(read_snapshot(service).await?);
+    *cached = Some((revision, snapshot.clone()));
+    Ok(snapshot)
+}
+
+async fn read_snapshot(service: &Service) -> Result<Snapshot, ErrorRecord> {
     match units::request(&service.writer, Request::Read)
         .await
         .map_err(unit_error)?
@@ -271,19 +285,6 @@ pub(super) async fn background_revision(service: &Service) -> Result<u64, ErrorR
     }
 }
 
-pub(super) async fn shared_snapshot(service: &Service) -> Result<Arc<Snapshot>, ErrorRecord> {
-    let Some(context) = service.units.as_ref() else {
-        return snapshot(service).await.map(Arc::new);
-    };
-    let mut cached = context.snapshot.lock().await;
-    let revision = background_revision(service).await?;
-    if let Some((_, snapshot)) = cached.as_ref().filter(|(saved, _)| *saved == revision) {
-        return Ok(snapshot.clone());
-    }
-    let snapshot = Arc::new(snapshot(service).await?);
-    *cached = Some((revision, snapshot.clone()));
-    Ok(snapshot)
-}
 pub(super) async fn view(service: &Service) -> Result<units::view::Snapshot, ErrorRecord> {
     match units::request(&service.writer, Request::View)
         .await
@@ -428,8 +429,9 @@ pub(super) async fn served_unit(
     let unit = snapshot(service)
         .await?
         .units
-        .into_iter()
+        .iter()
         .find(|unit| &unit.id == unit_id && &unit.launch_id == launch_id && unit.closed.is_none())
+        .cloned()
         .ok_or_else(|| error("caller_unverified", "served unit unavailable"))?;
     Ok(Some(identity::ServedUnit {
         origin_host: None,

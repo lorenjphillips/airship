@@ -194,8 +194,9 @@ async fn launch_root_recovery_never_publishes_a_stale_authority_snapshot() -> Te
         .await
         .map_err(|failure| failure.message)?
         .launches
-        .into_iter()
+        .iter()
         .find(|launch| launch.id == unit.launch_id)
+        .cloned()
         .and_then(|launch| launch.root)
         .ok_or("launch root missing")?;
     let mut once = true;

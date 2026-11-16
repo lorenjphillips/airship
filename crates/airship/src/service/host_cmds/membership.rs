@@ -241,8 +241,9 @@ pub(super) async fn propose(
             let unit = units::snapshot(service)
                 .await?
                 .units
-                .into_iter()
+                .iter()
                 .find(|unit| unit.id == *unit_id && unit.closed.is_none())
+                .cloned()
                 .ok_or_else(|| error("caller_unverified", "unit is unavailable"))?;
             if unit.spec.oneshot {
                 return Err(error(

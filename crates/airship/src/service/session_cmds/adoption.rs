@@ -86,8 +86,9 @@ pub(super) async fn adopt(
     for existing in units::snapshot(service)
         .await?
         .units
-        .into_iter()
+        .iter()
         .filter(|unit| unit.closed.is_none() && unit.pane.as_deref() == Some(pane))
+        .cloned()
     {
         if state(service, &existing.id)
             .await?

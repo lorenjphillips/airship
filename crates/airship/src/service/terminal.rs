@@ -12,7 +12,11 @@ pub(super) fn target_host(target: &str) -> Option<&str> {
 }
 
 async fn unit(service: &Service, target: &str) -> Result<Unit, ErrorRecord> {
-    select_unit(&service.host, target, units::snapshot(service).await?.units)
+    select_unit(
+        &service.host,
+        target,
+        units::snapshot(service).await?.units.clone(),
+    )
 }
 
 fn select_unit(host: &str, target: &str, units: Vec<Unit>) -> Result<Unit, ErrorRecord> {
@@ -87,8 +91,9 @@ async fn unit_pane(service: &Service, unit: &Unit) -> Result<Option<Pane>, Error
     let root = units::snapshot(service)
         .await?
         .launches
-        .into_iter()
+        .iter()
         .find(|launch| launch.id == unit.launch_id)
+        .cloned()
         .and_then(|launch| launch.root)
         .map(|root| root.managed().map(|root| root.process))
         .transpose()

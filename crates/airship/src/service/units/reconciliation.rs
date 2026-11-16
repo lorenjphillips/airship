@@ -89,7 +89,7 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let guard = context.gate.lock().await;
-    let mut current = shared_snapshot(service).await?;
+    let mut current = snapshot(service).await?;
     if current.jobs.iter().any(|job| {
         !["accepted", "finished", "cancelled"].contains(&job.phase.as_str())
             && !runnable(job, &current.units)
@@ -97,7 +97,7 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
         units::request(&service.writer, Request::RetireJobs)
             .await
             .map_err(unit_error)?;
-        current = shared_snapshot(service).await?;
+        current = snapshot(service).await?;
     }
     let urgent = {
         let mut pace = context
@@ -139,7 +139,7 @@ pub async fn reconcile(service: &Service) -> Result<bool, ErrorRecord> {
             revision,
         );
     }
-    let jobs = shared_snapshot(service).await?;
+    let jobs = snapshot(service).await?;
     for job in jobs.jobs.iter().filter(|job| runnable(job, &jobs.units)) {
         let _ = execute_job(service, &job.operation).await;
     }

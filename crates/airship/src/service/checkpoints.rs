@@ -32,11 +32,12 @@ fn root(service: &Service) -> Result<PathBuf, ErrorRecord> {
 }
 async fn exclusions(service: &Service) -> Result<Vec<PathBuf>, ErrorRecord> {
     let mut paths = vec![service.home.clone()];
-    let units = units::snapshot(service).await?.units;
+    let units = units::snapshot(service).await?;
     if let Some(context) = &service.units {
         let mut environments = units
-            .into_iter()
-            .map(|u| u.spec.launch.env)
+            .units
+            .iter()
+            .map(|unit| unit.spec.launch.env.clone())
             .collect::<Vec<_>>();
         environments.push(Default::default());
         for mut env in environments {

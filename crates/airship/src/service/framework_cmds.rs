@@ -658,7 +658,7 @@ async fn mutate(
             super::units::snapshot(service)
                 .await?
                 .units
-                .into_iter()
+                .iter()
                 .filter(|unit| unit.closed.is_none())
                 .map(|unit| format!("{}:{}", unit.host, unit.name))
                 .collect::<Vec<_>>()

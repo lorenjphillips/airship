@@ -48,8 +48,9 @@ pub(super) async fn native(
         None => units::snapshot(service)
             .await?
             .launches
-            .into_iter()
+            .iter()
             .find(|launch| launch.id == unit.launch_id)
+            .cloned()
             .and_then(|launch| launch.root)
             .ok_or_else(|| error("preflight_failed", "move requires a verified launch root"))?,
     };
@@ -276,8 +277,9 @@ pub(super) async fn effect(
             let root = units::snapshot(service)
                 .await?
                 .launches
-                .into_iter()
+                .iter()
                 .find(|launch| launch.id == saved.launch_id)
+                .cloned()
                 .and_then(|launch| launch.root)
                 .ok_or_else(|| error("preflight_failed", "freeze launch proof missing"))?;
             let stopped_processes = tokio::task::spawn_blocking(move || {
@@ -328,8 +330,9 @@ pub(super) async fn effect(
                     let root = units::snapshot(service)
                         .await?
                         .launches
-                        .into_iter()
+                        .iter()
                         .find(|launch| launch.id == saved.launch_id)
+                        .cloned()
                         .and_then(|launch| launch.root)
                         .ok_or_else(|| {
                             error("preflight_failed", "interrupt launch proof missing")

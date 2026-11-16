@@ -113,8 +113,9 @@ pub(in crate::service) async fn execute_job(
     }
     let mut unit = saved
         .units
-        .into_iter()
+        .iter()
         .find(|unit| unit.id == job.unit && unit.operation_id == operation)
+        .cloned()
         .ok_or_else(|| error("busy", "unit job generation changed"))?;
     if job.phase == "ready" {
         if matches!(job.command.as_str(), "start" | "restart") {
@@ -219,8 +220,9 @@ pub(in crate::service) async fn execute_job(
             unit.pane = snapshot(service)
                 .await?
                 .units
-                .into_iter()
+                .iter()
                 .find(|saved| saved.id == unit.id)
+                .cloned()
                 .and_then(|saved| saved.pane);
             job.phase = "prepared".into();
         }
@@ -231,8 +233,9 @@ pub(in crate::service) async fn execute_job(
             let stored = snapshot(service)
                 .await?
                 .launches
-                .into_iter()
+                .iter()
                 .find(|launch| launch.id == unit.launch_id)
+                .cloned()
                 .ok_or_else(|| error("internal", "launch missing"))?;
             let prepared = Prepared::restore(&context.launcher.paths, &unit.name, &unit.launch_id)
                 .map_err(unit_error)?;
