@@ -555,20 +555,28 @@ change or transcript reset occurs. `unit.interrupt_supported` advertises the ada
 A queued `send --queue` returns `{unit,result:"queued",message_id,status:"pending",revision,reason}`.
 `queue ls TARGET` and `unit.queue` return `{revision,messages}` (the command also includes `unit`).
 Each message has `{id,text,status,created?,delivered_at?,session_id?}`. Status is `pending`,
-`delivering`, `delivered` or `delivery_unknown`; at most 20 pending and 20 recent delivered rows.
-Active native input remains `delivering` through the five-second receipt observation window after
-submit. An authentic receipt changes it directly to `delivered`; expiry or a terminal attribution
-failure publishes `delivery_unknown`. A service restart recovers attempted input as unknown without
-renewing the window. Neither active nor unknown input is submitted again automatically.
+`delivering`, `delivered` or `delivery_unknown`; at most 20 pending/active, 20 uncertain,
+and 20 recent delivered rows. Active input remains `delivering` through the five-second
+receipt observation window after submit. A matching native user message after the send offset,
+or the runtime's completed-user-message event, confirms delivery. Unknown record kinds and
+metadata are skipped; known injected instructions and environment context are excluded.
+Receipt reads are bounded and resume from their saved position.
+
+Expiry or an input failure publishes `delivery_unknown`, which never blocks later messages or
+model/effort changes. Airship continues checking for evidence, including after restart and after
+another send, and changes the entry to `delivered` when it arrives. Unknown input is never replayed.
+The error describes the uncertainty in plain words and retains the underlying reason in details.
+Old parser failures marked closed can recover when their original transcript supplies evidence.
 
 `queue cancel TARGET ID --revision N`, `queue edit TARGET ID --revision N --text T` and
-`queue reorder TARGET ID... --revision N` return the updated snapshot. Reorder requires every
-pending id exactly once. Stale snapshots fail `queue_changed`; in-flight/delivered/unknown
-entries fail `queue_delivering` when edited/cancelled. Reordering also refuses in-flight entries.
+`queue reorder TARGET ID... --revision N` return the updated snapshot. Cancel removes a pending
+message or dismisses an uncertain entry without asserting that it was never sent. Dismissal stops
+receipt checking for that entry. Reorder requires every pending id exactly once and ignores uncertain
+rows. Stale snapshots fail `queue_changed`; active/delivered entries fail `queue_delivering` when
+edited/cancelled. Uncertain entries cannot be edited. Reordering refuses active input.
 Missing ids fail `queue_message_not_found`. All mutations recheck under the unit-state lock.
-Dry runs validate without writing. New sends cannot overtake the existing queue; decision
-answers keep priority. Clients use native transcript ids for delivered user feed rows, removing
-matching delivered queue rows when the transcript arrives, without inserting optimistic duplicates.
+Dry runs validate without writing. Pending messages remain FIFO; decision answers keep priority.
+Delivered messages leave the app queue immediately. Uncertain cards offer one Dismiss action.
 Schemas: `send`, `interrupt`, `queue`; ordinary envelope/forwarding rules apply.
 
 Delivered queue ids acknowledged in the native transcript are retained in the conversation’s local

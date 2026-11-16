@@ -189,10 +189,12 @@ pub(super) fn publish_unknown(
         return Ok(false);
     };
     message.status = "delivery_unknown".into();
-    message.error = Some(
-        json!({"kind":"not_ready","code":"not_submitted","message":attempt.receipt_diagnostic.as_deref().unwrap_or(reason),"hint":"Input will not be replayed. Inspect the native conversation before taking further action.","details":{"attempt_id":attempt.id,"receipt_closed":attempt.receipt_closed}}),
-    );
+    message.error = Some(uncertain_error(attempt, reason));
     tx.execute("UPDATE operations SET phase='delivery_unknown',outcome='unknown',revision=revision+1,updated_at=?1 WHERE id=?2",params![integer(now)?,message.operation])?;
     save_queue(tx, &mut queue, now)?;
     Ok(true)
+}
+
+pub(super) fn uncertain_error(attempt: &Attempt, reason: &str) -> Value {
+    json!({"kind":"unreachable","code":"operation_outcome_unknown","message":"The runtime may have received this message, but delivery has not been confirmed.","hint":"Airship will keep checking. You can send another message or dismiss this entry; it will not be sent again.","details":{"attempt_id":attempt.id,"reason":attempt.receipt_diagnostic.as_deref().unwrap_or(reason)}})
 }

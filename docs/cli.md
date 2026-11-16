@@ -1217,7 +1217,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: queue.
 
 ## queue cancel
 
-Cancel queued messages at a known revision
+Cancel pending messages or dismiss uncertain delivery at a known revision
 
 Agent safe: true. Operator only: false. Internal: false. Output schema: queue.
 

@@ -2436,7 +2436,7 @@ fn destination_failure_reason_survives_abort_and_source_restoration() -> TestRes
 
 #[test]
 fn source_move_preserves_unsettled_queue_before_lease() -> TestResult {
-    for status in ["pending", "delivery_unknown"] {
+    for status in ["pending", "delivering"] {
         let mut connection = database()?;
         let payload =
             json!({"messages":[{"id":"message-fixture","text":"exact input","status":status}]})

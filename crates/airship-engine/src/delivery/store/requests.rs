@@ -15,7 +15,7 @@ pub(crate) fn move_attempt(
 pub(super) fn input_attempt(db: &Connection, id: &str) -> Result<Reply> {
     let payload: Option<String> = db
         .query_row(
-            "SELECT payload FROM delivery_attempts WHERE id=?1 AND confirmed=0",
+            "SELECT payload FROM delivery_pending_attempts WHERE id=?1",
             [id],
             |row| row.get(0),
         )
@@ -161,6 +161,41 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             Ok(Reply::Updated(true))
         }
         Request::Confirm(evidence) => confirm(db, *evidence, now),
+        Request::ReceiptProgress {
+            attempt: id,
+            cursor,
+        } => {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let payload: Option<String> = tx
+                .query_row(
+                    "SELECT payload FROM delivery_attempts WHERE id=?1 AND confirmed=0",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let Some(payload) = payload else {
+                return Ok(Reply::Updated(false));
+            };
+            let mut attempt: Attempt = serde_json::from_str(&payload)?;
+            if !attempt.can_reconcile()
+                || attempt
+                    .source
+                    .as_ref()
+                    .is_none_or(|source| cursor.offset < source.offset)
+                || attempt
+                    .receipt_cursor
+                    .is_some_and(|previous| cursor.offset <= previous.offset)
+            {
+                return Ok(Reply::Updated(false));
+            }
+            attempt.receipt_cursor = Some(cursor);
+            tx.execute(
+                "UPDATE delivery_attempts SET payload=?1 WHERE id=?2",
+                params![serde_json::to_string(&attempt)?, id],
+            )?;
+            tx.commit()?;
+            Ok(Reply::Updated(true))
+        }
         Request::ReceiptIssue {
             attempt: id,
             reason,
@@ -180,7 +215,6 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             let mut attempt: Attempt = serde_json::from_str(&payload)?;
             let current: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND closed IS NULL)", params![attempt.fence.unit,attempt.fence.launch,attempt.fence.session], |row| row.get(0))?;
             if !current
-                || attempt.receipt_closed
                 || !attempt.belongs_to(crate::units::conversation::revision(
                     &tx,
                     &attempt.fence.unit,
@@ -276,9 +310,9 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
         Request::Attempts(unit) => Ok(Reply::Attempts(attempts(db, &unit)?)),
         Request::PendingUnits | Request::WorkUnits => {
             let sql = if matches!(request, Request::WorkUnits) {
-                "SELECT unit FROM delivery_attempts WHERE confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' UNION SELECT q.unit FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE json_extract(m.value,'$.status')='pending' UNION SELECT json_extract(asker,'$.unit') FROM decisions WHERE asker_kind='unit' AND status='answered' AND delivered=0 ORDER BY unit LIMIT 10001"
+                "SELECT unit FROM delivery_pending_attempts UNION SELECT q.unit FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE json_extract(m.value,'$.status')='pending' UNION SELECT json_extract(asker,'$.unit') FROM decisions WHERE asker_kind='unit' AND status='answered' AND delivered=0 ORDER BY unit LIMIT 10001"
             } else {
-                "SELECT DISTINCT unit FROM delivery_attempts WHERE confirmed=0 AND coalesce(json_extract(payload,'$.input_stage'),'')<>'not_attempted' ORDER BY unit LIMIT 10001"
+                "SELECT DISTINCT unit FROM delivery_pending_attempts ORDER BY unit LIMIT 10001"
             };
             let mut statement = db.prepare(sql)?;
             let units = statement

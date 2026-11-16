@@ -44,7 +44,7 @@ pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Res
     if authorization.policy_revision != policy {
         return Err(Error::RevisionChanged);
     }
-    let (count,running):(u64,u64)=tx.query_row("SELECT count(*),coalesce(sum(phase NOT IN ('succeeded','failed','cancelled') OR outcome='unknown'),0) FROM operations WHERE generation=?1",[&generation],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
+    let (count,running):(u64,u64)=tx.query_row("SELECT count(*),(SELECT count(*) FROM active_operations WHERE generation=?1) FROM operations WHERE generation=?1",[&generation],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
     if count >= 180000 || running >= 1024 {
         return Err(Error::StoreBusy);
     }
@@ -80,7 +80,7 @@ pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Res
             if queue
                 .messages
                 .iter()
-                .filter(|message| message.status != "delivered")
+                .filter(|message| matches!(message.status.as_str(), "pending" | "delivering"))
                 .count()
                 >= 20
             {
@@ -135,16 +135,19 @@ pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Res
                         .iter()
                         .find(|message| message.id == *id)
                         .ok_or_else(|| code("queue_message_not_found"))?;
-                    if message.status != "pending" {
+                    if !matches!(message.status.as_str(), "pending" | "delivery_unknown") {
                         return Err(code("queue_delivering"));
                     }
-                    tx.execute("UPDATE operations SET phase='cancelled',outcome='confirmed',revision=revision+1,updated_at=?1,result=?2 WHERE id=?3", params![integer(now)?,json!({"unit":unit,"result":"cancelled","operation_id":message.operation,"message_id":id,"status":"cancelled"}).to_string(),message.operation])?;
+                    let uncertain = message.status == "delivery_unknown";
+                    tx.execute("UPDATE operations SET phase='cancelled',outcome=?4,revision=revision+1,updated_at=?1,result=?2 WHERE id=?3", params![integer(now)?,json!({"unit":unit,"result":"cancelled","operation_id":message.operation,"message_id":id,"status":"cancelled"}).to_string(),message.operation, if uncertain { "unknown" } else { "confirmed" }])?;
                     queue.messages.retain(|message| message.id != *id);
                 }
                 Action::Reorder { ids, .. } => {
-                    if queue.messages.iter().any(|message| {
-                        matches!(message.status.as_str(), "delivering" | "delivery_unknown")
-                    }) {
+                    if queue
+                        .messages
+                        .iter()
+                        .any(|message| message.status == "delivering")
+                    {
                         return Err(code("queue_delivering"));
                     }
                     let pending: Vec<_> = queue

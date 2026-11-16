@@ -160,26 +160,12 @@ pub struct Queue {
 }
 impl Queue {
     pub fn next_message(&self, revision: u64) -> Option<&Message> {
-        self.messages
-            .iter()
-            .find(|message| {
-                (message.status == "delivery_unknown" && message.conversation_revision.is_none())
-                    || (message.status != "delivered"
-                        && message
-                            .conversation_revision
-                            .is_some_and(|owner| owner > revision))
-            })
-            .or_else(|| {
-                self.messages.iter().find(|message| {
-                    message.status != "delivered"
-                        && message.conversation_revision.unwrap_or(0) == revision
-                })
-            })
-            .or_else(|| {
-                self.messages.iter().find(|message| {
-                    message.status != "delivered" && message.conversation_revision.is_none()
-                })
-            })
+        self.messages.iter().find(|message| {
+            matches!(message.status.as_str(), "pending" | "delivering")
+                && message
+                    .conversation_revision
+                    .is_none_or(|owner| owner == revision)
+        })
     }
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -255,6 +241,11 @@ pub struct Source {
     pub inode: u64,
     pub offset: u64,
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReceiptCursor {
+    pub offset: u64,
+    pub skipping: bool,
+}
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Attempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,6 +278,8 @@ pub struct Attempt {
     pub receipt_rule: ReceiptRule,
     #[serde(default)]
     pub receipt_closed: bool,
+    #[serde(default)]
+    pub receipt_cursor: Option<ReceiptCursor>,
     #[serde(default)]
     pub submit_intended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -326,6 +319,12 @@ pub enum ReceiptRule {
     NativeWhitespaceV1,
 }
 impl Attempt {
+    pub fn can_reconcile(&self) -> bool {
+        !self.confirmed
+            && self.effect_intended()
+            && (!self.receipt_closed || self.control.is_none() && self.message.is_some())
+    }
+
     pub fn effect_intended(&self) -> bool {
         match self.channel.as_str() {
             "terminal" | "tick" => self.submit_intended,
@@ -429,6 +428,10 @@ pub enum Request {
         session: String,
     },
     Confirm(Box<Evidence>),
+    ReceiptProgress {
+        attempt: String,
+        cursor: ReceiptCursor,
+    },
     ReceiptIssue {
         attempt: String,
         reason: String,

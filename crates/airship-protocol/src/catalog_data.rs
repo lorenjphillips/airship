@@ -1529,7 +1529,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         QueueCancel, ["queue", "cancel"], "sessions", Write, Remote,
-        "Cancel queued messages at a known revision";
+        "Cancel pending messages or dismiss uncertain delivery at a known revision";
         args: &[
             arg!("target", [], Target, "[host:]name", required: true, dynamic_choices: Some("units")),
             arg!("message_id", [], String, "queued message id", required: true),
