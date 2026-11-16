@@ -60,7 +60,8 @@ private struct DraftAttachmentChip: View {
                     .textStyle(.caption).foregroundStyle(unsupported || failed ? P.badFg : P.text3).fixedSize()
             }
             AIconButton(.close, size: .sm, help: "Remove \(item.name)") { remove() }.disabled(busy)
-        }.padding(.leading, 4).background(P.inset, in: RoundedRectangle(cornerRadius: 6)).stroked(P.borderStrong, radius: 6)
+        }.padding(.leading, Space.x6).frame(minHeight: Space.scaled(24))
+        .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous)).stroked(P.border, radius: Radius.r2)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(item.kind) attachment, \(item.name), \(item.descriptor.sizeLabel)\(unsupported ? ", unsupported runtime" : "")")
         .popover(isPresented: $rangeOpen) {
@@ -93,8 +94,8 @@ struct SentAttachments: View {
             Image(systemName: item.kind == "image" ? "photo" : "doc").accessibilityHidden(true)
             Text(item.name ?? "Attachment").lineLimit(1).truncationMode(.middle)
             Text(item.sizeLabel).foregroundStyle(P.text3)
-        }.textStyle(.caption).foregroundStyle(P.text2).padding(.horizontal, 6).frame(height: 24)
-            .background(P.surface, in: RoundedRectangle(cornerRadius: 4)).stroked(P.borderStrong, radius: 4)
+        }.textStyle(.caption).foregroundStyle(P.text2).padding(.horizontal, Space.x8).frame(height: Space.scaled(24))
+            .background(P.canvas, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous)).stroked(P.border, radius: Radius.r2)
             .help(item.host_path ?? item.name ?? "Attachment")
             .contextMenu { Button("Copy host path") { copyText(item.host_path ?? "") } }
     }

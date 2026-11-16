@@ -22,10 +22,10 @@ struct TerminalPane: View {
             if let unit = store.unitForDisplay(term),
                unit.blocked?.kind == "login", let runtime = unit.runtime {
                 RuntimeSignInView(host: term.host, runtime: runtime, target: unit.commandTarget, loginBlocked: true, blockedSince: unit.blocked?.since, blockedFingerprint: unit.blocked?.fingerprint)
-                    .padding(Space.x12)
+                    .padding(.horizontal, Space.x12).padding(.vertical, Space.x4)
             }
             if let unit = store.unitForDisplay(term), let blocked = unit.blocked, blocked.kind == "limit" {
-                LimitCard(term: term, unit: unit, blocked: blocked).padding(Space.x12)
+                LimitCard(term: term, unit: unit, blocked: blocked).padding(.horizontal, Space.x12).padding(.vertical, Space.x4)
             }
             if let unit = store.unitForDisplay(term), let blocked = unit.blocked, !blocked.terminalOnly, blocked.kind != "limit",
                blocked.fingerprint != nil, blocked.options?.isEmpty == false {
@@ -34,19 +34,17 @@ struct TerminalPane: View {
             if store.endedTerminals.contains(term.id) {
                 HStack(spacing: 8) {
                     Image(systemName: "bolt.horizontal.circle").foregroundStyle(P.warnFg)
-                    Text("Attach ended · the unit keeps running")
+                    Text("Attach ended · the unit keeps running").textStyle(.small).foregroundStyle(P.text)
                     Spacer(minLength: 8)
                     AButton("Reconnect", kind: .secondary, size: .sm, key: Shortcuts.key(.reconnect)) { store.reconnectTerminal() }.help(Shortcuts.help("Reconnect", .reconnect))
                 }
-                .padding(.horizontal, 16).padding(.vertical, 8)
-                .background(P.warnSoft)
-                .hairline(.bottom)
+                .modifier(ANoticeBar())
                 .transition(.move(edge: .top).combined(with: .opacity))
             }
             FileTransferFeedback(target: term).padding(.horizontal, 12)
             if !term.isPane, let unit = store.unitForDisplay(term), unit.runtime != nil {
                 ScrollView(.horizontal, showsIndicators: false) {
-                    UnitComposerBar(term: term, unit: unit).padding(.horizontal, 12).padding(.vertical, Space.x4)
+                    UnitComposerBar(term: term, unit: unit).padding(.horizontal, Space.x12).padding(.top, Space.x4).padding(.bottom, Space.x8)
                 }
             }
             TerminalHost(attachment: attachment, cache: store.terminals, cli: store.cli.path, mock: store.mock,
@@ -55,10 +53,10 @@ struct TerminalPane: View {
                          onEnded: { [weak store] lifetime in store?.terminalEnded(attachment.key, lifetime: lifetime) },
                          onSubmit: {})
                 .id(attachment.key + "|" + attachment.process + "|" + String(store.termGeneration))
-                .padding(.leading, 10).padding(.top, 6).padding(.bottom, 4)
+                .padding(.leading, Space.x12).padding(.trailing, Space.x4).padding(.top, Space.x4).padding(.bottom, Space.x8)
         }
         .animation(Motion.fast, value: store.endedTerminals.contains(term.id))
-        .background(P.sidebar)
+        .background(P.canvas)
         .overlay(alignment: .bottom) {
             if store.chat.failedSendTargetID == term.id, let failure = store.chat.sendFailure {
                 ErrorBlock(message: failure.error?.message ?? "Command was not sent", hint: failure.error?.hint ?? "Return to Chat to edit or retry the preserved draft.", command: "airship " + Shell.join(CLIArgs.full(store.chat.failedSendCommand, host: term.host)))
@@ -295,7 +293,7 @@ struct PlainShellPane: View {
                          banner: AirshipTerminal.mockScreen(term, runtime: nil, underway: false),
                          fontSize: ZoomState.shared.terminalFontSize, themeRevision: ThemeState.shared.revision,
                          onEnded: { _ in ended = true }, onSubmit: {})
-                .id(generation).padding(8)
-        }.background(P.sidebar)
+                .id(generation).padding(Space.x12)
+        }.background(P.canvas)
     }
 }

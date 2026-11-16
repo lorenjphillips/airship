@@ -18,9 +18,10 @@ struct NewThreadPane: View {
                     if draft.busy || !draft.pendingText.isEmpty { starting } else { recents }
                 }
                 .frame(maxWidth: 720, alignment: .leading)
-                .padding(.horizontal, 24).padding(.top, Space.x24)
+                .padding(.horizontal, 24).padding(.top, Space.x24).padding(.bottom, Space.x4)
                 .frame(maxWidth: .infinity)
             }
+            .defaultScrollAnchor(.bottom)
             dock
         }
         .background(P.canvas)
@@ -43,12 +44,17 @@ struct NewThreadPane: View {
 
     @ViewBuilder private var recents: some View {
         let rows = store.projectIndex.recents(limit: 6)
-        Text("New thread").font(.appSystem(size: 20, weight: .semibold)).foregroundStyle(P.text)
-        if rows.isEmpty {
-            Text("Type a message to start. Pick the folder, agent and model below.").textStyle(.body).foregroundStyle(P.text3)
-        } else {
-            Text("Recent").textStyle(.captionMedium).foregroundStyle(P.text3).padding(.top, Space.x4)
-            VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: Space.x4) {
+            Text("New thread").font(.appSystem(size: 20, weight: .semibold)).foregroundStyle(P.text)
+            Text(rows.isEmpty ? "Type a message to start. Change the folder, agent or model first if you need to."
+                              : "Continue in a recent folder, or pick another under the message.")
+                .textStyle(.body).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, Space.x12)
+        VStack(spacing: 0) {
+            if rows.isEmpty {
+                ForEach(ComposerChipKey.allCases, id: \.self) { key in NewThreadHintRow(key: key, enabled: !draft.busy) }
+            } else {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, entry in
                     RecentProjectRow(entry: entry, machine: store.label(entry.host ?? ""), agent: agentLabel(entry),
                                      selected: entry.host == draft.target.host && entry.path == draft.target.cwd,
@@ -56,6 +62,9 @@ struct NewThreadPane: View {
                 }
             }
         }
+        .padding(Space.x4)
+        .background(P.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .stroked(P.border, radius: 12)
     }
 
     private func agentLabel(_ entry: ProjectEntry) -> String {
@@ -125,22 +134,23 @@ struct NewThreadPane: View {
     }
 
     @ViewBuilder private var footnote: some View {
-        if !store.canMutate(draft.target.host) {
-            Text("Not connected to " + store.label(draft.target.host) + ". The draft is kept.").textStyle(.caption).foregroundStyle(P.warnFg)
-        } else if let issue = LaunchResolver.issue(draft.target, snapshot: snapshot) {
-            HStack(spacing: Space.x6) {
-                Text(issue.message).textStyle(.caption).foregroundStyle(P.warnFg)
-                if issue == .signedOut || issue == .notInstalled {
-                    AButton("Accounts…", kind: .link, size: .sm) { store.settingsTab = "Accounts"; store.settingsOpen = true }
+        Group {
+            if !store.canMutate(draft.target.host) {
+                NewThreadNote(text: "Not connected to " + store.label(draft.target.host) + ". The draft is kept.", warns: true)
+            } else if let issue = LaunchResolver.issue(draft.target, snapshot: snapshot) {
+                NewThreadNote(text: issue.message, warns: true, action: issue == .signedOut || issue == .notInstalled ? "Accounts…" : nil) {
+                    store.settingsTab = "Accounts"; store.settingsOpen = true
                 }
+            } else if draft.text.hasPrefix("/") {
+                NewThreadNote(text: "Commands run once the thread exists; this text is kept as its first draft.")
+            } else if !draft.attachments.isEmpty {
+                NewThreadNote(text: "Files upload when the thread starts. Press Return again there to send.")
+            } else if let permissions = store.permissions(draft.target.host), permissions.mode != "ask" {
+                NewThreadNote(text: PermissionMark.label(permissions.mode) + " on " + store.label(draft.target.host), warns: permissions.mode == "unattended")
+                    .help(permissions.mode == "unattended" ? "Agents on this machine act without asking for permission" : "Permissions: " + PermissionMark.label(permissions.mode))
             }
-        } else if draft.text.hasPrefix("/") {
-            Text("Commands run once the thread exists; this text is kept as its first draft.").textStyle(.caption).foregroundStyle(P.text3)
-        } else if !draft.attachments.isEmpty {
-            Text("Files upload when the thread starts. Press Return again there to send.").textStyle(.caption).foregroundStyle(P.text3)
-        } else if let permissions = store.permissions(draft.target.host), permissions.mode != "ask" {
-            Text(PermissionMark.label(permissions.mode)).textStyle(.caption).foregroundStyle(permissions.mode == "unattended" ? P.warnFg : P.text3)
         }
+        .padding(.horizontal, 14)
     }
 
     private var attachments: some View {
@@ -154,6 +164,7 @@ struct NewThreadPane: View {
                     }
                     .padding(.leading, Space.x8).frame(height: Space.scaled(24))
                     .background(P.inset, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+                    .stroked(P.border, radius: Radius.r2)
                     .help(url.path)
                 }
             }.padding(2)
@@ -238,22 +249,71 @@ private struct RecentProjectRow: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: Space.x8) {
-                Image(systemName: entry.repository == true ? "folder.badge.gearshape" : "folder").font(.system(size: Space.scaled(12))).foregroundStyle(P.text3).frame(width: Space.scaled(16))
-                Text(entry.name ?? ProjectPath.name(entry.path ?? "")).textStyle(.small).foregroundStyle(disabled ? P.text4 : P.text).lineLimit(1)
-                Text(machine).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1)
-                    .padding(.horizontal, Space.x6).frame(height: Space.scaled(16)).background(P.inset, in: Capsule())
+                Image(systemName: entry.repository == true ? "folder.badge.gearshape" : "folder").font(.system(size: Space.scaled(12))).foregroundStyle(P.text3).frame(width: Space.scaled(18))
+                Text(entry.name ?? ProjectPath.name(entry.path ?? "")).textStyle(.body).foregroundStyle(disabled ? P.text3 : P.text).lineLimit(1).layoutPriority(2)
+                Text(machine).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).fixedSize()
+                    .padding(.horizontal, Space.x6).frame(height: Space.scaled(18)).background(selected ? P.pill : P.inset, in: Capsule())
                 Text(ProjectPath.abbreviated(entry.path ?? "")).textStyle(.monoCaption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.head)
                 Spacer(minLength: Space.x8)
-                if !agent.isEmpty { Text(agent).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1) }
-                if let age = ProjectPath.age(entry.last_used) { Text(age).textStyle(.caption).foregroundStyle(P.text3).frame(minWidth: Space.scaled(24), alignment: .trailing) }
+                if !agent.isEmpty { Text(agent).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).layoutPriority(1) }
+                Text(ProjectPath.age(entry.last_used) ?? "").font(.appSystem(size: 11, design: .monospaced)).foregroundStyle(P.text3)
+                    .frame(width: Space.scaled(28), alignment: .trailing)
             }
-            .padding(.horizontal, Space.x8).frame(height: Space.scaled(30))
-            .background(selected ? P.active : hover ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous))
+            .padding(.horizontal, Space.x8).frame(height: Space.scaled(32))
+            .background(selected ? P.active : hover && !disabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
             .contentShape(Rectangle())
+            .opacity(disabled ? 0.6 : 1)
         }
         .buttonStyle(.plain).disabled(disabled)
         .onHover { hover = $0 }
         .help(disabled ? machine + " is not reachable" : "Use this folder, agent and model")
         .accessibilityLabel((entry.name ?? "") + ", " + machine)
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+private struct NewThreadHintRow: View {
+    let key: ComposerChipKey
+    let enabled: Bool
+    @State private var hover = false
+
+    private var symbol: String { key == .place ? "folder" : key == .agent ? "person.crop.circle" : "cpu" }
+    private var title: String { key == .place ? "Folder and machine" : key == .agent ? "Agent and account" : "Model and effort" }
+    private var detail: String {
+        key == .place ? "Search projects on every machine, or type a path" : key == .agent ? "Codex or Claude Code, under any signed-in account" : "Defaults to the agent's own choice"
+    }
+
+    var body: some View {
+        Button { NotificationCenter.default.post(name: .airshipSessionChip, object: key.rawValue) } label: {
+            HStack(spacing: Space.x8) {
+                Image(systemName: symbol).font(.system(size: Space.scaled(12))).foregroundStyle(P.text3).frame(width: Space.scaled(18))
+                Text(title).textStyle(.body).foregroundStyle(P.text).lineLimit(1).layoutPriority(1)
+                Text(detail).textStyle(.small).foregroundStyle(P.text3).lineLimit(1)
+                Spacer(minLength: Space.x8)
+                if let chord = Shortcuts.key(key.shortcut) { KeyCap(chord, dim: true) }
+            }
+            .padding(.horizontal, Space.x8).frame(height: Space.scaled(32))
+            .background(hover && enabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).disabled(!enabled)
+        .onHover { hover = $0 }
+        .help(title)
+    }
+}
+
+private struct NewThreadNote: View {
+    let text: String
+    var warns = false
+    var action: String? = nil
+    var perform: () -> Void = {}
+
+    var body: some View {
+        HStack(spacing: Space.x6) {
+            if warns { ADot(color: P.warnDot, size: 5) }
+            Text(text).textStyle(.caption).foregroundStyle(P.text3).lineLimit(2)
+            if let action { AButton(action, kind: .link, size: .sm, action: perform) }
+        }
+        .frame(minHeight: Space.scaled(16))
     }
 }

@@ -139,6 +139,7 @@ extension LiveCheck {
             let needs = NeedsYou.items(store).contains { if case .dialog(let host, let name, _, _, _, _) = $0 { return host == unit.host && name == unit.name }; return false }
             let answerable = !blocked.terminalOnly && blocked.fingerprint != nil && !(blocked.options ?? []).isEmpty
             await pause(0.4)
+            await clearSelection()
             snapshot("new-trust-" + session.runtime)
             record(name + ".trust.shown", ok: needs && answerable, ms: asked.map { _ in (now - begun) * 1000 }, budget: 8000,
                    detail: "\(blocked.options?.count ?? 0) one-click options on the thread and in Needs You: " + (blocked.options ?? []).joined(separator: " | ").prefix(90))
@@ -161,6 +162,7 @@ extension LiveCheck {
         record(name + ".reply.chat", ok: shown != nil, ms: shown.map { _ in (now - toggled) * 1000 }, budget: unit.host == local ? 1500 : 3000,
                detail: shown != nil ? "toggle to Chat shows the same reply" : store.chat.unavailable ?? store.chat.failure?.error?.message ?? "\(store.chat.history.items.count) rows, none with the reply")
         await pause(0.3)
+        await clearSelection()
         snapshot("new-thread-" + session.runtime)
         await chip(unit, name: name)
         await model(unit, name: name)

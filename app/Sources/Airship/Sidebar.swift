@@ -19,8 +19,8 @@ struct SidebarView: View {
         return ScrollViewReader { proxy in
             List(selection: Binding<String?>(get: { shell.shownKey(store) }, set: { shell.activate($0, store) })) {
                 Group {
-                    pageRow(.needsYou, count: NeedsYou.items(store).count).padding(.top, 8).tourAnchor(.sidebar)
-                    pageRow(.moves, count: PanelNav.moveCount(store))
+                    pageRow(.needsYou, count: NeedsYou.items(store).count).tourAnchor(.sidebar)
+                    if store.movesEnabled || !PanelNav.moves(store).isEmpty { pageRow(.moves, count: PanelNav.moveCount(store)) }
                     pageRow(.history, count: store.historyCount)
                 }
                 if store.hosts.isEmpty {
@@ -37,7 +37,6 @@ struct SidebarView: View {
             .environment(\.defaultMinListRowHeight, Space.rowH1)
             .scrollContentBackground(.hidden)
             .contentMargins(.horizontal, 0, for: .scrollContent)
-            .contentMargins(.top, Space.x8, for: .scrollContent)
             .modifier(ASidebarBackground())
             .background(AListChrome())
             .onAppear {
@@ -49,7 +48,7 @@ struct SidebarView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             SidebarFilter(text: $shell.filterText, focused: filterFocus)
-                .padding(.horizontal, 16).padding(.bottom, 4)
+                .padding(.horizontal, 16).padding(.bottom, Space.x12)
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             VStack(spacing: 0) {
@@ -63,7 +62,7 @@ struct SidebarView: View {
         HStack(spacing: 8) {
             Text(page.title).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
             Spacer(minLength: 4)
-            ACount(count: count, tone: page != .history && count > 0 ? .warn : .neutral)
+            if count > 0 { ACount(count: count, tone: page == .history ? .neutral : .warn) }
         }
         .modifier(ASidebarRow(selected: shell.shownKey(store) == RowID.page(page).key))
         .tag(RowID.page(page).key)
@@ -138,8 +137,9 @@ struct SidebarHostSection: View {
     var body: some View {
         let shell = ShellState.shared
         let status = store.frames[host]
+        let trouble = HostTrouble.of(host, store)
         Group {
-            SidebarHostHeader(host: host)
+            SidebarHostHeader(host: host, trouble: trouble)
                 .padding(.top, 12)
                 .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 .listRowBackground(Color.clear)
@@ -164,8 +164,10 @@ struct SidebarHostSection: View {
                     .foregroundStyle(P.text2)
                     .help("Arriving from \(move.from ?? "another host") · \(MovePhase.label(move.phase))")
                 }
-                if (status?.units ?? []).isEmpty, (status?.other ?? []).isEmpty, !store.allHostsEmpty, !store.filterActive {
-                    Text("No units").foregroundStyle(P.text2)
+                if trouble == nil, (status?.units ?? []).isEmpty, (status?.other ?? []).isEmpty, !store.allHostsEmpty, !store.filterActive {
+                    Text("No threads").font(.appSystem(size: 12)).foregroundStyle(P.text3)
+                        .frame(minHeight: Space.scaled(24)).padding(.leading, 8)
+                        .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0)).listRowBackground(Color.clear)
                 }
                 panes(status)
             }
@@ -186,18 +188,6 @@ struct SidebarHostSection: View {
     }
 
     @ViewBuilder private func notices(_ status: HostStatus?) -> some View {
-        if store.feedUp, store.isStale(host), status != nil {
-            TimelineView(.periodic(from: .now, by: 30)) { c in
-                Label("Not reporting · \(Fmt.elapsed(since: store.lastSeen[host]?.timeIntervalSince1970, now: c.date))", systemImage: "exclamationmark.triangle")
-                    .foregroundStyle(P.warnFg).lineLimit(1)
-            }
-            .help("No frame from \(store.label(host)) for two intervals · rows show their last state")
-        }
-        if let error = status?.error {
-            Text(error.message ?? "Host error").font(AType.small.font).foregroundStyle(P.text2).lineLimit(2)
-            AButton("Recheck " + store.label(host), kind: .quiet, size: .sm) { store.recoverConnection(host) }
-                .contextMenu { Button("Copy diagnostics command") { copyText("airship " + Shell.join(CLIArgs.full(["status"], host: host))) } }
-        }
         if let f = status?.framework, let code = ["framework_missing", "framework_incompatible"].first(where: { f.warningCodes.contains($0) }) {
             Label("Framework unavailable", systemImage: "puzzlepiece.extension")
                 .foregroundStyle(P.text2)
@@ -240,78 +230,6 @@ struct SidebarHostSection: View {
     }
 }
 
-struct SidebarHostHeader: View {
-    @Environment(AirshipStore.self) private var store
-    let host: String
-
-    var body: some View {
-        let label = store.label(host)
-        let stale = store.isStale(host)
-        HStack(spacing: 6) {
-            Text(label).font(.appSystem(size: 11, weight: .semibold)).foregroundStyle(P.text2).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-            HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote).layoutPriority(2)
-            Spacer(minLength: 0)
-            SidebarDisclosure(open: !ShellState.shared.collapsedHosts.contains(host), label: label) {
-                if !ShellState.shared.collapsedHosts.insert(host).inserted { ShellState.shared.collapsedHosts.remove(host) }
-            }
-        }
-        .textCase(nil).frame(minHeight: Space.scaled(28))
-        .opacity(stale ? 0.7 : 1)
-        .help(tooltip)
-        .contentShape(Rectangle())
-        .contextMenu { PanelMenuItems(items: HostMenu.items(host, store)) }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(label), \(PermissionMark.label(store.permissions(host)?.mode))")
-    }
-
-    private var tooltip: String {
-        let status = store.frames[host]
-        var lines = [store.label(host) + (store.label(host) != host ? " (\(host))" : "") + (store.inventory.first { $0.id == host }?.isLocal == true ? " · this Mac" : "")]
-        lines.append("Permissions: \(PermissionMark.label(store.permissions(host)?.mode))")
-        if let free = status?.metrics?.memoryFreePercent { lines.append("\(Int(free.rounded()))% memory free") }
-        if let c = status?.capacity, let slots = c.slots {
-            lines.append("\(c.used ?? 0) of \(slots) slots" + ((c.heavy_slots ?? 0) > 0 ? " · heavy \(c.heavy_used ?? 0) of \(c.heavy_slots ?? 0)" : ""))
-        }
-        if store.isStale(host) { lines.append("Not reporting") }
-        return lines.joined(separator: "\n")
-    }
-
-    private var staleNote: String? {
-        let p = store.permissions(host)
-        if p?.policy_stale == true { return "\(host) hasn't received the change yet (unreachable)" }
-        if let d = p?.degraded, !d.isEmpty { return d.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n") }
-        return nil
-    }
-}
-
-struct HostModeIndicator: View {
-    let mode: String?
-    var note: String? = nil
-
-    var body: some View {
-        if mode == "auto" || mode == "unattended" {
-            Text(PermissionMark.label(mode))
-                .font(.appSystem(size: 11, weight: .regular))
-                .foregroundStyle(mode == "unattended" || note != nil ? P.warnFg : P.text3)
-                .lineLimit(1).fixedSize()
-                .help(note ?? "Permissions: \(PermissionMark.label(mode))")
-        } else if let note {
-            ADot(color: P.warnDot, size: 4).help(note)
-        }
-    }
-}
-
-@MainActor enum HostMenu {
-    static func items(_ host: String, _ store: AirshipStore) -> [AMenuItem] {
-        [AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(host) },
-         AMenuItem("Defaults…", key: Shortcuts.key(.hostModels)) { store.settingsModelHost = host; store.settingsTab = "Defaults"; store.settingsOpen = true },
-         AMenuItem("Doctor", key: Shortcuts.key(.doctor)) { Task { let e = await store.action(["doctor"], host: host); store.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) } },
-         AMenuItem("Reap Finished Lanes", key: Shortcuts.key(.reap)) { store.perform(["reap"], host: host) },
-         AMenuItem("Evacuate…", key: Shortcuts.key(.evacuate), separatorBefore: true) { store.sheet = .evacuate(host) },
-         AMenuItem("Remove Host…", destructive: true, disabledReason: store.inventory.first(where: { $0.id == host })?.isLocal == true ? "This Mac cannot be removed" : nil) { store.sheet = .removeHost(host) }]
-    }
-}
-
 struct UnitSidebarRow: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -328,10 +246,9 @@ struct UnitSidebarRow: View {
         HStack(spacing: 8) {
             StatusGlyph(info: ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
             HStack(spacing: 6) {
-                Text(unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
+                Text(unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.middle)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
-                Spacer(minLength: 24)
                 if let account = unit.account, let runtime = unit.runtime, LaunchResolver.multipleAccounts(store.launchCatalog.snapshot, host: host, runtime: runtime) {
                     Text(AccountID.name(account)).font(.appSystem(size: 10)).foregroundStyle(P.text3).lineLimit(1)
                         .padding(.horizontal, 5).frame(height: 15).background(P.inset, in: Capsule())
@@ -552,10 +469,10 @@ struct PaneSidebarRow: View {
     var body: some View {
         Label {
             HStack(spacing: 6) {
-                Text(pane.title).lineLimit(1).truncationMode(.tail)
+                Text(pane.title).lineLimit(1).truncationMode(.middle)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                 Spacer(minLength: 4)
-                Text(pane.statusLabel).font(.appSystem(size: 11)).foregroundStyle(pane.blocked != nil || pane.activity == "needs_you" || pane.activity == "asked" ? P.warnFg : P.text2).lineLimit(1)
+                Text(pane.statusLabel).font(.appSystem(size: 11)).foregroundStyle(pane.blocked != nil || pane.activity == "needs_you" || pane.activity == "asked" ? P.warnFg : P.text3).lineLimit(1).layoutPriority(1)
             }
         } icon: {
             StatusGlyph(info: ActivityInfo(pane.activity, reason: pane.activity_reason, since: pane.activity_since, runtime: pane.runtime, staleNote: store.isStale(host) ? "Host not reporting" : nil))
