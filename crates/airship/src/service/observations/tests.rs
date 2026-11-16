@@ -337,6 +337,34 @@ fn blocked_screen_is_polled_before_watched_transcript_deadline()
 }
 
 #[test]
+fn stalled_reconciliation_keeps_the_one_second_screen_poll()
+-> Result<(), Box<dyn std::error::Error>> {
+    let units = units()?;
+    let live = vec![&units[0]];
+    let launch = units[0].launch_id.clone();
+    let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+    files.watcher = None;
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    for _ in 0..8 {
+        files.followup(&launch, true, false);
+    }
+    assert!(
+        files
+            .retry
+            .get(&launch)
+            .is_some_and(|at| *at > tokio::time::Instant::now() + Duration::from_secs(4))
+    );
+    assert_eq!(files.select(&live, 0, None), None);
+    files.checked.insert(
+        launch.clone(),
+        tokio::time::Instant::now() - Duration::from_secs(1),
+    );
+    assert_eq!(files.select(&live, 0, None), Some(0));
+    assert_eq!(files.select(&live, 0, None), None);
+    Ok(())
+}
+
+#[test]
 fn due_input_attention_precedes_retained_unit_fallback() -> Result<(), Box<dyn std::error::Error>> {
     let mut units = units()?;
     for unit in &mut units[..19] {

@@ -216,8 +216,15 @@ pub fn run(
         if dry_run {
             return Ok(remote);
         }
-        let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-        return if control_directory(user_home.as_deref()) {
+        let user_home = nix::unistd::User::from_uid(nix::unistd::Uid::current())
+            .ok()
+            .flatten()
+            .map(|user| user.dir)
+            .or_else(|| std::env::var_os("HOME").map(std::path::PathBuf::from));
+        let alias = document.raw["hosts"][host]["ssh"]
+            .as_str()
+            .unwrap_or_default();
+        return if control_directory(user_home.as_deref()) && master_usable(alias, &ssh_answers) {
             execute(&remote)
         } else {
             execute(&without_sharing(&remote))
@@ -265,15 +272,72 @@ fn control_directory(user_home: Option<&Path>) -> bool {
     else {
         return false;
     };
-    if directory.is_dir() {
+    if !directory.is_dir()
+        && std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&directory)
+            .is_err()
+    {
+        return false;
+    }
+    let probe = directory.join(format!(".airship-probe-{}", std::process::id()));
+    let writable = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&probe)
+        .is_ok();
+    let _ = std::fs::remove_file(&probe);
+    writable
+}
+
+fn master_usable(alias: &str, answers: &dyn Fn(&[&str]) -> bool) -> bool {
+    let control = REMOTE_SHARING_OPTIONS[1];
+    if !answers(&["-O", "check", "-o", control, "--", alias]) {
         return true;
     }
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&directory)
-        .is_ok()
-        && directory.is_dir()
+    if answers(&[
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ControlMaster=no",
+        "-o",
+        control,
+        "--",
+        alias,
+        "true",
+    ]) {
+        return true;
+    }
+    answers(&["-O", "exit", "-o", control, "--", alias]);
+    false
+}
+
+fn ssh_answers(arguments: &[&str]) -> bool {
+    use std::process::{Command, Stdio};
+    let Ok(mut child) = Command::new("ssh")
+        .args(arguments)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+    else {
+        return false;
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return status.success(),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return false;
+            }
+        }
+    }
 }
 
 fn without_sharing(plan: &Value) -> Value {
@@ -610,6 +674,25 @@ mod tests {
         assert!(control_directory(Some(&root)));
         std::fs::write(root.join("blocked"), b"")?;
         assert!(!control_directory(Some(&root.join("blocked"))));
+        let sealed = root.join("sealed");
+        std::fs::create_dir_all(sealed.join(".ssh"))?;
+        std::fs::set_permissions(sealed.join(".ssh"), std::fs::Permissions::from_mode(0o500))?;
+        assert!(!control_directory(Some(&sealed)));
+        std::fs::set_permissions(sealed.join(".ssh"), std::fs::Permissions::from_mode(0o700))?;
+        let calls = std::cell::RefCell::new(Vec::new());
+        let scripted = |replies: &'static [bool]| {
+            calls.borrow_mut().clear();
+            master_usable("fixture-peer", &|arguments: &[&str]| {
+                let mut calls = calls.borrow_mut();
+                calls.push(arguments[..2].join(" "));
+                replies[calls.len() - 1]
+            })
+        };
+        assert!(scripted(&[false]));
+        assert_eq!(*calls.borrow(), ["-O check"]);
+        assert!(scripted(&[true, true]));
+        assert!(!scripted(&[true, false, true]));
+        assert_eq!(*calls.borrow(), ["-O check", "-o BatchMode=yes", "-O exit"]);
         assert!(!control_directory(None));
         assert!(!control_directory(Some(Path::new("relative"))));
         let Ok(shared) = remote_plan(&json!({"ssh":"fixture-peer"}), "unit", false, false) else {
