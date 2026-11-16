@@ -209,6 +209,9 @@ pub(in crate::service) async fn watched_notifications(
     let Some(context) = &service.units else {
         return Ok(());
     };
+    if !context.observers.foreign_scan_due() {
+        return Ok(());
+    }
     let raw = units::raw_config(&service.home)?;
     let names = raw["tmux"]["watch"]
         .as_array()

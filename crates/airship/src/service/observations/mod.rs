@@ -41,7 +41,10 @@ pub struct Observers {
     policy_presence: tokio::sync::Mutex<Option<(u64, bool)>>,
     terminal: Arc<std::sync::Mutex<TerminalEvidence>>,
     pub(super) retrying: Arc<std::sync::Mutex<BTreeSet<String>>>,
+    foreign_scan: std::sync::Mutex<Option<std::time::Instant>>,
 }
+
+const FOREIGN_SCAN: Duration = Duration::from_secs(10);
 
 #[derive(Default)]
 struct TerminalEvidence {
@@ -95,6 +98,17 @@ impl ScreenEvidence {
 }
 
 impl Observers {
+    pub(super) fn foreign_scan_due(&self) -> bool {
+        let Ok(mut last) = self.foreign_scan.lock() else {
+            return true;
+        };
+        if last.is_some_and(|at| at.elapsed() < FOREIGN_SCAN) {
+            return false;
+        }
+        *last = Some(std::time::Instant::now());
+        true
+    }
+
     pub(super) fn audited_panes(
         &self,
         socket: airship_engine::host::tmux::Socket,
@@ -125,6 +139,7 @@ impl Default for Observers {
             policy_presence: Default::default(),
             terminal: Default::default(),
             retrying: Default::default(),
+            foreign_scan: Default::default(),
             readers: tokio::sync::Mutex::new(BTreeMap::new()),
             next: std::sync::atomic::AtomicUsize::new(0),
             discovery: Arc::new(std::sync::Mutex::new(None)),
