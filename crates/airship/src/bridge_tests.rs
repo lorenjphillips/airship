@@ -106,7 +106,7 @@ fn missed_deadline_on_a_connected_peer_is_a_timeout_not_unreachability() -> Test
     };
     assert_eq!(
         fanout_deadline(spec(CommandId::Ls)?, &invocation(CommandId::Ls, json!({}))),
-        Some(FANOUT_DEADLINE)
+        Some(deadline::FANOUT_DEADLINE)
     );
     for command in [CommandId::Usage, CommandId::ModelsLs, CommandId::Projects] {
         assert_eq!(

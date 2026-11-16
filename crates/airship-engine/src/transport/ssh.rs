@@ -116,6 +116,18 @@ impl ChannelPool {
 
 pub const HANDSHAKE: Duration = Duration::from_secs(8);
 
+impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> AuthenticatedChannel<S> {
+    pub async fn connect(
+        stream: S,
+        identity: &ServiceIdentity,
+        trust: &TrustStore,
+        peer: &HostHome,
+        pool: &ChannelPool,
+    ) -> Result<Self> {
+        Self::connect_within(stream, identity, trust, peer, pool, Duration::from_secs(2)).await
+    }
+}
+
 pub struct SshRoute {
     pub executable: PathBuf,
     pub alias: String,

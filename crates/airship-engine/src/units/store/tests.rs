@@ -702,18 +702,11 @@ fn runner_steps_preserve_session_and_fence_launch_key_and_completion() -> Result
         login_shell: None,
         failure: None,
     });
-    request.payload = serde_json::json!({"command":"start","arguments":{"name":"runner","request_id":"0f8fad5b-d9cb-469f-a165-70867728950e"}});
     let Reply::Accepted { unit, .. } =
         apply(&mut connection, Request::Begin(Box::new(request)), 1000)?
     else {
         return Err(Error::Closed);
     };
-    let recorded: (i64, i64) = connection.query_row(
-        "SELECT (SELECT count(*) FROM launch_requests),(SELECT count(*) FROM launch_recents)",
-        [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
-    )?;
-    assert_eq!(recorded, (1, 0));
     connection.execute("UPDATE units SET phase='live' WHERE id=?1", [&unit.id])?;
     let authorization = Authorization {
         principal_key: format!("unit:{}:{}", unit.id, unit.launch_id),

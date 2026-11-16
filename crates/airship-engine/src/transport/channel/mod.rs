@@ -111,16 +111,6 @@ impl<S> Drop for AuthenticatedChannel<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
-    pub async fn connect(
-        stream: S,
-        identity: &ServiceIdentity,
-        trust: &TrustStore,
-        peer: &HostHome,
-        pool: &ChannelPool,
-    ) -> Result<Self> {
-        Self::connect_within(stream, identity, trust, peer, pool, Duration::from_secs(2)).await
-    }
-
     pub async fn connect_within(
         stream: S,
         identity: &ServiceIdentity,
@@ -190,8 +180,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AuthenticatedChannel<S> {
         };
         let result = tokio::time::timeout(deadline, guard(&authority, attempt))
             .await
-            .map_err(|_| Error::Deadline)
-            .and_then(|value| value);
+            .unwrap_or(Err(Error::Deadline));
         if result.is_err() {
             authority.close();
         }
