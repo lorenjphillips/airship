@@ -85,7 +85,7 @@ struct UnitTextSheet: View {
         guard !text.isEmpty, !busy, !sameName else { return }
         busy = true
         Task {
-            let e = await store.action(["rename", unit.commandTarget, text], host: host)
+            let e = await store.rename(unit, host: host, to: text, silent: false)
             busy = false
             if e.succeeded { dismiss() } else { error = e }
         }

@@ -166,13 +166,15 @@ struct UnitComposerBar: View {
     private var agent: LaunchAgent? { snapshot.host(term.host)?.agent(runtime: runtime, account: account) }
     private var multiple: Bool { LaunchResolver.multipleAccounts(snapshot, host: term.host, runtime: runtime) }
     private var live: Bool { unit.isAlive && store.canMutate(term.host) && !busy }
+    private func pending(_ field: String) -> String? { unit.pending?[field]?.string.flatMap { $0.isEmpty ? nil : $0 } }
 
     var body: some View {
         HStack(spacing: Space.x4) {
             chip(.place, ComposerLabels.place(cwd: unit.dir ?? "~", host: store.label(term.host)), help: "Folder and machine", editable: true, symbol: "folder")
             if !runtime.isEmpty {
                 chip(.agent, ComposerLabels.agent(runtime: runtime, account: account, multiple: multiple), help: multiple ? "Switch account" : "Agent", editable: live && multiple, brand: ComposerLabels.brand(runtime))
-                chip(.model, ComposerLabels.model(unit.model ?? "", effort: unit.effort ?? "", agent: agent), help: "Model and effort", editable: live)
+                chip(.model, ComposerLabels.model(pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", agent: agent) + (unit.hasPending ? " · pending" : ""),
+                     help: unit.hasPending ? "Change applies when the agent is next idle" : "Model and effort", editable: live)
             }
             if busy { ASpinner(size: 10, color: P.text3) }
         }
@@ -208,7 +210,7 @@ struct UnitComposerBar: View {
                 switchAccount(next)
             }, close: { show(nil) })
         case .model:
-            ModelFinder(agent: agent, model: unit.model ?? "", effort: unit.effort ?? "", defaultTitle: "Keep " + ComposerLabels.model(unit.model ?? "", effort: "", agent: agent),
+            ModelFinder(agent: agent, model: pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", defaultTitle: "Keep " + ComposerLabels.model(unit.model ?? "", effort: "", agent: agent),
                         hint: "Applies when the agent is next idle. Hold ⌥ to apply now.", choose: { model, provider, keys in
                 show(nil)
                 guard !model.isEmpty, model != unit.model else { return }
@@ -251,11 +253,8 @@ struct UnitComposerBar: View {
     private func apply(_ flags: [String], now: Bool, done: String) {
         busy = true
         Task {
-            let result = await store.action(["set", unit.commandTarget] + flags + ["--apply", now ? "now" : "idle"], host: term.host, silent: true)
+            await store.applyUnitSetting(flags, unit: unit, host: term.host, now: now, done: done)
             busy = false
-            if result.succeeded, store.message(of: result).isEmpty {
-                store.setToast(Toast(message: done + (now ? " now" : " from the next turn"), error: false))
-            }
         }
     }
 
@@ -272,4 +271,14 @@ struct UnitComposerBar: View {
     }
 
     private func refocus() { NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil) }
+}
+
+extension AirshipStore {
+    @discardableResult func applyUnitSetting(_ flags: [String], unit: Unit, host: String, now: Bool, done: String) async -> Envelope {
+        let result = await action(["set", unit.displayName] + flags + ["--apply", now ? "now" : "idle"], host: host, silent: true)
+        if result.succeeded, message(of: result).isEmpty {
+            setToast(Toast(message: done + (now ? " now" : " from the next turn"), error: false))
+        }
+        return result
+    }
 }

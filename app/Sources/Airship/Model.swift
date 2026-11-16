@@ -293,14 +293,14 @@ struct Blocked: Codable, Equatable {
     var recoveryHint: String? {
         switch kind {
         case "login": return "Sign in on this machine, then restart the session to resume the same conversation."
-        case "trust": return "Open Terminal and review the folder before continuing."
+        case "trust": return "Approve only a folder you trust: the agent can read, edit and run files there."
         case "bypass_confirm": return "Review the permission choices below, or continue in Terminal."
         case "picker": return "Open Terminal to select the conversation to resume."
         case "permission", "question": return nil
         default: return "Open Terminal to review the problem and continue."
         }
     }
-    var terminalOnly: Bool { kind == "login" || kind == "trust" || kind == "picker" }
+    var terminalOnly: Bool { kind == "login" || kind == "picker" }
 }
 
 struct MoveInfo: Codable, Equatable {

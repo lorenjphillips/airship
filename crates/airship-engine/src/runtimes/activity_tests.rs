@@ -197,3 +197,15 @@ fn completed_old_turn_cannot_clear_new_input_or_compaction()
     }
     Ok(())
 }
+#[test]
+fn claude_status_time_is_reported_in_seconds() {
+    assert_eq!(
+        claude::usage::epoch_seconds(&json!(1_794_811_955_996_u64)),
+        Some(1_794_811_955)
+    );
+    assert_eq!(
+        claude::usage::epoch_seconds(&json!(1_794_811_955)),
+        Some(1_794_811_955)
+    );
+    assert_eq!(claude::usage::epoch_seconds(&json!(null)), None);
+}

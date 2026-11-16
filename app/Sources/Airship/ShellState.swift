@@ -71,7 +71,7 @@ enum RowID: Hashable {
     var openPanes: Set<String> = []
     weak var mainWindow: NSWindow?
 
-    private static var isPreview: Bool { ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" }
+    private static let isPreview = ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1"
     var columns: NavigationSplitViewVisibility {
         didSet { if !Self.isPreview { UserDefaults.standard.set(columns == .detailOnly, forKey: "sidebarHidden") } }
     }
@@ -121,12 +121,14 @@ enum RowID: Hashable {
     }
 
     func refreshFocus() {
-        let preview = ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"] == "1" ? PreviewWindow.window : nil
+        let preview = Self.isPreview ? PreviewWindow.window : nil
         let window = (NSApp as NSApplication?)?.keyWindow ?? preview
         let r = window?.firstResponder
-        mainWindowIsKey = window != nil && (mainWindow == nil || window === mainWindow || window === preview)
-        fieldFocused = r is NSTextView || r is NSTextField
-        terminalFocused = r is AirshipGhosttyView
+        let key = window != nil && (mainWindow == nil || window === mainWindow || window === preview)
+        let field = r is NSTextView || r is NSTextField, terminal = r is AirshipGhosttyView
+        if mainWindowIsKey != key { mainWindowIsKey = key }
+        if fieldFocused != field { fieldFocused = field }
+        if terminalFocused != terminal { terminalFocused = terminal }
     }
 
     var sidebarFocused: Bool {

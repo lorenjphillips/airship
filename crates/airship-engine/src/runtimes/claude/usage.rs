@@ -5,6 +5,11 @@ use serde_json::Value;
 
 use super::{session, string};
 
+pub fn epoch_seconds(value: &Value) -> Option<i64> {
+    let at = epoch(value)?;
+    Some(if at >= 1e11 { at / 1000.0 } else { at } as i64)
+}
+
 pub fn epoch(value: &Value) -> Option<f64> {
     if let Some(n) = value.as_f64().filter(|v| v.is_finite()) {
         return Some(n);

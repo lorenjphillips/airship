@@ -62,7 +62,7 @@ enum ModelRows {
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
         let fallback = agent?.default_model.flatMap { id in id.isEmpty ? nil : agent?.model(id)?.name ?? ModelDisplay.readable(id) }
         var rows = [FinderItem(id: "", title: defaultTitle, subtitle: fallback, icon: .brand(brand), checked: selected.isEmpty)]
-        rows += models.filter { $0.id != nil && (searching || $0.hidden != true || $0.id == selected) }.map { model in
+        rows += models.filter { $0.id != nil && $0.id?.hasPrefix("<") != true && (searching || $0.hidden != true || $0.id == selected) }.map { model in
             FinderItem(id: model.id ?? "", title: model.name, subtitle: model.name == model.id ? nil : model.id,
                        detail: model.id == selected && !effort.isEmpty ? effort.capitalized : nil, icon: .brand(brand), checked: model.id == selected, monoSubtitle: true)
         }

@@ -38,10 +38,8 @@ pub async fn queue(
         .strip_prefix(&format!("{}:", service.host))
         .unwrap_or(text(invocation, "target"));
     let snapshot = super::super::units::snapshot(service).await?;
-    let unit = snapshot
-        .units
-        .iter()
-        .find(|unit| unit.name == name && unit.closed.is_none())
+    let unit = units::resolve_target(&snapshot.units, name)
+        .filter(|unit| unit.closed.is_none())
         .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
     if invocation.arguments.contains_key("provider") {
         return Err(error(
@@ -73,6 +71,7 @@ pub async fn queue(
         ));
     }
     use airship_engine::config::models::{self, Limit};
+    let adapter = context.read_adapters.get(&spec.runtime).cloned();
     let context = if let Some(percent) = spec
         .inputs
         .ctx_limit_source
@@ -121,7 +120,7 @@ pub async fn queue(
     let raw = super::super::units::raw_config(&service.home)?;
     let same_model = spec.model == unit.spec.model;
     let efforts = spec.effort.clone().into_iter().collect::<Vec<_>>();
-    let resolved = models::Request {
+    let request = models::Request {
         config: &raw,
         host: &service.host,
         runtime: &spec.runtime,
@@ -149,8 +148,12 @@ pub async fn queue(
             ceiling: None,
             roster: &[],
         },
-    }
-    .resolve()?;
+    };
+    let resolved = if same_model {
+        request.resolve()?
+    } else {
+        airship_engine::runtimes::roster::resolve_launch(request, adapter)?
+    };
     spec.inputs.ctx_limit = resolved.context_limit;
     spec.inputs.ctx_window = resolved.window;
     spec.inputs.ctx_limit_source = resolved.saved.context_source;

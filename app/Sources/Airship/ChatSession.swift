@@ -164,6 +164,7 @@ import Observation
     var dialog: Blocked?
     var dialogFailure: Envelope?
     private var stream: Transcript?
+    let recovery = StreamRecovery()
     private var token = UUID()
     private var dialogToken = UUID()
     private var currentTarget: String?
@@ -201,7 +202,7 @@ import Observation
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close() { persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
+    func close() { recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
     func invalidateProjection() {
         close(); history.reset(); transcriptSession = nil; currentProjection = nil
         find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil
@@ -244,7 +245,7 @@ import Observation
             }
             self.consume(lines, target: target, store: store)
         }
-        stream = follower; follower.start()
+        stream = follower; follower.start(); recovery.began()
     }
     private func apply(_ page: TranscriptPage, target: TermTarget, store: AirshipStore) {
         guard accepts(page, target: target, store: store) else { return }
@@ -322,7 +323,7 @@ import Observation
                 loading = false; failure = error
             case .ended:
                 loading = false
-                ended = true; stream = nil
+                ended = true; stream = nil; recoverStream(target, store: store)
             }
         }
         guard active == token else { return }
@@ -385,9 +386,8 @@ import Observation
         }
         else { failure = result; command = args }
     }
-    func clearDialog() {
-        dialogToken = UUID(); dialog = nil; dialogOutput = nil; dialogFailure = nil
-    }
+    var showsDialog: Bool { dialog != nil || dialogOutput != nil || dialogFailure != nil }
+    func clearDialog() { dialogToken = UUID(); dialog = nil; dialogOutput = nil; dialogFailure = nil }
     func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
         guard store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
         guard let blocked, store.chatVisible else { clearDialog(); return }
@@ -643,7 +643,7 @@ import Observation
         if saved.inputs?.last?.failure == nil && !(saved.inputs ?? []).contains(where: \.fenced) { saved.failure = nil }
         drafts.put(saved, key: scope)
         guard contextSession == nil, draftTarget == target.id, draftKey == scope else { return }
-        inputs = saved.inputs ?? []
+        if inputs != saved.inputs ?? [] { inputs = saved.inputs ?? [] }
         let users = Set(history.items.filter { $0.event.kind == "user" }.map(\.id))
         let acknowledged = snapshot.acknowledgedIDs(known: deliveredQueueIDs, nativeEventIDs: users, session: transcriptSession ?? draftSession, conversationRevision: draftBinding.revision)
         if acknowledged != deliveredQueueIDs { deliveredQueueIDs = acknowledged; persistDraft() }

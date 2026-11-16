@@ -141,7 +141,7 @@ enum Fmt {
 
     static func elapsed(since t: Double?, now: Date = Date()) -> String {
         guard let t else { return "" }
-        let seconds = max(0, now.timeIntervalSince1970 - t)
+        let seconds = max(0, now.timeIntervalSince1970 - (t > 100_000_000_000 ? t / 1000 : t))
         guard seconds.isFinite, seconds < Double(Int.max) else { return "unknown" }
         let s = Int(seconds)
         if s < 60 { return "\(s)s" }

@@ -374,11 +374,11 @@ enum ConnectionPhase: String {
 
     func feedState(_ up: Bool) {
         let recovered = up && !feedUp
-        feedUp = up
+        if feedUp != up { feedUp = up }
         if up {
-            feedFailures = 0
+            if feedFailures != 0 { feedFailures = 0 }
             if connection != .connected || resumeAfterWake { resumeAfterWake = false; resumeEndedTerminal() }
-            connection = .connected
+            if connection != .connected { connection = .connected }
             if recovered, !supportingLoaded, !supportingLoading, feed != nil, onboarding == nil, connectionFailure == nil || CLIArgs.connectionFailure(connectionFailure ?? .success()) {
                 let id = launchID
                 Task { if launchID == id { await loadSupporting(id) } }
@@ -553,7 +553,7 @@ enum ConnectionPhase: String {
                 resumeEndedTerminal(host: id)
             }
             if let target = terminal, target.host == id,
-               visible.units?.first(where: { $0.displayName == target.target })?.blocked == nil {
+               visible.units?.first(where: { $0.displayName == target.target })?.blocked == nil, chat.showsDialog {
                 chat.clearDialog()
             }
             notifier.consume(host: id, frame: status, focus: { [weak self] unit in self?.focus(host: id, unit: unit) }, decisionFocus: { [weak self] in self?.revealDecision($0) })
@@ -598,7 +598,7 @@ enum ConnectionPhase: String {
         healthTime = now
         let blockedOthers = hosts.reduce(0) { $0 + (frames[$1]?.other ?? []).filter { $0.runtime != nil && $0.blocked != nil }.count }
         let n = decisions.filter { $0.1.status == "open" || $0.1.isDeliveryUnknown }.count + units.filter { $0.1.blocked != nil }.count + blockedOthers
-        if !mock { NSApp.dockTile.badgeLabel = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil }
+        if !mock { let badge = n > 0 ? String(n) : hosts.contains(where: { isStale($0) }) ? "!" : nil; if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge } }
         for host in hosts { notifier.unreachable(host, stale: isStale(host), seen: lastSeen[host], now: now) }
     }
 

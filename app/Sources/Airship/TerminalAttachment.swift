@@ -19,7 +19,7 @@ struct TerminalAttachment: Equatable {
     }
 
     func command(cli: String, exitMarker: String) -> String {
-        "/bin/sh -c " + Shell.q(Shell.join([cli] + arguments) + "; /usr/bin/touch " + Shell.q(exitMarker))
+        "/bin/sh -c " + Shell.q(Shell.join([cli] + arguments) + "; echo ended > " + Shell.q(exitMarker))
     }
 }
 

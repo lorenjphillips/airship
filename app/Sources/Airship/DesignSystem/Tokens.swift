@@ -111,7 +111,7 @@ enum P {
         _ = state.revision
         let light = state.resolved(dark: false), dark = state.resolved(dark: true)
         let token = token(name)
-        let increasedSystem = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
+        let increasedSystem = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast || EnvironmentValues.previewContrast
         return NSColor(name: nil) { appearance in
             let theme = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? dark : light
             let alpha = name == "selection" ? 1 : theme.isDark ? token.darkAlpha : token.lightAlpha
@@ -366,8 +366,9 @@ private struct ControlBoundary: ViewModifier {
 }
 
 extension EnvironmentValues {
+    static let previewContrast = ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
     var aIncreasedContrast: Bool {
-        colorSchemeContrast == .increased || ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW_CONTRAST"] == "high"
+        colorSchemeContrast == .increased || Self.previewContrast
     }
 }
 

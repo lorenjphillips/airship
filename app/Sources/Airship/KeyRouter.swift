@@ -38,7 +38,7 @@ import AppKit
                 guard !Task.isCancelled, let s = self?.store, ShellState.shared.listFocused(s) else { return }
                 s.showNumbers = true
             }
-        } else { store?.showNumbers = false }
+        } else if store?.showNumbers == true { store?.showNumbers = false }
     }
 
     private func route(_ e: NSEvent) -> NSEvent? {

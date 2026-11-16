@@ -6,6 +6,8 @@ Only `CLI.swift`, `Feed.swift` and `Transcript.swift` spawn local commands; set 
 
 Keep drafts and attachments bound to their original unit across asynchronous work. Typing touches memory only; drafts persist debounced off the main actor and flush on switch, send and quit. File drops have one path: the decoder and `store.dropFiles(_:on:)` in `FileDrops.swift`; views only forward. Never submit a drop automatically. New sessions and pickers build on the cached `launch-options`, `projects` and `accounts ls` snapshots and never wait on a remote call to open. Close transcript followers on switch, hide and shutdown. Mock mode uses synthetic fixtures and never changes CLI state or durable preferences.
 
+`AIRSHIP_LIVE_CHECK=<report.json>` (with `AIRSHIP_LIVE_UNITS`, `AIRSHIP_LIVE_NEW`, `AIRSHIP_LIVE_DEAD_HOST`, `AIRSHIP_LIVE_QUERY`, `AIRSHIP_LIVE_SHOTS`) drives the real app against real services through `LiveCheck*.swift` and exits with a timing report; it is opt-in, takes every unit and host from the environment and is never part of `make check`.
+
 No unsafe code, production unwrap/expect, stubs or added source/doc comments. Preserve third-party notices and scrub identities. Never touch live services, real runtime homes, existing sockets or installed apps in tests; never run GUI or preview tests on a contributor machine.
 
 Keep the window structure native and controls custom from `DesignSystem/`; keep macOS 26 Liquid Glass paths compiler- and availability-gated. Packaged builds require Swift 6.2+ and macOS SDK 26+; `dev.sh` builds with any toolchain but compiles glass out below Swift 6.2. Build only with `--no-open` and a temporary `AIRSHIP_APP_DEST`. Never replace an installed app or change login services during a test.
