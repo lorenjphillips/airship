@@ -125,7 +125,9 @@ struct NewThreadPane: View {
     }
 
     @ViewBuilder private var footnote: some View {
-        if let issue = LaunchResolver.issue(draft.target, snapshot: snapshot) {
+        if !store.canMutate(draft.target.host) {
+            Text("Not connected to " + store.label(draft.target.host) + ". The draft is kept.").textStyle(.caption).foregroundStyle(P.warnFg)
+        } else if let issue = LaunchResolver.issue(draft.target, snapshot: snapshot) {
             HStack(spacing: Space.x6) {
                 Text(issue.message).textStyle(.caption).foregroundStyle(P.warnFg)
                 if issue == .signedOut || issue == .notInstalled {

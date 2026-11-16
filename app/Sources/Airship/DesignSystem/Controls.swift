@@ -372,15 +372,16 @@ struct APopup: View {
                     .buttonStyle(.plain)
                     .popover(isPresented: $open, arrowEdge: .bottom) { custom }
             } else {
-                trigger.overlay {
-                    // macOS extracts Menu's text/image label into an AppKit button. Draw the trigger
-                    // ourselves, retaining Menu as the full-size accessible keyboard/mouse target.
-                    Menu { PanelMenuItems(items: items.map { item in
-                        var copy = item; copy.checked = item.checked || item.id == selected; return copy
-                    }) } label: { Text(value) }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity).opacity(0.01)
-                }
+                Button { open.toggle() } label: { trigger }
+                    .buttonStyle(.plain)
+                    .popover(isPresented: $open, arrowEdge: .bottom) {
+                        AFinder(placeholder: label ?? "Choose", width: Space.scaled(280), listHeight: Space.scaled(280), sections: { state in
+                            APopup.sections(items, selected: selected, query: state.query)
+                        }, onSelect: { item, _ in
+                            open = false
+                            items.first { $0.id == item.id }?.action()
+                        }, onClose: { open = false })
+                    }
             }
         }
         .fixedSize(horizontal: !fill, vertical: true)
@@ -389,6 +390,21 @@ struct APopup: View {
         .opacity(enabled ? 1 : 0.4)
         .help(help ?? Shortcuts.help(label ?? value, .controlActivate))
         .accessibilityLabel(label ?? "Choose").accessibilityValue(value)
+    }
+
+    static func sections(_ items: [AMenuItem], selected: String?, query: String) -> [FinderSection] {
+        var sections: [FinderSection] = []
+        for item in items {
+            let row = FinderItem(id: item.id, title: item.title, subtitle: item.subtitle, detail: item.key, icon: item.modelDisplay.map { .brand($0.brand) },
+                                 checked: item.checked || item.id == selected, disabledReason: item.disabledReason, destructive: item.destructive)
+            if sections.isEmpty || item.sectionTitle != nil || item.separatorBefore {
+                sections.append(FinderSection(id: "section-\(sections.count)", title: item.sectionTitle, items: [row]))
+            } else {
+                sections[sections.count - 1].items.append(row)
+            }
+        }
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return sections }
+        return [FinderSection(id: "matches", items: FinderState.filter(sections.flatMap(\.items), query: query))]
     }
 
     private var trigger: some View {

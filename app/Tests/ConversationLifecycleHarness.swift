@@ -127,11 +127,12 @@ import Foundation
             let launch = store.pendingSession!
             let exact = "  First exact message\nwith another line."
             launch.text = exact
-            await launch.resolution?.value
             check(!FileManager.default.fileExists(atPath: runner.transcript.path), "No native transcript is pre-created")
-            let sending = Task { await store.launchDraft(launch) }
+            await store.launchDraft(launch, terminal: true)
+            let target = launch.opened!
+            store.terminalModes[target.id] = false
+            let sending = Task { await store.chat.sendFirst(target, text: exact, store: store, unit: store.unitForDisplay(target)) }
             try await until("First send bypasses optional roster and transcript", { runner.pending != nil })
-            let target = launch.target!
             let firstRequest = runner.calls.first { $0.first == "send" }!
             check(firstRequest[1] == runner.unitID && firstRequest.firstIndex(of: "--launch-id").map { firstRequest[$0 + 1] } == runner.launchID, "First input captures immutable unit and exact launch fence")
             check(!store.launchBusy && !runner.calls.contains { $0.first == "wait" }, "New is released before input acceptance")
@@ -792,44 +793,6 @@ import Foundation
             check(revisionMessageStore.chat.inputs.first?.phase == .unknown && revisionMessageStore.chat.inputs.first?.operationID == "old-sheet-operation" && newRevisionMessage.receipt?.conversationRevision == 1 && newRevisionMessage.receipt?.phase == .queued && newRevisionMessage.text == "Next sheet edit remains independent", "New-revision sheet acceptance never settles replays or restores original uncertainty")
             revisionMessageStore.shutdown()
 
-            for (index, replacementFiles) in [[], [nextFile]].enumerated() {
-                let recoveredRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
-                recoveredRunner.namespace = "recovered-start-\(index)-"; recoveredRunner.holdStart = true; recoveredRunner.holdOperation = true
-                let recoveredStore = AirshipStore(env: [:], runner: recoveredRunner, preferences: prefs)
-                recoveredStore.chat = ChatSession(draftPreferences: prefs)
-                recoveredStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [])
-                recoveredStore.beginNew(host: "box-a", folder: "/workspace/project")
-                let recoveredLaunch = recoveredStore.pendingSession!
-                let recoveredText = "  Recover original start\nwithout sending it.  "
-                recoveredLaunch.text = recoveredText
-                await recoveredLaunch.resolution?.value
-                let lostStart = Task { await recoveredStore.launchDraft(recoveredLaunch) }
-                try await until("Original start response can be lost before recovery", { recoveredRunner.startPending != nil })
-                var startUnknown = Envelope.local("operation_outcome_unknown", "Inspect the original start")
-                startUnknown.error?.details = .object(["operation_id": .string("recovered-start-operation")])
-                recoveredRunner.startPending?.resume(returning: startUnknown); recoveredRunner.startPending = nil
-                await lostStart.value
-                check(recoveredLaunch.startUncertain && recoveredRunner.calls.filter { $0.first == "send" }.isEmpty, "Lost start has an inspectable original operation and no first Send")
-                let recoveredReplacement = Unit(name: recoveredRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: "recovered-replacement-\(index)-" + runtime, launch_id: "replacement-launch", conversation_revision: 0)
-                recoveredStore.frames["box-a"]?.units = [recoveredReplacement]
-                recoveredStore.openTerminal("box-a", recoveredReplacement.displayName)
-                let recoveredTarget = recoveredStore.terminal!
-                let replacementInput = ConversationInput(text: "Replacement uncertainty", command: ["send", recoveredReplacement.unit_id!], operationID: "replacement-operation", unitID: recoveredReplacement.unit_id, launchID: recoveredReplacement.launch_id, conversationRevision: 0, phase: .unknown)
-                recoveredStore.chat.draft = ""; recoveredStore.chat.draftAttachments = replacementFiles; recoveredStore.chat.inputs = [replacementInput]
-                let inspectingStart = Task { await recoveredStore.inspectStart(recoveredLaunch) }
-                try await until("Original operation inspection is suspended after replacement selection", { recoveredRunner.operationPending != nil })
-                let recoveredOriginal = Unit(name: recoveredRunner.name, host: "box-a", role: "orchestrator", runtime: runtime, activity: "idle", unit_id: recoveredRunner.unitID, launch_id: recoveredRunner.launchID, conversation_revision: 0)
-                let recoveredData = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(recoveredOriginal))
-                recoveredRunner.operationPending?.resume(returning: .success(.object(["operation": .object(["id": .string("recovered-start-operation"), "command": .string("start"), "phase": .string("succeeded"), "result": .object(["unit": recoveredData])])]))); recoveredRunner.operationPending = nil
-                await inspectingStart.value
-                check(recoveredStore.chat.draft.isEmpty && recoveredStore.chat.draftAttachments == replacementFiles && recoveredStore.chat.inputs.first?.id == replacementInput.id && recoveredStore.unitForDisplay(recoveredTarget)?.unit_id == recoveredReplacement.unit_id, "Recovered Start cannot seed its original text into an empty same-name replacement composer")
-                let recoveredDrafts = ConversationDrafts(defaults: prefs); recoveredDrafts.configure(durable: true)
-                check(recoveredDrafts.get("box-a|unit:" + recoveredRunner.unitID).text == recoveredText && recoveredLaunch.launchedUnit?.unit_id == recoveredRunner.unitID && recoveredRunner.calls.filter { $0.first == "send" }.isEmpty, "Recovered start retains original draft and metadata without automatic input")
-                recoveredStore.openTerminal("box-a", recoveredOriginal.displayName, unit: recoveredOriginal)
-                check(recoveredStore.chat.draft == recoveredText && recoveredStore.sessions[recoveredTarget.id] === recoveredLaunch, "Explicit original reopen recovers inspected start text in its own session")
-                recoveredStore.shutdown()
-            }
-
             for detailPhase in ["show", "peek", "clear", "launch", "late-id", "feed", "offline", "unreachable", "feed-down", "hidden", "terminal", "shutdown", "wrong", "legacy"] {
                 let detailRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
                 let detailStore = AirshipStore(env: [:], runner: detailRunner, preferences: prefs)
@@ -907,72 +870,6 @@ import Foundation
                 detailStore.shutdown()
             }
 
-            let configurationRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
-            configurationRunner.namespace = "configuration-"; configurationRunner.holdActions = true
-            let configurationStore = AirshipStore(env: [:], runner: configurationRunner, preferences: prefs)
-            configurationStore.chat = ChatSession(draftPreferences: prefs)
-            configurationStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [])
-            configurationStore.beginNew(host: "box-a", folder: "/workspace/project")
-            let configurationLaunch = configurationStore.pendingSession!
-            let configurationText = "  Unsent original configuration draft\nExact next line.  "
-            configurationLaunch.text = configurationText
-            await configurationLaunch.resolution?.value
-            await configurationStore.launchDraft(configurationLaunch, terminal: true)
-            let configurationTarget = configurationLaunch.target!
-            let configurationOwner = configurationLaunch.launchedUnit!
-            let configurationFile = DraftAttachment(path: "/synthetic/configuration.txt", name: "configuration.txt", size: 10, kind: "file")
-            configurationStore.chat.keepAttachment(configurationFile, target: configurationTarget)
-            var nextConfiguration = configurationLaunch.state; nextConfiguration.cwd = "/workspace/changed"
-            var configurationFinished = false
-            let configuring = Task {
-                await configurationStore.replaceSession(configurationLaunch, with: nextConfiguration)
-                configurationFinished = true
-            }
-            try await until("Configuration resolves or reaches the old preflight boundary", { configurationFinished || configurationRunner.showPending != nil })
-            var activeConfigurationOwner = configurationOwner
-            activeConfigurationOwner.queue = MessageQueue(revision: 1, messages: [QueuedMessage(id: "accepted-during-configuration", text: "  Concurrent accepted input  ", status: "pending", conversation_revision: configurationOwner.conversation_revision)])
-            configurationStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [activeConfigurationOwner]), ts: nil))
-            if configurationRunner.showPending != nil {
-                var staleUnusedOwner = configurationOwner; staleUnusedOwner.activity = "idle"
-                let staleData = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(staleUnusedOwner))
-                configurationRunner.showPending?.resume(returning: .success(.object(["unit": staleData]))); configurationRunner.showPending = nil
-                try await until("Old unused preflight completes or attempts Stop", { configurationFinished || configurationRunner.actionPending != nil })
-            }
-            check(!configurationRunner.calls.contains { $0.first == "stop" } && configurationRunner.calls.filter { $0.first == "start" }.count == 1, "Fresh configuration cannot Stop a launch using a stale unused read after concurrent input acceptance")
-            await configuring.value
-            check(configurationLaunch.state.cwd == "/workspace/project" && configurationLaunch.retryState?.cwd == nextConfiguration.cwd && configurationLaunch.failure?.code == "session_configuration_locked", "Launched settings stay intact with an explicit recoverable configuration refusal")
-            check(configurationStore.unitForDisplay(configurationTarget)?.unit_id == configurationOwner.unit_id && configurationStore.chat.draft == configurationText && configurationStore.chat.draftAttachments == [configurationFile] && configurationStore.unitForDisplay(configurationTarget)?.queue == activeConfigurationOwner.queue, "Configuration refusal preserves the selected original draft attachments and accepted queue")
-            configurationStore.newConfigurationDraft(configurationLaunch)
-            let localConfiguration = configurationStore.pendingSession!
-            await localConfiguration.resolution?.value
-            check(localConfiguration !== configurationLaunch && localConfiguration.target == nil && localConfiguration.state.cwd == nextConfiguration.cwd && localConfiguration.text.isEmpty, "Configuration recovery creates only a separate empty local draft with requested settings")
-            check(configurationRunner.calls.filter { ["start", "stop", "send"].contains($0.first ?? "") }.count == 1 && configurationLaunch.launchedUnit?.unit_id == configurationOwner.unit_id, "New configuration never stops sends or restarts the original launch")
-            localConfiguration.text = "Separate new draft edits"
-            configurationLaunch.retryState?.cwd = "/workspace/another-choice"
-            configurationStore.newConfigurationDraft(configurationLaunch)
-            check(configurationStore.pendingSession === localConfiguration && localConfiguration.state.cwd == nextConfiguration.cwd && localConfiguration.text == "Separate new draft edits", "Delayed configuration recovery cannot retarget a different local draft")
-            configurationStore.openTerminal(configurationTarget.host, configurationTarget.target, unit: activeConfigurationOwner)
-            check(configurationStore.chat.draft == configurationText && configurationStore.chat.draftAttachments == [configurationFile] && configurationStore.sessions[configurationTarget.id] === configurationLaunch, "Reopening the original preserves its exact draft and launch metadata after local recovery")
-            configurationStore.shutdown()
-
-            let resolutionRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
-            resolutionRunner.holdConfig = true
-            let resolutionStore = AirshipStore(env: [:], runner: resolutionRunner, preferences: prefs)
-            let resolutionOwner = Unit(name: "resolution-replacement", role: "orchestrator", runtime: runtime, activity: "idle", unit_id: "resolution-replacement-" + runtime, launch_id: "resolution-launch")
-            resolutionStore.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [resolutionOwner])
-            let resolvingLaunch = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: runtime, cwd: "/workspace/project"))
-            resolvingLaunch.text = "Preserve the interrupted configuration draft"
-            resolutionStore.pendingSession = resolvingLaunch
-            let resolvingStart = Task { await resolutionStore.startSession(resolvingLaunch, resolve: true) }
-            try await until("Direct Start resolver is suspended before effects", { resolutionRunner.configPending != nil })
-            resolutionStore.openTerminal("box-a", resolutionOwner.displayName)
-            resolutionStore.chat.draft = "Selection during configuration"
-            resolutionRunner.configPending?.resume(returning: .success(.object(["config": .object([:])]))); resolutionRunner.configPending = nil
-            await resolvingStart.value
-            check(resolutionRunner.configCancelled == 1 && !resolutionRunner.calls.contains { $0.first == "start" }, "Selection change cancels direct Start resolution and prevents its late effect")
-            check(resolvingLaunch.text == "Preserve the interrupted configuration draft" && resolutionStore.chat.draft == "Selection during configuration", "Cancelled resolution preserves both original and selected drafts")
-            resolutionStore.shutdown()
-
             let lateStartRunner = ConversationRunner(path: fixture, root: root, runtime: runtime)
             lateStartRunner.namespace = "late-start-"; lateStartRunner.holdStart = true
             let lateStartStore = AirshipStore(env: [:], runner: lateStartRunner, preferences: prefs)
@@ -982,50 +879,21 @@ import Foundation
             let originalLaunch = lateStartStore.pendingSession!
             let originalLaunchText = "  Original delayed start\nwith exact text.  "
             originalLaunch.text = originalLaunchText
-            await originalLaunch.resolution?.value
             let delayedStart = Task { await lateStartStore.launchDraft(originalLaunch) }
             try await until("Original Start response is held", { lateStartRunner.startPending != nil })
+            let heldStart = lateStartRunner.calls.last { $0.first == "start" }!
+            check(heldStart.contains(originalLaunchText) && heldStart.firstIndex(of: "--request-id").map { heldStart[$0 + 1] } == originalLaunch.requestID, "Start carries the exact first message and its request id")
             let newerStartUnit = Unit(name: lateStartRunner.name, role: "orchestrator", runtime: runtime, activity: "idle", unit_id: "newer-start-" + runtime, launch_id: "newer-start-launch", conversation_revision: 0)
             lateStartStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [newerStartUnit]), ts: nil))
             lateStartStore.openTerminal("box-a", lateStartRunner.name)
             let newerStartTarget = lateStartStore.terminal!
             lateStartStore.chat.draft = "Newer selected draft\t  "
-            let newerSession = SessionLaunch(CreateState(name: newerStartUnit.displayName, host: "box-a", runtime: runtime))
-            newerSession.target = newerStartTarget; newerSession.launchedUnit = newerStartUnit; newerSession.pendingText = "Newer pending input"
-            lateStartStore.sessions[newerStartTarget.id] = newerSession
             let originalStartUnit = Unit(name: lateStartRunner.name, host: "box-a", role: "orchestrator", runtime: runtime, activity: "idle", session_id: runtime == "claude" ? lateStartRunner.session : nil, unit_id: lateStartRunner.unitID, launch_id: lateStartRunner.launchID, conversation_revision: 0)
             let originalStartData = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(originalStartUnit))
             lateStartRunner.startPending?.resume(returning: .success(.object(["unit": originalStartData]))); lateStartRunner.startPending = nil
-            try await until("Delayed original Start proceeds only with its captured first input", { lateStartRunner.pending != nil })
-            check(lateStartStore.unitForDisplay(newerStartTarget)?.unit_id == newerStartUnit.unit_id && lateStartStore.frames["box-a"]?.units?.first?.unit_id == newerStartUnit.unit_id && lateStartStore.sessions[newerStartTarget.id] === newerSession, "Late Start cannot replace a newer same-name selected owner or session metadata")
-            check(lateStartStore.chat.draft == "Newer selected draft\t  " && !newerSession.submitted && newerSession.pendingText == "Newer pending input", "Original first input never marks or consumes replacement session work")
-            let delayedRequest = lateStartRunner.calls.last { $0.first == "send" }!
-            check(delayedRequest[1] == originalStartUnit.unit_id && delayedRequest.contains(originalLaunchText), "Delayed first Send retains original immutable owner and exact text")
-            lateStartRunner.pending?.resume(returning: .local("operation_outcome_unknown", "Original send needs inspection")); lateStartRunner.pending = nil
             await delayedStart.value
-            check(newerSession.pendingText == "Newer pending input" && lateStartStore.chat.inputs.isEmpty && lateStartStore.chat.draft == "Newer selected draft\t  ", "Late original outcome preserves replacement pending text, receipts and next edits")
-            let startDrafts = ConversationDrafts(defaults: prefs); startDrafts.configure(durable: true)
-            let savedOriginalStart = startDrafts.get("box-a|unit:" + originalStartUnit.unit_id!)
-            check(savedOriginalStart.inputs?.last?.text == originalLaunchText && savedOriginalStart.inputs?.last?.phase == .unknown && savedOriginalStart.inputs?.last?.unitID == originalStartUnit.unit_id, "Original unknown input remains durable in its original immutable scope")
-            lateStartStore.openTerminal("box-a", originalStartUnit.displayName, unit: originalStartUnit)
-            check(lateStartStore.sessions[newerStartTarget.id] === originalLaunch && lateStartStore.chat.inputs.last?.phase == .unknown, "Explicit original-owner reopen recovers its original launch model and receipt")
-            lateStartStore.sessions.removeValue(forKey: newerStartTarget.id)
-            lateStartStore.ownedSessions.removeAll()
-            let metadataCalls = lateStartRunner.calls.filter { $0.first == "models" }.count
-            lateStartStore.ensureSession(newerStartTarget)
-            let pinnedMetadata = lateStartStore.sessions[newerStartTarget.id]!
-            let pinnedRead = pinnedMetadata.metadata
-            try await until("Pinned owner roster reads are suspended", { lateStartRunner.calls.filter { $0.first == "models" }.count > metadataCalls })
-            check(pinnedMetadata.launchedUnit?.unit_id == originalStartUnit.unit_id, "Session metadata is created from the displayed original owner despite same-name feed reuse")
-            lateStartStore.openTerminal("box-a", newerStartUnit.displayName, unit: newerStartUnit)
-            lateStartStore.ensureSession(newerStartTarget)
-            check(lateStartStore.sessions[newerStartTarget.id]?.launchedUnit?.unit_id == newerStartUnit.unit_id && pinnedRead?.isCancelled == true, "Explicit replacement cancels old roster ownership before creating replacement metadata")
-            await pinnedRead?.value
-            let replacementMetadata = lateStartStore.sessions[newerStartTarget.id]
-            var lateBoundReplacement = newerStartUnit; lateBoundReplacement.session_id = "late-metadata-native"
-            lateStartStore.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [lateBoundReplacement]), ts: nil))
-            lateStartStore.ensureSession(newerStartTarget)
-            check(lateStartStore.sessions[newerStartTarget.id] === replacementMetadata, "First native binding does not churn the captured session metadata model")
+            check(lateStartStore.terminal == newerStartTarget && lateStartStore.unitForDisplay(newerStartTarget)?.unit_id == newerStartUnit.unit_id && lateStartStore.chat.draft == "Newer selected draft\t  ", "A late start never replaces the newer selection or its draft")
+            check(originalLaunch.opened != nil && !lateStartRunner.calls.contains { $0.first == "send" }, "The delayed start delivered its first message without a separate send")
             lateStartStore.chat.draft = "Existing next edit before original seeding"
             lateStartStore.chat.keepFirstDraft("Earlier launch input", target: newerStartTarget, store: lateStartStore, unit: newerStartUnit)
             check(lateStartStore.chat.draft == "Existing next edit before original seeding", "Late first-draft seeding preserves already edited text")

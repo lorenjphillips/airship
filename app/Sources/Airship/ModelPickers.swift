@@ -166,7 +166,6 @@ struct DefaultsSettings: View {
     @State private var frameworks = FrameworkList()
     @State private var loaded = false
     @State private var saving = false
-    @State private var rememberedRuntime = ""
     @State private var failure: Envelope?
     @State private var failedArgs: [String] = []
 
@@ -204,16 +203,6 @@ struct DefaultsSettings: View {
                         HStack(spacing: Space.x8) {
                             APopup(value: scope.isEmpty ? "All hosts" : store.label(scope), items: [AMenuItem("All hosts", id: "") { scope = "" }] + store.hosts.map { h in AMenuItem(store.label(h), id: h) { scope = h; host = h } }, selected: scope, size: .sm)
                             APopup(value: role.capitalized, items: ["orchestrator", "agent", "lane", "default"].map { r in AMenuItem(r.capitalized, id: r) { role = r } }, selected: role, size: .sm)
-                        }
-                        if !scope.isEmpty {
-                            APopup(label: "Runtime on this host", value: rememberedRuntime.isEmpty ? "Use default" : RuntimeName.label(rememberedRuntime),
-                                   items: ([""] + ["claude", "codex"]).map { rt in AMenuItem(rt.isEmpty ? "Use default" : RuntimeName.label(rt), id: rt) {
-                                       rememberedRuntime = rt
-                                       if !store.mock {
-                                           if rt.isEmpty { store.sessionPreferences.removeObject(forKey: "newRuntime." + scope) }
-                                           else { store.sessionPreferences.set(rt, forKey: "newRuntime." + scope) }
-                                       }
-                                   } }, selected: rememberedRuntime, size: .sm)
                         }
                         if scope.isEmpty, role != "default" {
                             APopup(label: "Runtime", value: RuntimeName.label(config?["defaults"]?[role + "_runtime"]?.string ?? defaults.role_runtimes?[role] ?? ""), items: ["claude", "codex"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: [role]) } } }, size: .sm)
@@ -254,7 +243,6 @@ struct DefaultsSettings: View {
         .onChange(of: store.settingsOverridesOpen) { _, value in
             if value { overrides = true; store.settingsOverridesOpen = false }
         }
-        .onChange(of: scope) { _, value in rememberedRuntime = store.mock ? "" : store.sessionPreferences.string(forKey: "newRuntime." + value) ?? "" }
     }
     private var runtimeItems: [AMenuItem] {
         ["claude", "codex"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: ["orchestrator", "agent", "lane"]) } } }

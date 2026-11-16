@@ -39,7 +39,7 @@ import Foundation
         ]
         snapshot.projects = [
             ProjectEntry(host: "studio", path: "/home/you/Projects/example-app", name: "example-app", repository: true, branch: "main", last_used: now - 3600, uses: 9,
-                         runtime: "codex", account: "codex:default", model: "alpha-small", effort: "medium"),
+                         last: LaunchLast(runtime: "codex", account: "codex:default", model: "alpha-small", effort: "medium")),
             ProjectEntry(host: "studio", path: "/home/you/Projects/airframe", name: "airframe", repository: true, branch: "main", last_used: now - 86400 * 40, uses: 30),
             ProjectEntry(host: "box-a", path: "/home/builder/work/service", name: "service", repository: true, branch: "main", last_used: now - 7200, uses: 2),
             ProjectEntry(host: "box-a", path: "/home/builder/work/airship", name: "airship", repository: true, branch: "main"),
@@ -129,12 +129,17 @@ import Foundation
         check(repair(start, from: start) == start, "A valid target is unchanged")
         var moved = start; moved.host = "box-a"; moved.cwd = "/home/builder/work/service"
         let onRemote = repair(moved, from: start)
-        check(onRemote.runtime == "claude" && onRemote.account == "claude:default" && onRemote.model == "alpha-small" && onRemote.cwd == "/home/builder/work/service", "Changing machine keeps the folder, runtime and model and repairs only the account")
+        check(onRemote.runtime == "codex" && onRemote.account == "codex:default" && onRemote.model == "alpha-small" && onRemote.cwd == "/home/builder/work/service", "Changing machine keeps the folder and model and moves off an agent that is signed out there")
+        var both = base; both.hosts[1].agents = [agent("codex", "default"), agent("claude", "default")]
+        let kept = LaunchResolver.repair(moved, previous: start, snapshot: both, local: "studio", now: now)
+        check(kept.runtime == "claude" && kept.account == "claude:default", "Changing machine keeps a runtime that is usable there")
         var missing = start; missing.host = "gone"
         check(repair(missing, from: start).host == "studio", "An unknown machine falls back to the local one")
         var switched = start; switched.runtime = "codex"
         let codex = repair(switched, from: start)
         check(codex.account == "codex:default" && codex.model == "alpha-small" && codex.effort == "low", "Changing runtime picks its account and keeps a model both runtimes offer")
+        var crossed = LaunchTarget(host: "studio", cwd: "/tmp/x", runtime: "claude", account: "claude:default"); crossed.runtime = "codex"
+        check(repair(crossed, from: LaunchTarget(host: "studio", cwd: "/tmp/x", runtime: "claude", account: "claude:default")).account == "codex:default", "An account never carries over to another runtime")
         var odd = start; odd.runtime = "codex"; odd.model = "claude-only"
         check(repair(odd, from: start).model.isEmpty, "A model the new runtime lacks falls back to its default")
         var custom = start; custom.model = "custom-id"
@@ -145,7 +150,7 @@ import Foundation
         check(repair(exhausted, from: start).account == "claude:default", "An explicit account choice is kept even when exhausted")
         var blank = LaunchTarget(host: "box-a"); blank.runtime = "claude"
         let filled = repair(blank, from: nil)
-        check(filled.cwd == "/home/builder/work/service" && filled.account == "claude:default", "Blank fields fill from the machine's last use")
+        check(filled.cwd == "/home/builder/work/service" && filled.runtime == "codex" && filled.account == "codex:default", "Blank fields fill from the machine's last use and a signed-in agent")
         check(LaunchResolver.effectiveModel(LaunchTarget(), agent: agent("codex", "default")) == "alpha-large" && LaunchResolver.effectiveEffort(LaunchTarget(effort: "low"), agent: agent("codex", "default")) == "low", "Empty choices display the agent defaults")
 
         check(LaunchResolver.issue(start, snapshot: base) == nil, "A healthy target has no issue")

@@ -938,7 +938,7 @@ import AppKit
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5 + Double(i) * 0.5) {
                 if step.hasPrefix("t:") {
                     for ch in step.dropFirst(2) {
-                        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil, characters: String(ch), charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: 0) { NSApp.postEvent(e, atStart: false) }
+                        if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: (NSApp.keyWindow ?? window)?.windowNumber ?? 0, context: nil, characters: String(ch), charactersIgnoringModifiers: String(ch), isARepeat: false, keyCode: 0) { NSApp.postEvent(e, atStart: false) }
                     }
                     return
                 }
@@ -946,7 +946,7 @@ import AppKit
                 for m in parts.dropLast() { switch m { case "cmd": mods.insert(.command); case "ctrl": mods.insert(.control); case "shift": mods.insert(.shift); case "opt": mods.insert(.option); default: break } }
                 let key = parts.last ?? ""
                 let chars = ["return": "\r", "esc": "\u{1b}", "up": "\u{F700}", "down": "\u{F701}", "left": "\u{F702}", "right": "\u{F703}", "space": " ", "tab": "\t", "delete": "\u{7f}"][key] ?? key
-                if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window?.windowNumber ?? 0, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: codes[key] ?? 0) { NSApp.postEvent(e, atStart: false) }
+                if let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: mods, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: (NSApp.keyWindow ?? window)?.windowNumber ?? 0, context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: codes[key] ?? 0) { NSApp.postEvent(e, atStart: false) }
             }
         }
     }
@@ -991,6 +991,7 @@ private struct ChatBrowsingPreview: View {
             if failStart {
                 return .local("no_capacity", "box-b: no capacity. " + String(repeating: "The existing session and queued work remain available. ", count: 18), hint: "Stop an idle session or select another machine, then retry.")
             }
+            if args.contains("--prompt") { try? Data("reply".utf8).write(to: URL(fileURLWithPath: reply)) }
             return .success(.object(["unit": .object(["host": .string("box-b"), "name": .string("fresh-session"), "role": .string("orchestrator"), "runtime": .string("claude"), "dir": .string("/workspace/project"), "activity": .string("idle")])]))
         case "wait": return .success()
         case "send":

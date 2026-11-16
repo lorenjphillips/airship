@@ -3,42 +3,48 @@
   "data": {
     "projects": [
       {
-        "account": "codex:work",
         "branch": "main",
-        "effort": "high",
         "host": "studio",
+        "last": {
+          "account": "codex:work",
+          "effort": "high",
+          "model": "example-model",
+          "runtime": "codex"
+        },
         "last_used": -7200,
-        "model": "example-model",
         "name": "example-app",
         "path": "/home/you/Projects/example-app",
         "repository": true,
-        "runtime": "codex",
         "uses": 14
       },
       {
-        "account": "claude:default",
         "branch": null,
-        "effort": "medium",
         "host": "studio",
+        "last": {
+          "account": "claude:default",
+          "effort": "medium",
+          "model": "example-model",
+          "runtime": "claude"
+        },
         "last_used": -90000,
-        "model": "example-model",
         "name": "design-notes",
         "path": "/home/you/Projects/design-notes",
         "repository": false,
-        "runtime": "claude",
         "uses": 3
       },
       {
-        "account": "claude:team",
         "branch": "main",
-        "effort": "low",
         "host": "studio",
+        "last": {
+          "account": "claude:team",
+          "effort": "low",
+          "model": "example-model-fast",
+          "runtime": "claude"
+        },
         "last_used": -400000,
-        "model": "example-model-fast",
         "name": "example-library",
         "path": "/home/you/Projects/example-library",
         "repository": true,
-        "runtime": "claude",
         "uses": 5
       },
       {
@@ -69,29 +75,33 @@
         "uses": 0
       },
       {
-        "account": "claude:default",
         "branch": "main",
-        "effort": "medium",
         "host": "box-a",
+        "last": {
+          "account": "claude:default",
+          "effort": "medium",
+          "model": "example-model-fast",
+          "runtime": "claude"
+        },
         "last_used": -3600,
-        "model": "example-model-fast",
         "name": "service",
         "path": "/home/builder/work/service",
         "repository": true,
-        "runtime": "claude",
         "uses": 9
       },
       {
-        "account": "codex:default",
         "branch": "main",
-        "effort": "high",
         "host": "box-a",
+        "last": {
+          "account": "codex:default",
+          "effort": "high",
+          "model": "example-model",
+          "runtime": "codex"
+        },
         "last_used": -260000,
-        "model": "example-model",
         "name": "example-app",
         "path": "/home/builder/work/example-app",
         "repository": true,
-        "runtime": "codex",
         "uses": 2
       },
       {
@@ -104,16 +114,18 @@
         "uses": 0
       },
       {
-        "account": "codex:default",
         "branch": "main",
-        "effort": "high",
         "host": "box-b",
+        "last": {
+          "account": "codex:default",
+          "effort": "high",
+          "model": "example-model",
+          "runtime": "codex"
+        },
         "last_used": -172800,
-        "model": "example-model",
         "name": "app-server",
         "path": "/home/builder/work/app-server",
         "repository": true,
-        "runtime": "codex",
         "uses": 4
       },
       {

@@ -194,7 +194,7 @@ enum Shortcuts {
         Shortcut(id: .sessionNext, title: "Next Session Chip", chord: Chord("]", [.shift, .command]), scope: .chat, menu: .go),
         Shortcut(id: .sessionPrevious, title: "Previous Session Chip", chord: Chord("[", [.shift, .command]), scope: .chat, menu: .go),
         Shortcut(id: .pickWhere, title: "Choose Project", chord: Chord("P"), scope: .chat, bindsInMenu: false),
-        Shortcut(id: .pickAgent, title: "Choose Agent", chord: Chord("A", [.shift, .command]), scope: .chat, bindsInMenu: false),
+        Shortcut(id: .pickAgent, title: "Choose Agent", chord: Chord("A", [.control, .command]), scope: .chat, bindsInMenu: false),
         Shortcut(id: .pickModel, title: "Choose Model", chord: Chord("M", [.shift, .command]), scope: .chat, bindsInMenu: false),
         Shortcut(id: .controlActivate, title: "Activate Focused Control", chord: Chord("␣", []), scope: .controls, alternates: ["⏎"], bindsInMenu: false),
         Shortcut(id: .controlMenu, title: "Navigate Open Menu", chord: Chord("↓", []), scope: .controls, alternates: ["↑", "⎋ closes"], bindsInMenu: false),

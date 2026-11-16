@@ -202,8 +202,6 @@ import Foundation
         let target = TermTarget(host: "box-b", target: "fresh", title: "Fresh")
         store.openTerminal(target.host, target.target)
         check(ShellState.shared.shownKey(store) == RowID.unit(host: target.host, name: target.target).key, "Selected unit stays a unit during an omitted feed row")
-        let session = SessionLaunch(CreateState(kind: "orchestrator", host: target.host))
-        session.target = target; store.sessions[target.id] = session
         store.frames[target.host] = HostStatus(id: target.host, reachable: true, units: [Unit(name: target.target, role: "orchestrator", activity: "idle")])
         store.chat.keepFirstDraft("First exact text", target: target, store: store)
         runner.suspendSend = true
@@ -253,39 +251,22 @@ import Foundation
         let gated = AirshipStore(env: [:], runner: gatedRunner, preferences: preferences)
         gated.frames["box-a"] = HostStatus(id: "box-a", reachable: true)
         gated.frames["box-b"] = HostStatus(id: "box-b", reachable: false)
-        let launchDraft = SessionLaunch(CreateState(kind: "orchestrator", host: "box-b", runtime: "claude", cwd: "/workspace/project"))
+        let launchDraft = ThreadDraft(LaunchTarget(host: "box-b", cwd: "/workspace/project", runtime: "claude"))
         launchDraft.text = "Retain this draft"
         gated.pendingSession = launchDraft
         await gated.launchDraft(launchDraft)
-        await gated.startSession(launchDraft)
-        gated.retrySession(launchDraft)
-        await Task.yield()
-        check(gatedRunner.calls.isEmpty && launchDraft.text == "Retain this draft", "Disconnected launch and retry issue no commands or discard text")
+        check(gatedRunner.calls.isEmpty && launchDraft.text == "Retain this draft", "Disconnected launch issues no commands and keeps its text")
         gated.frames["box-b"]?.reachable = true
-        var releaseResolution: CheckedContinuation<Void, Never>?
-        launchDraft.resolution = Task { await withCheckedContinuation { releaseResolution = $0 } }
-        let waitingLaunch = Task { await gated.launchDraft(launchDraft) }
-        for _ in 0..<1000 { if releaseResolution != nil && launchDraft.busy { break }; await Task.yield() }
-        check(releaseResolution != nil && launchDraft.busy, "Launch reached the resolver gate")
-        gated.frames["box-b"]?.reachable = false
-        releaseResolution?.resume(); await waitingLaunch.value
-        check(gatedRunner.calls.isEmpty && launchDraft.target == nil && launchDraft.text == "Retain this draft", "Connection loss during resolution fences first launch")
-        gated.frames["box-b"]?.reachable = true
-        gatedRunner.onRead = { args in if args.first == "config" { gated.frames["box-b"]?.reachable = false } }
-        await gated.startSession(launchDraft, resolve: true)
-        check(!gatedRunner.calls.contains { $0.first == "start" }, "Direct start rechecks connection after resolver reads")
-        gatedRunner.onRead = nil; gatedRunner.calls = []
-        let original = TermTarget(host: "box-a", target: "original", title: "original")
-        let replacement = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: "claude", cwd: "/workspace/project"))
-        replacement.target = original; replacement.text = "Keep replacement text"
-        gated.sessions[original.id] = replacement; gated.openTerminal(original.host, original.target)
-        var destination = replacement.state; destination.host = "box-b"
-        await gated.replaceSession(replacement, with: destination)
-        check(gatedRunner.calls.isEmpty && gated.terminal == original, "Offline destination cannot stop the original session")
-        gated.frames["box-b"]?.reachable = true
-        gatedRunner.onRead = { args in if args.first == "show" { gated.frames["box-b"]?.reachable = false } }
-        await gated.replaceSession(replacement, with: destination)
-        check(!gatedRunner.calls.contains { ["stop", "start"].contains($0.first ?? "") } && gated.terminal == original && replacement.text == "Keep replacement text", "Connection loss during replacement read preserves the original session")
+        gatedRunner.onRead = { args in if args.first == "start" { gated.frames["box-b"]?.reachable = false } }
+        await gated.launchDraft(launchDraft)
+        check(gatedRunner.calls.filter { $0.first == "start" }.count == 1 && launchDraft.opened == nil && launchDraft.failure != nil && launchDraft.text == "Retain this draft", "A start with no readable result keeps the draft for a safe retry")
+        let firstRequest = gatedRunner.calls.first { $0.first == "start" }.flatMap { call in call.firstIndex(of: "--request-id").map { call[$0 + 1] } }
+        await gated.launchDraft(launchDraft)
+        check(gatedRunner.calls.filter { $0.first == "start" }.count == 1, "Retry stays fenced while the machine is unreachable")
+        gated.frames["box-b"]?.reachable = true; gatedRunner.onRead = nil
+        await gated.launchDraft(launchDraft)
+        let retryRequest = gatedRunner.calls.last { $0.first == "start" }.flatMap { call in call.firstIndex(of: "--request-id").map { call[$0 + 1] } }
+        check(firstRequest != nil && firstRequest == retryRequest, "Retry repeats the same request id")
         gated.shutdown()
         check(!gated.canMutate("box-a"), "Shutdown fences further session mutations")
         print("Reliability harness: \(checks) checks passed")

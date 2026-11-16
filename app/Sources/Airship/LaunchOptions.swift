@@ -75,10 +75,12 @@ struct ProjectEntry: Codable, Equatable, Sendable {
     var branch: String?
     var last_used: Double?
     var uses: Int?
-    var runtime: String?
-    var account: String?
-    var model: String?
-    var effort: String?
+    var last: LaunchLast?
+
+    var runtime: String? { last?.runtime }
+    var account: String? { last?.account }
+    var model: String? { last?.model }
+    var effort: String? { last?.effort }
 }
 
 struct ProjectsData: Codable, Sendable { var projects: [ProjectEntry]? }
@@ -113,6 +115,10 @@ enum AccountID {
     static func name(_ id: String) -> String {
         guard let colon = id.firstIndex(of: ":") else { return id }
         return String(id[id.index(after: colon)...])
+    }
+    static func runtime(_ id: String) -> String? {
+        guard let colon = id.firstIndex(of: ":") else { return nil }
+        return String(id[..<colon])
     }
     static func make(runtime: String, name: String) -> String { runtime + ":" + (name.isEmpty ? "default" : name) }
 }

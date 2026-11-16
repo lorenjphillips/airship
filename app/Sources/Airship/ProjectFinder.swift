@@ -86,7 +86,7 @@ struct ProjectFinder: View {
     private func item(_ entry: ProjectEntry) -> FinderItem {
         let host = entry.host ?? "", path = entry.path ?? ""
         let row = store.launchCatalog.snapshot.host(host)
-        let reason = row?.isReachable == false ? "Unreachable" : row.map(LaunchResolver.accepts) == false ? "Not accepting threads" : row?.capacity?.free == false ? "Full" : nil
+        let reason = row?.isReachable == false || store.frames[host]?.reachable == false ? "Unreachable" : row.map(LaunchResolver.accepts) == false ? "Not accepting threads" : row?.capacity?.free == false ? "Full" : nil
         return FinderItem(id: host + "|" + path, title: entry.name ?? ProjectPath.name(path), subtitle: [ProjectPath.abbreviated(path), entry.branch].compactMap { $0 }.joined(separator: "  "),
                           badge: store.label(host), detail: ProjectPath.age(entry.last_used), icon: .symbol(entry.repository == true ? "folder.badge.gearshape" : "folder"),
                           checked: host == current.host && path == current.cwd, disabledReason: reason, monoSubtitle: true)

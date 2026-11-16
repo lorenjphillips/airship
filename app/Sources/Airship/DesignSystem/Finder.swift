@@ -209,7 +209,7 @@ struct FinderField: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField()
+        let field = FinderTextField()
         field.isBordered = false; field.drawsBackground = false; field.focusRingType = .none
         field.font = .systemFont(ofSize: Space.scaled(13))
         field.placeholderString = placeholder
@@ -217,11 +217,6 @@ struct FinderField: NSViewRepresentable {
         field.lineBreakMode = .byTruncatingHead
         field.cell?.usesSingleLineMode = true
         field.setAccessibilityLabel(placeholder)
-        DispatchQueue.main.async { [weak field] in
-            guard let field, let window = field.window else { return }
-            window.makeFirstResponder(field)
-            field.currentEditor()?.selectedRange = NSRange(location: field.stringValue.count, length: 0)
-        }
         return field
     }
 
@@ -230,6 +225,18 @@ struct FinderField: NSViewRepresentable {
         if field.stringValue != text {
             field.stringValue = text
             field.currentEditor()?.selectedRange = NSRange(location: text.count, length: 0)
+        }
+    }
+
+    final class FinderTextField: NSTextField {
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard window != nil else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let window = self.window else { return }
+                window.makeFirstResponder(self)
+                self.currentEditor()?.selectedRange = NSRange(location: self.stringValue.count, length: 0)
+            }
         }
     }
 
@@ -257,7 +264,9 @@ struct FinderField: NSViewRepresentable {
             case #selector(NSResponder.insertBacktab(_:)): return parent.command(.tab(-1))
             case #selector(NSResponder.moveLeft(_:)): return parent.command(.step(-1))
             case #selector(NSResponder.moveRight(_:)): return parent.command(.step(1))
-            default: return false
+            default:
+                if NSApp.currentEvent?.keyCode == 36, !keys.isEmpty { return parent.command(.select(keys)) }
+                return false
             }
         }
     }

@@ -25,15 +25,4 @@ final class ExplorerTests: XCTestCase {
         XCTAssertEqual(FileEntry.list(root.path, hidden: false, keep: root.appendingPathComponent(".hidden/inner").path).map(\.name), [".hidden", "b-dir", "a.txt"])
         XCTAssertEqual(FileEntry.list(root.path, hidden: true).map(\.name), [".hidden", "b-dir", ".env", "a.txt"], ".git and .DS_Store never show")
     }
-
-    func testRecentFoldersArePerHostNewestFirstAndCapped() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "explorer-tests-\(UUID().uuidString)"))
-        for i in 0..<10 { RecentFolders.use("/w/\(i)", host: "box-a", defaults: defaults) }
-        RecentFolders.use("/w/3", host: "box-a", defaults: defaults)
-        let list = RecentFolders.list(host: "box-a", defaults: defaults)
-        XCTAssertEqual(list.count, RecentFolders.keep)
-        XCTAssertEqual(list.first, "/w/3")
-        XCTAssertEqual(list.filter { $0 == "/w/3" }.count, 1)
-        XCTAssertEqual(RecentFolders.list(host: "studio", defaults: defaults), [])
-    }
 }

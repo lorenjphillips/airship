@@ -22,7 +22,7 @@ struct AgentFinder: View {
     let close: () -> Void
 
     var body: some View {
-        AFinder(placeholder: runtime == nil ? "Agent or account" : "Account", width: Space.scaled(360), listHeight: Space.scaled(260),
+        AFinder(placeholder: runtime == nil ? "Agent or account" : "Account", width: Space.scaled(440), listHeight: Space.scaled(260),
                 emptyText: "No agents reported for " + store.label(host),
                 sections: { state in
                     [FinderSection(id: "agents", items: FinderState.filter(AgentRows.items(host: host, snapshot: store.launchCatalog.snapshot, runtime: runtime, selected: selected), query: state.query))]
@@ -127,6 +127,7 @@ struct DraftComposerBar: View {
     private func show(_ key: ComposerChipKey?) {
         open = key
         if let key { last = key } else { refocus() }
+        if KeyRouter.debug, let key { NSLog("Airship keys: session chip %@", key.rawValue) }
     }
 
     @ViewBuilder private func finder(_ key: ComposerChipKey) -> some View {
@@ -193,6 +194,7 @@ struct UnitComposerBar: View {
     private func show(_ key: ComposerChipKey?) {
         open = key
         if let key { last = key } else { refocus() }
+        if KeyRouter.debug, let key { NSLog("Airship keys: session chip %@", key.rawValue) }
     }
 
     @ViewBuilder private func finder(_ key: ComposerChipKey) -> some View {

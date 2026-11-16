@@ -61,7 +61,8 @@ import AppKit
         case .chatEarlier: return chatLive(s) && s.chat.history.before != nil && !s.chat.paging
         case .copyLastReply: return chatLive(s) && lastReply(s) != nil
         case .toolToggle: return chatLive(s) && s.chat.history.items.contains { $0.event.kind == "tool" }
-        case .sessionNext, .sessionPrevious, .pickWhere, .pickAgent, .pickModel: return draftOpen(s) || chatLive(s) && s.terminal.flatMap { s.unitForDisplay($0) } != nil
+        case .sessionNext, .sessionPrevious: return draftOpen(s) || chatLive(s) && s.terminal.flatMap { s.unitForDisplay($0) } != nil
+        case .pickWhere, .pickAgent, .pickModel: return draftOpen(s) || chatLive(s) && !st.sidebarFocused && s.terminal.flatMap { s.unitForDisplay($0) } != nil
         case .focusTerminal, .toggleExplorer: return s.terminal != nil
         case .copyCommand: return !st.terminalFocused && s.toast?.command != nil
         case .nextUnit, .previousUnit, .unitN: return s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys && !s.units.isEmpty

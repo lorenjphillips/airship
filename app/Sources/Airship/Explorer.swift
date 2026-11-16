@@ -129,7 +129,7 @@ struct ExplorerPane: View {
         if store.terminal != nil { out.append(AMenuItem("Insert Path in Session", key: Shortcuts.key(.explorerInsert)) { guard let target = store.terminal else { return }
             let destination: FileDestination = store.terminalModes[target.id] == true ? .terminal : .chat
             store.stageFiles(paths.map { URL(fileURLWithPath: $0) }, target: target, destination: destination) }) }
-        if isDir(path) { out.append(AMenuItem("New Agent Here…") { store.newAgent(in: path) }) }
+        if isDir(path) { out.append(AMenuItem("New Thread Here…") { store.newAgent(in: path) }) }
         else { out.append(AMenuItem("Open", key: Shortcuts.key(.explorerOpen)) { NSWorkspace.shared.open(url) }) }
         out.append(AMenuItem("Reveal in Finder", key: Shortcuts.key(.explorerReveal), separatorBefore: true) { NSWorkspace.shared.activateFileViewerSelecting([url]) })
         out.append(AMenuItem("Copy Path", key: Shortcuts.key(.explorerCopy)) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(path, forType: .string) })

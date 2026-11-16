@@ -127,7 +127,8 @@ final class ShellShortcutTests: XCTestCase {
         XCTAssertEqual(Chord("1–7", [.option, .command]).expanded.count, 7)
         XCTAssertNil(Chord("1–9").keyEquivalent)
         XCTAssertNotNil(Chord("⌫").keyEquivalent)
-        XCTAssertEqual(Shortcuts.key(.newAgent), "⌥⌘N")
+        XCTAssertEqual(Shortcuts.key(.pickAgent), "⌃⌘A")
+        XCTAssertEqual(Shortcuts.key(.pickWhere), "⌘P")
         XCTAssertEqual(Shortcuts.help("Reconnect", .reconnect), "Reconnect  ⌘R")
         XCTAssertNil(Shortcuts.key(.removeHost))
     }
@@ -189,7 +190,7 @@ final class ShellShortcutTests: XCTestCase {
         // Digit ranges derive from the real counts.
         XCTAssertEqual(Shortcuts.find(.settingsPane).chord?.digitRange, 1...SettingsView.panes.count)
         XCTAssertEqual(Shortcuts.find(.sheetSegment).chord?.digitRange, 1...ASegmentedLimit.max)
-        XCTAssertEqual(SettingsView.panes.count, 6)
+        XCTAssertEqual(SettingsView.panes.count, 7)
     }
 
     /// Every user-facing action has a key (§8.1 rule 6), except the ones the spec leaves to menus by design.
@@ -209,7 +210,7 @@ final class ShellShortcutTests: XCTestCase {
 
     func testMenusCoverTheSpec() {
         let file = Shortcuts.menu(.file).map(\.id)
-        XCTAssertEqual(file, [.new, .newOrchestrator, .newLane, .newAgent, .addHost, .close, .closeWindow])
+        XCTAssertEqual(file, [.new, .addHost, .close, .closeWindow])
         XCTAssertEqual(Shortcuts.menu(.host).map(\.id), [.permissions, .hostModels, .doctor, .reap, .evacuate, .removeHost])
         XCTAssertTrue(Shortcuts.menu(.unit).map(\.id).contains(.stop))
         XCTAssertTrue(Shortcuts.menu(.unit).map(\.id).contains(.details))

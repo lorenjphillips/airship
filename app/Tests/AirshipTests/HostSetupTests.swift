@@ -34,10 +34,10 @@ import XCTest
     }
 
     func testSetupLaunchPromptIsSubmittedAndLocal() {
-        let state = CreateState(kind: "orchestrator", host: "studio", runtime: "codex", cwd: "~", prompt: "Help connect a machine")
-        XCTAssertEqual(state.argv(), ["start", "--role", "orchestrator", "--host", "studio", "--runtime", "codex", "--cwd", "~", "--prompt", "Help connect a machine"])
-        XCTAssertFalse(state.argv().contains("--permissions"))
-        XCTAssertFalse(state.argv().contains("--idle"))
+        let argv = LaunchTarget(host: "studio", cwd: "~", runtime: "codex").argv(role: "orchestrator", requestID: nil, prompt: "Help connect a machine", multipleAccounts: false)
+        XCTAssertEqual(argv, ["start", "--role", "orchestrator", "--host", "studio", "--runtime", "codex", "--cwd", "~", "--prompt", "Help connect a machine"])
+        XCTAssertFalse(argv.contains("--permissions"))
+        XCTAssertFalse(argv.contains("--idle"))
     }
 
     func testMachineApprovalIsExcludedFromBulkAcceptance() {
@@ -79,10 +79,13 @@ private final class MachineSetupRunner: CLIRunner, @unchecked Sendable {
         store.inventory = [InventoryHost(id: "studio", local: true)]
         let failure = await store.startMachineSetup(runtime: "codex", brief: "Connect box-b")
         XCTAssertNil(failure)
-        XCTAssertEqual(runner.calls.first, ["start", "--role", "orchestrator", "--host", "studio", "--runtime", "codex", "--cwd", "~", "--prompt", "Connect box-b", "--json"])
+        let start = try XCTUnwrap(runner.calls.first { $0.first == "start" })
+        XCTAssertEqual(Array(start.prefix(9)), ["start", "--role", "orchestrator", "--host", "studio", "--runtime", "codex", "--cwd", "~"])
+        XCTAssertEqual(start.firstIndex(of: "--prompt").map { start[$0 + 1] }, "Connect box-b")
+        XCTAssertTrue(start.contains("--request-id"))
+        XCTAssertEqual(runner.calls.filter { $0.first == "start" }.count, 1)
         let target = try XCTUnwrap(store.terminal)
         XCTAssertEqual(target.target, "setup-unit")
         XCTAssertEqual(store.terminalModes[target.id], false)
-        XCTAssertTrue(store.sessions[target.id]?.submitted == true)
     }
 }

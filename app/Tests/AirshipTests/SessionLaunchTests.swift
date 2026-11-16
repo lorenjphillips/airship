@@ -2,209 +2,194 @@ import XCTest
 @testable import Airship
 
 @MainActor final class SessionLaunchTests: XCTestCase {
-    func testNewArgumentsLeaveNamingAndModelsToCLIAndNeverSendKickoff() {
-        let state = CreateState(kind: "orchestrator", host: "box-a", runtime: "codex", cwd: "~/src/example")
-        XCTAssertEqual(state.argv(), ["start", "--role", "orchestrator", "--host", "box-a", "--runtime", "codex", "--idle", "--cwd", "~/src/example"])
-        XCTAssertFalse(state.argv().contains("--prompt"))
-        XCTAssertFalse(state.argv().contains("--model"))
+    private func agent(_ runtime: String, _ account: String) -> LaunchAgent {
+        LaunchAgent(runtime: runtime, account: runtime + ":" + account, installed: true, signed_in: true, default_model: "alpha-large", default_effort: "high",
+                    models: [LaunchModel(id: "alpha-large", label: "Alpha Large", efforts: ["low", "high"]), LaunchModel(id: "alpha-small", label: "Alpha Small", efforts: ["low"])])
     }
 
-    func testEveryKindHasAPlainIdleDraftLaunch() {
-        for kind in ["orchestrator", "agent", "lane"] {
-            let state = CreateState(kind: kind, host: "build-box", runtime: "codex", cwd: "/workspace/project")
-            XCTAssertEqual(state.argv(plainSession: true), ["start", "--role", kind, "--host", "build-box", "--runtime", "codex", "--idle", "--cwd", "/workspace/project"])
-        }
+    private func snapshot() -> LaunchSnapshot {
+        var snapshot = LaunchSnapshot()
+        snapshot.hosts = [
+            LaunchHost(host: "studio", reachable: true, accepts: ["orchestrator", "agent"], agents: [agent("claude", "default"), agent("codex", "default"), agent("codex", "work")],
+                       last: LaunchLast(cwd: "/workspace/project", runtime: "codex", account: "codex:work", model: "alpha-small", effort: "low")),
+            LaunchHost(host: "box-a", reachable: true, accepts: ["agent", "lane"], agents: [agent("claude", "default")]),
+            LaunchHost(host: "box-b", reachable: false),
+        ]
+        snapshot.projects = [ProjectEntry(host: "studio", path: "/workspace/project", name: "project", repository: true, last_used: 100, uses: 3),
+                             ProjectEntry(host: "box-a", path: "/srv/airship", name: "airship", repository: true)]
+        return snapshot
     }
 
-    func testSubmissionPermanentlyLocksPlacementAndCollapsesBar() {
-        let session = SessionLaunch(CreateState(kind: "orchestrator"))
-        XCTAssertTrue(session.editable)
-        session.busy = true; XCTAssertFalse(session.editable)
-        session.busy = false; session.markSubmitted()
-        XCTAssertFalse(session.editable); XCTAssertFalse(session.expanded)
-        session.expanded = true; session.markSubmitted()
-        XCTAssertTrue(session.expanded, "Later feed frames must not close details the user reopened")
-        XCTAssertFalse(session.editable, "Expanding the bar must never make a live unit replaceable")
+    private func store(_ runner: SessionRunner) throws -> (AirshipStore, UserDefaults) {
+        let suite = "session-launch-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        addTeardownBlock { preferences.removePersistentDomain(forName: suite) }
+        let store = AirshipStore(env: [:], runner: runner, preferences: preferences)
+        store.inventory = [InventoryHost(id: "studio", local: true), InventoryHost(id: "box-a")]
+        store.frames["studio"] = HostStatus(id: "studio", reachable: true, units: [])
+        store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [])
+        store.launchCatalog.replace(snapshot(), persist: false)
+        return (store, preferences)
     }
 
-    func testMockNeverStartsStopsOrReplacesAUnit() async throws {
-        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"])
-        let cli = try XCTUnwrap(store.cli as? MockCLI)
-        let original = CreateState(kind: "orchestrator", host: "box-a", runtime: "claude")
-        let session = SessionLaunch(original)
-        session.target = TermTarget(host: "box-a", target: "fresh", title: "fresh")
-        await store.startSession(session, resolve: true)
-        var changed = original; changed.host = "box-b"
-        await store.replaceSession(session, with: changed)
-        XCTAssertTrue(cli.calls.isEmpty)
-        XCTAssertEqual(session.state.host, original.host)
-        XCTAssertFalse(session.busy)
+    func testStartIsOneCommandWithPromptAccountAndRequestID() {
+        let target = LaunchTarget(host: "studio", cwd: "~/src/example", runtime: "codex", account: "codex:work", model: "alpha-small", effort: "low")
+        XCTAssertEqual(target.argv(role: "orchestrator", requestID: "id-1", prompt: "Fix it", multipleAccounts: true),
+                       ["start", "--role", "orchestrator", "--host", "studio", "--runtime", "codex", "--account", "work", "--cwd", "~/src/example", "--model", "alpha-small", "--effort", "low", "--request-id", "id-1", "--prompt", "Fix it"])
+        XCTAssertEqual(LaunchTarget(host: "box-a").argv(role: "agent", requestID: nil, prompt: " ", multipleAccounts: false), ["start", "--role", "agent", "--host", "box-a", "--cwd", "~", "--idle"])
     }
 
-    func testDraftNewRetargetsWithoutStartingAndPreservesText() async throws {
-        let runner = SessionRunner([])
-        let (store, _) = try fixtureStore(runner)
-        store.beginNew("orchestrator")
+    func testResolverRepairsLocallyAndNeverBlanks() {
+        let base = snapshot()
+        let first = LaunchResolver.initial(snapshot: base, local: "studio")
+        XCTAssertEqual(first, LaunchTarget(host: "studio", cwd: "/workspace/project", runtime: "codex", account: "codex:work", model: "alpha-small", effort: "low"))
+        var moved = first; moved.host = "box-a"; moved.cwd = "/srv/airship"
+        let repaired = LaunchResolver.repair(moved, previous: first, snapshot: base, local: "studio")
+        XCTAssertEqual(repaired.runtime, "claude")
+        XCTAssertEqual(repaired.account, "claude:default")
+        XCTAssertEqual(repaired.model, "alpha-small")
+        XCTAssertEqual(repaired.cwd, "/srv/airship")
+        XCTAssertEqual(LaunchResolver.issue(LaunchTarget(host: "box-b"), snapshot: base), .unreachable)
+        XCTAssertEqual(LaunchResolver.role(accepts: ["agent", "lane"]), "agent")
+        XCTAssertTrue(LaunchResolver.multipleAccounts(base, host: "studio", runtime: "codex"))
+        XCTAssertFalse(LaunchResolver.multipleAccounts(base, host: "studio", runtime: "claude"))
+    }
+
+    func testFuzzyFinderRanksNamesAndMachines() {
+        let index = ProjectIndex(projects: snapshot().projects, labels: ["studio": "Studio", "box-a": "Box A"], now: 200)
+        XCTAssertEqual(index.search("air").first?.path, "/srv/airship")
+        XCTAssertEqual(index.search("box-a air").count, 1)
+        XCTAssertEqual(index.search("studio air").count, 0)
+        XCTAssertEqual(index.recents().map(\.name), ["project"])
+        XCTAssertNil(FuzzyMatch.score("xyz", in: "airship"))
+        XCTAssertGreaterThan(FuzzyMatch.score("air", in: "airship") ?? 0, FuzzyMatch.score("air", in: "data-pipeline-router") ?? 0)
+    }
+
+    func testNewIsPrefilledWithoutCommandsAndRestoresItsText() async throws {
+        let runner = SessionRunner()
+        let (store, preferences) = try store(runner)
+        let before = runner.calls.count
+        store.beginNew()
         let draft = try XCTUnwrap(store.pendingSession)
+        XCTAssertEqual(draft.target.runtime, "codex")
+        XCTAssertEqual(draft.target.cwd, "/workspace/project")
+        XCTAssertFalse(runner.calls.dropFirst(before).contains { ["start", "send", "stop", "config"].contains($0.first ?? "") })
         draft.text = "Plan the next change"
-        store.beginNew("agent")
+        store.beginNew()
         XCTAssertTrue(store.pendingSession === draft)
-        XCTAssertEqual(draft.text, "Plan the next change")
-        XCTAssertEqual(draft.state.kind, "agent")
-        await draft.resolution?.value
-        XCTAssertFalse(runner.calls.contains { ["start", "stop", "send", "wait"].contains($0.first ?? "") })
-        XCTAssertTrue(ShellActions.enabled(.sessionNext, store))
+        store.editDraft(draft) { $0.host = "box-a" }
+        XCTAssertEqual(draft.target.runtime, "claude")
+        XCTAssertNotNil(preferences.data(forKey: AirshipStore.draftKey))
+        store.closeTerminal(); store.beginNew()
+        XCTAssertEqual(store.pendingSession?.text, "Plan the next change")
+        XCTAssertEqual(store.pendingSession?.target.host, "box-a")
+        XCTAssertTrue(ShellActions.enabled(.pickWhere, store))
         XCTAssertTrue(ShellActions.enabled(.chatSend, store))
-        XCTAssertTrue(ShellActions.enabled(.chatMode, store))
-        draft.busy = true
-        XCTAssertFalse(ShellActions.enabled(.sessionNext, store))
-        XCTAssertFalse(ShellActions.enabled(.chatSend, store))
-        XCTAssertFalse(ShellActions.enabled(.chatMode, store))
     }
 
-    func testModelChoicesRoundTripWithoutTurningInheritedValuesIntoOverrides() throws {
-        let inherited = ModelSelection()
-        let restored = try JSONDecoder().decode(ModelSelection.self, from: JSONEncoder().encode(inherited))
-        XCTAssertTrue(restored.flags.isEmpty)
-        let override = ModelSelection(model: "example-model", effort: "high", context: "70%")
-        XCTAssertEqual(try JSONDecoder().decode(ModelSelection.self, from: JSONEncoder().encode(override)), override)
+    func testLaunchSendsOneStartAndRetriesWithTheSameRequest() async throws {
+        let runner = SessionRunner()
+        let (store, preferences) = try store(runner)
+        store.beginNew()
+        let draft = try XCTUnwrap(store.pendingSession)
+        draft.text = "Review the project"
+        runner.failure = .local("timeout", "The CLI timed out")
+        await store.launchDraft(draft)
+        XCTAssertEqual(draft.failure?.code, "timeout")
+        XCTAssertNil(draft.opened)
+        XCTAssertEqual(draft.text, "Review the project")
+        runner.failure = nil
+        await store.launchDraft(draft)
+        let starts = runner.calls.filter { $0.first == "start" }
+        XCTAssertEqual(starts.count, 2)
+        XCTAssertEqual(starts[0].firstIndex(of: "--request-id").map { starts[0][$0 + 1] }, draft.requestID)
+        XCTAssertEqual(starts[1].firstIndex(of: "--request-id").map { starts[1][$0 + 1] }, draft.requestID)
+        XCTAssertEqual(starts[1].firstIndex(of: "--prompt").map { starts[1][$0 + 1] }, "Review the project")
+        XCTAssertFalse(runner.calls.contains { ["send", "wait", "operation"].contains($0.first ?? "") })
+        XCTAssertEqual(store.terminal?.target, "fresh")
+        XCTAssertNil(store.pendingSession)
+        XCTAssertNil(preferences.data(forKey: AirshipStore.draftKey))
+        XCTAssertEqual(store.launchCatalog.snapshot.last, draft.target)
     }
 
-    func testLaneReferencesUseFullFrameworkPattern() {
-        let role = Role(name: "review", kind: "lane", ref: RoleRef(type: "text", pattern: "[0-9]+"))
-        XCTAssertTrue(role.accepts(ref: "42"))
-        XCTAssertFalse(role.accepts(ref: "issue42"))
-        XCTAssertFalse(role.accepts(ref: "42suffix"))
+    func testOlderServiceWithoutRequestIDsStillStarts() async throws {
+        let runner = SessionRunner()
+        runner.rejectRequestID = true
+        let (store, _) = try store(runner)
+        store.beginNew()
+        let draft = try XCTUnwrap(store.pendingSession)
+        draft.text = "Older service"
+        await store.launchDraft(draft)
+        let starts = runner.calls.filter { $0.first == "start" }
+        XCTAssertEqual(starts.count, 2)
+        XCTAssertFalse(starts[1].contains("--request-id"))
+        XCTAssertNotNil(draft.opened)
     }
 
-    func testCreationSheetsAreRetiredAndRequiredScreensRemain() {
-        let screens = Set(PreviewWindow.screens.map(\.name))
-        for old in ["new-orchestrator", "new-agent", "new-lane", "settings-models", "settings-framework"] { XCTAssertFalse(screens.contains(old)) }
-        for new in ["session-fresh", "session-popover", "session-running", "session-failure", "session-lane", "settings-defaults"] { XCTAssertTrue(screens.contains(new)) }
-        XCTAssertEqual(SettingsView.panes, ["General", "Appearance", "Defaults", "Hosts", "Providers", "About"])
+    func testMockDraftsAreNeverDurable() throws {
+        let suite = "session-launch-mock-" + UUID().uuidString
+        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], preferences: preferences)
+        store.beginNew()
+        store.pendingSession?.text = "Synthetic"
+        store.saveNewDraft(store.pendingSession)
+        XCTAssertNil(preferences.data(forKey: AirshipStore.draftKey))
+        XCTAssertNil(store.savedDraft())
+    }
+
+    func testFinderStateSkipsRowsThatCannotBeChosen() {
+        let items = [FinderItem(id: "a", title: "Alpha"), FinderItem(id: "b", title: "Beta", disabledReason: "Unreachable"), FinderItem(id: "c", title: "Gamma")]
+        var state = FinderState()
+        state.settle(items)
+        state.move(1, in: items)
+        XCTAssertEqual(state.current(items)?.id, "c")
+        state.move(1, in: items)
+        XCTAssertEqual(state.current(items)?.id, "a")
+        XCTAssertEqual(FinderState.filter(items, query: "gam").map(\.id), ["c"])
+    }
+
+    func testAccountRowsAndLimitAlternative() {
+        var base = snapshot()
+        base.accounts["studio"] = [
+            RuntimeAccount(id: "codex:default", runtime: "codex", name: "default", default: true, signed_in: true, windows: [AccountWindow(id: "5h", used_percent: 100, resets_at: 600)], exhausted_until: 600),
+            RuntimeAccount(id: "codex:work", runtime: "codex", name: "work", home: "/workspace/accounts/work", signed_in: true, windows: [AccountWindow(id: "5h", used_percent: 10, resets_at: 600)]),
+        ]
+        let rows = AgentRows.items(host: "studio", snapshot: base, selected: ("codex", "codex:work"), now: 100)
+        XCTAssertEqual(rows.map(\.title), ["Claude Code", "Codex · default", "Codex · work"])
+        XCTAssertEqual(LaunchResolver.alternative(to: "codex:default", runtime: "codex", host: "studio", snapshot: base, now: 100)?.id, "codex:work")
+        XCTAssertEqual(UnitAccount.restartArgv(Unit(name: "planner"), account: "codex:work"), ["restart", "planner", "--account", "work"])
     }
 }
 
 private final class SessionRunner: CLIRunner, @unchecked Sendable {
-    let path: String? = "/mock/airship"
+    let path: String? = nil
     private let lock = NSLock()
-    var replies: [Envelope]
-    var calls: [[String]] = []
-    init(_ replies: [Envelope]) { self.replies = replies }
+    private var recorded: [[String]] = []
+    private var stored: Envelope?
+    private var rejects = false
+    var calls: [[String]] { lock.withLock { recorded } }
+    var failure: Envelope? {
+        get { lock.withLock { stored } }
+        set { lock.withLock { stored = newValue } }
+    }
+    var rejectRequestID: Bool {
+        get { lock.withLock { rejects } }
+        set { lock.withLock { rejects = newValue } }
+    }
+
     func run(_ args: [String], host: String?, timeout: TimeInterval?) async -> Envelope {
-        lock.withLock {
-            calls.append(CLIArgs.full(args, host: host))
-            let key: String?
-            switch args.prefix(2).joined(separator: " ") {
-            case "config get": key = "config"
-            case "models defaults": key = "role_runtimes"
-            case "models ls": key = "hosts"
-            default: key = args.first == "start" ? "unit" : nil
-            }
-            if let key { return replies.firstIndex(where: { $0.data?[key] != nil }).map { replies.remove(at: $0) } ?? .local("unexpected_call", "No scripted result") }
-            return replies.isEmpty ? .local("unexpected_call", "No scripted result") : replies.removeFirst()
+        lock.withLock { recorded.append(CLIArgs.full(args, host: host)) }
+        guard args.first == "start" else { return .success() }
+        if rejectRequestID, args.contains("--request-id") {
+            var rejected = Envelope.local("usage", "unexpected argument --request-id")
+            rejected.error?.kind = "usage"
+            return rejected
         }
-    }
-    func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { .local("unexpected_call", "Detached jobs are forbidden in this test") }
-}
-
-@MainActor extension SessionLaunchTests {
-    private func fixtureStore(_ runner: SessionRunner) throws -> (AirshipStore, UserDefaults) {
-        let suite = "session-tests-" + UUID().uuidString
-        let preferences = try XCTUnwrap(UserDefaults(suiteName: suite))
-        addTeardownBlock { preferences.removePersistentDomain(forName: suite) }
-        return (AirshipStore(env: [:], runner: runner, preferences: preferences), preferences)
-    }
-    private func created(_ runtime: String = "claude", name: String = "fresh") -> Envelope {
-        .success(.object(["unit": .object(["host": .string("box-a"), "name": .string(name), "runtime": .string(runtime), "dir": .string("/project"), "activity": .string("idle")])]))
+        if let failure { return failure }
+        func value(_ flag: String) -> String { args.firstIndex(of: flag).map { args[$0 + 1] } ?? "" }
+        return .success(.object(["unit": .object(["host": .string(value("--host")), "name": .string("fresh"), "runtime": .string(value("--runtime")), "dir": .string(value("--cwd")), "activity": .string("starting")])]))
     }
 
-    func testNewUsesServiceRuntimeAndHostProjectWithoutPersistingAnImplicitOverride() async throws {
-        let runner = SessionRunner([
-            .success(.object(["config": .object(["hosts": .object(["box-a": .object(["repos": .object(["project": .string("/project")])])])])])),
-            .success(.object(["hosts": .array([.object(["id": .string("box-a"), "runtimes": .object(["codex": .object(["installed": .bool(true), "logged_in": .bool(true)])])])])])),
-            .success(.object(["role_runtimes": .object(["orchestrator": .string("claude")])])),
-            created("codex")
-        ])
-        let (store, preferences) = try fixtureStore(runner)
-        let session = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a"))
-        store.pendingSession = session
-        await store.resolveDraft(session)
-        XCTAssertFalse(runner.calls.contains { $0.first == "start" })
-        XCTAssertTrue(session.editable)
-        await store.startSession(session)
-        XCTAssertEqual(session.state.runtime, "codex")
-        XCTAssertEqual(session.launchedUnit?.runtime, "codex")
-        XCTAssertEqual(session.state.cwd, "/project")
-        XCTAssertEqual(store.terminal?.target, "fresh")
-        XCTAssertNil(store.pendingSession)
-        let start = try XCTUnwrap(runner.calls.first { $0.first == "start" })
-        XCTAssertTrue(start.contains("--idle"))
-        XCTAssertFalse(start.contains("--runtime"))
-        XCTAssertNil(preferences.string(forKey: "newRuntime.box-a"), "An implicit default must not shadow future settings changes")
-        XCTAssertEqual(RecentFolders.list(host: "box-a", defaults: preferences), ["/project"])
-        await session.metadata?.value
-        store.shutdown()
-    }
-
-    func testReplacementNeverAttemptsStopAndRetainsOriginalAddress() async throws {
-        let runner = SessionRunner([created(), created(), .local("unreachable", "Host unavailable", hint: "Retry when reachable")])
-        let (store, _) = try fixtureStore(runner)
-        let session = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: "claude"))
-        store.pendingSession = session
-        await store.startSession(session)
-        var changed = session.state; changed.runtime = "codex"
-        await store.replaceSession(session, with: changed)
-        XCTAssertEqual(runner.calls.map { $0.first! }, ["start"])
-        XCTAssertEqual(session.target?.target, "fresh")
-        XCTAssertEqual(session.failure?.code, "session_configuration_locked")
-        XCTAssertEqual(session.retryState?.runtime, "codex")
-        XCTAssertNil(store.pendingSession)
-        XCTAssertEqual(store.terminal?.target, "fresh")
-        store.shutdown()
-    }
-
-    func testReplacementNeverUsesAnObservationToAuthorizeStop() async throws {
-        let runner = SessionRunner([created(), .success(.object(["unit": .object(["activity": .string("working")])]))])
-        let (store, _) = try fixtureStore(runner)
-        let session = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: "claude"))
-        store.pendingSession = session
-        await store.startSession(session)
-        var changed = session.state; changed.runtime = "codex"
-        await store.replaceSession(session, with: changed)
-        XCTAssertEqual(runner.calls.map { $0.first! }, ["start"])
-        XCTAssertFalse(session.submitted)
-        XCTAssertEqual(session.failure?.code, "session_configuration_locked")
-        XCTAssertEqual(store.terminal?.target, "fresh")
-        XCTAssertEqual(session.state.runtime, "claude")
-        store.shutdown()
-    }
-
-    func testReplacementOffersLocalNewDraftAndPreservesOriginalWork() async throws {
-        let runner = SessionRunner([created(), created(), .success(), created("codex", name: "replacement")])
-        let (store, _) = try fixtureStore(runner)
-        let session = SessionLaunch(CreateState(kind: "orchestrator", host: "box-a", runtime: "claude"))
-        store.pendingSession = session
-        await store.startSession(session)
-        store.chat.draft = "Original unsent work"
-        var changed = session.state; changed.runtime = "codex"
-        await store.replaceSession(session, with: changed)
-        XCTAssertEqual(runner.calls.map { $0.first! }, ["start"])
-        XCTAssertEqual(store.terminal?.target, "fresh")
-        XCTAssertEqual(session.state.runtime, "claude")
-        XCTAssertEqual(store.chat.draft, "Original unsent work")
-        XCTAssertEqual(session.failure?.code, "session_configuration_locked")
-        XCTAssertFalse(session.submitted)
-        XCTAssertTrue(ShellState.shared.terminalAutofocus)
-        store.newConfigurationDraft(session)
-        let draft = try XCTUnwrap(store.pendingSession)
-        XCTAssertFalse(draft === session)
-        XCTAssertEqual(draft.state.runtime, "codex")
-        XCTAssertNil(draft.target)
-        XCTAssertFalse(runner.calls.contains { ["stop", "show", "send"].contains($0.first ?? "") })
-        XCTAssertEqual(runner.calls.filter { $0.first == "start" }.count, 1)
-        store.openTerminal("box-a", "fresh")
-        XCTAssertEqual(store.chat.draft, "Original unsent work")
-        store.shutdown()
-    }
+    func spawnDetached(_ args: [String], host: String?, log: String) -> Envelope { .success() }
 }

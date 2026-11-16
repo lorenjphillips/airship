@@ -380,6 +380,12 @@ struct UnitSidebarRow: View {
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
                 Spacer(minLength: 24)
+                if let account = unit.account, let runtime = unit.runtime, LaunchResolver.multipleAccounts(store.launchCatalog.snapshot, host: host, runtime: runtime) {
+                    Text(AccountID.name(account)).font(.appSystem(size: 10)).foregroundStyle(P.text3).lineLimit(1)
+                        .padding(.horizontal, 5).frame(height: 15).background(P.inset, in: Capsule())
+                        .help(store.launchCatalog.snapshot.account(host: host, id: account)?.identity ?? account)
+                        .accessibilityLabel("Account " + AccountID.name(account))
+                }
                 // ASSUMED(The minimal tree keeps activity dots and plain counts instead of aggregate status chips.)
                 if childCount > 0 {
                     Text(String(childCount)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)

@@ -98,17 +98,19 @@ enum LaunchResolver {
         let project = snapshot.projects.first { $0.host == target.host && $0.path == target.cwd }
         let remembered: LaunchLast? = host.last?.cwd == target.cwd || project?.runtime == nil ? host.last
             : LaunchLast(cwd: project?.path, runtime: project?.runtime, account: project?.account, model: project?.model, effort: project?.effort)
-        if target.runtime.isEmpty || host.agents(runtime: target.runtime).isEmpty {
+        let stranded = hostChanged && !host.agents(runtime: target.runtime).contains(where: \.usable) && agents.contains(where: \.usable)
+        if target.runtime.isEmpty || host.agents(runtime: target.runtime).isEmpty || stranded {
             let blank = target.runtime.isEmpty
             let candidates = [remembered?.runtime, host.last?.runtime].compactMap { $0 }
-            target.runtime = candidates.first { !host.agents(runtime: $0).isEmpty }
-                ?? agents.first(where: \.usable)?.runtime ?? agents.first?.runtime ?? target.runtime
+            target.runtime = candidates.first { runtime in host.agents(runtime: runtime).contains(where: \.usable) }
+                ?? agents.first(where: \.usable)?.runtime ?? candidates.first { !host.agents(runtime: $0).isEmpty } ?? agents.first?.runtime ?? target.runtime
             target.account = ""
             if blank, target.model.isEmpty, target.runtime == remembered?.runtime {
                 target.model = remembered?.model ?? ""
                 if target.effort.isEmpty { target.effort = remembered?.effort ?? "" }
             }
         }
+        if let owner = AccountID.runtime(target.account), owner != target.runtime { target.account = "" }
         let rows = host.agents(runtime: target.runtime)
         let runtimeChanged = previous.map { $0.runtime != target.runtime } ?? true
         if target.account.isEmpty || host.agent(runtime: target.runtime, account: target.account) == nil
