@@ -68,7 +68,7 @@ import Foundation
             check(!ShellActions.enabled(.interruptTurn, store) && !ShellActions.enabled(.chatSend, store), "Historical shortcuts cannot mutate the live unit")
             ShellActions.perform(.interruptTurn, store); ShellActions.perform(.chatSend, store)
             check(store.chat.find.open && store.chat.draft == "  Keep the live draft.\n", "Disabled history shortcuts retain Find and exact draft")
-            check(store.terminalModes[target.id] != true, "History stays in Chat")
+            check(!store.showsTerminal(target), "History stays in Chat")
             check(runner.calls == [["transcript", hit.unit, "--session", hit.session_id, "--around", hit.event_id, "--tail", "40"]], "Historical context only reads the captured anchor")
             shell.activate(RowID.page(.moves).key, store, focusTerminal: false)
             check(store.terminal == nil && store.historyHit == nil && !store.chat.find.open, "Selecting a different page closes historical context")

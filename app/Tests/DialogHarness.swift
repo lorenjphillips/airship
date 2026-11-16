@@ -93,9 +93,9 @@ import Foundation
         check(runner.calls.count == readsBefore && !store.chat.loading, "Terminal mode cannot reopen Chat reads")
         check(store.chat.draft == "Keep the composer", "Mode changes preserve the composer")
         ShellActions.perform(.chatMode, store)
-        check(store.terminalModes[target.id] == false, "Mode shortcut returns to Chat")
+        check(!store.showsTerminal(target), "Mode shortcut returns to Chat")
         ShellActions.perform(.chatMode, store)
-        check(store.terminalModes[target.id] == true && store.chat.draft == "Keep the composer", "Repeated toggle keeps text")
+        check(store.showsTerminal(target) && store.chat.draft == "Keep the composer", "Repeated toggle keeps text")
         check(!runner.calls.dropFirst(readsBefore).contains { $0.first == "send" }, "Toggle never sends composer or terminal input")
         store.terminalModes[target.id] = false
         runner.delayDialog = false

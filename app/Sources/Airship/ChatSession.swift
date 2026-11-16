@@ -127,7 +127,7 @@ import Observation
         return drafts.recoverable(excluding: store.terminal?.id == draftTarget ? draftKey : nil)
     }
     func canRecoverDraft(_ entry: ConversationDrafts.Recovery? = nil, store: AirshipStore) -> Bool {
-        guard let target = store.terminal, !target.isPane, store.terminalModes[target.id] != true else { return false }
+        guard let target = store.terminal, !target.isPane, !store.showsTerminal(target) else { return false }
         guard entry?.canRecover(on: target.host) != false else { return false }
         return store.canCompose(target) && store.historyHit == nil && contextSession == nil && draftTarget == target.id
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
@@ -165,13 +165,11 @@ import Observation
     var dialogFailure: Envelope?
     private var stream: Transcript?
     private var token = UUID()
-    private var loadingTail = false
     private var dialogToken = UUID()
     private var currentTarget: String?
     private var currentProjection: String?
     private var transcriptSession: String?
     private var followingIdentity: String?
-    private var deferred: [TranscriptLine] = []
     private var automaticResets = 0
     private var reads: [UUID: Task<Envelope, Never>] = [:]
     private var queueRevisions: [String: Int] = [:]
@@ -194,7 +192,7 @@ import Observation
     func reconnect(_ target: TermTarget, store: AirshipStore) {
         guard stream == nil, !loading, contextSession == nil, store.active, store.chatVisible,
               failure?.error?.details?["resync"]?.bool != true,
-              store.terminal?.id == target.id, store.terminalModes[target.id] != true else { return }
+              store.terminal?.id == target.id, !store.showsTerminal(target) else { return }
         Task { await open(target, store: store, restarting: false) }
     }
 
@@ -203,14 +201,14 @@ import Observation
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close() { persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; loadingTail = false; paging = false; deferred = [] }
+    func close() { persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
     func invalidateProjection() {
         close(); history.reset(); transcriptSession = nil; currentProjection = nil
         find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil
         unavailable = nil; unavailableReason = nil; failure = nil
     }
     func open(_ target: TermTarget, store: AirshipStore, restarting: Bool = true) async {
-        guard store.active, store.terminal?.id == target.id, !target.isPane, store.terminalModes[target.id] != true else { return }
+        guard store.active, store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
         selectDraft(target, store: store)
         let projection = projectionIdentity(target, store: store)
         let identity = projection + "|" + String(store.termGeneration)
@@ -243,14 +241,6 @@ import Observation
             guard let self, let store, active == self.token, store.chatVisible else { return }
             if let loss = lines.first(where: { if case .failure(let error) = $0 { return error.error?.details?["resync"]?.bool == true }; return false }) {
                 self.consume([loss], target: target, store: store); return
-            }
-            if self.loadingTail {
-                guard self.deferred.count + lines.count <= ChatDeliveryLimit.events else {
-                    self.close(); self.history.reset(); self.transcriptSession = nil; self.ended = true
-                    self.failure = TranscriptParser.lostRecord("store_busy", message: "Conversation display fell behind")
-                    return
-                }
-                self.deferred += lines; return
             }
             self.consume(lines, target: target, store: store)
         }
@@ -339,11 +329,7 @@ import Observation
         if !events.isEmpty, ["session_unknown", "transcript_missing"].contains(unavailableReason ?? "") {
             unavailable = nil; unavailableReason = nil
         }
-        let existing = Set(history.items.map(\.id))
-        let incoming = Set(events.map(\.id)).subtracting(existing).count
-        let wouldOverflow = !history.browsing && history.items.count + incoming > ChatHistory.limit
-        if wouldOverflow { Task { await latest(target, store: store) } }
-        else { history.apply(events); observeInputs(target: target) }
+        history.apply(events); observeInputs(target: target)
     }
     private func loseHistory(_ error: Envelope) {
         close(); history.reset(); transcriptSession = nil; find.close()
@@ -363,32 +349,24 @@ import Observation
         guard active == token, store.terminal?.id == target.id else { return }
         loading = false
         if result.succeeded, let page = result.data(as: TranscriptPage.self) {
-            history.replace(page); history.browsing = true; find.update(history.items)
+            history.replace(page); history.browse(); find.update(history.items)
             find.selected = find.matches.firstIndex { $0.event == hit.event_id } ?? 0; find.revision += 1
         } else { rejectRead(result) }
     }
     func latest(_ target: TermTarget, store: AirshipStore) async {
         if contextSession != nil { store.historyHit = nil; await open(target, store: store); return }
-        guard !loadingTail, store.chatVisible else { return }
-        loadingTail = true; let active = token
-        let args = ["transcript", requestTarget(target, store: store), "--tail", "200"]
-        let result = await read(args, host: target.host, store: store)
-        guard active == token else { return }
-        loadingTail = false
-        if result.succeeded, let page = result.data(as: TranscriptPage.self) { failure = nil; apply(page, target: target, store: store) }
-        else { rejectRead(result); command = args }
-        let queued = deferred; deferred = []; consume(queued, target: target, store: store)
+        history.follow(); observeInputs(target: target)
     }
     func earlier(_ target: TermTarget, store: AirshipStore) async {
         guard !paging, let before = history.before, store.chatVisible else { return }
-        paging = true; history.browsing = true; let active = token
+        paging = true; history.browse(); let active = token
         let args = ["transcript", requestTarget(target, store: store), "--tail", "100", "--before", before] + ((contextSession ?? transcriptSession).map { ["--session", $0] } ?? [])
         let result = await read(args, host: target.host, store: store)
         guard active == token else { return }
         paging = false
         if result.succeeded, let page = result.data(as: TranscriptPage.self) {
             guard accepts(page, target: target, store: store) else { return }
-            history.apply(page.events ?? [], earlier: true); history.before = page.before; failure = nil
+            history.apply(page.events ?? [], earlier: true); history.before = page.before; history.learn(page); failure = nil
         } else { rejectRead(result); command = args }
     }
     func full(_ event: TranscriptEvent, target: TermTarget, store: AirshipStore) async {
@@ -411,7 +389,7 @@ import Observation
         dialogToken = UUID(); dialog = nil; dialogOutput = nil; dialogFailure = nil
     }
     func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
-        guard store.terminal?.id == target.id, !target.isPane, store.terminalModes[target.id] != true else { return }
+        guard store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
         guard let blocked, store.chatVisible else { clearDialog(); return }
         guard store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1.blocked?.fingerprint == blocked.fingerprint else { return }
         dialogToken = UUID(); let reading = dialogToken

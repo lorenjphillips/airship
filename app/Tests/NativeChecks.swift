@@ -190,7 +190,7 @@ final class NativeChecks {
 
     func transcript() throws {
         let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    /// The mark's colour") + "}\n")
-        let sources = ["Model", "CLI", "Feed", "CLIInstall", "Transcript", "ChatHistory"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
+        let sources = ["Model", "CLI", "Feed", "CLIInstall", "Transcript", "Markdown", "ChatHistory"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
         try compile("transcript", sources: sources + [labels, app.appendingPathComponent("Tests/TranscriptHarness.swift").path], arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
     }
 
@@ -218,7 +218,7 @@ final class NativeChecks {
         try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/ConversationTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
         let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: binary).appendingPathComponent("Airship"), to: executable)
-        let result = try run([executable.path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
+        let result = try run([executable.path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
         print(result.out)
     }
 }

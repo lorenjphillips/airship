@@ -213,10 +213,14 @@ pub fn run(
                 .get("shell")
                 .is_some_and(|value| value == true),
         )?;
-        return if dry_run {
-            Ok(remote)
-        } else {
+        if dry_run {
+            return Ok(remote);
+        }
+        let user_home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        return if control_directory(user_home.as_deref()) {
             execute(&remote)
+        } else {
+            execute(&without_sharing(&remote))
         };
     }
     let metadata = client::runtime()?.block_on(client::request(home, invocation))?;
@@ -239,6 +243,57 @@ pub fn run(
     execute(&plan)
 }
 
+const REMOTE_ATTACH_OPTIONS: [&str; 5] = [
+    "BatchMode=yes",
+    "ConnectTimeout=5",
+    "ServerAliveInterval=5",
+    "ServerAliveCountMax=3",
+    "TCPKeepAlive=yes",
+];
+
+const REMOTE_SHARING_OPTIONS: [&str; 3] = [
+    "ControlMaster=auto",
+    "ControlPath=~/.ssh/airship-%C",
+    "ControlPersist=120",
+];
+
+fn control_directory(user_home: Option<&Path>) -> bool {
+    use std::os::unix::fs::DirBuilderExt;
+    let Some(directory) = user_home
+        .filter(|home| home.is_absolute())
+        .map(|home| home.join(".ssh"))
+    else {
+        return false;
+    };
+    if directory.is_dir() {
+        return true;
+    }
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&directory)
+        .is_ok()
+        && directory.is_dir()
+}
+
+fn without_sharing(plan: &Value) -> Value {
+    let mut kept = Vec::new();
+    let mut values = plan["argv"].as_array().into_iter().flatten().peekable();
+    while let Some(value) = values.next() {
+        let shared = value == "-o"
+            && values.peek().is_some_and(|next| {
+                next.as_str()
+                    .is_some_and(|option| REMOTE_SHARING_OPTIONS.contains(&option))
+            });
+        if shared {
+            values.next();
+        } else {
+            kept.push(value.clone());
+        }
+    }
+    json!({"argv":kept,"env":plan["env"]})
+}
+
 fn remote_plan(host: &Value, target: &str, nest: bool, shell: bool) -> Result<Value, ErrorRecord> {
     let alias = host["ssh"]
         .as_str()
@@ -259,9 +314,12 @@ fn remote_plan(host: &Value, target: &str, nest: bool, shell: bool) -> Result<Va
     if shell {
         remote.push_str(" --shell");
     }
-    Ok(
-        json!({"argv":["ssh","-t","-o","BatchMode=yes","-o","ConnectTimeout=5","-o","ServerAliveInterval=5","-o","ServerAliveCountMax=3","-o","TCPKeepAlive=yes","--",alias,remote],"env":{}}),
-    )
+    let mut argv = vec!["ssh", "-t"];
+    for option in REMOTE_ATTACH_OPTIONS.iter().chain(&REMOTE_SHARING_OPTIONS) {
+        argv.extend(["-o", option]);
+    }
+    argv.extend(["--", alias, remote.as_str()]);
+    Ok(json!({"argv":argv,"env":{}}))
 }
 
 fn execute(plan: &Value) -> Result<Value, ErrorRecord> {
@@ -498,16 +556,29 @@ mod tests {
             .ok_or_else(|| error("internal", "missing argv"))?;
         assert_eq!(argv[0], "ssh");
         assert_eq!(argv[1], "-t");
-        for option in [
+        let options: Vec<_> = argv[2..argv.len() - 3]
+            .chunks(2)
+            .map(|pair| (pair[0].as_str(), pair[1].as_str()))
+            .collect();
+        assert!(options.iter().all(|(flag, _)| *flag == Some("-o")));
+        for expected in [
+            "BatchMode=yes",
             "ConnectTimeout=5",
             "ServerAliveInterval=5",
             "ServerAliveCountMax=3",
+            "TCPKeepAlive=yes",
+            "ControlMaster=auto",
+            "ControlPath=~/.ssh/airship-%C",
+            "ControlPersist=120",
         ] {
-            assert!(argv.iter().any(|value| value == option), "{option}");
+            assert!(
+                options.iter().any(|(_, value)| *value == Some(expected)),
+                "{expected}"
+            );
         }
-        assert_eq!(argv[12], "--");
-        assert_eq!(argv[13], "fixture-peer");
-        let command = argv[14].as_str().unwrap_or("");
+        assert_eq!(argv[argv.len() - 3], "--");
+        assert_eq!(argv[argv.len() - 2], "fixture-peer");
+        let command = argv[argv.len() - 1].as_str().unwrap_or("");
         assert!(command.contains("infocmp \"$TERM\"") && command.contains("TERM=xterm-256color"));
         assert!(command.ends_with("'unit'\\''quoted' --nest --shell"));
         assert!(remote_plan(&json!({"ssh":"-bad"}), "fixture", false, false).is_err());
@@ -518,6 +589,50 @@ mod tests {
             plan(&metadata, false, Some("/fixture/socket/fixture,1,0"), None)?["argv"][3],
             "switch-client"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn remote_attach_creates_the_control_directory_or_drops_sharing()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::os::unix::fs::PermissionsExt;
+        let root = std::env::temp_dir().join(format!(
+            "ac-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+        ));
+        std::fs::create_dir(&root)?;
+        assert!(control_directory(Some(&root)));
+        let mode = std::fs::metadata(root.join(".ssh"))?.permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        assert!(control_directory(Some(&root)));
+        std::fs::write(root.join("blocked"), b"")?;
+        assert!(!control_directory(Some(&root.join("blocked"))));
+        assert!(!control_directory(None));
+        assert!(!control_directory(Some(Path::new("relative"))));
+        let Ok(shared) = remote_plan(&json!({"ssh":"fixture-peer"}), "unit", false, false) else {
+            return Err("remote plan failed".into());
+        };
+        let plain = without_sharing(&shared);
+        let argv: Vec<_> = plain["argv"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .collect();
+        assert!(!argv.iter().any(|value| value.starts_with("Control")));
+        assert_eq!(argv.len(), 2 + 2 * REMOTE_ATTACH_OPTIONS.len() + 3);
+        for option in REMOTE_ATTACH_OPTIONS {
+            assert!(argv.contains(&option), "{option}");
+        }
+        assert_eq!(argv[argv.len() - 3..argv.len() - 1], ["--", "fixture-peer"]);
+        assert_eq!(
+            plain["argv"][argv.len() - 1],
+            shared["argv"][argv.len() + 5]
+        );
+        std::fs::remove_dir_all(&root)?;
         Ok(())
     }
 

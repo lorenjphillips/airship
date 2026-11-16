@@ -209,16 +209,16 @@ struct MovesPane: View {
             switch move.state {
             case "rolled_back":
                 HStack(spacing: 2) {
-                    if let retry = PendingMove.recovery(move) {
+                    if store.movesEnabled, let retry = PendingMove.recovery(move) {
                         AButton("Retry", size: .sm, help: "Move the original session again to " + store.label(retry.to)) { store.sheet = .move(retry) }
                     } else {
                         AButton("Details", size: .sm, help: "Inspect the original move") { store.sheet = .details(id) }
                     }
-                    if let source = MoveSource.recovery(move) {
+                    if store.movesEnabled, let source = MoveSource.recovery(move) {
                         AIconMenu(width: 24, help: "Move options") {
                             Menu("Another Host") {
                                 ForEach(store.hosts.filter { $0 != source.host }, id: \.self) { host in
-                                    Button(store.label(host)) { store.drop(source, to: host) }
+                                    Button(store.label(host)) { store.sheet = .move(PendingMove(source: source, to: host)) }
                                 }
                             }
                             Button("Details") { store.sheet = .details(id) }
@@ -247,7 +247,7 @@ struct MovesPane: View {
             items.append(AMenuItem("Details") { store.sheet = .details(id) })
             switch move.state {
             case "rolled_back":
-                if let retry = PendingMove.recovery(move) { items.append(AMenuItem("Retry", separatorBefore: true) { store.sheet = .move(retry) }) }
+                if store.movesEnabled, let retry = PendingMove.recovery(move) { items.append(AMenuItem("Retry", separatorBefore: true) { store.sheet = .move(retry) }) }
             case "frozen":
                 items.append(AMenuItem("Retry", separatorBefore: true) { store.perform(["move", "resume", id]) })
                 items.append(AMenuItem("Bring Back…") { rollback = move })

@@ -261,7 +261,6 @@ extension AirshipStore {
     func openHistoryHit(_ hit: HistoryHit) {
         chat.close(); historyHit = hit
         if sheet == nil && !historySearch.query.isEmpty && !chat.find.earlier { chat.find.query = historySearch.query }
-        terminalModes[hit.host + "|" + hit.unit] = false
         openTerminal(hit.host, hit.unit)
         let shell = ShellState.shared
         if units.contains(where: { $0.0 == hit.host && $0.1.displayName == hit.unit }) {

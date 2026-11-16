@@ -371,7 +371,7 @@ enum RecentFolders {
         guard shouldOpen else { return }
         ShellState.shared.terminalAutofocus = true
         ShellState.shared.selection = .unit(host: host, name: name)
-        terminalModes[target.id] = draft.startInTerminal
+        if draft.startInTerminal { terminalModes[target.id] = true }
         openTerminal(host, name, unit: sameOwner ? selected : decoded)
         draft.record("chat.open")
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
