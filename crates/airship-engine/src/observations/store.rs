@@ -244,9 +244,9 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             {
                 crate::units::conversation::record_history(&transaction, &fence.launch)?;
             }
-            if current.is_some() && transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND json_extract(payload,'$.kind')='user')", params![fence.unit, fence.launch], |row| row.get::<_,bool>(0))?
-                || !projection.data["submitted_at"].is_null()
+            if !projection.data["submitted_at"].is_null()
                 || events.iter().any(|event| event.kind == "user")
+                || current.is_some() && transaction.query_row("SELECT EXISTS(SELECT 1 FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND json_extract(payload,'$.kind')='user')", params![fence.unit, fence.launch], |row| row.get::<_,bool>(0))?
             {
                 crate::units::conversation::record_input(&transaction, &fence.launch)?;
                 projection.data["first_input_ready"] = json!(false);
@@ -265,24 +265,21 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             let mut changed = current.is_none_or(|saved| {
                 saved.data != projection.data || saved.runtime != projection.runtime
             });
-            if reset {
-                changed |= transaction.execute(
-                    "DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",
-                    params![fence.unit, fence.launch],
-                )? > 0;
-            }
+            let mut stored = reset && super::clear(&transaction, fence)?;
+            stored |= current.is_none();
             for event in events {
                 let payload = serde_json::to_string(&event)?;
-                changed |= transaction.execute("INSERT INTO runtime_transcript_events(unit,launch,id,payload,position) VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)) ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload",params![fence.unit,fence.launch,event.id,payload])? > 0;
+                stored |= transaction.execute("INSERT INTO runtime_transcript_events(unit,launch,id,payload,position) VALUES(?1,?2,?3,?4,(SELECT coalesce(max(position)+1,0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2)) ON CONFLICT(unit,launch,id) DO UPDATE SET payload=excluded.payload WHERE payload<>excluded.payload",params![fence.unit,fence.launch,event.id,payload])? > 0;
             }
             if let Some(retain) = retain {
                 for (position, id) in retain.iter().enumerate() {
-                    changed |= transaction.execute("UPDATE runtime_transcript_events SET position=?1 WHERE unit=?2 AND launch=?3 AND id=?4 AND position<>?1",params![i64::try_from(position).map_err(|_|Error::StoreBusy)?,fence.unit,fence.launch,id])? > 0;
+                    stored |= transaction.execute("UPDATE runtime_transcript_events SET position=?1 WHERE unit=?2 AND launch=?3 AND id=?4 AND position<>?1",params![i64::try_from(position).map_err(|_|Error::StoreBusy)?,fence.unit,fence.launch,id])? > 0;
                 }
                 let ids = serde_json::to_string(&retain)?;
-                changed |= transaction.execute("DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND id NOT IN (SELECT value FROM json_each(?3))",params![fence.unit,fence.launch,ids])? > 0;
+                stored |= transaction.execute("DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2 AND id NOT IN (SELECT value FROM json_each(?3))",params![fence.unit,fence.launch,ids])? > 0;
             }
-            let (mut count, bytes): (u64,u64) = transaction.query_row("SELECT count(*),coalesce(sum(length(CAST(payload AS BLOB))),0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",params![fence.unit,fence.launch],|row|Ok((unsigned(row,0)?,unsigned(row,1)?)))?;
+            changed |= stored;
+            let (mut count, bytes) = super::retained(&transaction, fence, stored, changed)?;
             if count > 1024 || bytes > 4 * 1024 * 1024 {
                 transaction.execute(
                     "DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",
