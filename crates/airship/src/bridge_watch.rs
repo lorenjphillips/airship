@@ -47,11 +47,13 @@ pub(in crate::service) async fn watch(
         tasks.spawn(async move {
             let mut last = Value::Null;
             let presentation = Duration::from_secs_f64(interval);
-            let mut next_presentation = tokio::time::Instant::now();
+            let mut changes = service.writer.changes();
+            let mut remote_cursor = Value::Null;
             let mut ticks = tokio::time::interval(presentation.min(Duration::from_secs(20)));
             ticks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             let mut force = true;
             loop {
+                changes.borrow_and_update();
                 let result = async {
                     let mut caller = identity::verify_local_with_helpers(
                         peer,
@@ -75,11 +77,16 @@ pub(in crate::service) async fn watch(
                     let policy_revision = framework::policy(&service).await?;
                     let key = airship_engine::operations::RequestKey::generate(now())
                         .map_err(storage_error)?;
+                    let mut request = invocation.clone();
+                    request.arguments.insert("watch".into(), json!(true));
+                    request
+                        .arguments
+                        .insert("interval".into(), json!(interval.min(5.0).to_string()));
                     let response = channel
                         .forward(
                             ForwardRequest {
-                                invocation: invocation.clone(),
-                                body: None,
+                                invocation: request,
+                                body: Some(remote_cursor.to_string()),
                                 request_key: airship_protocol::ipc::RequestKey {
                                     random: key.random,
                                     issued_at: key.issued_at,
@@ -96,30 +103,33 @@ pub(in crate::service) async fn watch(
                         .await
                         .map_err(|failure| watch_failure(&service, &host, failure))?;
                     match response {
-                        Message::Reply { envelope, .. } => Ok(envelope),
+                        Message::Reply { envelope, .. } => {
+                            remote_cursor = envelope.data["watch_cursor"].clone();
+                            Ok(envelope)
+                        }
                         _ => Err(error("delegation_invalid", "invalid watch response")),
                     }
                 }
                 .await;
-                let present = force || tokio::time::Instant::now() >= next_presentation;
-                let (kind, data) = watch_frame(result, &host, force, present, &mut last);
-                if present {
-                    if tx.send((host.clone(), kind, data)).await.is_err() {
-                        return;
+                let connected = result.as_ref().is_ok_and(|envelope| envelope.ok);
+                let (kind, data) = watch_frame(result, &host, force, true, &mut last);
+                if tx.send((host.clone(), kind, data)).await.is_err() {
+                    return;
+                }
+                if host != service.host && connected && remote_cursor.is_object() {
+                    force = refresh.has_changed().unwrap_or(false);
+                    refresh.borrow_and_update();
+                    if force {
+                        remote_cursor = Value::Null;
                     }
-                    next_presentation = tokio::time::Instant::now() + presentation;
+                    continue;
                 }
                 if force {
                     ticks.reset();
                 }
-                force = match race(
-                    refresh.changed(),
-                    race(ticks.tick(), tokio::time::sleep_until(next_presentation)),
-                )
-                .await
-                {
+                force = match race(refresh.changed(), race(changes.changed(), ticks.tick())).await {
                     Left(Ok(())) => true,
-                    Left(Err(_)) => return,
+                    Left(Err(_)) | Right(Left(Err(_))) => return,
                     Right(_) => false,
                 };
             }
@@ -171,6 +181,37 @@ pub(in crate::service) async fn watch(
             _ => return Err(io::Error::other("invalid watch refresh")),
         }
     }
+}
+
+pub(super) async fn changed_status(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    body: Option<&str>,
+) -> Result<DispatchReply, ErrorRecord> {
+    let mut changes = service.writer.changes();
+    let requested: Value = body
+        .and_then(|body| serde_json::from_str(body).ok())
+        .unwrap_or(Value::Null);
+    let current = json!({"generation":service.generation,"revision":*changes.borrow_and_update()});
+    if requested == current {
+        let interval = invocation
+            .arguments
+            .get("interval")
+            .and_then(Value::as_str)
+            .and_then(|value| value.parse::<f64>().ok())
+            .filter(|value| value.is_finite() && *value >= 2.0)
+            .unwrap_or(5.0)
+            .min(5.0);
+        let _ = tokio::time::timeout(Duration::from_secs_f64(interval), changes.changed()).await;
+    }
+    let cursor = json!({"generation":service.generation,"revision":*changes.borrow_and_update()});
+    let mut invocation = invocation.clone();
+    invocation.arguments.remove("watch");
+    invocation.arguments.remove("interval");
+    let mut reply = dispatch(service, caller, &invocation, None, None).await?;
+    reply.data["watch_cursor"] = cursor;
+    Ok(reply)
 }
 
 const WATCH_DEADLINE: Duration = Duration::from_secs(8);
