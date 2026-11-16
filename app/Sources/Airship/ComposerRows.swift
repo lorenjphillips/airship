@@ -101,6 +101,12 @@ enum AccountCommands {
     static func makeDefault(_ id: String) -> [String] { ["accounts", "default", id] }
     static func remove(_ id: String) -> [String] { ["accounts", "rm", id] }
     static func signIn(_ id: String) -> [String] { ["accounts", "sign-in", id] }
+    static func removalPrompt(name: String, runtime: String, machine: String) -> String {
+        "Remove \(name)? This deletes its \(runtime) sign-in and everything stored under this account on \(machine). It cannot be undone."
+    }
+    static func removalHint(code: String?) -> String? {
+        code == "busy" ? "Nothing was removed. Stop those threads or switch them to another account, then remove it again." : nil
+    }
 
     static func validName(_ name: String) -> Bool {
         !name.isEmpty && name.count <= 32 && name.allSatisfy { ($0.isLowercase && $0.isLetter && $0.isASCII) || ($0.isNumber && $0.isASCII) || $0 == "-" } && name.first != "-"

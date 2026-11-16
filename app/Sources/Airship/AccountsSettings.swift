@@ -6,6 +6,8 @@ struct AccountsSettings: View {
     @State private var hostOpen = false
     @State private var busy: String?
     @State private var failure: Envelope?
+    @State private var failed: String?
+    @State private var removing: String?
     @State private var command = ""
     @State private var runtime = "claude"
     @State private var name = ""
@@ -24,7 +26,7 @@ struct AccountsSettings: View {
                     .popover(isPresented: $hostOpen, arrowEdge: .bottom) {
                         AFinder(placeholder: "Machine", width: Space.scaled(260), sections: { state in
                             [FinderSection(id: "hosts", items: FinderState.filter(store.hosts.map { FinderItem(id: $0, title: store.label($0), icon: .symbol("desktopcomputer"), checked: $0 == host) }, query: state.query))]
-                        }, onSelect: { item, _ in host = item.id; hostOpen = false; reload() }, onClose: { hostOpen = false })
+                        }, onSelect: { item, _ in host = item.id; hostOpen = false; removing = nil; failure = nil; failed = nil; reload() }, onClose: { hostOpen = false })
                     }
                 Spacer()
                 if store.launchCatalog.refreshing { ASpinner(size: 10, color: P.text3) }
@@ -54,7 +56,7 @@ struct AccountsSettings: View {
                 }
                 Text("Each account is its own sign-in. Add one, then sign in from its row. Lowercase letters, digits and dashes.").textStyle(.caption).foregroundStyle(P.text3)
             }
-            if let failure {
+            if let failure, failed == nil {
                 ErrorBlock(message: failure.error?.message ?? "Account command failed", hint: failure.error?.hint, command: command)
             }
         }
@@ -80,8 +82,24 @@ struct AccountsSettings: View {
                     AButton("Make default", kind: .quiet, size: .sm, loading: busy == "default:" + id, help: "Use for new threads on this machine") { run(AccountCommands.makeDefault(id), tag: "default:" + id) }
                 }
                 if account.home != nil {
-                    AButton("Remove", kind: .destructive, size: .sm, loading: busy == "rm:" + id, help: "Remove this account and its sign-in from this machine") { run(AccountCommands.remove(id), tag: "rm:" + id) }
+                    AButton("Remove", kind: .destructive, size: .sm, loading: busy == "rm:" + id, help: "Remove this account and its sign-in from this machine") { removing = id; failure = nil; failed = nil }
                 }
+            }
+            if removing == id {
+                HStack(alignment: .center, spacing: Space.x8) {
+                    Text(AccountCommands.removalPrompt(name: account.displayName, runtime: RuntimeName.label(account.runtime ?? ""), machine: store.label(host)))
+                        .textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: Space.x8)
+                    AButton("Cancel", kind: .quiet, size: .sm, help: "Keep this account") { removing = nil }
+                    AButton("Remove " + account.displayName, kind: .destructive, size: .sm, help: "Delete this account's sign-in and stored data on " + store.label(host)) {
+                        removing = nil
+                        run(AccountCommands.remove(id), tag: "rm:" + id, row: id)
+                    }
+                }
+                .accessibilityElement(children: .contain)
+            }
+            if let failure, failed == id {
+                ErrorBlock(message: failure.error?.message ?? "Account command failed", hint: failure.error?.hint ?? AccountCommands.removalHint(code: failure.code), command: command)
             }
             if !account.identity.isEmpty { Text(account.identity).textStyle(.caption).foregroundStyle(P.text2).textSelection(.enabled) }
             ForEach(Array((account.windows ?? []).enumerated()), id: \.offset) { _, window in
@@ -107,21 +125,21 @@ struct AccountsSettings: View {
         run(args, tag: "add") { name = "" }
     }
 
-    private func run(_ args: [String], tag: String, done: @escaping () -> Void = {}) {
+    private func run(_ args: [String], tag: String, row: String? = nil, done: @escaping () -> Void = {}) {
         guard busy == nil, !host.isEmpty else { return }
-        busy = tag; failure = nil
+        busy = tag; failure = nil; failed = nil; removing = nil
         let target = host
         Task {
             let result = await store.cli.run(args, host: target)
             command = "airship " + Shell.join(CLIArgs.full(args, host: target))
             busy = nil
-            if result.succeeded { done(); reload() } else { failure = result }
+            if result.succeeded { done(); reload() } else { failure = result; failed = row }
         }
     }
 
     private func signIn(_ account: RuntimeAccount) {
         guard busy == nil, let id = account.id, !host.isEmpty else { return }
-        busy = "sign-in:" + id; failure = nil
+        busy = "sign-in:" + id; failure = nil; failed = nil; removing = nil
         let target = host
         Task {
             let args = AccountCommands.signIn(id)

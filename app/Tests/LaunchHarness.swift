@@ -259,6 +259,9 @@ import Foundation
         check(LimitNotice.detail(until: nil, alternative: base.accounts["studio"]?[1]).contains("team") && LimitNotice.detail(until: nil, alternative: nil).contains("No other"), "The limit card offers the alternative or says none exists")
         let blocked = try? JSONDecoder().decode(Blocked.self, from: Data(#"{"kind":"limit","until":1794800600,"account":"codex:work"}"#.utf8))
         check(blocked?.until == 1_794_800_600 && blocked?.account == "codex:work", "Limit blocks decode their reset and account")
+        let prompt = AccountCommands.removalPrompt(name: "work", runtime: "Codex", machine: "Studio")
+        check(prompt.contains("Remove work?") && prompt.contains("Codex sign-in") && prompt.contains("on Studio") && prompt.contains("cannot be undone"), "Removing an account names the account, what is deleted and where")
+        check(AccountCommands.removalHint(code: "busy")?.contains("Nothing was removed") == true && AccountCommands.removalHint(code: "not_found") == nil, "A refusal because threads use the account says what to do")
         let attempt = ["start", "--role", "worker", "--host", "studio", "--prompt", "Fix the build"]
         let first = LaunchRequest.id("request-1", attempted: nil, next: attempt)
         check(first == "request-1" && LaunchRequest.id(first, attempted: attempt, next: attempt) == "request-1", "A pure retry repeats the request id")
