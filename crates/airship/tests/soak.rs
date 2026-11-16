@@ -1,62 +1,18 @@
-use serde_json::Value;
+mod support;
+
 use std::{
     io::Read,
-    path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
+    path::Path,
+    process::{Command, Stdio},
     time::{Duration, Instant},
 };
+use support::Fixture;
 
 const WARM: Duration = Duration::from_secs(4);
 const SOAK: Duration = Duration::from_secs(8);
 const JOBS_LIMIT: u64 = 4;
 const CONNECTIONS_LIMIT: u64 = 33;
 const GROWTH_LIMIT: u64 = 4 * 1024 * 1024;
-
-struct Fixture {
-    root: PathBuf,
-    children: Vec<Child>,
-}
-
-impl Fixture {
-    fn command(&self) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_airship"));
-        command
-            .env("AIRSHIP_HOME", self.root.join("home"))
-            .env("AIRSHIP_TMUX_SOCKET", self.root.join("tmux.sock"))
-            .env("AIRSHIP_TEST_NO_SERVICES", "1")
-            .env("AIRSHIP_TICK_MS", "1")
-            .stdin(Stdio::null())
-            .stderr(Stdio::null());
-        command
-    }
-
-    fn spawn(&mut self, arguments: &[&str], output: Stdio) -> std::io::Result<usize> {
-        let child = self.command().args(arguments).stdout(output).spawn()?;
-        self.children.push(child);
-        Ok(self.children.len() - 1)
-    }
-
-    fn gauges(&self) -> Option<Value> {
-        let output = self
-            .command()
-            .args(["whoami", "--json"])
-            .stdout(Stdio::piped())
-            .output()
-            .ok()?;
-        let envelope: Value = serde_json::from_slice(&output.stdout).ok()?;
-        envelope["data"].get("service").cloned()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        for child in &mut self.children {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        let _ = std::fs::remove_dir_all(&self.root);
-    }
-}
 
 fn footprint(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
     if Path::new("/proc").join(pid.to_string()).exists() {
@@ -88,22 +44,9 @@ fn footprint(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
 #[test]
 fn service_memory_and_job_count_stay_bounded_under_watch_load()
 -> Result<(), Box<dyn std::error::Error>> {
-    let root = std::env::temp_dir().join(format!("as-soak-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&root);
-    std::fs::create_dir_all(&root)?;
-    let mut fixture = Fixture {
-        root,
-        children: Vec::new(),
-    };
-    let service = fixture.spawn(&["service", "run"], Stdio::null())?;
-    let pid = fixture.children[service].id();
+    let mut fixture = Fixture::start("soak", "1")?;
+    let pid = fixture.children[0].id();
     let started = Instant::now();
-    while fixture.gauges().is_none() {
-        if started.elapsed() > Duration::from_secs(10) {
-            return Err("service did not become ready".into());
-        }
-        std::thread::sleep(Duration::from_millis(50));
-    }
 
     let watch = ["status", "--host", "all", "--watch", "--json"];
     let steady = fixture.spawn(&watch, Stdio::piped())?;
@@ -146,7 +89,7 @@ fn service_memory_and_job_count_stay_bounded_under_watch_load()
     let after = footprint(pid)?;
     assert!(samples >= 10, "only {samples} samples");
     assert!(
-        fixture.children[service].try_wait()?.is_none(),
+        fixture.children[0].try_wait()?.is_none(),
         "service exited during the soak"
     );
     assert!(

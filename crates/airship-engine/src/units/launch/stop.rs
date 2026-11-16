@@ -88,6 +88,72 @@ impl Launcher {
             Ok(())
         }
     }
+    fn terminal_absent(&self, unit: &Unit, panes: &[tmux::Pane]) -> storage::Result<bool> {
+        if panes
+            .iter()
+            .any(|pane| pane.session == unit.name || pane.launch == unit.launch_id)
+        {
+            return Ok(false);
+        }
+        Ok(!self
+            .server
+            .read()
+            .sessions()
+            .map_err(failure)?
+            .iter()
+            .any(|session| session.name == unit.name))
+    }
+    pub(super) fn ended_without_terminal(
+        &self,
+        unit: &Unit,
+        root: &LaunchRoot,
+        panes: &[tmux::Pane],
+    ) -> storage::Result<bool> {
+        if !self.terminal_absent(unit, panes)?
+            || !super::reconcile::departed(&root.managed()?.process)?
+        {
+            return Ok(false);
+        }
+        for member in self.stop_evidence(unit)? {
+            if !super::reconcile::departed(&member.process)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    pub(super) fn finish_ended(
+        &self,
+        unit: &Unit,
+        diagnostic: Option<String>,
+    ) -> storage::Result<()> {
+        self.mark(unit, "stopped", diagnostic)?;
+        if let Some(pane) = &unit.pane {
+            self.request(Request::RetirePane {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                pane: pane.clone(),
+            })?;
+        }
+        Ok(())
+    }
+    fn stop_without_terminal(&self, unit: &Unit, root: &LaunchRoot) -> storage::Result<bool> {
+        let panes = self.server.read().panes().map_err(failure)?;
+        if !self.terminal_absent(unit, &panes)? {
+            return Ok(false);
+        }
+        let known = self.stop_evidence(unit)?;
+        if self
+            .server
+            .confirm_stopped_tree_recorded(&root.managed()?.process, &known, |members| {
+                self.record_stop(unit, members)
+            })
+            .is_err()
+        {
+            return Ok(false);
+        }
+        self.finish_ended(unit, None)?;
+        Ok(true)
+    }
     pub fn stop(&self, unit: &Unit) -> storage::Result<()> {
         if let Some(adoption) = self.adoption(unit)? {
             let server = self
@@ -131,6 +197,11 @@ impl Launcher {
         }
         if self.prove_not_attempted(unit, launch)? {
             return self.finish_unattempted_stop(unit);
+        }
+        if let Some(root) = launch.root.as_ref()
+            && self.stop_without_terminal(unit, root).unwrap_or(false)
+        {
+            return Ok(());
         }
         if unit.pane.is_none() && launch.client.is_some() {
             self.receipt(unit, launch, false)?;

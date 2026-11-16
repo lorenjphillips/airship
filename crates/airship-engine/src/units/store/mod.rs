@@ -1018,8 +1018,8 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 .find(|saved| {
                     saved.id == unit
                         && saved.launch_id == launch
-                        && saved.closed.is_some()
-                        && saved.phase == "closed"
+                        && (saved.closed.is_some() && saved.phase == "closed"
+                            || saved.closed.is_none() && saved.phase == "stopped")
                 })
                 .ok_or(Error::RevisionChanged)?;
             if let Some(current) = saved.pane {

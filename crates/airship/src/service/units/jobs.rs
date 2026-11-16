@@ -216,6 +216,12 @@ pub(in crate::service) async fn execute_job(
             .map_err(unit_error)?;
             unit.launch_id = job.launch.clone();
             unit.spec = job.spec.clone();
+            unit.pane = snapshot(service)
+                .await?
+                .units
+                .into_iter()
+                .find(|saved| saved.id == unit.id)
+                .and_then(|saved| saved.pane);
             job.phase = "prepared".into();
         }
     }
