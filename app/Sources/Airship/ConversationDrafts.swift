@@ -71,6 +71,9 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         operationID = result.data?["operation_id"]?.string ?? result.error?.details?["operation_id"]?.string ?? operationID
         messageID = result.data?["message_id"]?.string ?? result.error?.details?["message_id"]?.string ?? messageID
         if result.succeeded {
+            if let value = result.data?["revision"]?.number, let revision = Int(exactly: value) {
+                queueRevision = max(queueRevision ?? 0, revision)
+            }
             switch result.data?["result"]?.string {
             case "queued": if ![.attempted, .unknown].contains(phase) { phase = .queued }
             case "sent":
@@ -156,7 +159,6 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         var slashDismissed: String?
         var failure: Envelope?
         var command: [String] = []
-        var deliveredIDs: [String]? = nil
         var attachments: [DraftAttachment]? = nil
         var attachmentFailure: Envelope? = nil
         var attachmentCommand: [String]? = nil

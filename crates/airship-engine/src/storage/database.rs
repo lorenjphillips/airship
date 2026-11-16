@@ -131,6 +131,7 @@ impl Database {
         &mut self,
         receiver: mpsc::Receiver<Envelope>,
         completed_revision: Arc<Mutex<Option<u64>>>,
+        changed: tokio::sync::watch::Sender<u64>,
     ) {
         loop {
             if let Ok(mut revision) = completed_revision.lock() {
@@ -159,6 +160,15 @@ impl Database {
             if let Ok(mut revision) = completed_revision.lock() {
                 *revision = Some(self.connection.total_changes());
             }
+            changed.send_if_modified(|revision| {
+                let next = self.connection.total_changes();
+                if *revision == next {
+                    false
+                } else {
+                    *revision = next;
+                    true
+                }
+            });
             if idle
                 || before != self.connection.total_changes()
                 || self.clock.now().saturating_sub(self.last_checkpoint) >= 30

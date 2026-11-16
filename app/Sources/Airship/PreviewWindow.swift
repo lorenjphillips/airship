@@ -132,10 +132,10 @@ import AppKit
                     if state == "draft-a" { openUnit(s, "planner") }
                 } else if state.hasPrefix("queue") {
                     let count = state == "queue-1" ? 1 : state == "queue-3" ? 3 : 20
-                    s.chat.queueOverride = MessageQueue(revision: 4, messages: (1...count).map {
+                    let previewQueue = MessageQueue(revision: 4, messages: (1...count).map {
                         QueuedMessage(id: "queued-\($0)", text: ["Run the retry tests and summarize any failures.", "Check the cancellation path before making more changes.", "Keep the public interface stable; update the documentation."][($0 - 1) % 3], status: "pending", created: Date().timeIntervalSince1970)
                     })
-                    s.chat.draft = "Then review the remaining changes."
+                    if let target = s.terminal { s.chat.observeQueue(previewQueue, target: target) }; s.chat.draft = "Then review the remaining changes."
                 } else if state == "interrupt-landed" {
                     if let t = s.terminal, let i = s.frames[t.host]?.units?.firstIndex(where: { $0.displayName == t.target }) { s.frames[t.host]?.units?[i].activity = "idle" }
                     s.chat.interruptNotice = "Turn interrupted"
@@ -175,8 +175,8 @@ import AppKit
                     s.chat.attachmentFailure = .local("attachment_images_unsupported", "This runtime cannot read image attachments", hint: "Remove the image or select a runtime with image-reference support.")
                     s.chat.attachmentCommand = ["help", "send"]
                 }
-                if state == "queued" {
-                    s.chat.queueOverride = MessageQueue(revision: 2, messages: [QueuedMessage(attachments: [file.descriptor, photo.descriptor], id: "attachment-queue", text: s.chat.draft, status: "pending", created: 10000)])
+                if state == "queued", let target = s.terminal {
+                    s.chat.observeQueue(MessageQueue(revision: 2, messages: [QueuedMessage(attachments: [file.descriptor, photo.descriptor], id: "attachment-queue", text: s.chat.draft, status: "pending", created: 10000)]), target: target)
                     s.chat.draftAttachments = []; s.chat.draft = ""
                 }
             }) { s in AnyView(AttachmentPreviewRoot(sent: state == "sent").environment(s)) }
@@ -430,7 +430,7 @@ import AppKit
                 await freshSession(s, transcript: "transcript-awaiting")
                 if let target = s.terminal {
                     s.chat.inputs = [ConversationInput(text: "Review this change.", command: ["send", target.target, "--draft"], messageID: "synthetic-placement", phase: .drafted)]
-                    s.chat.queueOverride = MessageQueue(revision: 1, messages: [QueuedMessage(id: "synthetic-placement", text: "Review this change.", status: "delivered", draft: true)])
+                    s.chat.observeQueue(MessageQueue(revision: 1, messages: [QueuedMessage(id: "synthetic-placement", text: "Review this change.", status: "delivered", draft: true)]), target: target)
                     s.chat.draft = "Next draft remains editable."
                 }
             }) { s in AnyView(RootView().environment(s)) },

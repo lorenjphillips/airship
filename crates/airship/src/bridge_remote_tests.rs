@@ -226,6 +226,60 @@ fn unchanged_status_repeats_exactly_and_watch_sends_a_beat() -> TestResult {
 }
 
 #[test]
+fn remote_status_waits_for_change_and_keeps_changes_between_requests() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    crate::client::runtime()
+        .map_err(|failure| failure.message)?
+        .block_on(async {
+            let service = fixture.service().await?;
+            let mut caller = caller(&service)?;
+            let invocation = Invocation {
+                command: CommandId::Status,
+                arguments: serde_json::Map::from_iter([
+                    ("watch".into(), json!(true)),
+                    ("interval".into(), json!("5")),
+                ]),
+                options: Default::default(),
+            };
+            let first = watch_hosts::changed_status(&service, &mut caller, &invocation, None)
+                .await
+                .map_err(|failure| failure.message)?;
+            let cursor = first.data["watch_cursor"].to_string();
+            let mut changes = service.writer.changes();
+            changes.borrow_and_update();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(60), changes.changed())
+                    .await
+                    .is_err()
+            );
+            let started = Instant::now();
+            let write = async {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                airship_engine::notifications::request(
+                    &service.writer,
+                    airship_engine::notifications::Request::AppSeen,
+                )
+                .await
+            };
+            let waiting =
+                watch_hosts::changed_status(&service, &mut caller, &invocation, Some(&cursor));
+            let (written, pushed) = tokio::join!(write, waiting);
+            written?;
+            let pushed = pushed.map_err(|failure| failure.message)?;
+            assert!(started.elapsed() < Duration::from_millis(500));
+            assert_ne!(pushed.data["watch_cursor"], first.data["watch_cursor"]);
+            let started = Instant::now();
+            let replayed =
+                watch_hosts::changed_status(&service, &mut caller, &invocation, Some(&cursor))
+                    .await
+                    .map_err(|failure| failure.message)?;
+            assert!(started.elapsed() < Duration::from_millis(500));
+            assert_eq!(replayed.data["watch_cursor"], pushed.data["watch_cursor"]);
+            Ok(())
+        })
+}
+
+#[test]
 fn unreachable_hosts_become_rows_in_host_listings() -> TestResult {
     let answered = Envelope::success(
         "ls",

@@ -49,8 +49,6 @@ import Observation
     var queueFailure: Envelope?
     var queueCommand: [String] = []
     var queueBusy = false
-    var deliveredQueueIDs = Set<String>()
-    var queueOverride: MessageQueue?
     var editingMessage: QueuedMessage?
     var queueEditText = ""
     var queueEditRevision: Int?
@@ -81,7 +79,7 @@ import Observation
     func persistDraft() {
         guard !restoringDraft, let key = draftKey else { return }
         drafts.put(.init(text: draft, session: draftSession, slashSelection: composerCommands.selected,
-                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: deliveredQueueIDs.sorted(), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs, boundSession: boundSession, binding: draftBinding, title: draftTitle), key: key)
+                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs, boundSession: boundSession, binding: draftBinding, title: draftTitle), key: key)
     }
     func selectDraft(_ target: TermTarget, store: AirshipStore) {
         drafts.configure(durable: !store.mock && durableDrafts)
@@ -110,15 +108,15 @@ import Observation
                 inputs[index].failure = .local("operation_outcome_unknown", "Message acceptance was interrupted", hint: "Inspect the host operation and queue before retrying.")
             }
         }
-        deliveredQueueIDs = sameConversation ? Set(saved.deliveredIDs ?? []) : []
         draftAttachments = saved.attachments ?? []; attachmentCommand = saved.attachmentCommand ?? []
         attachmentFailure = saved.attachmentFailure
         draft = saved.text; sendFailure = saved.failure; failedSendCommand = saved.command
         failedSendTargetID = saved.failure == nil ? nil : target.id
         composerCommands.invalidate(ComposerCommands.identity(target, store: store))
         composerCommands.selected = saved.slashSelection; composerCommands.dismissed = saved.slashDismissed
-        interruptFailure = nil; interruptNotice = nil; queueFailure = nil; queueOverride = nil; editingMessage = nil
+        interruptFailure = nil; interruptNotice = nil; queueFailure = nil; editingMessage = nil
         restoringDraft = false
+        if let queue = unit?.queue { observeQueue(queue, target: target) }
         persistDraft()
     }
     func savedDrafts(store: AirshipStore) -> [ConversationDrafts.Recovery] {
@@ -171,7 +169,6 @@ import Observation
     private var followingIdentity: String?
     private var automaticResets = 0
     private var reads: [UUID: Task<Envelope, Never>] = [:]
-    private var queueRevisions: [String: Int] = [:]
     private var queueSnapshots: [String: MessageQueue] = [:]
 
     private func read(_ args: [String], host: String, store: AirshipStore) async -> Envelope {
@@ -525,9 +522,7 @@ import Observation
         inFlight.remove(target.id)
         var completed = drafts.get(input.draftKey ?? key(target)).inputs?.first(where: { $0.id == input.id }) ?? input
         completed.complete(result)
-        let unit = store.unitForDisplay(target)
-        let snapshots = [queueSnapshots[input.draftKey ?? key(target)], unit?.unit_id == input.unitID ? unit?.queue : nil].compactMap { $0 }
-        if let snapshot = snapshots.max(by: { ($0.revision ?? 0) < ($1.revision ?? 0) }),
+        if let snapshot = queueSnapshots[input.draftKey ?? key(target)],
            let message = snapshot.messages?.first(where: { completed.matches($0) }) { completed.observe(message, revision: snapshot.revision) }
         finishInput(completed, target: target, failureCommand: submittedCommand)
         if completed.phase == .notAttempted, completed.restoresDraft != false, !completed.placesDraft,
@@ -570,6 +565,7 @@ import Observation
         sendFailure = saved.failure
         if input.failure == nil { attachmentFailure = nil; attachmentCommand = [] }
         restoringDraft = false; persistDraft()
+        observeInputs(target: target)
     }
 
     func inspectInput(_ input: ConversationInput, target: TermTarget, store: AirshipStore) async {
@@ -610,7 +606,7 @@ import Observation
         let result = await read(["queue", "ls", requestTarget(target, store: store)], host: target.host, store: store)
         guard active == token, draftTarget == target.id else { return }
         if result.succeeded, let queue = result.data(as: MessageQueue.self) {
-            queueOverride = queue; observeQueue(queue, target: target)
+            observeQueue(queue, target: target)
         } else { queueFailure = result; queueCommand = ["queue", "ls", requestTarget(target, store: store)] }
     }
 
@@ -630,29 +626,28 @@ import Observation
         retainQueue(snapshot, target: target, scope: key(target))
     }
     private func retainQueue(_ snapshot: MessageQueue, target: TermTarget, scope: String) {
-        guard (snapshot.revision ?? 0) >= (queueRevisions[scope] ?? 0) else { return }
-        queueRevisions[scope] = snapshot.revision ?? 0
+        guard (snapshot.revision ?? 0) >= (queueSnapshots[scope]?.revision ?? 0) else { return }
+        if queueSnapshots[scope] == nil, queueSnapshots.count >= 128 {
+            queueSnapshots = queueSnapshots.filter { $0.key == draftKey }
+        }
         queueSnapshots[scope] = snapshot
         var saved = drafts.get(scope)
         for index in (saved.inputs ?? []).indices {
             if let message = snapshot.messages?.first(where: { saved.inputs?[index].matches($0) == true }) { saved.inputs?[index].observe(message, revision: snapshot.revision) }
         }
-        saved.deliveredIDs = Array(snapshot.acknowledgedIDs(known: Set(saved.deliveredIDs ?? []), nativeEventIDs: [], session: saved.session, conversationRevision: saved.binding?.revision))
         if saved.inputs?.last?.failure == nil && !(saved.inputs ?? []).contains(where: \.fenced) { saved.failure = nil }
         drafts.put(saved, key: scope)
         guard contextSession == nil, draftTarget == target.id, draftKey == scope else { return }
         if inputs != saved.inputs ?? [] { inputs = saved.inputs ?? [] }
-        let users = Set(history.items.filter { $0.event.kind == "user" }.map(\.id))
-        let acknowledged = snapshot.acknowledgedIDs(known: deliveredQueueIDs, nativeEventIDs: users, session: transcriptSession ?? draftSession, conversationRevision: draftBinding.revision)
-        if acknowledged != deliveredQueueIDs { deliveredQueueIDs = acknowledged; persistDraft() }
         if inputs.last?.failure == nil && !inputs.contains(where: \.fenced) { sendFailure = nil }
         observeInputs(target: target)
     }
     private func observeInputs(target: TermTarget) {
         guard currentTarget == target.id, draftTarget == target.id, contextSession == nil else { return }
-        let users = Set(history.items.filter { $0.event.kind == "user" }.map(\.id))
-        let acknowledged = queue(nil).acknowledgedIDs(known: deliveredQueueIDs, nativeEventIDs: users, session: transcriptSession ?? draftSession, conversationRevision: draftBinding.revision)
-        if acknowledged != deliveredQueueIDs { deliveredQueueIDs = acknowledged; persistDraft() }
+        let snapshot = queue(nil)
+        inputs.removeAll { input in
+            input.phase == .queued && input.queueRevision.map { (snapshot.revision ?? -1) >= $0 } == true && !(snapshot.messages ?? []).contains(where: input.matches)
+        }
         for index in inputs.indices where inputs[index].phase == .delivered && !inputs[index].isControlled && !inputs[index].placesDraft && inputs[index].transcriptEvent == nil {
             guard inputs[index].binding.sameConversation(as: draftBinding) else { continue }
             guard let session = transcriptSession, let nativeEvent = inputs[index].nativeEventID, inputs[index].session == session else { continue }
@@ -666,9 +661,8 @@ import Observation
         let messages = queue(unit).messages ?? []
         return inputs.filter { input in
             guard !input.settled else { return false }
-            if let id = input.messageID, deliveredQueueIDs.contains(id) { return false }
             guard let message = messages.first(where: { input.matches($0) }) else { return true }
-            return message.draft != true && message.error == nil && !input.placesDraft && !["pending", "delivery_unknown"].contains(message.status)
+            return message.status == "delivered" && message.draft != true && !input.placesDraft
         }
     }
     func inputLabel(_ input: ConversationInput) -> String {
@@ -701,8 +695,7 @@ import Observation
         }
     }
     func queue(_ unit: Unit?) -> MessageQueue {
-        [queueOverride, unit?.queue, draftKey.flatMap { queueSnapshots[$0] }].compactMap { $0 }
-            .max(by: { ($0.revision ?? 0) < ($1.revision ?? 0) }) ?? MessageQueue()
+        draftKey.flatMap { queueSnapshots[$0] } ?? MessageQueue()
     }
     func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
         guard store.canCompose(target), !queueBusy else { return }

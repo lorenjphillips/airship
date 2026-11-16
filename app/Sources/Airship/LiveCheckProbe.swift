@@ -44,7 +44,7 @@ extension LiveCheck {
         probe.watch("store.misc") { _ = store.chatVisible; _ = store.takenOver; _ = store.pendingSession; _ = store.onboarding; _ = store.cliVersion; _ = store.doctorChecks.count; _ = store.evacuateOffer }
         probe.watch("catalog") { _ = store.launchCatalog.snapshot; _ = store.launchCatalog.refreshing; _ = store.launchCatalog.revision; _ = store.launchCatalog.loadedAt }
         probe.watch("chat.rows") { _ = chat.history.revision; _ = chat.loading; _ = chat.ended; _ = chat.failure; _ = chat.unavailable }
-        probe.watch("chat.inputs") { _ = chat.inputs; _ = chat.draft; _ = chat.draftAttachments; _ = chat.sendFailure; _ = chat.deliveredQueueIDs; _ = chat.queueOverride }
+        probe.watch("chat.inputs") { _ = chat.inputs; _ = chat.draft; _ = chat.draftAttachments; _ = chat.sendFailure; _ = chat.queue(nil) }
         probe.watch("chat.dialog") { _ = chat.dialog; _ = chat.dialogOutput; _ = chat.dialogFailure }
         probe.watch("shell.focus") { _ = shell.mainWindowIsKey; _ = shell.fieldFocused; _ = shell.terminalFocused; _ = shell.filterFocused; _ = shell.explorerFocused }
         probe.watch("shell.selection") { _ = shell.selection; _ = shell.page; _ = shell.columns; _ = shell.filterText; _ = shell.collapsedHosts; _ = shell.expandedParents }

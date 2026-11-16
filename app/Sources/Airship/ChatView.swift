@@ -193,11 +193,6 @@ struct ChatPane: View {
         .onChange(of: unit?.session_id) { _, _ in chat.selectDraft(term, store: store) }
         .onChange(of: commands.selected) { _, _ in chat.persistDraft() }
         .onChange(of: commands.dismissed) { _, _ in chat.persistDraft() }
-        .onChange(of: chat.queueOverride, initial: true) { _, _ in chat.observeQueue(chat.queue(unit), target: term) }
-        .onChange(of: unit?.queue) { _, value in
-            if (value?.revision ?? 0) >= (chat.queueOverride?.revision ?? 0) { chat.queueOverride = nil }
-            chat.observeQueue(chat.queue(unit), target: term)
-        }
     }
     private func latest() {
         Task {

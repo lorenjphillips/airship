@@ -67,7 +67,7 @@ async fn attempt(
     }
     let mut spec = pending(service, &unit.id)
         .await?
-        .filter(|pending| !pending.applied)
+        .filter(|pending| !pending.applied && pending.failure.is_none())
         .map(|pending| pending.spec)
         .unwrap_or_else(|| unit.spec.clone());
     spec.launch.prompt = None;
@@ -255,7 +255,7 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
     }
     let Some(pending) = pending(service, &unit.id)
         .await?
-        .filter(|pending| !pending.applied && pending.armed)
+        .filter(|pending| !pending.applied && pending.failure.is_none() && pending.armed)
     else {
         return Ok(());
     };
@@ -316,6 +316,16 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
         )
         .await
         .map_err(storage_error)?;
+        return Ok(());
+    }
+    if unit.launch_id == pending.replacement_launch {
+        return Ok(());
+    }
+    if unit.launch_id != pending.fence.launch || !pending.matches_session(unit) {
+        observations::request(&service.writer, Request::Policy(policy::Request::Failed {
+            unit: unit.id.clone(), key: pending.key.random.clone(),
+            reason: "Model change cleared because the conversation or launch changed; select the model again.".into(),
+        })).await.map_err(storage_error)?;
         return Ok(());
     }
     if pending.apply == "next-restart" {

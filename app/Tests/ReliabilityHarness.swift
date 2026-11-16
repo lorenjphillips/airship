@@ -146,7 +146,54 @@ import Foundation
         print("Unit navigation checks passed: \(checks)")
     }
 
+    @MainActor static func pushedQueue() async {
+        let runner = ReliabilityRunner()
+        runner.suspendSend = true
+        runner.transcriptReply = .success(.object(["session_id": .string("session"), "events": .array([])]))
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner)
+        defer { store.shutdown() }
+        var unit = Unit(name: "worker", activity: "idle", session_id: "session")
+        unit.unit_id = "unit"; unit.launch_id = "launch"; unit.conversation_revision = 0
+        unit.queue = MessageQueue(revision: 1, messages: [])
+        unit.pending = .object(["apply": .string("idle"), "model": .string("fixture-model"), "effort": .string("high")])
+        store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [unit])
+        store.openTerminal("box-a", "worker")
+        guard let target = store.terminal else { preconditionFailure("target") }
+        store.terminalModes[target.id] = false
+        await store.chat.open(target, store: store)
+        store.chat.draft = "Synthetic pushed message"
+        store.chat.send(target, store: store)
+        for _ in 0..<1000 { if runner.suspendedSend != nil { break }; await Task.yield() }
+        precondition(runner.suspendedSend != nil)
+        var message = QueuedMessage(id: "message", text: "Synthetic pushed message", status: "pending", session_id: "session", operation: "operation", conversation_revision: 0)
+        let stale = MessageQueue(revision: 2, messages: [message])
+        unit.queue = stale
+        store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
+        precondition(store.chat.visibleQueueMessages(unit).count == 1 && store.unitForDisplay(target)?.hasPending == true)
+        message.status = "delivered"; message.native_event_id = "native"
+        unit.queue = MessageQueue(revision: 4, messages: [message]); unit.activity = "working"
+        unit.model = "fixture-model"; unit.effort = "high"; unit.pending = nil
+        store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [unit]), ts: nil))
+        precondition(store.chat.visibleQueueMessages(unit).isEmpty && store.unitForDisplay(target)?.activity == "working")
+        store.chat.observeQueue(stale, target: target)
+        store.chat.history.apply([TranscriptEvent(id: "native", kind: "user", text: message.text)])
+        runner.suspendedSend?.resume(returning: .success(.object(["result": .string("queued"), "message_id": .string("message"), "operation_id": .string("operation")])))
+        runner.suspendedSend = nil
+        for _ in 0..<1000 { if !store.chat.sending { break }; await Task.yield() }
+        precondition(store.chat.visibleQueueMessages(unit).isEmpty && store.chat.inputs.first?.phase == .delivered)
+        precondition(store.chat.queue(nil).revision == 4 && store.unitForDisplay(target)?.hasPending == false)
+        precondition(store.chat.visibleInputs(unit).isEmpty)
+        var removed = ConversationInput(text: "Removed", command: ["send", "worker"])
+        removed.complete(.success(.object(["result": .string("queued"), "message_id": .string("removed"), "revision": .number(5)])))
+        store.chat.inputs.append(removed)
+        precondition(store.chat.visibleInputs(unit).contains { $0.id == removed.id })
+        store.chat.observeQueue(MessageQueue(revision: 6, messages: []), target: target)
+        precondition(store.chat.visibleInputs(unit).isEmpty && !store.chat.inputs.contains { $0.id == removed.id })
+        print("Pushed queue replaces optimistic acceptance and rejects late snapshots.")
+    }
+
     @MainActor static func main() async throws {
+        await pushedQueue()
         await historicalSelection()
         navigation()
         await reservations()
@@ -311,7 +358,7 @@ import Foundation
                 if switched { store.openTerminal("box-b", "other"); store.chat.draft = "Independent draft" }
                 store.chat.observeQueue(MessageQueue(revision: 2, messages: [delivered]), target: target)
                 if switched {
-                    check(store.chat.inputs.isEmpty && store.chat.deliveredQueueIDs.isEmpty && store.chat.draft == "Independent draft", "Control receipt stays with original selection")
+                    check(store.chat.inputs.isEmpty && store.chat.draft == "Independent draft", "Control receipt stays with original selection")
                     store.openTerminal(target.host, target.target)
                     await store.chat.open(target, store: store)
                 }
