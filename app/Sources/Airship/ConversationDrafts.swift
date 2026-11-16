@@ -173,6 +173,9 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         func canRecover(on host: String) -> Bool { self.host == host || (draft.attachments ?? []).isEmpty }
     }
     static let delay: TimeInterval = 0.3
+    static let retention: TimeInterval = 30 * 86_400
+    static let contentRetention: TimeInterval = 180 * 86_400
+    static let cap = 400
     private static let live = NSHashTable<ConversationDrafts>.weakObjects()
 
     private let defaults: UserDefaults
@@ -181,6 +184,8 @@ struct ConversationInput: Codable, Identifiable, Equatable {
     private var dirty: Set<String> = []
     private var durable = false
     private var indexDirty = false
+    private var seen: [String: Double] = [:]
+    private var seenDirty = false
     private var pending: Task<Void, Never>?
     private let writer: DraftWriter
 
@@ -195,9 +200,9 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         if !durable { flush() }
         self.durable = durable
         guard durable else { return }
-        values.removeAll(); stored.removeAll(); dirty.removeAll(); indexDirty = false
+        values.removeAll(); stored.removeAll(); dirty.removeAll(); indexDirty = false; seen.removeAll(); seenDirty = false
         for other in Self.live.allObjects where other !== self && other.defaults === defaults { other.flush() }
-        if let index = defaults.stringArray(forKey: DraftWriter.indexKey) { stored = Set(index); return }
+        if let index = defaults.stringArray(forKey: DraftWriter.indexKey) { stored = Set(index); prune(); return }
         guard let data = defaults.data(forKey: DraftWriter.legacyKey),
               let saved = try? JSONDecoder().decode([String: Draft].self, from: data) else { return }
         values = saved
@@ -208,19 +213,52 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         defaults.removeObject(forKey: DraftWriter.legacyKey)
     }
 
-    private func load(_ key: String) -> Draft? {
+    private func load(_ key: String, touching: Bool = true) -> Draft? {
+        if touching, durable, stored.contains(key) { touch(key) }
         if let value = values[key] { return value }
-        guard durable, stored.contains(key), let data = defaults.data(forKey: DraftWriter.storageKey(key)),
-              let saved = try? JSONDecoder().decode(Draft.self, from: data) else { return nil }
+        guard durable, stored.contains(key), let saved = decode(key) else { return nil }
         values[key] = saved
         return saved
+    }
+
+    private func decode(_ key: String) -> Draft? {
+        defaults.data(forKey: DraftWriter.storageKey(key)).flatMap { try? JSONDecoder().decode(Draft.self, from: $0) }
+    }
+
+    private func touch(_ key: String, now: Date = Date()) {
+        let time = now.timeIntervalSince1970
+        if time - (seen[key] ?? 0) >= 86_400 { seen[key] = time; seenDirty = true }
+    }
+
+    func prune(now: Date = Date()) {
+        guard durable else { return }
+        let time = now.timeIntervalSince1970
+        seen = (defaults.dictionary(forKey: DraftWriter.seenKey) as? [String: Double] ?? [:]).filter { stored.contains($0.key) }
+        for key in stored where seen[key] == nil { seen[key] = time; seenDirty = true }
+        func age(_ key: String) -> Double { time - (seen[key] ?? time) }
+        func content(_ key: String) -> Bool { decode(key).map { !$0.text.isEmpty || !($0.attachments ?? []).isEmpty } ?? false }
+        var expired = stored.filter { age($0) > Self.retention && (age($0) > Self.contentRetention || !content($0)) }
+        let kept = stored.subtracting(expired)
+        if kept.count > Self.cap {
+            let ranked = kept.map { (key: $0, content: content($0), age: age($0)) }.sorted { ($0.content ? 0 : 1, $0.age, $0.key) > ($1.content ? 0 : 1, $1.age, $1.key) }
+            expired.formUnion(ranked.prefix(kept.count - Self.cap).map(\.key))
+        }
+        guard !expired.isEmpty || seenDirty else { return }
+        writer.drain()
+        for key in expired {
+            stored.remove(key); seen.removeValue(forKey: key)
+            defaults.removeObject(forKey: DraftWriter.storageKey(key))
+        }
+        defaults.set(stored.sorted(), forKey: DraftWriter.indexKey)
+        defaults.set(seen, forKey: DraftWriter.seenKey)
+        seenDirty = false
     }
 
     func get(_ key: String) -> Draft { load(key) ?? Draft() }
 
     func recoverable(excluding key: String?) -> [Recovery] {
         Set(values.keys).union(stored).compactMap { id in
-            guard id != key, let draft = load(id), !draft.text.isEmpty || !(draft.attachments ?? []).isEmpty else { return nil }
+            guard id != key, let draft = load(id, touching: false), !draft.text.isEmpty || !(draft.attachments ?? []).isEmpty else { return nil }
             return Recovery(id: id, draft: draft)
         }.sorted { ($0.host, $0.title, $0.id) < ($1.host, $1.title, $1.id) }
     }
@@ -244,7 +282,7 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         values.removeValue(forKey: legacy)
         dirty.remove(legacy)
         if durable, stored.remove(legacy) != nil {
-            indexDirty = true
+            indexDirty = true; seen.removeValue(forKey: legacy); seenDirty = true
             writer.drain()
             defaults.removeObject(forKey: DraftWriter.storageKey(legacy))
         }
@@ -268,6 +306,7 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         guard durable else { return }
         dirty.insert(key)
         if stored.insert(key).inserted { indexDirty = true }
+        touch(key)
         guard pending == nil else { return }
         pending = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(Self.delay * 1_000_000_000))
@@ -281,19 +320,19 @@ struct ConversationInput: Codable, Identifiable, Equatable {
         var drafts: [String: Draft] = [:]
         for key in dirty { drafts[key] = values[key] }
         dirty.removeAll()
-        defer { indexDirty = false }
-        return DraftBatch(drafts: drafts, index: indexDirty ? stored.sorted() : nil)
+        defer { indexDirty = false; seenDirty = false }
+        return DraftBatch(drafts: drafts, index: indexDirty ? stored.sorted() : nil, seen: seenDirty ? seen : nil)
     }
 
     private func write() {
         pending = nil
-        guard durable, !dirty.isEmpty || indexDirty else { return }
+        guard durable, !dirty.isEmpty || indexDirty || seenDirty else { return }
         writer.save(batch())
     }
 
     func flush() {
         guard durable else { return }
-        let work = dirty.isEmpty && !indexDirty ? nil : batch()
+        let work = dirty.isEmpty && !indexDirty && !seenDirty ? nil : batch()
         writer.drain()
         if let work { writer.saveNow(work) }
     }
@@ -302,11 +341,13 @@ struct ConversationInput: Codable, Identifiable, Equatable {
 struct DraftBatch: @unchecked Sendable {
     var drafts: [String: ConversationDrafts.Draft]
     var index: [String]?
+    var seen: [String: Double]?
 }
 
 final class DraftWriter: @unchecked Sendable {
     static let legacyKey = "conversationDrafts.v1"
     static let indexKey = "conversationDrafts.v2.index"
+    static let seenKey = "conversationDrafts.v2.seen"
     static func storageKey(_ key: String) -> String { "conversationDrafts.v2." + key }
     private let defaults: UserDefaults
     private let queue = DispatchQueue(label: "airship.drafts", qos: .utility)
@@ -319,5 +360,6 @@ final class DraftWriter: @unchecked Sendable {
             if let data = try? encoder.encode(draft) { defaults.set(data, forKey: Self.storageKey(key)) }
         }
         if let index = batch.index { defaults.set(index, forKey: Self.indexKey) }
+        if let seen = batch.seen { defaults.set(seen, forKey: Self.seenKey) }
     }
 }

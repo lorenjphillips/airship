@@ -3,8 +3,48 @@ import Foundation
 struct Activity { init?(rawValue: String) { return nil }; var title: String { "" } }
 
 @main struct DraftHarness {
+    @MainActor static func pruning() throws {
+        let name = "airship-draft-prune-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: name)!
+        defer { defaults.removePersistentDomain(forName: name) }
+        let now = Date(), day = 86_400.0
+        func age(_ days: Double) -> Double { now.timeIntervalSince1970 - days * day }
+        let records: [(String, ConversationDrafts.Draft, Double?)] = [
+            ("studio|unit:recent", .init(deliveredIDs: ["sent"], title: "recent"), age(2)),
+            ("studio|unit:closed", .init(deliveredIDs: ["sent"], title: "closed"), age(45)),
+            ("studio|unit:unsent", .init(text: "Unsent words", title: "unsent"), age(45)),
+            ("studio|unit:ancient", .init(text: "Very old words", title: "ancient"), age(200)),
+            ("studio|unit:unstamped", .init(title: "unstamped"), nil),
+        ]
+        for (key, draft, _) in records { defaults.set(try JSONEncoder().encode(draft), forKey: DraftWriter.storageKey(key)) }
+        defaults.set(records.map(\.0), forKey: DraftWriter.indexKey)
+        defaults.set(Dictionary(uniqueKeysWithValues: records.compactMap { key, _, seen in seen.map { (key, $0) } }), forKey: DraftWriter.seenKey)
+        let drafts = ConversationDrafts(defaults: defaults)
+        drafts.configure(durable: true)
+        let kept = Set(defaults.stringArray(forKey: DraftWriter.indexKey) ?? [])
+        precondition(kept == ["studio|unit:recent", "studio|unit:unsent", "studio|unit:unstamped"], "Empty records for long-absent conversations and very old drafts are pruned")
+        precondition(defaults.data(forKey: DraftWriter.storageKey("studio|unit:closed")) == nil && defaults.data(forKey: DraftWriter.storageKey("studio|unit:ancient")) == nil, "Pruned records leave no data behind")
+        precondition(drafts.get("studio|unit:unsent").text == "Unsent words" && drafts.get("studio|unit:closed").deliveredIDs == nil)
+        let stamps = defaults.dictionary(forKey: DraftWriter.seenKey) as? [String: Double] ?? [:]
+        precondition(Set(stamps.keys) == kept && (stamps["studio|unit:unstamped"] ?? 0) >= now.timeIntervalSince1970 - 5, "Records without a stamp start aging now")
+        drafts.flush()
+        let touched = defaults.dictionary(forKey: DraftWriter.seenKey) as? [String: Double] ?? [:]
+        precondition((touched["studio|unit:unsent"] ?? 0) >= now.timeIntervalSince1970 - 5 && touched["studio|unit:recent"] == stamps["studio|unit:recent"], "Opening a conversation renews its record and leaves the others alone")
+        _ = drafts.recoverable(excluding: nil); drafts.flush()
+        precondition((defaults.dictionary(forKey: DraftWriter.seenKey) as? [String: Double])?["studio|unit:recent"] == stamps["studio|unit:recent"], "Listing saved drafts does not renew them")
+        for index in 0..<(ConversationDrafts.cap + 20) { drafts.put(.init(deliveredIDs: ["sent"], title: "bulk"), key: "studio|unit:bulk-\(index)") }
+        drafts.flush()
+        let reopened = ConversationDrafts(defaults: defaults)
+        reopened.configure(durable: true)
+        let bounded = Set(defaults.stringArray(forKey: DraftWriter.indexKey) ?? [])
+        precondition(bounded.count == ConversationDrafts.cap && bounded.contains("studio|unit:unsent"), "The record count is bounded and unsent text outlives empty records")
+        precondition(reopened.get("studio|unit:unsent").text == "Unsent words")
+        print("Draft records are pruned by age and count.")
+    }
+
     @MainActor static func main() throws {
         try reservations()
+        try pruning()
         try controlReceipts()
         let name = "airship-draft-tests-" + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!
