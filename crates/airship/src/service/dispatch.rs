@@ -20,14 +20,7 @@ pub(super) async fn dispatch_secret(
 ) -> ReplyResult {
     let result = dispatch_inner(service, caller, invocation, key, input, secret_input)
         .await
-        .map_err(|mut failure| {
-            if failure.code == "caller_unverified"
-                && let Some(reason) = caller.unverified_reason()
-            {
-                failure.message = reason.into();
-            }
-            failure
-        });
+        .map_err(|failure| explain(caller, failure));
     let mut reply = DispatchReply::from_result(result)?;
     if framework_cmds::is_read(invocation.command) {
         let home = service.home.clone();

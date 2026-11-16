@@ -1,16 +1,45 @@
 use super::*;
 
+pub(super) fn explain(caller: &VerifiedCaller, mut failure: ErrorRecord) -> ErrorRecord {
+    if failure.code == "caller_unverified"
+        && let Some(refusal) = caller.refusal()
+    {
+        failure.message = refusal.message().into();
+        if !failure.details.is_object() {
+            failure.details = json!({});
+        }
+        failure.details["reason"] = json!(format!("{refusal:?}"));
+        failure.hint.get_or_insert_with(|| {
+            "Run `airship whoami` from the same place to see how the service classifies this caller.".into()
+        });
+    }
+    failure
+}
+
+pub(super) fn refused(
+    command: &str,
+    host: &str,
+    caller: &VerifiedCaller,
+    failure: ErrorRecord,
+) -> Envelope {
+    Envelope::failure(command, host, explain(caller, failure))
+}
+
 pub(super) fn external(caller: &VerifiedCaller) -> Result<(), ErrorRecord> {
     caller
         .require_verified()
-        .map_err(|e| error(e.code(), e.to_string()))?;
-    if !matches!(caller.principal(), Principal::External { .. }) {
-        return Err(error(
+        .map_err(|e| explain(caller, error(e.code(), e.to_string())))?;
+    match caller.principal() {
+        Principal::External { .. } => Ok(()),
+        Principal::Unit { .. } => Err(error(
+            "operator_only",
+            "command requires the operator and this caller is a managed unit; run it from the app or a terminal outside managed panes",
+        )),
+        _ => Err(error(
             "operator_only",
             "command requires verified external authority",
-        ));
+        )),
     }
-    Ok(())
 }
 
 pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) -> io::Result<()> {
@@ -109,7 +138,8 @@ pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) ->
             let (_lease, mut file) = match admission {
                 Ok(admission) => admission,
                 Err(failure) => {
-                    let envelope = Envelope::failure("_upload", &service.host, failure);
+                    let envelope =
+                        Envelope::failure("_upload", &service.host, explain(&caller, failure));
                     return wire::send(
                         &mut stream,
                         Message::Reply {

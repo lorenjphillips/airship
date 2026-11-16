@@ -574,8 +574,8 @@ pub(super) async fn route(
         }
     }
     .await;
-    let envelope = result
-        .unwrap_or_else(|failure| Envelope::failure(invocation.command.wire(), &host, failure));
+    let envelope =
+        result.unwrap_or_else(|failure| refused(invocation.command.wire(), &host, caller, failure));
     reply(stream, id, envelope).await?;
     Ok(true)
 }
@@ -960,7 +960,7 @@ pub(super) async fn upload(
         Ok(message) => wire::send(stream, message).await,
         Err(mut failure) => {
             failure.details = json!({"request_key":key,"operation_id":accepted_operation.as_ref().map(|id|id.as_str()),"inspect":accepted_operation.as_ref().map_or_else(||format!("airship operation ls --host {host}"),|id|format!("airship operation show {} --host {host}",id.as_str()))});
-            let envelope = Envelope::failure("_upload", host, failure);
+            let envelope = Envelope::failure("_upload", host, explain(caller, failure));
             wire::send(
                 stream,
                 Message::Reply {
