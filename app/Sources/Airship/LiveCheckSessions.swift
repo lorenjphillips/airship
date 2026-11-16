@@ -163,6 +163,7 @@ extension LiveCheck {
         await pause(0.3)
         snapshot("new-thread-" + session.runtime)
         await chip(unit, name: name)
+        await model(unit, name: name)
         unit = await rename(unit, name: name)
         await retire(unit, name: name)
     }
@@ -183,6 +184,24 @@ extension LiveCheck {
         let applied = await wait(120, every: 0.1) { self.unit(unit)?.effort == effort && self.unit(unit)?.hasPending != true }
         record(name + ".chip.applied", ok: applied != nil, ms: applied.map { _ in (now - start) * 1000 }, budget: 45000,
                detail: applied != nil ? "the unit now runs with \(effort) effort" : "still pending: " + (self.unit(unit)?.pending?.display ?? "nothing pending") + " · activity " + (self.unit(unit)?.activity ?? "gone"))
+    }
+
+    private func model(_ unit: LiveUnit, name: String) async {
+        guard let row = self.unit(unit) else { record(name + ".model", ok: false, detail: "unit is gone"); return }
+        let agent = store.launchCatalog.snapshot.host(unit.host)?.agent(runtime: row.runtime ?? "", account: row.account ?? "")
+        let current = row.model ?? agent?.default_model ?? ""
+        guard let next = (agent?.models ?? []).first(where: { $0.hidden != true && $0.id?.hasPrefix("<") == false && $0.id != current })?.id else {
+            record(name + ".model", ok: true, detail: "not exercised: this host's roster offers no other model for " + (row.runtime ?? "this runtime")); return
+        }
+        let start = now
+        let result = await store.applyUnitSetting(["--model", next], unit: row, host: unit.host, now: false, done: ModelDisplay.readable(next))
+        let shown = await wait(15) { self.unit(unit)?.model == next || self.unit(unit)?.pending?["model"]?.string == next }
+        record(name + ".model", ok: result.succeeded && shown != nil, ms: shown.map { _ in (now - start) * 1000 }, budget: 3000,
+               detail: result.succeeded ? "model \(current.isEmpty ? "default" : current) → \(next) accepted" + (self.unit(unit)?.hasPending == true ? " as pending" : "") : (result.error?.message ?? "set failed"))
+        guard result.succeeded, shown != nil else { return }
+        let applied = await wait(120, every: 0.1) { self.unit(unit)?.model == next && self.unit(unit)?.hasPending != true }
+        record(name + ".model.applied", ok: applied != nil, ms: applied.map { _ in (now - start) * 1000 }, budget: 45000,
+               detail: applied != nil ? "the unit now runs \(next)" + (self.unit(unit)?.model_warning.map { " · warning: " + $0 } ?? "") : "still pending: " + (self.unit(unit)?.pending?.display ?? "nothing pending") + " · activity " + (self.unit(unit)?.activity ?? "gone"))
     }
 
     private func rename(_ unit: LiveUnit, name: String) async -> LiveUnit {
