@@ -88,7 +88,6 @@ pub fn load(home: &Path, uid: u32) -> Result<Option<Selector>> {
     };
     let selector: Selector = serde_json::from_slice(&bytes)?;
     if selector.format != 1
-        || selector.home_identity != home_identity(home)?
         || !["legacy", "migrating", "rust"].contains(&selector.engine.as_str())
         || selector.generation.len() != 32
         || !selector
