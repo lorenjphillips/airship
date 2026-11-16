@@ -51,9 +51,8 @@ where
     F: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<Value, ErrorRecord>>,
 {
-    let mut memos = MEMOS.lock().await;
     let revision = units::background_revision(service).await?;
-    if let Some(memo) = memos.iter().find(|memo| {
+    if let Some(memo) = MEMOS.lock().await.iter().find(|memo| {
         memo.home == service.home
             && memo.brief == brief
             && memo.revision == revision
@@ -62,6 +61,7 @@ where
         return Ok(memo.host.clone());
     }
     let host = build().await?;
+    let mut memos = MEMOS.lock().await;
     memos.retain(|memo| {
         !(memo.home == service.home && memo.brief == brief) && memo.built.elapsed() < FRESH
     });
