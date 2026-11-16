@@ -13,6 +13,8 @@ const SOAK: Duration = Duration::from_secs(8);
 const JOBS_LIMIT: u64 = 4;
 const CONNECTIONS_LIMIT: u64 = 33;
 const GROWTH_LIMIT: u64 = 4 * 1024 * 1024;
+const IDLE_WINDOW: Duration = Duration::from_secs(6);
+const IDLE_PROCESSOR_LIMIT: f64 = 0.6;
 
 fn footprint(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
     if Path::new("/proc").join(pid.to_string()).exists() {
@@ -39,6 +41,94 @@ fn footprint(pid: u32) -> Result<u64, Box<dyn std::error::Error>> {
                 .ok()
         })
         .ok_or_else(|| "footprint unavailable".into())
+}
+
+fn processor_seconds(pid: u32) -> Result<f64, Box<dyn std::error::Error>> {
+    if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+        let fields: Vec<&str> = stat
+            .rsplit_once(") ")
+            .ok_or("process stat unavailable")?
+            .1
+            .split_whitespace()
+            .collect();
+        let ticks = fields
+            .get(11)
+            .ok_or("user time unavailable")?
+            .parse::<f64>()?
+            + fields
+                .get(12)
+                .ok_or("system time unavailable")?
+                .parse::<f64>()?;
+        return Ok(ticks / 100.0);
+    }
+    let output = Command::new("/bin/ps")
+        .args(["-o", "time=", "-p", &pid.to_string()])
+        .stdin(Stdio::null())
+        .output()?;
+    let text = String::from_utf8(output.stdout)?;
+    let mut seconds = 0.0;
+    for part in text.trim().split(':') {
+        seconds = seconds * 60.0 + part.parse::<f64>()?;
+    }
+    Ok(seconds)
+}
+
+fn idle(fixture: &Fixture) -> bool {
+    fixture.run(&["ls"]).is_some_and(|reply| {
+        reply["data"]["units"].as_array().is_some_and(|units| {
+            units.len() == 2 && units.iter().all(|unit| unit["activity"] == "idle")
+        })
+    })
+}
+
+#[test]
+fn idle_units_and_a_watcher_cost_little_processor_time() -> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = Fixture::start("idle", "250")?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    let pid = fixture.children[0].id();
+    let work = fixture.root.join("work");
+    let work = work.to_str().ok_or("temporary path is not text")?;
+    for name in ["first", "second"] {
+        let reply = fixture
+            .run(&["start", name, "--runtime", "stub", "--cwd", work, "--idle"])
+            .ok_or("start produced no envelope")?;
+        assert_eq!(reply["ok"], true, "{}", reply["error"]);
+    }
+    let started = Instant::now();
+    while !idle(&fixture) {
+        if started.elapsed() > Duration::from_secs(20) {
+            return Err("units did not become idle".into());
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    fixture.spawn(
+        &[
+            "status",
+            "--host",
+            "all",
+            "--watch",
+            "--interval",
+            "2",
+            "--json",
+        ],
+        Stdio::null(),
+    )?;
+    std::thread::sleep(Duration::from_secs(3));
+    let before = processor_seconds(pid)?;
+    std::thread::sleep(IDLE_WINDOW);
+    let spent = processor_seconds(pid)? - before;
+    assert!(
+        fixture.children[0].try_wait()?.is_none(),
+        "service exited while idle"
+    );
+    assert!(idle(&fixture), "units left the idle state");
+    assert!(
+        spent < IDLE_PROCESSOR_LIMIT,
+        "idle service spent {spent:.2}s of processor time in {IDLE_WINDOW:?}"
+    );
+    Ok(())
 }
 
 #[test]
