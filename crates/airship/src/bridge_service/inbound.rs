@@ -138,6 +138,15 @@ async fn execute_request(
     let delegated = request.request();
     let invocation = &delegated.invocation;
     let result = match admit_target(service, delegated).await {
+        Ok(invocation) if invocation.command == CommandId::Status && flag(&invocation, "watch") => {
+            watch_hosts::changed_status(
+                service,
+                &mut caller,
+                &invocation,
+                delegated.body.as_deref(),
+            )
+            .await
+        }
         Ok(invocation) => {
             let provider = matches!(
                 invocation.command,

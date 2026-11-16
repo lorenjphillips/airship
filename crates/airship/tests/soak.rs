@@ -154,6 +154,7 @@ fn service_memory_and_job_count_stay_bounded_under_watch_load()
     let mut samples = 0;
     let mut peak_jobs = 0;
     let mut peak_connections = 0;
+    let mut peak_watchers = 0;
     while started.elapsed() < WARM + SOAK {
         let mut churn = fixture
             .command()
@@ -164,6 +165,11 @@ fn service_memory_and_job_count_stay_bounded_under_watch_load()
         churn.kill()?;
         churn.wait()?;
         let gauges = fixture.gauges().ok_or("service stopped answering")?;
+        peak_watchers = peak_watchers.max(
+            gauges["status_watchers"]
+                .as_u64()
+                .ok_or("status watcher gauge missing")?,
+        );
         peak_jobs = peak_jobs.max(gauges["jobs"].as_u64().ok_or("jobs gauge missing")?);
         peak_connections = peak_connections.max(
             gauges["connections"]
@@ -189,6 +195,10 @@ fn service_memory_and_job_count_stay_bounded_under_watch_load()
     assert!(
         peak_connections <= CONNECTIONS_LIMIT,
         "service held {peak_connections} connections"
+    );
+    assert!(
+        peak_watchers <= 3,
+        "service retained {peak_watchers} status subscriptions"
     );
     let growth = after.saturating_sub(before);
     assert!(

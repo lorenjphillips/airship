@@ -32,6 +32,8 @@ pub struct Pending {
     pub apply: String,
     pub operation: Option<String>,
     pub applied: bool,
+    #[serde(default)]
+    pub failure: Option<String>,
     pub applied_launch: Option<String>,
     pub armed: bool,
     revision: u64,
@@ -57,10 +59,16 @@ impl Pending {
     pub fn payload(&self) -> Value {
         json!({"pending_policy":self.key.random})
     }
+    pub fn matches_session(&self, unit: &Unit) -> bool {
+        match self.fence.session.as_ref() {
+            Some(session) => unit.session_id.as_ref() == Some(session),
+            None => unit.conversation_revision == 0,
+        }
+    }
     pub fn admission(&self, unit: &Unit, slots: u64, heavy_slots: u64) -> Result<Begin> {
         if unit.id != self.fence.unit
             || unit.launch_id != self.fence.launch
-            || unit.session_id != self.fence.session
+            || !self.matches_session(unit)
             || unit.phase != "live"
             || unit.session_id.is_none()
         {
@@ -105,6 +113,11 @@ pub enum Request {
         key: String,
         launch: String,
     },
+    Failed {
+        unit: String,
+        key: String,
+        reason: String,
+    },
     Arm {
         unit: String,
         key: String,
@@ -135,6 +148,7 @@ impl Request {
             } => unit.len() + key.len() + operation.len(),
             Self::Applied { unit, key, launch } => unit.len() + key.len() + launch.len(),
             Self::Arm { unit, key } => unit.len() + key.len(),
+            Self::Failed { unit, key, reason } => unit.len() + key.len() + reason.len(),
         })
     }
 }
@@ -169,13 +183,19 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             } else {
                 None
             };
+            let failure = match &request {
+                Request::Failed { reason, .. } => Some(reason.clone()),
+                _ => None,
+            };
             let (unit, key, operation) = match request {
                 Request::Operation {
                     unit,
                     key,
                     operation,
                 } => (unit, key, Some(operation)),
-                Request::Applied { unit, key, .. } => (unit, key, None),
+                Request::Applied { unit, key, .. } | Request::Failed { unit, key, .. } => {
+                    (unit, key, None)
+                }
                 Request::Arm { unit, key } => (unit, key, Some(String::new())),
                 _ => return Err(Error::InvalidRequest("pending policy request")),
             };
@@ -183,7 +203,12 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
             if pending.key.random != key {
                 return Ok(Reply::Updated);
             }
-            if let Some(operation) = operation {
+            if let Some(reason) = failure {
+                if pending.failure.as_ref() == Some(&reason) {
+                    return Ok(Reply::Updated);
+                }
+                pending.failure = Some(reason);
+            } else if let Some(operation) = operation {
                 if operation.is_empty() {
                     if pending.armed {
                         return Ok(Reply::Updated);
@@ -207,7 +232,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 "UPDATE runtime_pending_policy SET payload=?1 WHERE unit=?2",
                 params![serde_json::to_string(&pending)?, unit],
             )?;
-            transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.policy_changed',?2,?3,'public',?4,?5)",params![random_hex(16)?,unit,db(pending.revision)?,json!({"armed":pending.armed,"applied":pending.applied}).to_string(),db(now)?])?;
+            transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'runtime.policy_changed',?2,?3,'public',?4,?5)",params![random_hex(16)?,unit,db(pending.revision)?,json!({"armed":pending.armed,"applied":pending.applied,"failure":pending.failure}).to_string(),db(now)?])?;
             transaction.execute(
                 "UPDATE meta SET clock_floor=max(clock_floor,?1) WHERE singleton=1",
                 [db(now)?],
@@ -254,9 +279,9 @@ fn queue(connection: &mut Connection, change: Change, now: u64) -> Result<Reply>
     if !valid {
         return Err(Error::RevisionChanged);
     }
-    if read(&transaction, &change.fence.unit)?
-        .is_some_and(|pending| !pending.applied && pending.operation.is_some())
-    {
+    if read(&transaction, &change.fence.unit)?.is_some_and(|pending| {
+        !pending.applied && pending.failure.is_none() && pending.operation.is_some()
+    }) {
         return Err(Error::StoreBusy);
     }
     if change.dry_run {
@@ -285,6 +310,7 @@ fn queue(connection: &mut Connection, change: Change, now: u64) -> Result<Reply>
         apply: change.apply,
         operation: None,
         applied: false,
+        failure: None,
         applied_launch: None,
         armed: false,
         revision: 1,
@@ -361,6 +387,7 @@ pub(crate) fn queue_host_permissions(
             apply: apply.into(),
             operation: None,
             applied: false,
+            failure: None,
             applied_launch: None,
             armed: true,
             revision: 1,
@@ -459,6 +486,12 @@ mod host_permission_tests {
             closed: None,
             operation_id: "operation".into(),
         };
+        let mut unbound = pending.clone();
+        unbound.fence.session = None;
+        assert!(unbound.admission(&unit, 2, 1).is_ok());
+        let mut cleared = unit.clone();
+        cleared.conversation_revision = 1;
+        assert!(unbound.admission(&cleared, 2, 1).is_err());
         assert_ne!(unit.revision, pending.fence.unit_revision);
         let begin = pending.admission(&unit, 2, 1)?;
         let admitted = begin.spec.ok_or(Error::NotFound)?;
@@ -472,6 +505,22 @@ mod host_permission_tests {
             pending.admission(&replaced, 2, 1),
             Err(Error::RevisionChanged)
         ));
+        drop(transaction);
+        apply(
+            &mut connection,
+            Request::Failed {
+                unit: unit.id.clone(),
+                key: pending.key.random.clone(),
+                reason: "Conversation changed".into(),
+            },
+            1003,
+        )?;
+        assert_eq!(
+            read(&connection, &unit.id)?
+                .and_then(|pending| pending.failure)
+                .as_deref(),
+            Some("Conversation changed")
+        );
         Ok(())
     }
 }

@@ -450,6 +450,7 @@ pub struct Writer {
     thread: Option<JoinHandle<()>>,
     pending_bytes: Arc<AtomicUsize>,
     completed_revision: Arc<Mutex<Option<u64>>>,
+    changes: tokio::sync::watch::Sender<u64>,
 }
 
 impl Drop for Writer {

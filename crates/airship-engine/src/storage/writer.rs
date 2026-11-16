@@ -21,12 +21,14 @@ impl Writer {
         let (ready_tx, ready_rx) = mpsc::sync_channel(1);
         let completed_revision = Arc::new(Mutex::new(None));
         let published_revision = completed_revision.clone();
+        let (changes, _) = tokio::sync::watch::channel(0);
+        let changed = changes.clone();
         let thread =
             thread::Builder::new().name("storage-writer".into()).spawn(
                 move || match Database::open(paths, host_identity, clock, owner, limits) {
                     Ok(mut database) => {
                         if ready_tx.send(Ok(())).is_ok() {
-                            database.run(receiver, published_revision);
+                            database.run(receiver, published_revision, changed);
                         }
                     }
                     Err(error) => {
@@ -40,12 +42,21 @@ impl Writer {
                 thread: Some(thread),
                 pending_bytes: Arc::new(AtomicUsize::new(0)),
                 completed_revision,
+                changes,
             }),
             Err(error) => {
                 let _ = thread.join();
                 Err(error)
             }
         }
+    }
+
+    pub fn changes(&self) -> tokio::sync::watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    pub fn status_watchers(&self) -> usize {
+        self.changes.receiver_count()
     }
 
     pub fn completed_revision(&self) -> Option<u64> {

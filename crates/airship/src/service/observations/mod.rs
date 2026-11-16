@@ -713,8 +713,11 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
     if let Some(pending) = policy::pending(service, &unit.id).await?
         && !pending.applied
     {
-        value["pending"] =
-            json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});
+        if let Some(reason) = pending.failure {
+            value["model_warning"] = json!(reason);
+        } else {
+            value["pending"] = json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});
+        }
     }
     Ok(value)
 }

@@ -174,7 +174,7 @@ struct UnitComposerBar: View {
             if !runtime.isEmpty {
                 chip(.agent, ComposerLabels.agent(runtime: runtime, account: account, multiple: multiple), help: multiple ? "Switch account" : "Agent", editable: live && multiple, brand: ComposerLabels.brand(runtime))
                 chip(.model, ComposerLabels.model(pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", agent: agent) + (unit.hasPending ? " · pending" : ""),
-                     help: unit.hasPending ? "Change applies when the agent is next idle" : "Model and effort", editable: live)
+                     help: unit.model_warning ?? (unit.hasPending ? "Change applies when the agent is next idle" : "Model and effort"), editable: live)
             }
             if busy { ASpinner(size: 10, color: P.text3) }
         }

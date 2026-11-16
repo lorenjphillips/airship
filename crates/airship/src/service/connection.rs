@@ -594,6 +594,15 @@ pub(super) async fn finish(
                     .await
                     .map_err(io::Error::other)?;
                 }
+                if let Some((unit, _)) = &receipt.policy {
+                    let snapshot = units::snapshot(service)
+                        .await
+                        .map_err(|failure| io::Error::other(failure.message))?;
+                    if let Some(unit) = snapshot.units.iter().find(|row| &row.id == unit) {
+                        observations::request_input_observation(service, unit)
+                            .map_err(|failure| io::Error::other(failure.message))?;
+                    }
+                }
                 if let Some(operation) = &receipt.job {
                     let current = units::snapshot(service)
                         .await
