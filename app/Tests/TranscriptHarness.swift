@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 import SwiftUI
 
 struct TermTarget: Equatable, Sendable { var host: String; var target: String; var title: String }
@@ -50,7 +51,24 @@ final class PreparationHeartbeat: @unchecked Sendable {
         print("Opaque transcript cursors page and trim without dropping rows.")
     }
 
+    @MainActor static func rowInvalidation() {
+        let history = ChatHistory()
+        history.apply([TranscriptEvent(id: "stream", kind: "assistant", text: "Before"), TranscriptEvent(id: "stable", kind: "user", text: "Unchanged")])
+        let identities = history.items.map(ObjectIdentifier.init)
+        let changed = DispatchSemaphore(value: 0)
+        withObservationTracking { _ = history.items } onChange: { preconditionFailure("a delta republished the row collection") }
+        withObservationTracking { _ = history.items.map(\.kind) } onChange: { preconditionFailure("a text delta invalidated row spacing") }
+        withObservationTracking { _ = history.items[1].event } onChange: { preconditionFailure("a delta invalidated another row") }
+        withObservationTracking { _ = history.items[0].event } onChange: { changed.signal() }
+        history.apply([TranscriptEvent(id: "stream", kind: "assistant", text: "After **streaming**")])
+        precondition(changed.wait(timeout: .now()) == .success)
+        precondition(history.items.map(ObjectIdentifier.init) == identities)
+        precondition(history.items[0].event.text == "After **streaming**")
+        print("Transcript deltas invalidate only their persistent row")
+    }
+
     @MainActor static func main() async throws {
+        rowInvalidation()
         let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         let start = Date()
         let page = try JSONDecoder().decode(Envelope.self, from: data).data(as: TranscriptPage.self)!

@@ -99,8 +99,12 @@ struct ChatPane: View {
                             }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
                         }
                         let gaps = ChatRhythm.gaps(chat.history.items)
+                        let expanded = chat.history.expanded
+                        let previewExpanded = store.chatPreviewExpanded
+                        let findQuery = chat.find.open ? chat.find.query : ""
+                        let currentMatch = chat.find.open ? chat.find.current : nil
                         ForEach(chat.history.items) { item in
-                            ChatEventRow(item: item, expanded: chat.history.expanded.contains(item.id) != (store.chatPreviewExpanded && item.event.tool?.category == "edit"), findQuery: chat.find.open ? chat.find.query : "", currentMatch: chat.find.open && chat.find.current?.event == item.id ? chat.find.current?.range : nil, onToggle: { toggle(item.id) }) {
+                            ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch?.range : nil, onToggle: { toggle(item.id) }) {
                                 Task { await chat.full(item.event, target: term, store: store) }
                             }.equatable().padding(.bottom, gaps[item.id] ?? Space.scaled(18)).id(item.id)
                         }
@@ -139,15 +143,17 @@ struct ChatPane: View {
                     if userScrolling && new.offset < old.offset - 2 && !new.bottom { chat.history.browse() }
                     if userScrolling && new.top && !old.top && chat.history.browsing { page() }
                 }
-                .onChange(of: chat.history.revision) { _, _ in
-                    chat.observeQueue(chat.queue(unit), target: term)
-                    chat.find.update(chat.history.items)
-                    if let anchor = chat.contextAnchor {
-                        chat.contextAnchor = nil
-                        position.scrollTo(id: anchor, anchor: .top)
-                    } else if store.mock, let anchor = store.chatPreviewAnchor {
-                        chat.history.browse()
-                        position.scrollTo(id: anchor, anchor: .top)
+                .background {
+                    ChatRevisionObserver(history: chat.history) {
+                        chat.observeQueue(chat.queue(unit), target: term)
+                        chat.find.update(chat.history.items)
+                        if let anchor = chat.contextAnchor {
+                            chat.contextAnchor = nil
+                            position.scrollTo(id: anchor, anchor: .top)
+                        } else if store.mock, let anchor = store.chatPreviewAnchor {
+                            chat.history.browse()
+                            position.scrollTo(id: anchor, anchor: .top)
+                        }
                     }
                 }
                 .onChange(of: chat.find.revision) { _, _ in
@@ -395,6 +401,12 @@ struct ChatPane: View {
         return false
     }
 }
+private struct ChatRevisionObserver: View {
+    let history: ChatHistory
+    let action: () -> Void
+    var body: some View { Color.clear.onChange(of: history.revision) { _, _ in action() } }
+}
+
 private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool }
 
 struct ChatEventRow: View, Equatable {
