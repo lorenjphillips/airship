@@ -6,19 +6,12 @@ struct MoveSource: Equatable {
     var name: String
     var unitID: String? = nil
     var target: String { host + ":" + (unitID ?? name) }
-    var payload: String { unitID.map { "airship-move-v2\t\(host)\t\(name)\t" + $0 } ?? "airship-move\t\(host)\t\(name)" }
     static func recovery(_ move: MoveRecord) -> MoveSource? {
         guard move.state == "rolled_back", let host = move.from, !host.isEmpty,
               let id = move.unit_id, !id.isEmpty, let label = move.unit, !label.isEmpty else { return nil }
         let name = label.hasPrefix(host + ":") ? String(label.dropFirst(host.count + 1)) : label
         guard !name.isEmpty else { return nil }
         return MoveSource(host: host, name: name, unitID: id)
-    }
-    static func decode(_ text: String) -> MoveSource? {
-        let pieces = text.split(separator: "\t", omittingEmptySubsequences: false)
-        guard pieces.count == 3 && pieces[0] == "airship-move" || pieces.count == 4 && pieces[0] == "airship-move-v2" else { return nil }
-        guard pieces.dropFirst().allSatisfy({ !$0.isEmpty && !$0.contains(where: \.isNewline) }) else { return nil }
-        return MoveSource(host: String(pieces[1]), name: String(pieces[2]), unitID: pieces.count == 4 ? String(pieces[3]) : nil)
     }
 }
 struct PendingMove: Equatable {

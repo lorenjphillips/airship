@@ -37,6 +37,7 @@ import AppKit
                 ShellState.shared.activate(RowID.unit(host: h, name: u.displayName).key, s, focusTerminal: false)
                 // Existing composer/approval scenes model an operator who has taken over.
                 if u.needsTakeover, let target = s.terminal { s.takenOver.insert(s.takeoverKey(target)) }
+                if let target = s.terminal, !target.isPane { s.terminalModes[target.id] = false }
             }
         }
         @MainActor func clearUnits(_ s: AirshipStore) {
@@ -286,9 +287,6 @@ import AppKit
             Screen(name: "main-numbers", kind: .window, note: "⌘ held: number caps on the first nine units", prepare: { $0.showNumbers = true }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-stale", kind: .window, note: "status feed down: Reconnecting… in the sidebar, rows keep their last state", prepare: { $0.feedUp = false }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-evacuate", kind: .window, note: "the evacuate offer above the inbox", prepare: { $0.evacuateOffer = "Battery at 15% or less" }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "main-drag", kind: .window, note: "a unit being dragged; the other hosts show what dropping would do", prepare: { s in
-                if let (h, u) = unit(s, "build-auth") { s.startDrag(MoveSource(host: h, name: u.displayName)) }
-            }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "search", kind: .window, note: "the sidebar search (⌘F) narrowing rows, items and moves", prepare: { _ in ShellState.shared.filterText = "build" }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "main-selected", kind: .window, note: "↓ ↓ through the router: the second unit selected and its terminal showing", settle: 3.5, keys: "down,down") { s in AnyView(RootView().environment(s)) },
             Screen(name: "moves", kind: .window, note: "the Moves table: stuck moves first, with their actions", prepare: { s in
@@ -381,13 +379,10 @@ import AppKit
                 explorer(s)
                 if let t = s.terminal { s.fileTransfers[t.id] = FileTransfer(message: "Host unavailable", hint: "Reconnect the host, then drop the files again.", command: "airship upload /example/docs /example/src --host box-a --json", failed: true) }
             }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "explorer-recovery", kind: .window, note: "Earlier uploads retain separate copyable paths after a later upload fails", prepare: { s in
+            Screen(name: "explorer-recovery", kind: .window, note: "An upload that finished after the thread changed keeps its paths copyable", prepare: { s in
                 explorer(s)
                 if let t = s.terminal {
-                    s.fileTransfers[t.id] = FileTransfer(message: "Upload failed", hint: "Completed uploads remain available below.", command: "airship upload /example/notes.md --host box-a --json", failed: true, readyBatches: [
-                        ReadyFileBatch(id: "original-projection", title: t.title, paths: ["/uploads/design.md", "/uploads/source.swift"]),
-                        ReadyFileBatch(id: "next-projection", title: t.title, paths: ["/uploads/notes.md"])
-                    ])
+                    s.fileTransfers[t.id] = FileTransfer(message: "Files ready for \(t.title)", hint: "The thread changed during the upload. Copy the paths to use them.", command: "/uploads/design.md /uploads/source.swift", copyLabel: "Copy paths")
                 }
             }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "sidebar-hidden", kind: .window, note: "the terminal with the sidebar hidden (⌃⌘S)", settle: 3.5, prepare: { s in
@@ -694,7 +689,6 @@ import AppKit
         if env["AIRSHIP_PALETTE"] != nil { return "palette-query" }
         if env["AIRSHIP_NUMBERS"] == "1" { return "main-numbers" }
         if env["AIRSHIP_EVACUATE_OFFER"] != nil { return "main-evacuate" }
-        if env["AIRSHIP_DRAG"] != nil { return "main-drag" }
         return "main"
     }
 
@@ -768,7 +762,6 @@ import AppKit
     private static func applyLegacy(env: [String: String], store: AirshipStore) {
         if let query = env["AIRSHIP_PALETTE"] { store.paletteQuery = query }
         if let reason = env["AIRSHIP_EVACUATE_OFFER"] { store.evacuateOffer = reason }
-        if let source = env["AIRSHIP_DRAG"], let colon = source.firstIndex(of: ":") { store.startDrag(MoveSource(host: String(source[..<colon]), name: String(source[source.index(after: colon)...]))) }
     }
 
     private static func render(_ screen: Screen, store: AirshipStore, env: [String: String]) {
@@ -875,7 +868,7 @@ import AppKit
                         "awaitingFirstTranscript": store.chat.awaitingFirstTranscript,
                         "slashSelected": store.chat.composerCommands.selected,
                         "slashDismissed": store.chat.composerCommands.dismissed ?? "",
-                        "selectedTool": store.chat.selectedToolID ?? "", "terminalMode": store.terminal.map { store.terminalModes[$0.id] == true } ?? false,
+                        "selectedTool": store.chat.selectedToolID ?? "", "terminalMode": store.terminal.map { store.showsTerminal($0) } ?? false,
                         "responder": String(describing: type(of: w.firstResponder as Any)),
                         "explorerOpen": store.explorerOpen,
                         "composerFocused": w.firstResponder is PromptTextView, "draft": store.chat.draft,

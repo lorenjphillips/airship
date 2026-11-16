@@ -4,7 +4,7 @@ import AppKit
 struct UnitWorkspace: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
-    private var terminalMode: Bool { term.isPane || store.terminalModes[term.id] == true }
+    private var terminalMode: Bool { store.showsTerminal(term) }
     private var unit: Unit? { store.unitForDisplay(term) }
     var body: some View {
         Group {
@@ -13,6 +13,7 @@ struct UnitWorkspace: View {
                 LaneDetail(term: term, unit: unit)
             } else { ChatPane(term: term, chat: store.chat) }
         }
+        .modifier(FileDropTarget(target: term))
         .task(id: "\(store.chat.projectionIdentity(term, store: store))|\(terminalMode)|\(store.chatVisible)|\(store.termGeneration)|\(store.historyHit?.id ?? "")|\(unit?.isCommand == true)|\(store.chat.sessionIdentity(term, store: store))") {
             guard !Task.isCancelled, store.terminal?.id == term.id else { return }
             guard store.chatVisible, !terminalMode else { store.chat.close(); return }
@@ -205,7 +206,6 @@ struct ChatPane: View {
         .background(P.canvas)
         .clipped()
         .accessibilityLabel("Conversation with \(term.title)")
-        .modifier(FileDropZone(target: term, destination: .chat, highlightFromComposer: true, enabled: store.canCompose(term)))
         .task(id: commandIdentity + "|\(slashRequested)|\(store.canCompose(term))") {
             commands.invalidate(commandIdentity)
             if store.canCompose(term) && slashRequested { await commands.load(term, identity: commandIdentity, store: store) }
@@ -354,11 +354,7 @@ struct ChatPane: View {
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
                 ComposerAttachments(chat: chat, support: unit?.attachment_support)
-                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: true, onSend: { chat.send(term, store: store) }, onFiles: { urls in
-                    store.stageFiles(urls, target: term, destination: .chat)
-                }, onImage: { data in
-                    chat.attachImage(data, target: term, store: store)
-                }, onFileHover: { store.fileDropHover = $0 ? term.id : nil }, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)
+                ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: true, onSend: { chat.send(term, store: store) }, drops: store.fileDrops, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)
                     .frame(height: prompt)
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
@@ -625,7 +621,7 @@ struct ChatUnitMenu: View {
         [AMenuItem(store.explorerOpen ? "Hide Explorer" : "Show Explorer", key: Shortcuts.key(.toggleExplorer)) { store.toggleExplorer() },
          AMenuItem(Shortcuts.find(.details).title, key: Shortcuts.find(.details).menuEquivalent?.description) { details() },
          AMenuItem(Shortcuts.find(.restart).title, key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.commandTarget], host: term.host) }]
-        + store.hosts.filter { $0 != term.host && unit.isDraggable }.map { host in
+        + store.hosts.filter { store.movesEnabled && $0 != term.host && unit.isDraggable }.map { host in
             AMenuItem("Move to \(store.label(host))") { store.sheet = .move(PendingMove(source: MoveSource(host: term.host, name: unit.displayName, unitID: unit.unit_id), to: host)) }
         }
         + [AMenuItem(Shortcuts.find(.stop).title, key: Shortcuts.key(.stop), destructive: true, separatorBefore: true) { UnitActions.stop(term.host, unit, store) },

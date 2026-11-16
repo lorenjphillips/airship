@@ -29,17 +29,15 @@ final class NativeContractTests: XCTestCase {
         XCTAssertEqual(store.frames["box-b"]?.reachable, false)
     }
 
-    func testAttachPlanQuotesArgvAndHonorsEnvironment() throws {
-        let bytes = Data(#"{"argv":["tmux","-S","/fixture/socket name","attach-session","-t","%2"],"env":{"TMUX":null,"MODE":"a'b $(value)"},"cwd":"/fixture/work space"}"#.utf8)
-        let plan = try JSONDecoder().decode(AttachPlan.self, from: bytes)
-        let command = try XCTUnwrap(plan.command)
-        XCTAssertTrue(command.contains("unset TMUX"))
-        XCTAssertTrue(command.contains("cd '/fixture/work space' || exit 1"))
-        XCTAssertTrue(command.contains("export MODE='a'\\''b $(value)'"))
-        XCTAssertTrue(command.contains("exec tmux -S '/fixture/socket name' attach-session -t %2"))
-        for invalid in [#"{"argv":[]}"#, #"{"argv":["tool"],"env":{"BAD;KEY":"value"}}"#, #"{"argv":["tool"],"cwd":"relative"}"#] {
-            XCTAssertNil(try JSONDecoder().decode(AttachPlan.self, from: Data(invalid.utf8)).command)
-        }
+    func testTerminalAttachRunsTheCLIDirectlyAndQuotesEveryArgument() {
+        var unit = Unit(name: "it's a unit", role: "agent", runtime: "stub")
+        unit.unit_id = "unit $(id)"
+        let attachment = TerminalAttachment(target: TermTarget(host: "box a", target: "it's a unit", title: "unit"), unit: unit)
+        XCTAssertEqual(attachment.arguments, ["attach", "unit $(id)", "--host", "box a"])
+        XCTAssertEqual(attachment.command(cli: "/fixture/bin dir/airship", exitMarker: "/fixture/tmp/marker 1"),
+                       "/bin/sh -c " + Shell.q("'/fixture/bin dir/airship' attach 'unit $(id)' --host 'box a'; /usr/bin/touch '/fixture/tmp/marker 1'"))
+        XCTAssertFalse(attachment.arguments.contains("--dry-run"))
+        XCTAssertFalse(attachment.arguments.contains("--json"))
     }
 
     func testFlagLikeAttachmentValuesDoNotConsumeGlobalFlags() {

@@ -35,9 +35,9 @@ final class PaneSelectionTests: XCTestCase {
                 XCTAssertEqual(ShellState.shared.selection, row)
                 XCTAssertEqual(store.terminal?.host, host)
                 XCTAssertEqual(store.terminal?.target, pane.paneRef)
-                XCTAssertEqual(store.terminalModes[store.terminal!.id], true)
+                XCTAssertTrue(store.showsTerminal(store.terminal!))
                 XCTAssertEqual(ShellState.shared.shownKey(store), row.key)
-                XCTAssertEqual(CLIArgs.full(AttachPlan.arguments(for: store.terminal!), host: host), ["attach", pane.paneRef, "--dry-run", "--host", host, "--json"])
+                XCTAssertEqual(store.terminalAttachment(store.terminal!).arguments, ["attach", pane.paneRef, "--host", host])
             }
         }
     }

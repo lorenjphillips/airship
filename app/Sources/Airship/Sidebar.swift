@@ -220,24 +220,6 @@ struct SidebarHostSection: View {
                 .help((f.warningMessage(code) ?? "The framework was not found on \(store.label(host)), so lane roles are off until it is installed or compatible") + " · Settings › Defaults")
                 .contextMenu { PanelMenuItems(items: [AMenuItem("Framework Settings…") { store.settingsTab = "Defaults"; store.settingsOverridesOpen = true; store.settingsOpen = true }]) }
         }
-        if let source = store.drag, source.host != host { dropState }
-    }
-
-    /// While a unit is dragged: what dropping it here would do (the move preflight's verdict for this host).
-    @ViewBuilder private var dropState: some View {
-        if let c = store.dropChecks[host] {
-            if c.verdict == "fail" {
-                Label(c.headline ?? c.checks?.first { $0.grade == "fail" }?.heading ?? "Cannot move here", systemImage: "xmark.circle").foregroundStyle(P.badFg).lineLimit(1)
-            } else if c.verdict == "wait" {
-                Label("Waits: \(c.headline ?? "idle")", systemImage: "clock").foregroundStyle(P.warnFg).lineLimit(1)
-            } else {
-                let n = (c.checks ?? []).filter { $0.grade == "warn" }.count
-                Label(n > 0 ? "Drop to move · \(n) \(n == 1 ? "warning" : "warnings")" : "Drop to move", systemImage: "arrow.down.to.line")
-                    .foregroundStyle(n > 0 ? P.warnFg : P.accent).lineLimit(1)
-            }
-        } else {
-            HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Checking…").foregroundStyle(P.text2) }
-        }
     }
 
     @ViewBuilder private func panes(_ status: HostStatus?) -> some View {
@@ -275,7 +257,7 @@ struct SidebarHostSection: View {
 }
 
 /// The host header: its label plus a nondefault permission mode (amber for Full Access).
-/// Default policy remains in help and the Permissions sheet. Right-click for the host menu; drop a unit on it to move the unit here.
+/// Default policy remains in help and the Permissions sheet. Right-click for the host menu.
 struct SidebarHostHeader: View {
     @Environment(AirshipStore.self) private var store
     let host: String
@@ -296,10 +278,6 @@ struct SidebarHostHeader: View {
         .help(tooltip)
         .contentShape(Rectangle())
         .contextMenu { PanelMenuItems(items: HostMenu.items(host, store)) }
-        .dropDestination(for: String.self) { items, _ in
-            guard let text = items.first, let source = MoveSource.decode(text) else { return false }
-            store.drop(source, to: host); return true
-        }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(label), \(PermissionMark.label(store.permissions(host)?.mode))")
     }
@@ -396,11 +374,11 @@ struct UnitSidebarRow: View {
                 }
             }
         }
-        .opacity(unit.activity == "moving" || store.drag == source ? 0.55 : 1)
+        .opacity(unit.activity == "moving" ? 0.55 : 1)
         .help(tooltip)
         .contextMenu {
             PanelMenuItems(items: menuHead)
-            Menu("Move To") { PanelMenuItems(items: moveItems) }.disabled(!unit.isDraggable || store.hosts.count < 2)
+            if store.movesEnabled { Menu("Move To") { PanelMenuItems(items: moveItems) }.disabled(!unit.isDraggable || store.hosts.count < 2) }
             PanelMenuItems(items: menuTail)
         }
         .popover(isPresented: $details, arrowEdge: .trailing) { PanelUnitDetails(host: host, unit: unit) }
@@ -409,14 +387,6 @@ struct UnitSidebarRow: View {
             if r == rowID, !isOpen { ShellState.shared.detailsRequest = nil; details = true }
         }
         .onChange(of: details) { _, open in if KeyRouter.debug { NSLog("Airship keys: details %@ %@", rowID.key, open ? "open" : "closed") } }
-        .itemProvider {
-            guard unit.isDraggable else { return nil }
-            store.beginDrag(source); return NSItemProvider(object: source.payload as NSString)
-        }
-        .dropDestination(for: String.self) { items, _ in
-            guard let text = items.first, let s = MoveSource.decode(text), s.host != host else { return false }
-            store.drop(s, to: host); return true
-        }
     }
 
     private var isOpen: Bool { store.terminal?.host == host && store.terminal?.target == unit.displayName }
@@ -628,16 +598,12 @@ struct PaneSidebarRow: View {
         .help([pane.statusLabel, pane.activity_reason, pane.command, pane.cwd, pane.last_line, pane.adoptable?.reason].compactMap { $0 }.joined(separator: "\n"))
         .contextMenu {
             PanelMenuItems(items: menu)
-            Menu("Move To") { PanelMenuItems(items: moveItems) }.disabled(!canMove || store.hosts.count < 2)
+            if store.movesEnabled { Menu("Move To") { PanelMenuItems(items: moveItems) }.disabled(!canMove || store.hosts.count < 2) }
             PanelMenuItems(items: [AMenuItem("Details", separatorBefore: true) { details = true }])
         }
         .popover(isPresented: $details, arrowEdge: .trailing) { detailsBody }
         .onChange(of: ShellState.shared.detailsRequest) { _, value in
             if value?.key == key { ShellState.shared.detailsRequest = nil; details = true }
-        }
-        .itemProvider {
-            guard canMove else { return nil }
-            let source = MoveSource(host: host, name: pane.paneRef); store.beginDrag(source); return NSItemProvider(object: source.payload as NSString)
         }
     }
 

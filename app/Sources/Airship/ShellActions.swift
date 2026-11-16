@@ -43,7 +43,7 @@ import AppKit
         let listLive = st.listFocused(s) && !st.terminalFocused && !st.explorerFocused
         // A Terminal detail may briefly have the window, rather than Ghostty, as responder.
         // Its visible unit controls still work by click; scoped Stop/Close keys stay with the runtime.
-        let terminalDetail = s.terminal.map { s.terminalModes[$0.id] == true } == true && !st.sidebarFocused
+        let terminalDetail = s.terminal.map { s.showsTerminal($0) } == true && !st.sidebarFocused
         switch id {
         case .reconnect: return true
         case .savedDrafts: return true
@@ -80,7 +80,7 @@ import AppKit
         case .closeToHistory: return !terminalDetail && (listLive || (chatLive(s) && !st.fieldFocused)) && s.sheet == nil && currentUnit(s) != nil
         case .sendMessage, .restart, .rename, .copyName, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
         case .refreshContext, .autoNudges: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.refresh == true
-        case .move: return listLive && s.sheet == nil && currentUnit(s)?.1.isDraggable == true && s.hosts.count > 1
+        case .move: return s.movesEnabled && listLive && s.sheet == nil && currentUnit(s)?.1.isDraggable == true && s.hosts.count > 1
         case .removeHost: return listLive && s.sheet == nil && currentHost(s).map { h in s.inventory.first { $0.id == h }?.isLocal != true } == true
         case .permissions, .hostModels, .doctor, .reap, .evacuate: return listLive && s.sheet == nil && currentHost(s) != nil
         default: return false
@@ -90,7 +90,7 @@ import AppKit
         s.pendingSession.map { $0.target == nil && !$0.busy } == true && s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys
     }
     static func chatLive(_ s: AirshipStore) -> Bool {
-        s.terminal != nil && !s.terminal!.isPane && s.terminalModes[s.terminal!.id] != true && s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys
+        s.terminal != nil && !s.terminal!.isPane && !s.showsTerminal(s.terminal!) && s.sheet == nil && !s.settingsOpen && !PreviewWindow.ownsScopedKeys
     }
     static func lastReply(_ s: AirshipStore) -> String? {
         s.chat.history.items.last { $0.event.kind == "assistant" && $0.event.text?.isEmpty == false }?.event.text
@@ -207,7 +207,7 @@ import AppKit
             if enabled(id, s) { NotificationCenter.default.post(name: .airshipSessionChip, object: id == .sessionNext ? 1 : -1) }
         case .chatMode:
             if let draft = s.pendingSession, draftOpen(s) { Task { await s.launchDraft(draft, terminal: true) }; return }
-            if let target = s.terminal, !target.isPane { s.terminalModes[target.id] = !(s.terminalModes[target.id] == true) }
+            if let target = s.terminal, !target.isPane { s.terminalModes[target.id] = !s.showsTerminal(target) }
         case .toggleExplorer: if s.terminal != nil { s.toggleExplorer() }
         case .fontBigger: ZoomState.shared.step(1); logZoom()
         case .fontSmaller: ZoomState.shared.step(-1); logZoom()

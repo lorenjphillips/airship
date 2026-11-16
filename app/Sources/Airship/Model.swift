@@ -695,13 +695,6 @@ struct ModelsDefaults: Codable, Equatable {
 
 struct HostCheck: Codable, Equatable { var verdict: String?; var headline: String?; var lands_at: String?; var checks: [Check]? }
 
-struct MoveCheckAll: Codable {
-    var unit: String?
-    var from: String?
-    var source: CheckReport?
-    var hosts: [String: HostCheck]?
-}
-
 struct PathWhy: Codable, Equatable, Hashable { var path: String?; var why: String? }
 
 struct CarryCounts: Codable, Equatable {

@@ -101,8 +101,9 @@ final class TranscriptTests: XCTestCase {
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
         store.openTerminal("studio", "planner")
         let target = store.terminal!
+        store.terminalModes[target.id] = false
         await store.chat.open(target, store: store)
-        XCTAssertNotEqual(store.terminalModes[target.id], true)
+        XCTAssertFalse(store.showsTerminal(target))
         XCTAssertNotNil(store.chat.unavailable)
         XCTAssertFalse(cli.calls.contains { $0.contains("--follow") })
         store.terminalModes[target.id] = false

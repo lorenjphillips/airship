@@ -127,7 +127,7 @@ import Observation
         return drafts.recoverable(excluding: store.terminal?.id == draftTarget ? draftKey : nil)
     }
     func canRecoverDraft(_ entry: ConversationDrafts.Recovery? = nil, store: AirshipStore) -> Bool {
-        guard let target = store.terminal, !target.isPane, store.terminalModes[target.id] != true else { return false }
+        guard let target = store.terminal, !target.isPane, !store.showsTerminal(target) else { return false }
         guard entry?.canRecover(on: target.host) != false else { return false }
         return store.canCompose(target) && store.historyHit == nil && contextSession == nil && draftTarget == target.id
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
@@ -194,7 +194,7 @@ import Observation
     func reconnect(_ target: TermTarget, store: AirshipStore) {
         guard stream == nil, !loading, contextSession == nil, store.active, store.chatVisible,
               failure?.error?.details?["resync"]?.bool != true,
-              store.terminal?.id == target.id, store.terminalModes[target.id] != true else { return }
+              store.terminal?.id == target.id, !store.showsTerminal(target) else { return }
         Task { await open(target, store: store, restarting: false) }
     }
 
@@ -210,7 +210,7 @@ import Observation
         unavailable = nil; unavailableReason = nil; failure = nil
     }
     func open(_ target: TermTarget, store: AirshipStore, restarting: Bool = true) async {
-        guard store.active, store.terminal?.id == target.id, !target.isPane, store.terminalModes[target.id] != true else { return }
+        guard store.active, store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
         selectDraft(target, store: store)
         let projection = projectionIdentity(target, store: store)
         let identity = projection + "|" + String(store.termGeneration)
@@ -411,7 +411,7 @@ import Observation
         dialogToken = UUID(); dialog = nil; dialogOutput = nil; dialogFailure = nil
     }
     func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
-        guard store.terminal?.id == target.id, !target.isPane, store.terminalModes[target.id] != true else { return }
+        guard store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
         guard let blocked, store.chatVisible else { clearDialog(); return }
         guard store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1.blocked?.fingerprint == blocked.fingerprint else { return }
         dialogToken = UUID(); let reading = dialogToken

@@ -73,18 +73,21 @@ extension ChatSession {
             }
         }
     }
+    func saveImage(_ data: Data) -> URL? {
+        guard data.count <= 20 * 1024 * 1024 else { return nil }
+        let url = attachmentDirectory.appendingPathComponent("Pasted image \(UUID().uuidString).png")
+        do {
+            try FileManager.default.createDirectory(at: attachmentDirectory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try data.write(to: url, options: .atomic)
+            return url
+        } catch { return nil }
+    }
     func attachImage(_ data: Data, target: TermTarget, store: AirshipStore, scope: String? = nil) {
         guard !store.mock else { return }
         let scope = scope ?? attachmentScope(target, store: store)
-        do {
-            let root = attachmentDirectory
-            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            guard data.count <= 20 * 1024 * 1024 else { throw AttachmentIssue(message: "Image exceeds 20 MiB", hint: "Resize the image before pasting it.") }
-            let url = root.appendingPathComponent("Pasted image \(UUID().uuidString).png")
-            try data.write(to: url, options: .atomic)
-            attachFiles([url], target: target, store: store, scope: scope)
-        } catch {
-            attachmentFailed(.local("attachment_upload_failed", "Could not save pasted image", hint: "Save the image as a file and attach it again."), command: ["help", "send"], target: target, scope: scope)
+        if let url = saveImage(data) { attachFiles([url], target: target, store: store, scope: scope) }
+        else {
+            attachmentFailed(.local("attachment_upload_failed", "Could not save pasted image", hint: "Images are limited to 20 MiB. Save the image as a file and attach it again."), command: ["help", "send"], target: target, scope: scope)
         }
     }
     func chooseAttachments(target: TermTarget, store: AirshipStore) {
