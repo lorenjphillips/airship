@@ -3,9 +3,9 @@ import XCTest
 
 final class NativeContractTests: XCTestCase {
     func testResyncAndAnsweredHostFailures() {
-        guard case .resync = FeedParser.parse(Data(#"{"schema":"airship/v1","command":"status","event":{"type":"resync_required"}}"#.utf8)).0 else { return XCTFail("resync") }
+        guard case .resync = FeedParser.parse(Data(#"{"schema":"airship/v1","command":"status","event":{"type":"resync_required"}}"#.utf8)) else { return XCTFail("resync") }
         let bytes = Data(#"{"schema":"airship/v1","command":"status","event":{"type":"host_error","host":"box-a","reachable":true,"error":{"kind":"refused","code":"version_skew","message":"Upgrade peer"}}}"#.utf8)
-        guard case .hostError(let id, let error, _) = FeedParser.parse(bytes).0 else { return XCTFail("host error") }
+        guard case .hostError(let id, let error, _) = FeedParser.parse(bytes) else { return XCTFail("host error") }
         XCTAssertEqual(id, "box-a")
         XCTAssertEqual(error.kind, "refused")
         XCTAssertEqual(error.reachable, true)

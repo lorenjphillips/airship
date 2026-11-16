@@ -81,7 +81,7 @@ import Observation
     func persistDraft() {
         guard !restoringDraft, let key = draftKey else { return }
         drafts.put(.init(text: draft, session: draftSession, slashSelection: composerCommands.selected,
-                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: Array(deliveredQueueIDs), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs, boundSession: boundSession, binding: draftBinding, title: draftTitle), key: key)
+                         slashDismissed: composerCommands.dismissed, failure: sendFailure, command: failedSendCommand, deliveredIDs: deliveredQueueIDs.sorted(), attachments: draftAttachments, attachmentFailure: attachmentFailure, attachmentCommand: attachmentCommand, inputs: inputs, boundSession: boundSession, binding: draftBinding, title: draftTitle), key: key)
     }
     func selectDraft(_ target: TermTarget, store: AirshipStore) {
         drafts.configure(durable: !store.mock && durableDrafts)
@@ -203,7 +203,7 @@ import Observation
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close() { persistDraft(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; loadingTail = false; paging = false; deferred = [] }
+    func close() { persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; loadingTail = false; paging = false; deferred = [] }
     func invalidateProjection() {
         close(); history.reset(); transcriptSession = nil; currentProjection = nil
         find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil

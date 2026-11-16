@@ -66,8 +66,20 @@ enum ConnectionPhase: String {
 }
 
 @MainActor @Observable final class AirshipStore {
-    var inventory: [InventoryHost] = []
-    var frames: [String: HostStatus] = [:] { didSet { refreshStale() } }
+    var inventory: [InventoryHost] = [] { didSet { rebuildRows() } }
+    @ObservationIgnored private let frameTable = HostFrames()
+    var frames: HostFrames {
+        get { frameTable }
+        set { frameTable.replace(with: newValue) }
+    }
+    private(set) var units: [(String, Unit)] = []
+    private(set) var decisions: [(String, Decision)] = []
+    @ObservationIgnored private let snapshots: SnapshotCache
+    @ObservationIgnored private var historyUnits: [String: Set<String>] = [:]
+    private var supportingLoaded = false
+    private var supportingLoading = false
+    private var inventoryLive = false
+    private var ensuredService = false
     @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
     private var frameTimes: [String: Double] = [:]
     var feedUp = false { didSet { refreshStale() } }
@@ -185,7 +197,7 @@ enum ConnectionPhase: String {
     private var frameworkIdentity: [String: String] = [:]
     private var toastGeneration = 0
 
-    init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard, feedsEnabled: Bool? = nil) {
+    init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard, feedsEnabled: Bool? = nil, snapshotDirectory: URL? = nil) {
         sessionPreferences = preferences
         self.feedsEnabled = feedsEnabled ?? (runner == nil)
         chat = ChatSession(draftPreferences: preferences, durableDrafts: runner == nil)
@@ -195,6 +207,28 @@ enum ConnectionPhase: String {
         cli = runner ?? (mock ? MockCLI(fixtures: fixtures) : CLI(path: CLILocator.locate(env: env, override: UserDefaults.standard.string(forKey: CLILocator.overrideKey))))
         answers = AnswerQueue(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("queued-answers.json"))
         notifier = Notifier(url: mock || runner != nil ? nil : AirshipPaths.support.appendingPathComponent("notified.json"), enabled: !mock && runner == nil)
+        snapshots = SnapshotCache(directory: mock ? nil : snapshotDirectory ?? (runner != nil ? nil : AirshipPaths.support.appendingPathComponent("Snapshots", isDirectory: true)))
+        frameTable.onChange = { [weak self] _ in self?.refreshStale(); self?.rebuildRows() }
+        restoreSnapshot()
+    }
+
+    private func restoreSnapshot() {
+        let cached = snapshots.load()
+        guard !cached.inventory.isEmpty else { return }
+        inventory = cached.inventory
+        localHost = cached.inventory.first(where: \.isLocal)?.id
+        for (host, saved) in cached.hosts {
+            lastSeen[host] = Date(timeIntervalSince1970: saved.saved)
+            frameTable[host] = saved.status
+        }
+    }
+
+    private func rebuildRows() {
+        let order = hosts
+        let nextUnits = order.flatMap { h in (frameTable[h]?.units ?? []).map { (h, $0) } }
+        if !nextUnits.elementsEqual(units, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { units = nextUnits }
+        let nextDecisions = order.flatMap { h in (frameTable[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving || $0.isDeliveryUnknown }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) }
+        if !nextDecisions.elementsEqual(decisions, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { decisions = nextDecisions }
     }
 
     var hosts: [String] {
@@ -212,8 +246,6 @@ enum ConnectionPhase: String {
         let next = Set(frames.keys.filter { stale($0, now: healthTime) })
         if next != staleHosts { staleHosts = next }
     }
-    var units: [(String, Unit)] { hosts.flatMap { h in (frames[h]?.units ?? []).map { (h, $0) } } }
-    var decisions: [(String, Decision)] { hosts.flatMap { h in (frames[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving || $0.isDeliveryUnknown }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) } }
     var unattendedCount: Int { hosts.filter { permissions($0)?.mode == "unattended" }.count }
     /// Every host has reported and none runs a unit: the list shows one empty state instead of per-host "No units" (§6.7).
     var allHostsEmpty: Bool { !hosts.isEmpty && units.isEmpty && hosts.allSatisfy { frames[$0] != nil } }
@@ -228,50 +260,57 @@ enum ConnectionPhase: String {
         connectionFailure = nil
         onboarding = nil
         feedFailures = 0
+        supportingLoaded = false; supportingLoading = false; inventoryLive = false; ensuredService = false
         rosterCache.removeAll()
         readGenerations.removeAll()
         if let requested = ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"].flatMap(Int.init), (1...4).contains(requested) { onboarding = requested; return }
         guard cli.path != nil else { onboarding = 1; return }
-        let version = await cli.run(["version"])
-        guard launchID == id else { return }
-        guard version.succeeded else { failConnection(version, args: ["version"]); return }
+        connection = frames.isEmpty ? .connecting : .reconnecting
+        startFeed(id)
+        await loadSupporting(id)
+    }
+
+    private func loadSupporting(_ id: UUID) async {
+        supportingLoading = true
+        defer { if launchID == id { supportingLoading = false } }
+        async let versionRead = cli.run(["version"])
+        async let doctorRead = cli.run(["doctor"])
+        async let inventoryRead = reloadInventory(report: false)
+        async let frameworkRead = reloadFramework(report: false)
+        let (version, doctor, inventory, framework) = await (versionRead, doctorRead, inventoryRead, frameworkRead)
+        guard launchID == id, !Task.isCancelled else { return }
+        guard version.succeeded else { stopFeed(); failConnection(version, args: ["version"]); return }
         let v = version.data(as: VersionInfo.self)
         cliVersion = v?.version ?? "unknown"
-        guard v?.schema == Schema.id, Schema.version(cliVersion, atLeast: Schema.minCLI) else { onboarding = 2; return }
-        connection = frames.isEmpty ? .connecting : .reconnecting
-        if !mock {
-            let status = await cli.run(["service", "status"])
+        guard v?.schema == Schema.id, Schema.version(cliVersion, atLeast: Schema.minCLI) else { stopFeed(); onboarding = 2; return }
+        if !mock, inventory.code == "service_unavailable" {
+            if AppIdentity.isDevelopment || ensuredService { failConnection(inventory, args: ["service", "status"]); return }
+            ensuredService = true
+            connection = .starting
+            let ready = await cli.run(["service", "ensure", "--operator"])
             guard launchID == id, !Task.isCancelled else { return }
-            localHost = status.data?["host"]?.string ?? localHost
-            if !status.succeeded || status.data?["ready"]?.bool != true {
-                if AppIdentity.isDevelopment {
-                    failConnection(status.succeeded ? .local("service_unavailable", "The Airship service is not ready", hint: "Start the installed service, then reconnect.") : status, args: ["service", "status"])
-                    return
-                }
-                connection = .starting
-                let ready = await cli.run(["service", "ensure", "--operator"])
-                guard launchID == id, !Task.isCancelled else { return }
-                guard ready.succeeded else {
-                    if ready.error?.details?["reason"]?.string == "not_registered" { onboarding = 4 }
-                    failConnection(ready, args: ["service", "ensure", "--operator"])
-                    return
-                }
-                localHost = ready.data?["host"]?.string ?? localHost
+            guard ready.succeeded else {
+                if ready.error?.details?["reason"]?.string == "not_registered" { onboarding = 4 }
+                failConnection(ready, args: ["service", "ensure", "--operator"])
+                return
             }
+            connection = frames.isEmpty ? .connecting : .reconnecting
+            feed?.restart()
+            await loadSupporting(id)
+            return
         }
-        connection = .connecting
-        startFeed(id)
-        let doctor = await cli.run(["doctor"])
-        guard launchID == id, !Task.isCancelled else { return }
         doctorChecks = doctor.data(as: CheckReport.self)?.checks ?? []
         if doctorChecks.contains(where: { $0.grade == "fail" && ["tmux.missing", "tmux.version"].contains($0.id ?? "") }) { onboarding = 3; return }
         if doctorChecks.contains(where: { $0.grade == "fail" && $0.id == "init.missing" }) { onboarding = 4; return }
-        if !doctor.succeeded { show(doctor, args: ["doctor"]) }
         onboarding = nil
-        await reloadInventory()
-        guard launchID == id else { return }
-        await reloadFramework()
+        supportingLoaded = inventory.succeeded && framework.succeeded
+        if supportingLoaded, feedUp { connectionFailure = nil }
+        if let failed = [("doctor", doctor), ("host ls", inventory), ("framework describe", framework)].first(where: { !$0.1.succeeded }) {
+            show(failed.1, args: failed.0.split(separator: " ").map(String.init))
+        }
     }
+
+    private func stopFeed() { feed?.stop(); feed = nil; feedUp = false }
 
     private func startFeed(_ id: UUID) {
         guard feedsEnabled else { return }
@@ -293,7 +332,7 @@ enum ConnectionPhase: String {
         for raw in text.split(separator: "\n") {
             guard let value = try? JSONDecoder().decode(JSONValue.self, from: Data(raw.utf8)),
                   let data = try? JSONEncoder().encode(Fixtures.relativize(value)) else { return false }
-            let line = FeedParser.parse(data).0
+            let line = FeedParser.parse(data)
             if case .invalid = line { return false }
             apply(line)
         }
@@ -301,9 +340,15 @@ enum ConnectionPhase: String {
     }
 
     func feedState(_ up: Bool) {
+        let recovered = up && !feedUp
         feedUp = up
-        if up { feedFailures = 0; connection = .connected }
-        else {
+        if up {
+            feedFailures = 0; connection = .connected
+            if recovered, !supportingLoaded, !supportingLoading, feed != nil, onboarding == nil, connectionFailure == nil || CLIArgs.connectionFailure(connectionFailure ?? .success()) {
+                let id = launchID
+                Task { if launchID == id { await loadSupporting(id) } }
+            }
+        } else {
             laneDetails.invalidate()
             frameTimes.removeAll()
             feedFailures += 1
@@ -351,27 +396,42 @@ enum ConnectionPhase: String {
         return connection == .connected && !isStale(host)
     }
 
-    func reloadInventory() async {
+    @discardableResult func reloadInventory(report: Bool = true) async -> Envelope {
         let id = launchID
         let reading = UUID(); readGenerations["inventory"] = reading
         let e = await cli.run(["host", "ls"])
-        guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return }
+        guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return e }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
-            for id in removed { frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id) }
-            let changed = Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
-            inventory = hosts
+            for id in removed { frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); snapshots.remove(host: id) }
+            let changed = inventoryLive && Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
+            if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
+            inventoryLive = true
             localHost = hosts.first(where: \.isLocal)?.id ?? localHost
             if changed { feed?.restart() }
             for id in hosts.compactMap(\.id) where lastSeen[id] == nil { lastSeen[id] = Date() }
-        } else if !e.succeeded { show(e, args: ["host", "ls"]) }
+        } else if !e.succeeded, report { show(e, args: ["host", "ls"]) }
+        return e
     }
-    func reloadFramework() async {
+    @discardableResult func reloadFramework(report: Bool = true) async -> Envelope {
         let id = launchID
         let reading = UUID(); readGenerations["framework"] = reading
         let e = await cli.run(["framework", "describe"])
-        guard launchID == id, readGenerations["framework"] == reading, !Task.isCancelled else { return }
-        if e.succeeded { framework = e.data(as: FrameworkDescribe.self) ?? FrameworkDescribe() } else { show(e, args: ["framework", "describe"]) }
+        guard launchID == id, readGenerations["framework"] == reading, !Task.isCancelled else { return e }
+        if e.succeeded { framework = e.data(as: FrameworkDescribe.self) ?? FrameworkDescribe() } else if report { show(e, args: ["framework", "describe"]) }
+        return e
+    }
+    private func reloadHistory(_ host: String) {
+        guard feedsEnabled, !mock else { return }
+        let id = launchID
+        let reading = UUID(); readGenerations["history|" + host] = reading
+        Task {
+            let e = await cli.run(["history", "ls", "--limit", "200"], host: host)
+            guard launchID == id, readGenerations["history|" + host] == reading, e.succeeded,
+                  let records = e.data(as: HistoryList.self)?.records, frames[host] != nil else { return }
+            frames[host]?.history = records
+            if let status = frames[host], status.reachable != false, status.error == nil { snapshots.save(host: host, status: status) }
+        }
     }
     func roster(_ host: String, fresh: Bool = false) async -> (ModelsList, ModelsDefaults) {
         let id = launchID
@@ -399,10 +459,21 @@ enum ConnectionPhase: String {
     func apply(_ line: FeedLine) {
         switch line {
         case .host(let id, let status, let timestamp):
+            if status.reachable == false, status.units == nil {
+                var error = status.error ?? BriefError(code: "unreachable", message: "Machine unreachable")
+                error.reachable = false
+                apply(.hostError(id: id, error: error, ts: timestamp))
+                return
+            }
             if let timestamp, let newest = frameTimes[id], timestamp < newest { return }
             if let timestamp { frameTimes[id] = timestamp }
             let reconnected = frames[id]?.reachable == false || frames[id]?.error != nil
             var visible = status
+            if visible.history == nil, feedsEnabled, !mock {
+                visible.history = frames[id]?.history
+                let current = Set((visible.units ?? []).map { $0.unit_id ?? $0.displayName })
+                if historyUnits[id] != current { historyUnits[id] = current; reloadHistory(id) }
+            }
             if ProcessInfo.processInfo.environment["AIRSHIP_FIRSTRUN"] == "5" { visible.units = []; visible.decisions = []; visible.moves = []; visible.other = []; visible.history = []; visible.capacity?.used = 0; visible.capacity?.heavy_used = 0 }
             for unit in visible.units ?? [] {
                 if unit.activity == "idle" { sessions[id + "|" + unit.displayName]?.record("idle.observed") }
@@ -440,7 +511,9 @@ enum ConnectionPhase: String {
                     selectSession(target, unit: unit)
                 }
             }
+            let changed = frames[id] != visible
             frames[id] = visible; lastSeen[id] = Date()
+            if changed, visible.reachable != false, visible.error == nil { snapshots.save(host: id, status: visible) }
             if let target = terminal, target.host == id, let queue = visible.units?.first(where: { $0.displayName == target.target && $0.unit_id == unitForDisplay(target)?.unit_id })?.queue {
                 chat.observeQueue(queue, target: target)
             }
@@ -485,7 +558,7 @@ enum ConnectionPhase: String {
             }
             if !e.succeeded {
                 failConnection(e, args: ["status", "--host", "all", "--watch"])
-                show(e, args: ["status"])
+                if feedFailures == 0 { show(e, args: ["status"]) }
             }
         case .invalid: break
         }
@@ -509,6 +582,10 @@ enum ConnectionPhase: String {
         if !(e.succeeded && (silent || sheet != nil) && message(of: e).isEmpty) { show(e, args: args, host: host) }
         if e.succeeded {
             if args.first == "host" { await reloadInventory() }
+            if ["history", "close", "stop"].contains(args.first ?? "") {
+                let target = host ?? localConnectionHost
+                if historyUnits[target] != nil { reloadHistory(target) }
+            }
             if args.first == "framework" { await reloadFramework() }
             if ["config", "models"].contains(args.first ?? "") { rosterCache.removeAll() }
         }
@@ -703,7 +780,7 @@ enum ConnectionPhase: String {
     }
     func wake() {
         laneDetails.invalidate()
-        feedUp = false; connection = frames.isEmpty ? .connecting : .reconnecting
+        updateHealth()
         if feed == nil { recoverConnection() } else { feed?.restart() }
     }
     func visibility(_ visible: Bool, locked: Bool = false) {
@@ -713,5 +790,5 @@ enum ConnectionPhase: String {
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { active = false; dragRead?.cancel(); dragRead = nil; invalidateTerminalAttachment(); saveNewDraft(pendingSession); cancelDraftReads(pendingSession); for session in sessions.values { cancelDraftReads(session) }; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { active = false; dragRead?.cancel(); dragRead = nil; invalidateTerminalAttachment(); saveNewDraft(pendingSession); cancelDraftReads(pendingSession); for session in sessions.values { cancelDraftReads(session) }; chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
 }

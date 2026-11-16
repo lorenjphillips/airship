@@ -1,8 +1,5 @@
 import Foundation
 
-/// The one long-lived status process (§2.2): `airship status --host all --watch --interval N --json`.
-/// Lines are decoded off the main actor; a host frame is delivered only when it differs from the last.
-
 enum FeedLine {
     case host(id: String, status: HostStatus, ts: Double?)
     case beat(id: String, ts: Double?)
@@ -16,7 +13,7 @@ private struct FeedEvent: Decodable {
     var type: String?
     var host: String?
     var ts: Double?
-    var data: JSONValue?
+    var data: HostStatus?
     var error: BriefError?
     var reachable: Bool?
 }
@@ -29,38 +26,35 @@ private struct FeedEnvelope: Decodable {
 }
 
 enum FeedParser {
-    /// Parse one stdout line. `hash` is the frame's content hash, for the per-host diff.
-    static func parse(_ line: Data) -> (FeedLine, hash: Int?) {
+    static func parse(_ line: Data) -> FeedLine {
         guard let env = try? JSONDecoder().decode(FeedEnvelope.self, from: line) else {
-            return (.invalid(String(decoding: line.prefix(120), as: UTF8.self)), nil)
+            return .invalid(String(decoding: line.prefix(120), as: UTF8.self))
         }
         if let schema = env.schema, schema.split(separator: "/").first != Schema.id.split(separator: "/").first
             || schema.split(separator: "/").last != Schema.id.split(separator: "/").last {
-            return (.invalid("schema \(schema)"), nil)
+            return .invalid("schema \(schema)")
         }
         if env.ok != nil {
-            return (.final((try? JSONDecoder().decode(Envelope.self, from: line)) ?? .local("internal", "unreadable final envelope")), nil)
+            return .final((try? JSONDecoder().decode(Envelope.self, from: line)) ?? .local("internal", "unreadable final envelope"))
         }
-        guard let e = env.event else { return (.invalid("no event"), nil) }
+        guard let e = env.event else { return .invalid("no event") }
         let id = e.host ?? env.host ?? ""
         switch e.type {
         case "host":
-            guard let data = e.data, var status = data.decode(HostStatus.self) else { return (.invalid("undecodable host frame for \(id)"), nil) }
+            guard var status = e.data else { return .invalid("undecodable host frame for \(id)") }
             if status.id == nil { status.id = id }
-            var h = Hasher()
-            h.combine(data)
-            return (.host(id: status.id ?? id, status: status, ts: e.ts), h.finalize())
+            return .host(id: status.id ?? id, status: status, ts: e.ts)
         case "host_beat":
-            return (.beat(id: id, ts: e.ts), nil)
+            return .beat(id: id, ts: e.ts)
         case "host_error":
-            if ["resync_required", "cursor_expired"].contains(e.error?.code ?? "") { return (.resync, nil) }
+            if ["resync_required", "cursor_expired"].contains(e.error?.code ?? "") { return .resync }
             var error = e.error ?? BriefError(code: "unreachable", message: "no response", hint: nil)
             error.reachable = e.reachable
-            return (.hostError(id: id, error: error, ts: e.ts), nil)
+            return .hostError(id: id, error: error, ts: e.ts)
         case "resync_required":
-            return (.resync, nil)
+            return .resync
         default:
-            return (.invalid("event type \(e.type ?? "nil")"), nil)
+            return .invalid("event type \(e.type ?? "nil")")
         }
     }
 }
@@ -82,12 +76,17 @@ enum IntervalPolicy {
     }
 }
 
-/// Per-host frame hashes: a frame is applied only when its hash differs from that host's last one.
 struct FrameDiff {
-    private(set) var last: [String: Int] = [:]
-    mutating func isNew(_ host: String, _ hash: Int) -> Bool {
-        if last[host] == hash { return false }
-        last[host] = hash
+    private(set) var last: [String: HostStatus] = [:]
+    static func content(_ status: HostStatus) -> HostStatus {
+        var value = status
+        value.ts = nil; value.stale_s = nil; value.framework?.stale_s = nil
+        return value
+    }
+    mutating func isNew(_ host: String, _ status: HostStatus) -> Bool {
+        let content = Self.content(status)
+        if last[host] == content { return false }
+        last[host] = content
         return true
     }
     mutating func forget(_ host: String) { last.removeValue(forKey: host) }
@@ -156,9 +155,7 @@ final class Feed: @unchecked Sendable {
         }
     }
 
-    /// Restart now (after wake): a fresh process, no backoff.
     func restart() {
-        delivery.advance()
         queue.async {
             guard !self.stopped else { return }
             self.attempt = 0
@@ -207,9 +204,7 @@ final class Feed: @unchecked Sendable {
     // MARK: Process (on `queue`)
 
     private func relaunch() {
-        delivery.advance()
         generation += 1
-        deliverState(false)
         teardown()
         mockTimer?.cancel()
         launch()
@@ -310,15 +305,15 @@ final class Feed: @unchecked Sendable {
     }
 
     private func handle(_ line: Data) {
-        let (parsed, hash) = FeedParser.parse(line)
+        let parsed = FeedParser.parse(line)
         switch parsed {
         case .invalid(let why):
             NSLog("Airship: feed decode error: \(why)")
             return
-        case .host(let id, _, _):
+        case .host(let id, let status, let ts):
             attempt = 0
             deliverState(true)
-            if let hash, !diff.isNew(id, hash) { return deliver(.beat(id: id, ts: nil)) }
+            if !diff.isNew(id, status) { return deliver(.beat(id: id, ts: ts)) }
         case .beat:
             attempt = 0
             deliverState(true)
@@ -369,7 +364,7 @@ final class Feed: @unchecked Sendable {
             var line = Data(raw.utf8)
             if let v = try? JSONDecoder().decode(JSONValue.self, from: line),
                let d = try? JSONEncoder().encode(Fixtures.relativize(v)) { line = d }
-            switch FeedParser.parse(line).0 {
+            switch FeedParser.parse(line) {
             case .host(let id, _, _): if !mockHosts.contains(id) { mockHosts.append(id) }
             case .hostError(let id, _, _): mockHosts.removeAll { $0 == id }   // stays "not reporting"
             default: break

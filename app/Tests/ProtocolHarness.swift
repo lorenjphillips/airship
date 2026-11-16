@@ -42,9 +42,9 @@ import Foundation
 
         let failed = CLIArgs.envelope(from: Data("{\"event\":{}}\n{\"ok\":false,\"error\":{\"code\":\"decision_moving\"}}\n".utf8))
         precondition(failed?.code == "decision_moving")
-        guard case .host(let id, _, _) = FeedParser.parse(Data(#"{"event":{"host":"box-a","type":"host","data":{}}}"#.utf8)).0 else { fatalError("missing fields broke feed") }
+        guard case .host(let id, _, _) = FeedParser.parse(Data(#"{"event":{"host":"box-a","type":"host","data":{}}}"#.utf8)) else { fatalError("missing fields broke feed") }
         precondition(id == "box-a")
-        guard case .invalid = FeedParser.parse(Data(#"{"schema":"airship/v2","event":{}}"#.utf8)).0 else { fatalError("accepted incompatible schema") }
+        guard case .invalid = FeedParser.parse(Data(#"{"schema":"airship/v2","event":{}}"#.utf8)) else { fatalError("accepted incompatible schema") }
 
         let large = await Shell.run("/bin/sh", ["-c", "i=0; while [ $i -lt 10000 ]; do printf 'stdout line abcdefghijklmnop\\n'; printf 'stderr line abcdefghijklmnop\\n' >&2; i=$((i+1)); done"], timeout: 10)
         precondition(large.ok && large.out.count > 200000 && large.err.count > 200000)
