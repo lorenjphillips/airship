@@ -214,7 +214,7 @@ async fn service(root: &Path) -> TestResult<Service> {
         maintenance_owner: false,
         identity_maintenance: false.into(),
         upgrade_maintenance: false.into(),
-        config_retry: false.into(),
+        connections: Default::default(),
         uninstall: Default::default(),
     })
 }

@@ -575,7 +575,11 @@ async fn dispatch_inner(
             let status = service.status().await?;
             json!({"hosts": [delivery::host_status(service, &status, flag(invocation, "brief")).await?]})
         }
-        CommandId::Whoami => public_whoami(caller, &service.host)?,
+        CommandId::Whoami => {
+            let mut whoami = public_whoami(caller, &service.host)?;
+            whoami["service"] = service.gauges().await;
+            whoami
+        }
         CommandId::Guide => server_cmds::guide(service, caller, invocation)?,
         CommandId::Ask => {
             if caller.restrictions().oneshot {

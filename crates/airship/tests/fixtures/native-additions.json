@@ -31,7 +31,20 @@
       "/$defs/caller/properties/verified": {
         "type": "boolean"
       },
-      "/$defs/caller/required": "verified"
+      "/$defs/caller/required": "verified",
+      "/properties/service": {
+        "type": "object",
+        "properties": {
+          "jobs": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "connections": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
     },
     "status": {
       "/$defs/unit/properties/wait_reason": {

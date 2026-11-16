@@ -47,6 +47,15 @@ async fn phase(
     Ok(())
 }
 
+pub(super) fn runnable(job: &units::Job, units: &[units::Unit]) -> bool {
+    !["accepted", "finished", "cancelled"].contains(&job.phase.as_str())
+        && units.iter().any(|unit| {
+            unit.id == job.unit
+                && unit.operation_id == job.operation
+                && (unit.closed.is_none() || job.command == "close")
+        })
+}
+
 pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorRecord> {
     let context = service
         .units
@@ -76,6 +85,9 @@ pub(in crate::service) async fn execute_job(
         .find(|job| job.operation == operation)
         .ok_or_else(|| error("internal", "unit job missing"))?
         .clone();
+    if job.phase == "cancelled" {
+        return Err(error("busy", "unit job was retired before it finished"));
+    }
     if job.phase == "finished" {
         let Reply::Complete { result, .. } = units::request(
             &service.writer,
@@ -90,14 +102,20 @@ pub(in crate::service) async fn execute_job(
         };
         return Ok(result);
     }
+    if job.phase == "accepted" {
+        return Err(error("busy", "operation awaits acceptance delivery"));
+    }
+    if !runnable(&job, &saved.units) {
+        units::request(&service.writer, Request::RetireJobs)
+            .await
+            .map_err(unit_error)?;
+        return Err(error("busy", "unit job generation changed"));
+    }
     let mut unit = saved
         .units
         .into_iter()
         .find(|unit| unit.id == job.unit && unit.operation_id == operation)
         .ok_or_else(|| error("busy", "unit job generation changed"))?;
-    if job.phase == "accepted" {
-        return Err(error("busy", "operation awaits acceptance delivery"));
-    }
     if job.phase == "ready" {
         if matches!(job.command.as_str(), "start" | "restart") {
             let runtime = context

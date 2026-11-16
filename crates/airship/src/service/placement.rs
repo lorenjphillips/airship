@@ -631,7 +631,7 @@ mod evacuation_tests {
                     maintenance_owner: false,
                     identity_maintenance: false.into(),
                     upgrade_maintenance: false.into(),
-                    config_retry: false.into(),
+                    connections: Default::default(),
                     uninstall: Default::default(),
                 };
                 let mut caller = identity::verify_local(

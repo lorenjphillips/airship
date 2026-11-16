@@ -7,11 +7,12 @@ use commands::launch_id;
 mod jobs;
 pub(super) use jobs::execute_job;
 pub use jobs::run_job;
+use jobs::runnable;
 use jobs::unused_native_session;
 mod reconciliation;
 pub use reconciliation::reconcile;
 #[cfg(test)]
-use reconciliation::reconciliation_due;
+use reconciliation::{Pace, Urgency, reconciliation_due, urgency};
 
 use super::*;
 use airship_engine::{
@@ -37,7 +38,7 @@ pub struct Context {
     pub framework: String,
     pub gate: Arc<tokio::sync::Mutex<()>>,
     pub move_input_gate: Arc<tokio::sync::Mutex<()>>,
-    reconciled: std::sync::Mutex<Option<std::time::Instant>>,
+    reconciled: std::sync::Mutex<reconciliation::Pace>,
     audit: Arc<std::sync::Mutex<super::audit::Stable>>,
     pub(super) authority: tokio::sync::Mutex<Option<(u64, Vec<ManagedRoot>)>>,
     snapshot: tokio::sync::Mutex<Option<(u64, Arc<Snapshot>)>>,

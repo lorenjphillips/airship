@@ -183,7 +183,7 @@ pub(crate) async fn run_inner(
         units: Some(unit_context),
         generation: generation.clone(),
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
-        jobs: tokio::sync::Mutex::new(JoinSet::new()),
+        jobs: Jobs::default(),
         tick_gate: tokio::sync::Mutex::new(()),
         maintenance: std::sync::atomic::AtomicBool::new(
             maintenance_owner || identity_pending || upgrade_pending,
@@ -191,15 +191,12 @@ pub(crate) async fn run_inner(
         maintenance_owner,
         identity_maintenance: std::sync::atomic::AtomicBool::new(identity_pending),
         upgrade_maintenance: std::sync::atomic::AtomicBool::new(upgrade_pending),
-        config_retry: std::sync::atomic::AtomicBool::new(false),
+        connections: std::sync::atomic::AtomicUsize::new(0),
         uninstall: std::sync::Mutex::new(None),
         stop,
     });
-    service
-        .jobs
-        .lock()
-        .await
-        .spawn(checkpoints::run(service.clone()));
+    service.jobs.spawn(checkpoints::run(service.clone())).await;
+    let tick = tick_period();
     let periodic_service = service.clone();
     let mut periodic_stop = service.stop.subscribe();
     let mut periodic = tokio::spawn(async move {
@@ -209,10 +206,12 @@ pub(crate) async fn run_inner(
         let mut health_interval = Duration::from_secs(60);
         let mut full_interval = Duration::from_secs(600);
         let mut background = audit::Background::default();
+        let mut retry: Option<tokio::task::AbortHandle> = None;
+        let mut busy = true;
         loop {
             match race(
                 periodic_stop.changed(),
-                tokio::time::sleep(Duration::from_millis(250)),
+                tokio::time::sleep(if busy { tick } else { tick * 4 }),
             )
             .await
             {
@@ -230,23 +229,26 @@ pub(crate) async fn run_inner(
                         }
                         continue;
                     }
-                    let _ = background.moves(&periodic_service).await;
-                    let _ = units::reconcile(&periodic_service).await;
-                    let _ = background.delivery(&periodic_service).await;
+                    let moving = background.moves(&periodic_service).await;
+                    let urgent = units::reconcile(&periodic_service).await;
+                    let delivering = background.delivery(&periodic_service).await;
                     let _ = config::notify(&periodic_service).await;
-                    let _ = background.tags(&periodic_service).await;
-                    if !periodic_service
-                        .config_retry
-                        .swap(true, std::sync::atomic::Ordering::AcqRel)
-                    {
+                    let tagging = background.tags(&periodic_service).await;
+                    busy = [moving, urgent, delivering, tagging]
+                        .into_iter()
+                        .any(|pending| pending.unwrap_or(true));
+                    if retry.as_ref().is_none_or(|worker| worker.is_finished()) {
                         let worker = periodic_service.clone();
-                        periodic_service.jobs.lock().await.spawn(async move {
-                            let _ = config::retry(&worker).await;
-                            worker
-                                .config_retry
-                                .store(false, std::sync::atomic::Ordering::Release);
-                        });
+                        retry = Some(
+                            periodic_service
+                                .jobs
+                                .spawn(async move {
+                                    let _ = config::retry(&worker).await;
+                                })
+                                .await,
+                        );
                     }
+                    periodic_service.jobs.reap().await;
                     if last_health.elapsed() >= health_interval {
                         last_health = tokio::time::Instant::now();
                         let fast = last_full.elapsed() < full_interval;
@@ -309,6 +311,9 @@ pub(crate) async fn run_inner(
                     Right(accepted) => (accepted, true),
                 };
                 let (stream, _) = accepted.map_err(|e| error("internal", e.to_string()))?;
+                service
+                    .connections
+                    .store(tasks.len(), std::sync::atomic::Ordering::Release);
                 if let Ok(permit) = admission.clone().try_acquire_owned() {
                     let service = service.clone();
                     tasks.spawn(async move {
@@ -333,9 +338,7 @@ pub(crate) async fn run_inner(
     .await;
     if drained.is_err() {
         periodic.abort();
-        let mut jobs = service.jobs.lock().await;
-        jobs.abort_all();
-        while jobs.join_next().await.is_some() {}
+        service.jobs.abort().await;
         tasks.abort_all();
         while tasks.join_next().await.is_some() {}
     }
@@ -362,11 +365,19 @@ pub(crate) async fn run_inner(
 
 pub(super) async fn drain(
     tasks: &mut JoinSet<()>,
-    jobs: &tokio::sync::Mutex<JoinSet<()>>,
+    jobs: &Jobs,
     periodic: &mut tokio::task::JoinHandle<()>,
 ) {
     while tasks.join_next().await.is_some() {}
     let _ = periodic.await;
-    let mut jobs = jobs.lock().await;
-    while jobs.join_next().await.is_some() {}
+    jobs.drain().await;
+}
+
+fn tick_period() -> Duration {
+    Duration::from_millis(
+        std::env::var("AIRSHIP_TICK_MS")
+            .ok()
+            .and_then(|value| value.parse::<u64>().ok())
+            .map_or(250, |value| value.clamp(1, 60_000)),
+    )
 }
