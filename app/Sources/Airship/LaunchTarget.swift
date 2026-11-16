@@ -28,7 +28,9 @@ struct LaunchTarget: Codable, Equatable, Sendable {
     }
 
     func argv(role: String, requestID: String?, prompt: String, multipleAccounts: Bool) -> [String] {
-        var args = ["start", "--role", role, "--host", host]
+        var args = ["start"]
+        if let requestID { args.append(Self.threadName(cwd: cwd, requestID: requestID)) }
+        args += ["--role", role, "--host", host]
         if !runtime.isEmpty { args += ["--runtime", runtime] }
         if multipleAccounts, !account.isEmpty { args += ["--account", AccountID.name(account)] }
         args += ["--cwd", cwd.isEmpty ? "~" : cwd]
@@ -42,6 +44,21 @@ struct LaunchTarget: Codable, Equatable, Sendable {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         args += text.isEmpty ? ["--idle"] : ["--prompt", prompt]
         return args
+    }
+}
+
+extension LaunchTarget {
+    static func threadName(cwd: String, requestID: String) -> String {
+        let folder = cwd.split(separator: "/").last.map(String.init) ?? ""
+        var slug = ""
+        for scalar in folder.lowercased().unicodeScalars {
+            let plain = ("a"..."z").contains(scalar) || ("0"..."9").contains(scalar)
+            if plain { slug.unicodeScalars.append(scalar) } else if !slug.hasSuffix("-"), !slug.isEmpty { slug.append("-") }
+        }
+        while slug.hasSuffix("-") { slug.removeLast() }
+        if slug.isEmpty || slug == "~" { slug = "thread" }
+        let tag = requestID.lowercased().filter { $0.isHexDigit }.prefix(6)
+        return String(slug.prefix(24)) + "-" + (tag.isEmpty ? "0000" : String(tag))
     }
 }
 

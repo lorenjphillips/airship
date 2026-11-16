@@ -47,7 +47,7 @@ final class ActionTests: XCTestCase {
         XCTAssertTrue(ModelSelection().flags.isEmpty)
         let agent = LaunchTarget(host: "box-a", cwd: "/home/you/example", runtime: "codex", account: "codex:work", model: "example-model", effort: "high", worktree: true)
         let argv = agent.argv(role: "agent", requestID: "request-1", prompt: "  Keep spacing\n", multipleAccounts: true)
-        XCTAssertEqual(argv, ["start", "--role", "agent", "--host", "box-a", "--runtime", "codex", "--account", "work", "--cwd", "/home/you/example", "--worktree", "--model", "example-model", "--effort", "high", "--request-id", "request-1", "--prompt", "  Keep spacing\n"])
+        XCTAssertEqual(argv, ["start", "example-ee1", "--role", "agent", "--host", "box-a", "--runtime", "codex", "--account", "work", "--cwd", "/home/you/example", "--worktree", "--model", "example-model", "--effort", "high", "--request-id", "request-1", "--prompt", "  Keep spacing\n"])
         XCTAssertFalse(agent.argv(role: "agent", requestID: nil, prompt: "", multipleAccounts: false).contains("--account"))
         XCTAssertEqual(ModelSelection.configKey(runtime: "codex", role: "agent", field: "model"), "models.codex.agent.model")
         XCTAssertEqual(ModelSelection.configKey(runtime: "claude", role: "default", field: "effort"), "models.claude.default.effort")

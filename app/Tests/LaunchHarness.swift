@@ -164,7 +164,7 @@ import Foundation
         check(LaunchResolver.alternative(to: "codex:default", runtime: "codex", host: "studio", snapshot: base, now: now) == nil, "No alternative exists with one account")
 
         let argv = start.argv(role: "orchestrator", requestID: "request-1", prompt: "Fix the build", multipleAccounts: true)
-        check(argv == ["start", "--role", "orchestrator", "--host", "studio", "--runtime", "claude", "--account", "team", "--cwd", "/home/you/Projects/example-app", "--model", "alpha-small", "--effort", "low", "--request-id", "request-1", "--prompt", "Fix the build"], "Start is one command with account, request id and prompt")
+        check(argv == ["start", "example-app-ee1", "--role", "orchestrator", "--host", "studio", "--runtime", "claude", "--account", "team", "--cwd", "/home/you/Projects/example-app", "--model", "alpha-small", "--effort", "low", "--request-id", "request-1", "--prompt", "Fix the build"], "Start is one command with account, request id and prompt")
         let idle = LaunchTarget(host: "box-a", runtime: "codex", account: "codex:default", worktree: true).argv(role: "agent", requestID: nil, prompt: "  ", multipleAccounts: false)
         check(idle == ["start", "--role", "agent", "--host", "box-a", "--runtime", "codex", "--cwd", "~", "--worktree", "--idle"], "A blank prompt starts idle and a single account is implicit")
         check(CLIArgs.full(argv, host: nil).contains("--request-id") && CLIArgs.full(["start", "--prompt", "--weird"], host: nil).contains("--prompt=--weird"), "Valued options keep dash-leading values attached")
