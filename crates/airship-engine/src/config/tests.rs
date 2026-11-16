@@ -95,6 +95,7 @@ fn config_validation_types_constraints_and_codes() {
         json!({"future":true}),
         json!({"hosts":{"box":{"min_disk_gb":2.5,"python":null}}}),
         json!({"notify":{"desktop":true,"command":["/fixture/notifier"]}}),
+        json!({"notify":{"desktop":"app"}}),
         json!({"context":{"claude":{"limit_pct":null}}}),
     ] {
         assert!(validate(&value).is_ok(), "{value}");

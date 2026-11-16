@@ -58,9 +58,11 @@ pub fn deliver(
             failure = Some(error);
         }
     }
-    let desktop = config["desktop"] == true
+    let launch_app = config["desktop"] == "app";
+    let desktop = launch_app
+        || config["desktop"] == true
         || config["desktop"] != false && now.saturating_sub(app_seen) > 60;
-    if desktop && let Err(error) = desktop_event(home, event) {
+    if desktop && let Err(error) = desktop_event(home, event, launch_app) {
         failure = Some(error);
     }
     match failure {
@@ -70,7 +72,7 @@ pub fn deliver(
 }
 
 #[cfg(target_os = "macos")]
-fn desktop_event(home: &Path, event: &Value) -> io::Result<()> {
+fn desktop_event(home: &Path, event: &Value, launch_app: bool) -> io::Result<()> {
     if execute(
         Path::new("/bin/launchctl"),
         &["managername".into()],
@@ -81,31 +83,46 @@ fn desktop_event(home: &Path, event: &Value) -> io::Result<()> {
     {
         return Ok(());
     }
-    let user_home = std::env::var_os("HOME")
+    let (program, args) = desktop_command(event, launch_app && app_installed());
+    execute(Path::new(program), &args, home, &[])?;
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn app_installed() -> bool {
+    std::env::var_os("HOME")
         .map(PathBuf::from)
-        .ok_or_else(|| io::Error::other("notification home unavailable"))?;
-    if user_home.join("Applications/Airship.app").is_dir()
+        .is_some_and(|home| home.join("Applications/Airship.app").is_dir())
         || Path::new("/Applications/Airship.app").is_dir()
-    {
-        execute(
-            Path::new("/usr/bin/open"),
-            &[
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn desktop_command(event: &Value, launch_app: bool) -> (&'static str, Vec<String>) {
+    if launch_app {
+        return (
+            "/usr/bin/open",
+            vec![
                 "-g".into(),
                 "-j".into(),
                 "-b".into(),
                 "party.airship.app".into(),
             ],
-            home,
-            &[],
-        )?;
-    } else {
-        execute(Path::new("/usr/bin/osascript"),&["-e".into(),"on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run".into(),event["title"].as_str().unwrap_or("Airship").into(),event["body"].as_str().unwrap_or_default().into()],home,&[])?;
+        );
     }
-    Ok(())
+    (
+        "/usr/bin/osascript",
+        vec![
+            "-e".into(),
+            "on run argv\ndisplay notification (item 2 of argv) with title (item 1 of argv)\nend run"
+                .into(),
+            event["title"].as_str().unwrap_or("Airship").into(),
+            event["body"].as_str().unwrap_or_default().into(),
+        ],
+    )
 }
 
 #[cfg(target_os = "linux")]
-fn desktop_event(home: &Path, event: &Value) -> io::Result<()> {
+fn desktop_event(home: &Path, event: &Value, _launch_app: bool) -> io::Result<()> {
     if std::env::var_os("DISPLAY").is_none() && std::env::var_os("WAYLAND_DISPLAY").is_none() {
         return Ok(());
     }
@@ -126,6 +143,24 @@ fn desktop_event(home: &Path, event: &Value) -> io::Result<()> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn desktop_event(_home: &Path, _event: &Value) -> io::Result<()> {
+fn desktop_event(_home: &Path, _event: &Value, _launch_app: bool) -> io::Result<()> {
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn desktop_notifications_open_the_app_only_when_asked() {
+        let event = json!({"title":"planner needs you","body":"Trust this folder?"});
+        let (program, args) = desktop_command(&event, false);
+        assert_eq!(program, "/usr/bin/osascript");
+        assert_eq!(args[2..], ["planner needs you", "Trust this folder?"]);
+        assert!(!args.iter().any(|arg| arg.contains("party.airship.app")));
+        let (program, args) = desktop_command(&event, true);
+        assert_eq!(program, "/usr/bin/open");
+        assert_eq!(args, ["-g", "-j", "-b", "party.airship.app"]);
+    }
 }
