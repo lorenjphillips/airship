@@ -573,7 +573,14 @@ async fn dispatch_inner(
                 .map_err(storage_error)?;
             }
             let status = service.status().await?;
-            json!({"hosts": [delivery::host_status(service, &status, flag(invocation, "brief")).await?]})
+            let mut host =
+                delivery::host_status(service, &status, flag(invocation, "brief")).await?;
+            if flag(invocation, "no_history")
+                && let Some(rows) = host.as_object_mut().and_then(|host| host.remove("history"))
+            {
+                host["history_count"] = json!(rows.as_array().map_or(0, Vec::len));
+            }
+            json!({"hosts": [host]})
         }
         CommandId::Whoami => {
             let mut whoami = public_whoami(caller, &service.host)?;

@@ -199,7 +199,7 @@ async fn framework_snapshot(
         }
     }
     Ok(
-        json!({"identity":framework.identity,"errors":errors,"warnings":framework.warnings,"stale_s":now().saturating_sub(updated_at),"host":result["host"],"units":result["units"]}),
+        json!({"identity":framework.identity,"errors":errors,"warnings":framework.warnings,"updated_at":updated_at,"host":result["host"],"units":result["units"]}),
     )
 }
 

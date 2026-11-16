@@ -907,6 +907,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: status.
 | Argument | Required | Meaning |
 |---|---|---|
 | `--brief` | false | only capacity and metrics (no screen captures) |
+| `--no-history` | false | omit closed-unit history rows and report history_count (read rows with history ls) |
 | `--watch` | false | stream status events until killed |
 | `--interval` | false | seconds between --watch frames (min 2) |
 

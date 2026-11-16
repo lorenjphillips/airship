@@ -15,9 +15,9 @@ pub async fn status(home: &Path, host: &str) -> Result<Value, ErrorRecord> {
         Err(std::fs::TryLockError::WouldBlock) => {}
         Err(failure) => return Err(error("internal", failure.to_string())),
     }
-    match connect(home).await {
-        Ok((_, generation, connected_host)) if connected_host == host => Ok(
-            json!({"running": true,"ready":true,"state":"ready", "host": host, "generation": generation, "socket": home.join("run/service.sock"), "schema_version": 2}),
+    match greet(home, Duration::from_secs(5)).await {
+        Ok((_, generation, connected_host, limits)) if connected_host == host => Ok(
+            json!({"running": true,"ready":true,"state":"ready", "host": host, "generation": generation, "socket": home.join("run/service.sock"), "schema_version": 2, "peers": limits.get("peers").filter(|peers| peers.is_array()).cloned().unwrap_or_else(|| json!([]))}),
         ),
         Ok(_) => Ok(
             json!({"running":true,"ready":false,"state":"failed","host":host,"connection_error":connection_failure("hello_receive", "host_mismatch", false)}),

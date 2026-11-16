@@ -29,6 +29,7 @@ pub enum Error {
     Capacity,
     Identity,
     OutcomeUnknown,
+    Unreachable(String),
     Io(io::Error),
     Codec,
 }
@@ -39,6 +40,7 @@ impl Error {
             Self::Generation => "idempotency_conflict",
             Self::OutcomeUnknown => "operation_outcome_unknown",
             Self::Capacity => "queue_full",
+            Self::Unreachable(_) => "unreachable",
             Self::Identity | Self::Io(_) => "internal",
             _ => "delegation_invalid",
         }
@@ -60,6 +62,7 @@ impl fmt::Display for Error {
             Self::Capacity => "service channel capacity exhausted",
             Self::Identity => "service identity is unavailable or invalid",
             Self::OutcomeUnknown => "delegated request outcome is unknown",
+            Self::Unreachable(detail) => return write!(f, "host unreachable: {detail}"),
             Self::Io(_) => "service transport IO failure",
             Self::Codec => "invalid authenticated service frame",
         })

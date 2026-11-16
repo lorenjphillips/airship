@@ -10,6 +10,7 @@ pub(super) struct Background {
     moves: Option<(u64, bool)>,
     active: Option<(u64, bool)>,
     swept: Option<std::time::Instant>,
+    moves_swept: Option<tokio::time::Instant>,
     delivery: Option<(u64, bool)>,
     tags: Option<(u64, bool)>,
 }
@@ -29,7 +30,9 @@ async fn pending(
         .await
         .map_err(storage_error)?
     {
-        DbReply::Moves(airship_engine::moves::Reply::Records(records)) => !records.is_empty(),
+        DbReply::Moves(airship_engine::moves::Reply::Records(records)) => {
+            records.iter().any(|record| !record.state.terminal())
+        }
         DbReply::Delivery(airship_engine::delivery::Reply::PendingUnits(units)) => {
             !units.is_empty()
         }
@@ -57,15 +60,16 @@ impl Background {
         if due {
             self.swept = Some(std::time::Instant::now());
         }
-        if active
-            || due
-                && pending(
-                    service,
-                    &mut self.moves,
-                    DbRequest::Moves(airship_engine::moves::Request::List { active_only: false }),
-                )
-                .await?
-        {
+        let unfinished = !active
+            && due
+            && pending(
+                service,
+                &mut self.moves,
+                DbRequest::Moves(airship_engine::moves::Request::List { active_only: false }),
+            )
+            .await?;
+        if active || unfinished || sweep_due(self.moves_swept) {
+            self.moves_swept = Some(tokio::time::Instant::now());
             super::moves::poll(service).await?;
         }
         Ok(active)
@@ -96,6 +100,12 @@ impl Background {
         }
         Ok(pending)
     }
+}
+
+const MOVE_SWEEP: Duration = Duration::from_secs(60);
+
+fn sweep_due(swept: Option<tokio::time::Instant>) -> bool {
+    swept.is_none_or(|at| at.elapsed() >= MOVE_SWEEP)
 }
 
 #[derive(Default)]
@@ -223,6 +233,17 @@ mod tests {
             DbReply::Units(reply) => Ok(reply),
             _ => Err(storage::Error::Closed),
         }
+    }
+
+    #[test]
+    fn move_sweep_runs_at_start_and_then_once_a_minute() {
+        let now = tokio::time::Instant::now();
+        assert!(sweep_due(None));
+        assert!(!sweep_due(Some(now)));
+        assert!(
+            now.checked_sub(MOVE_SWEEP)
+                .is_none_or(|past| sweep_due(Some(past)))
+        );
     }
 
     #[test]
