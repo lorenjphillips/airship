@@ -69,6 +69,38 @@ impl Request {
     }
 }
 
+pub(crate) fn clear(
+    connection: &rusqlite::Connection,
+    fence: &Fence,
+) -> crate::storage::Result<bool> {
+    Ok(connection.execute(
+        "DELETE FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",
+        rusqlite::params![fence.unit, fence.launch],
+    )? > 0)
+}
+
+pub(crate) fn retained(
+    connection: &rusqlite::Connection,
+    fence: &Fence,
+    stored: bool,
+    changed: bool,
+) -> crate::storage::Result<(u64, u64)> {
+    use crate::storage::unsigned;
+    let scope = rusqlite::params![fence.unit, fence.launch];
+    if stored {
+        return Ok(connection.query_row("SELECT count(*),coalesce(sum(length(CAST(payload AS BLOB))),0) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2", scope, |row| Ok((unsigned(row, 0)?, unsigned(row, 1)?)))?);
+    }
+    if !changed {
+        return Ok((0, 0));
+    }
+    let count = connection.query_row(
+        "SELECT count(*) FROM runtime_transcript_events WHERE unit=?1 AND launch=?2",
+        scope,
+        |row| unsigned(row, 0),
+    )?;
+    Ok((count, 0))
+}
+
 pub(crate) fn mark_bound(data: &mut Value) {
     data["first_input_ready"] = serde_json::json!(false);
     data["complete"] = serde_json::json!(false);

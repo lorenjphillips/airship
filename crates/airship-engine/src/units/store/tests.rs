@@ -1,5 +1,6 @@
 use super::*;
 use crate::operations::InspectionScope;
+mod conversation_cost;
 mod moving;
 mod trust;
 fn database() -> Result<Connection> {

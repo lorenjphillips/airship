@@ -28,6 +28,8 @@ impl State {
     }
 }
 
+pub(crate) const FRESH_LAUNCH: &str = "SELECT EXISTS(SELECT 1 FROM units u JOIN unit_launches l ON l.id=u.launch_id JOIN unit_jobs j ON j.launch=l.id WHERE u.id=?1 AND l.id=?2 AND ((l.previous IS NULL AND j.command='start' AND (EXISTS(SELECT 1 FROM unit_fresh_launches f WHERE f.launch=l.id) OR EXISTS(SELECT 1 FROM events e WHERE e.entity_id=u.id AND e.kind='unit.changed' AND e.revision=1 AND json_extract(e.payload,'$.phase')='launch_intent'))) OR (j.command='restart' AND EXISTS(SELECT 1 FROM unit_fresh_launches f WHERE f.launch=l.id))) AND json_extract(j.spec,'$.launch.mode')='tui' AND json_extract(j.spec,'$.launch.resume_id') IS NULL AND json_extract(j.spec,'$.launch.prompt') IS NULL AND json_extract(j.spec,'$.runner') IS NULL AND NOT EXISTS(SELECT 1 FROM unit_session_state s WHERE s.unit=u.id AND json_extract(s.payload,'$.adoption') IS NOT NULL))";
+
 pub(crate) fn read(db: &Connection, unit: &str, launch: &str) -> Result<State> {
     let current_revision = revision(db, unit)?;
     let facts: Option<(bool, bool, bool, bool)> = db.query_row(
@@ -55,10 +57,7 @@ pub(crate) fn read(db: &Connection, unit: &str, launch: &str) -> Result<State> {
     let transcript_bound = facts.is_some_and(|(_,_,_,bound)|bound) || db.query_row("SELECT EXISTS(SELECT 1 FROM unit_session_bindings b JOIN units u ON u.launch_id=b.launch AND u.session_id=b.session WHERE b.launch=?1 AND u.id=?2 AND b.evidence<>'\"ClearingHook\"')", params![launch, unit], |row| row.get::<_, bool>(0))?;
     let fresh_launch = facts.is_some_and(|(cleared, _, _, _)| cleared)
         || current_revision == 0
-            && db.query_row(
-                "SELECT EXISTS(SELECT 1 FROM units u JOIN unit_launches l ON l.id=u.launch_id JOIN unit_jobs j ON j.launch=l.id WHERE u.id=?1 AND l.id=?2 AND ((l.previous IS NULL AND j.command='start' AND (EXISTS(SELECT 1 FROM unit_fresh_launches f WHERE f.launch=l.id) OR EXISTS(SELECT 1 FROM events e WHERE e.entity_id=u.id AND e.kind='unit.changed' AND e.revision=1 AND json_extract(e.payload,'$.phase')='launch_intent'))) OR (j.command='restart' AND EXISTS(SELECT 1 FROM unit_fresh_launches f WHERE f.launch=l.id))) AND json_extract(j.spec,'$.launch.mode')='tui' AND json_extract(j.spec,'$.launch.resume_id') IS NULL AND json_extract(j.spec,'$.launch.prompt') IS NULL AND json_extract(j.spec,'$.runner') IS NULL AND NOT EXISTS(SELECT 1 FROM unit_session_state s WHERE s.unit=u.id AND json_extract(s.payload,'$.adoption') IS NOT NULL))",
-                params![unit, launch], |row| row.get(0),
-            )?;
+            && db.query_row(FRESH_LAUNCH, params![unit, launch], |row| row.get(0))?;
     Ok(State {
         fresh_launch,
         input_seen,
