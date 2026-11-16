@@ -74,6 +74,13 @@ enum ConnectionPhase: String {
     }
     private(set) var units: [(String, Unit)] = []
     private(set) var decisions: [(String, Decision)] = []
+    private(set) var historyCount = 0
+    private var unitKeys: Set<String> = []
+    @ObservationIgnored private var unitRows: [String: UnitRow] = [:]
+    func unit(_ host: String, _ name: String) -> Unit? {
+        _ = unitKeys
+        return unitRows[host + "|" + name]?.unit
+    }
     @ObservationIgnored private let snapshots: SnapshotCache
     @ObservationIgnored private var historyUnits: [String: Set<String>] = [:]
     private var supportingLoaded = false
@@ -122,7 +129,7 @@ enum ConnectionPhase: String {
     private var retainedUnits: [String: Unit] = [:]
     func unitForDisplay(_ target: TermTarget) -> Unit? {
         let cached = selectedUnit?.0 == target.id ? selectedUnit?.1 : retainedUnits[target.id]
-        let current = units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
+        let current = unit(target.host, target.target)
         if let saved = cached?.unit_id, let currentID = current?.unit_id, saved != currentID { return cached }
         return current ?? cached
     }
@@ -135,7 +142,8 @@ enum ConnectionPhase: String {
         return unit.allowsComposition(takenOver: takenOver.contains(takeoverKey(target)))
     }
     func canSend(_ target: TermTarget) -> Bool {
-        canMutate(target.host) && units.contains { $0.0 == target.host && $0.1.displayName == target.target && $0.1.unit_id == unitForDisplay(target)?.unit_id }
+        guard canMutate(target.host), let current = unit(target.host, target.target) else { return false }
+        return current.unit_id == unitForDisplay(target)?.unit_id
     }
     var chatVisible = true { didSet { if oldValue != chatVisible { fileDropSurface = UUID(); invalidateTerminalAttachment() } } }
     let historySearch = HistorySearch()
@@ -227,6 +235,18 @@ enum ConnectionPhase: String {
         let order = hosts
         let nextUnits = order.flatMap { h in (frameTable[h]?.units ?? []).map { (h, $0) } }
         if !nextUnits.elementsEqual(units, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { units = nextUnits }
+        var keys = Set<String>()
+        for (host, unit) in nextUnits {
+            let key = host + "|" + unit.displayName
+            guard keys.insert(key).inserted else { continue }
+            if let row = unitRows[key] { if row.unit != unit { row.unit = unit } } else { unitRows[key] = UnitRow(unit) }
+        }
+        if keys != unitKeys {
+            for key in unitKeys.subtracting(keys) { unitRows.removeValue(forKey: key) }
+            unitKeys = keys
+        }
+        let history = order.reduce(0) { $0 + (frameTable[$1]?.history?.count ?? 0) }
+        if history != historyCount { historyCount = history }
         let nextDecisions = order.flatMap { h in (frameTable[h]?.decisions ?? []).filter { $0.status == nil || $0.status == "open" || $0.isMoving || $0.isDeliveryUnknown }.map { (h, $0) } }.sorted { ($0.1.created ?? 0) < ($1.1.created ?? 0) }
         if !nextDecisions.elementsEqual(decisions, by: { $0.0 == $1.0 && $0.1 == $1.1 }) { decisions = nextDecisions }
     }
@@ -634,7 +654,7 @@ enum ConnectionPhase: String {
         let id = host + "|" + target
         let destination = TermTarget(host: host, target: target, title: title ?? target)
         let previous = terminal.flatMap { unitForDisplay($0) }
-        let next = unit ?? units.first(where: { $0.0 == host && $0.1.displayName == target })?.1 ?? retainedUnits[id]
+        let next = unit ?? self.unit(host, target) ?? retainedUnits[id]
         if terminal?.id == id, TerminalAttachment.processIdentity(previous) != TerminalAttachment.processIdentity(next) { invalidateTerminalAttachment() }
         if terminal?.id != id || previous?.conversationBinding != next?.conversationBinding {
             fileDropSurface = UUID()
@@ -656,7 +676,7 @@ enum ConnectionPhase: String {
     /// The open unit's folder when it runs on this Mac; the Explorer marks it.
     var terminalFolder: String? {
         guard let t = terminal, inventory.first(where: { $0.id == t.host })?.isLocal == true else { return nil }
-        return units.first { $0.0 == t.host && $0.1.displayName == t.target }?.1.dir
+        return unit(t.host, t.target)?.dir
     }
     func newAgent(in dir: String) {
         beginNew("agent", host: inventory.first(where: \.isLocal)?.id ?? "local", folder: dir)

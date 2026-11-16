@@ -6,6 +6,11 @@ import Observation
     init(_ status: HostStatus) { self.status = status }
 }
 
+@Observable final class UnitRow {
+    var unit: Unit
+    init(_ unit: Unit) { self.unit = unit }
+}
+
 @Observable final class HostFrames: ExpressibleByDictionaryLiteral {
     private(set) var keys: [String] = []
     @ObservationIgnored private var rows: [String: HostFrame] = [:]

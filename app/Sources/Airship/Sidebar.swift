@@ -28,7 +28,7 @@ struct SidebarView: View {
                 Group {
                     pageRow(.needsYou, count: NeedsYou.items(store).count).padding(.top, 8).tourAnchor(.sidebar)
                     pageRow(.moves, count: PanelNav.moveCount(store))
-                    pageRow(.history, count: store.frames.values.reduce(0) { $0 + ($1.history?.count ?? 0) })
+                    pageRow(.history, count: store.historyCount)
                 }
                 if store.hosts.isEmpty {
                     Text(store.connection == .connected ? "No machines yet" : store.connection.title).font(.appSystem(size: 11)).foregroundStyle(P.text2)

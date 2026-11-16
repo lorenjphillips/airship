@@ -37,8 +37,8 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
 }
 
 @main struct AppDataHarness {
-    nonisolated(unsafe) static var checks = 0
-    static func check(_ value: @autoclosure () -> Bool, _ label: String = "", line: Int = #line) { precondition(value(), "AppDataHarness line \(line) " + label); checks += 1 }
+    @MainActor static var checks = 0
+    @MainActor static func check(_ value: @autoclosure () -> Bool, _ label: String = "", line: Int = #line) { precondition(value(), "AppDataHarness line \(line) " + label); checks += 1 }
     private static func scratch() throws -> URL {
         let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-data-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -184,7 +184,9 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         defer { store.shutdown() }
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, metrics: HostMetrics(load1: 1), units: [Unit(name: "a")]), ts: 1))
         store.apply(.host(id: "box-b", status: HostStatus(id: "box-b", reachable: true, units: [Unit(name: "b")]), ts: 1))
-        var otherHost = 0, sameHost = 0, unitList = 0, hostList = 0
+        var otherHost = 0, sameHost = 0, unitList = 0, hostList = 0, otherUnit = 0, sameUnit = 0
+        withObservationTracking { _ = store.unit("box-b", "b") } onChange: { otherUnit += 1 }
+        withObservationTracking { _ = store.unitForDisplay(TermTarget(host: "box-a", target: "a", title: "a")) } onChange: { sameUnit += 1 }
         func track() {
             withObservationTracking { _ = store.frames["box-b"] } onChange: { otherHost += 1 }
             withObservationTracking { _ = store.frames["box-a"] } onChange: { sameHost += 1 }
@@ -199,6 +201,12 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check([otherHost, sameHost, unitList, hostList].elementsEqual([0, 1, 0, 0]), "An identical frame invalidates nothing")
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [Unit(name: "a"), Unit(name: "c")]), ts: 4))
         check(otherHost == 0 && sameHost == 2 && unitList > 0 && hostList == 0, "A changed unit list reaches its observers")
+        check(otherUnit == 1 && sameUnit == 1, "Only a membership change reaches a single unit's observers")
+        withObservationTracking { _ = store.unit("box-b", "b") } onChange: { otherUnit += 1 }
+        withObservationTracking { _ = store.unit("box-a", "a") } onChange: { sameUnit += 1 }
+        store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", reachable: true, units: [Unit(name: "a", activity: "working"), Unit(name: "c")]), ts: 5))
+        check(otherUnit == 1 && sameUnit == 2 && store.unit("box-a", "a")?.activity == "working", "One unit changing leaves other units' observers alone")
+        check(store.historyCount == 0)
         check(store.units.map(\.1.name) == ["a", "c", "b"])
         store.frames["box-b"]?.units = []
         check(store.units.map(\.1.name) == ["a", "c"], "Direct frame edits keep the unit list consistent")
@@ -252,6 +260,84 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         check(defaults.data(forKey: DraftWriter.storageKey("box-a|mock")) == nil, "Mock drafts stay in memory")
         check(mock.get("box-a|old").text.isEmpty)
     }
+    @MainActor static func testRealProcessLaunchIsParallelStableAndSelfHealing() async throws {
+        let dir = try scratch(); defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship"), calls = dir.appendingPathComponent("calls"), down = dir.appendingPathComponent("down")
+        let frame = #"{"schema":"airship/v1","event":{"type":"host","host":"box-a","ts":1,"data":{"id":"box-a","label":"Box A","reachable":true,"units":[{"name":"worker","unit_id":"u1","activity":"idle"}],"history":[]}}}"#
+        let unavailable = #"{"schema":"airship/v1","ok":false,"command":"status","error":{"kind":"unavailable","code":"service_unavailable","message":"host service transport failed (disconnected)","details":{"retryable":true}}}"#
+        func ok(_ data: String) -> String { "printf '%s\\n' " + Shell.q(#"{"schema":"airship/v1","ok":true,"data":"# + data + "}") }
+        let body = """
+        #!/bin/sh
+        printf '%s\\n' "$*" >> \(Shell.q(calls.path))
+        case "$*" in
+        status*--watch*)
+          if [ -f \(Shell.q(down.path)) ]; then printf '%s\\n' \(Shell.q(unavailable)); exit 1; fi
+          /bin/sleep 0.1
+          printf '%s\\n' \(Shell.q(frame))
+          while IFS= read -r line; do
+            if [ -f \(Shell.q(down.path)) ]; then printf '%s\\n' \(Shell.q(unavailable)); exit 1; fi
+            printf '%s\\n' \(Shell.q(frame))
+          done ;;
+        version*) \(ok(#"{"version":"1.0.0","schema":"airship/v1"}"#)) ;;
+        doctor*) /bin/sleep 0.8; \(ok(#"{"checks":[]}"#)) ;;
+        host\\ ls*) /bin/sleep 0.05; \(ok(#"{"hosts":[{"id":"box-a","local":true}]}"#)) ;;
+        *) \(ok("{}")) ;;
+        esac
+
+        """
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        func watches() -> Int { ((try? String(contentsOf: calls, encoding: .utf8)) ?? "").split(separator: "\n").filter { $0.contains("--watch") }.count }
+        func wait(_ seconds: Double, _ done: () -> Bool) async -> Double {
+            let start = Date()
+            while !done(), Date().timeIntervalSince(start) < seconds { try? await Task.sleep(nanoseconds: 5_000_000) }
+            return Date().timeIntervalSince(start)
+        }
+        let store = AirshipStore(env: ["AIRSHIP_CLI": script.path], snapshotDirectory: dir.appendingPathComponent("Snapshots"))
+        check(store.cli.path == script.path && !store.mock)
+        var flips = 0, wasConnected = false
+        let watcher = Task { @MainActor in
+            while !Task.isCancelled {
+                if wasConnected, store.connection != .connected { flips += 1 }
+                wasConnected = store.connection == .connected
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
+        }
+        let start = Date()
+        let launch = Task { await store.launch() }
+        let firstRows = await wait(3) { store.units.count == 1 && store.feedUp }
+        check(firstRows < 0.7, "First live rows arrive without waiting for doctor or pre-checks: \(firstRows)")
+        await launch.value
+        let complete = Date().timeIntervalSince(start)
+        check(complete < 1.6, "Startup reads overlap the slow doctor read: \(complete)")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        check(flips == 0, "Launch never drops back to reconnecting")
+        check(watches() == 1, "Launch starts exactly one feed process")
+        let log = try String(contentsOf: calls, encoding: .utf8)
+        check(!log.contains("service status") && !log.contains("service ensure"))
+        check(store.connection == .connected && store.canMutate("box-a") && store.inventory.first?.id == "box-a")
+        store.wake(); store.visibility(false); store.visibility(true)
+        _ = await wait(2) { watches() == 2 }
+        try await Task.sleep(nanoseconds: 300_000_000)
+        check(watches() == 2 && flips == 0 && store.connection == .connected && store.units.count == 1, "Wake swaps the feed process without a visible disconnect")
+        FileManager.default.createFile(atPath: down.path, contents: nil)
+        store.refresh()
+        _ = await wait(3) { !store.feedUp }
+        check(!store.feedUp && store.connection != .connected && !store.canMutate("box-a"), "A stopped service is noticed")
+        check(store.units.count == 1 && store.frames["box-a"]?.label == "Box A", "Rows stay visible while the service is away")
+        try FileManager.default.removeItem(at: down)
+        let healed = await wait(8) { store.feedUp && store.connection == .connected && store.canMutate("box-a") }
+        check(store.connection == .connected && store.canMutate("box-a") && store.connectionFailure == nil, "The feed reconnects by itself when the service returns: \(healed)")
+        watcher.cancel()
+        store.shutdown()
+        let cachedStart = Date()
+        let cached = AirshipStore(env: ["AIRSHIP_CLI": script.path], snapshotDirectory: dir.appendingPathComponent("Snapshots"))
+        let cachedRows = Date().timeIntervalSince(cachedStart)
+        check(cached.units.count == 1 && cached.label("box-a") == "Box A" && cached.isStale("box-a"), "The last snapshot is on screen before any process starts")
+        cached.shutdown()
+        print(String(format: "Launch timings: cached rows %.0f ms, first live rows %.0f ms, startup reads complete %.0f ms, service recovery %.1f s", cachedRows * 1000, firstRows * 1000, complete * 1000, healed))
+    }
+
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         await testDeadHostNeverStarvesOtherHostsOrKinds()
@@ -264,6 +350,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         testOneHostUpdateDoesNotInvalidateOtherHostsOrUnitList()
         await testHistoryAbsentFromFramesIsFetchedOnceAndKept()
         try await testDraftsAreStoredPerConversationDebouncedAndMigrated()
+        try await testRealProcessLaunchIsParallelStableAndSelfHealing()
         print("App data path checks passed: \(checks)")
     }
 }
