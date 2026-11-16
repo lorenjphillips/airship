@@ -389,7 +389,7 @@ import AppKit
                 ShellState.shared.columns = .detailOnly
                 openUnit(s, "planner")
             }) { s in AnyView(RootView().environment(s)) },
-            Screen(name: "terminal-ended", kind: .window, note: "the terminal after attach ended", settle: 3.5, prepare: { s in openUnit(s, "planner"); s.termEnded = true }) { s in AnyView(RootView().environment(s)) },
+            Screen(name: "terminal-ended", kind: .window, note: "the terminal after attach ended", settle: 3.5, prepare: { s in openUnit(s, "planner"); if let t = s.terminal { s.terminalModes[t.id] = true }; s.termEnded = true }) { s in AnyView(RootView().environment(s)) },
             // Palette
             Screen(name: "palette", kind: .window, note: "⌘K with an empty query", prepare: { $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
             Screen(name: "palette-query", kind: .window, note: "⌘K ranking a query", prepare: { $0.paletteQuery = "plan"; $0.paletteOpen = true }) { s in AnyView(RootView().environment(s)) },
