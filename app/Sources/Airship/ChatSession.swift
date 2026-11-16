@@ -391,7 +391,7 @@ import Observation
     func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
         guard store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
         guard let blocked, store.chatVisible else { clearDialog(); return }
-        guard store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1.blocked?.fingerprint == blocked.fingerprint else { return }
+        guard store.unit(target.host, target.target)?.blocked?.fingerprint == blocked.fingerprint else { return }
         dialogToken = UUID(); let reading = dialogToken
         // Keep the current card during a read; a refresh must not flash it away.
         if dialog?.fingerprint != blocked.fingerprint { dialog = blocked; dialogOutput = nil }
@@ -428,7 +428,7 @@ import Observation
         drafts.configure(durable: !store.mock && durableDrafts)
         persistDraft()
         let scope = unit.unit_id.map { target.host + "|unit:" + $0 } ?? target.id
-        let latest = store.units.first { $0.0 == target.host && $0.1.displayName == target.target }?.1
+        let latest = store.unit(target.host, target.target)
         guard store.canMutate(target.host), !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               latest == nil || latest?.conversationBinding == unit.conversationBinding,
               !inFlight.contains(target.id), !(drafts.get(scope).inputs ?? []).contains(where: { $0.blocksInput(to: unit.conversationBinding) }),
@@ -511,6 +511,7 @@ import Observation
         if consumesDraft && saved.text == text && (saved.attachments ?? []) == attachments { saved.text = ""; saved.attachments = [] }
         saved.failure = nil; saved.command = []
         drafts.put(saved, key: scope, consumingTextFrom: sourceScope, matchingText: text)
+        drafts.flush()
         if draftTarget == target.id, draftKey == scope {
             restoringDraft = true
             inputs = saved.inputs ?? []

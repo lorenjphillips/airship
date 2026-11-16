@@ -437,7 +437,7 @@ struct ShellToolbar: ToolbarContent {
                         ASegmented(["Terminal", "Chat"], selection: Binding(get: { store.showsTerminal(target) ? "Terminal" : "Chat" }, set: { store.terminalModes[target.id] = $0 == "Terminal" }), size: compactToolbarSize)
                             .frame(width: Space.scaled(AWindowChrome.usesNativeSurfaces ? 172 : 148)).help(Shortcuts.help("Switch Chat / Terminal", .chatMode))
                     }
-                    if let u = store.units.first(where: { $0.0 == target.host && $0.1.displayName == target.target })?.1 {
+                    if let u = store.unit(target.host, target.target) {
                         ChatUnitMenu(term: target, unit: u).tourAnchor(.details)
                         if store.showsTerminal(target) {
                             AButton("Stop", kind: .destructive, size: compactToolbarSize, key: Shortcuts.key(.stop), prominentKey: true, help: "Stop; Restart resumes this unit") { UnitActions.stop(target.host, u, store) }

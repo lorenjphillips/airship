@@ -338,6 +338,30 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         print(String(format: "Launch timings: cached rows %.0f ms, first live rows %.0f ms, startup reads complete %.0f ms, service recovery %.1f s", cachedRows * 1000, firstRows * 1000, complete * 1000, healed))
     }
 
+    @MainActor static func testTypingStaysInMemoryUntilThreadSwitchOrQuit() {
+        let suite = "airship-data-typing-" + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = AirshipStore(env: [:], runner: DataRunner(), preferences: defaults)
+        store.chat = ChatSession(draftPreferences: defaults)
+        func saved(_ key: String) -> ConversationDrafts.Draft? {
+            defaults.data(forKey: DraftWriter.storageKey(key)).flatMap { try? JSONDecoder().decode(ConversationDrafts.Draft.self, from: $0) }
+        }
+        store.openTerminal("box-a", "alpha")
+        for count in 1...40 { store.chat.draft = String(repeating: "a", count: count) }
+        check(saved("box-a|alpha") == nil, "Typing only touches memory")
+        store.openTerminal("box-a", "beta")
+        check(saved("box-a|alpha")?.text.count == 40, "Switching threads writes the draft at once")
+        check(store.chat.draft.isEmpty, "The next thread starts with its own draft")
+        for count in 1...12 { store.chat.draft = String(repeating: "b", count: count) }
+        check(saved("box-a|beta") == nil, "Typing in the next thread stays in memory")
+        store.openTerminal("box-a", "alpha")
+        check(store.chat.draft.count == 40 && saved("box-a|beta")?.text.count == 12, "Returning restores one draft and keeps the other")
+        store.chat.draft = "Unsaved at quit"
+        store.shutdown()
+        check(saved("box-a|alpha")?.text == "Unsaved at quit", "Quitting writes the last keystroke")
+    }
+
     @MainActor static func main() async throws {
         _ = NSApplication.shared
         await testDeadHostNeverStarvesOtherHostsOrKinds()
@@ -350,6 +374,7 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         testOneHostUpdateDoesNotInvalidateOtherHostsOrUnitList()
         await testHistoryAbsentFromFramesIsFetchedOnceAndKept()
         try await testDraftsAreStoredPerConversationDebouncedAndMigrated()
+        testTypingStaysInMemoryUntilThreadSwitchOrQuit()
         try await testRealProcessLaunchIsParallelStableAndSelfHealing()
         print("App data path checks passed: \(checks)")
     }
