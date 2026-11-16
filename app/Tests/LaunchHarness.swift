@@ -259,6 +259,21 @@ import Foundation
         check(LimitNotice.detail(until: nil, alternative: base.accounts["studio"]?[1]).contains("team") && LimitNotice.detail(until: nil, alternative: nil).contains("No other"), "The limit card offers the alternative or says none exists")
         let blocked = try? JSONDecoder().decode(Blocked.self, from: Data(#"{"kind":"limit","until":1794800600,"account":"codex:work"}"#.utf8))
         check(blocked?.until == 1_794_800_600 && blocked?.account == "codex:work", "Limit blocks decode their reset and account")
+        let folders = LaunchRunner(), completion = FolderCompletion()
+        func settled(_ query: String) async { while completion.entries(host: "studio", query: query).loading { await Task.yield() } }
+        folders.responses["folders"] = .local("not_found", "No such folder")
+        completion.load(host: "studio", directory: "/missing", runner: folders)
+        await settled("/missing/x")
+        for _ in 0..<50 { _ = completion.entries(host: "studio", query: "/missing/x") }
+        check(folders.calls.count == 1 && completion.entries(host: "studio", query: "/missing/x").failure?.error?.message == "No such folder", "A failed folder listing is attempted once and shown inline")
+        completion.load(host: "studio", directory: "/missing", runner: folders)
+        await settled("/missing/xy")
+        check(folders.calls.count == 2 && completion.entries(host: "studio", query: "/missing/xy").failure != nil, "A changed query retries the failed listing once")
+        folders.responses["folders"] = .success(.object(["host": .string("studio"), "home": .string("/example"), "path": .string("/example/work"), "entries": .array([.object(["name": .string("airship"), "path": .string("/example/work/airship"), "repository": .bool(true), "symlink": .bool(false)])])]))
+        completion.load(host: "studio", directory: "/example/work", runner: folders)
+        await settled("/example/work/")
+        completion.load(host: "studio", directory: "/example/work", runner: folders)
+        check(folders.calls.count == 3 && completion.entries(host: "studio", query: "/example/work/air").rows.map(\.name) == ["airship"], "A loaded folder page is reused and filtered by prefix")
         print("launch harness: \(checks) checks passed")
     }
 }
