@@ -37,6 +37,8 @@ pub struct Parser {
     pub usage: super::usage::Snapshot,
     pub reconcile: bool,
     pub history_seen: bool,
+    script: Option<(String, bool)>,
+    orphan: Option<String>,
 }
 impl Parser {
     pub fn new(sid: &str) -> Self {
@@ -50,6 +52,8 @@ impl Parser {
             usage: super::usage::Snapshot::default(),
             reconcile: false,
             history_seen: false,
+            script: None,
+            orphan: None,
         }
     }
     pub fn for_transcript(sid: &str) -> Self {
@@ -97,7 +101,25 @@ impl Parser {
             truncated: false,
             model: None,
             tool: None,
+            attachments: None,
         }
+    }
+    fn item(&mut self, record: &Value, item: &Value) -> Vec<TranscriptEvent> {
+        let Some(tool) = item_tool(item) else {
+            return Vec::new();
+        };
+        let id = item["id"].as_str().unwrap_or_default();
+        let key = match (&mut self.script, self.orphan.take()) {
+            (Some((call, replaced)), _) if !*replaced => {
+                *replaced = true;
+                format!("tool:{call}")
+            }
+            (None, Some(call)) => format!("tool:{call}"),
+            _ => format!("item:{id}"),
+        };
+        let mut event = self.event(record, &key, "tool", String::new());
+        event.tool = Some(tool);
+        vec![self.retain(event)]
     }
     fn retain(&mut self, mut event: TranscriptEvent) -> TranscriptEvent {
         if !self.full {
@@ -183,6 +205,12 @@ impl Parser {
                 self.state.last_message = cap(message, 16384).0;
             }
         }
+        if outer == "event_msg" && typ == "item_completed" {
+            return self.item(record, &p["item"]);
+        }
+        if outer == "response_item" {
+            self.orphan = None;
+        }
         let key = p["id"]
             .as_str()
             .map(String::from)
@@ -227,13 +255,24 @@ impl Parser {
                 )
             }
             "response_item" => match typ {
-                "message" if [Some("user"), Some("assistant")].contains(&p["role"].as_str()) => {
-                    let role = p["role"].as_str().unwrap_or_default();
-                    let mut event = self.event(record, &key, role, text(&p["content"]));
-                    if role == "assistant" {
-                        event.model = self.state.model.clone();
-                        self.state.last_message = cap(&event.text, 16384).0;
+                "message" if p["role"] == "user" => {
+                    let Some((value, images)) = spoken(p) else {
+                        return Vec::new();
+                    };
+                    let mut event = self.event(record, &key, "user", value);
+                    if !images.is_empty() {
+                        event.attachments = Some(Value::Array(images));
                     }
+                    event
+                }
+                "message" if p["role"] == "assistant" => {
+                    let value = text(&p["content"]);
+                    if value.trim().is_empty() {
+                        return Vec::new();
+                    }
+                    let mut event = self.event(record, &key, "assistant", value);
+                    event.model = self.state.model.clone();
+                    self.state.last_message = cap(&event.text, 16384).0;
                     event
                 }
                 "reasoning" => {
@@ -261,7 +300,12 @@ impl Parser {
                         .or_else(|| p.get("action"))
                         .unwrap_or(&Value::Null);
                     let args = input(raw);
-                    let (category, title) = tool(name, &args);
+                    let source = args["input"].as_str().filter(|_| name == "exec");
+                    let (category, title) = match source {
+                        Some(source) => script(source),
+                        None => tool(name, &args),
+                    };
+                    self.script = source.map(|_| (id.to_owned(), false));
                     let diff = if category == "edit" {
                         patch(
                             args.get("patch")
@@ -297,11 +341,25 @@ impl Parser {
                         .as_str()
                         .or(p["id"].as_str())
                         .unwrap_or_default();
+                    let replaced = self
+                        .script
+                        .take_if(|(call, _)| call == id)
+                        .is_some_and(|(_, replaced)| replaced);
+                    if replaced {
+                        self.calls.remove(id);
+                        return Vec::new();
+                    }
                     let Some(mut event) = self.calls.get(id).cloned() else {
                         self.reconcile = true;
                         return Vec::new();
                     };
-                    let raw = &p["output"];
+                    let scripted = event.tool.as_ref().is_some_and(|tool| {
+                        tool["name"] == "exec" && tool["input"]["input"].is_string()
+                    });
+                    let unwrapped = scripted
+                        .then(|| script_output(&text(&p["output"])))
+                        .flatten();
+                    let raw = unwrapped.as_ref().unwrap_or(&p["output"]);
                     let output = input(raw);
                     let exit = output["exit_code"]
                         .as_i64()
@@ -335,6 +393,9 @@ impl Parser {
                         tool["result"]["exit"] = json!(exit);
                     }
                     self.calls.remove(id);
+                    if scripted {
+                        self.orphan = Some(id.to_owned());
+                    }
                     event
                 }
                 _ => return Vec::new(),
@@ -393,6 +454,243 @@ fn tool(name: &str, args: &Value) -> (&'static str, String) {
         _ if name == "web" || name == "web.run" => ("web", field("query")),
         _ => ("other", name.into()),
     }
+}
+fn quoted(source: &str) -> Option<String> {
+    let mut chars = source.chars();
+    let quote = chars.next().filter(|quote| ['"', '\'', '`'].contains(quote))?;
+    let mut value = String::new();
+    while let Some(next) = chars.next() {
+        if next == quote {
+            return Some(value);
+        }
+        if next != '\\' {
+            value.push(next);
+            continue;
+        }
+        match chars.next()? {
+            'n' => value.push('\n'),
+            't' => value.push('\t'),
+            'r' => value.push('\r'),
+            '\n' => {}
+            'u' => {
+                let digits: String = chars.by_ref().take(4).collect();
+                value.push(char::from_u32(u32::from_str_radix(&digits, 16).ok()?)?);
+            }
+            other => value.push(other),
+        }
+    }
+    None
+}
+fn script(source: &str) -> (&'static str, String) {
+    let command = ["exec_command", "write_stdin"].iter().find_map(|name| {
+        let call = &source[source.find(&format!("tools.{name}("))?..];
+        ["cmd", "chars"].iter().find_map(|field| {
+            [format!("{field}:"), format!("\"{field}\":")]
+                .iter()
+                .find_map(|label| {
+                    let rest = call[call.find(label.as_str())? + label.len()..].trim_start();
+                    quoted(rest).filter(|value| !value.trim().is_empty())
+                })
+        })
+    });
+    let category = if source.contains("tools.exec_command(") || source.contains("tools.write_stdin(")
+    {
+        "shell"
+    } else if source.contains("tools.apply_patch(") {
+        "edit"
+    } else if source.contains("tools.web__run(") {
+        "web"
+    } else if source.contains("tools.view_image(") {
+        "read"
+    } else {
+        "other"
+    };
+    let title = command.unwrap_or_else(|| match category {
+        "edit" => "Apply patch".into(),
+        "web" => "Web".into(),
+        "read" => "View image".into(),
+        _ => source
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .unwrap_or("exec")
+            .into(),
+    });
+    (category, title)
+}
+fn script_output(value: &str) -> Option<Value> {
+    let header = value.get(..value.len().min(256))?.find("Output:\n")? + "Output:\n".len();
+    if !value.starts_with("Script ") {
+        return None;
+    }
+    let body = &value[header..];
+    let parsed = serde_json::from_str::<Value>(body)
+        .ok()
+        .filter(|parsed| parsed.is_object() && parsed.get("output").is_some());
+    let mut output = parsed.unwrap_or_else(|| json!({"output":body}));
+    if value.starts_with("Script failed") {
+        output["success"] = json!(false);
+    }
+    Some(output)
+}
+fn item_tool(item: &Value) -> Option<Value> {
+    let call = item["id"].as_str().unwrap_or_default();
+    let status = |failed: bool| match item["status"].as_str() {
+        Some("in_progress") => "running",
+        Some("failed" | "declined") => "error",
+        _ if failed => "error",
+        _ => "ok",
+    };
+    let output = || {
+        let value = ["aggregated_output", "stdout", "stderr"]
+            .iter()
+            .filter_map(|field| item[*field].as_str())
+            .find(|value| !value.is_empty());
+        json!(value)
+    };
+    match item["type"].as_str()? {
+        "CommandExecution" => {
+            let argv: Vec<&str> = item["command"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            let command = match argv.as_slice() {
+                [_, flag, command] if flag.starts_with('-') => (*command).to_owned(),
+                _ if argv.is_empty() => text(&item["command"]),
+                _ => argv.join(" "),
+            };
+            let parsed: Vec<&str> = item["parsed_cmd"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|part| part["type"].as_str())
+                .collect();
+            let category = match parsed.first() {
+                Some(first) if parsed.iter().all(|part| part == first) => match *first {
+                    "read" => "read",
+                    "search" | "list_files" => "search",
+                    _ => "shell",
+                },
+                _ => "shell",
+            };
+            let exit = item["exit_code"].as_i64();
+            Some(
+                json!({"call_id":call,"name":"exec_command","category":category,"title":command,"input":{"cmd":command,"cwd":item["cwd"]},"status":status(exit.is_some_and(|code| code != 0)),"result":{"text":output(),"diff":null,"exit":exit}}),
+            )
+        }
+        "FileChange" => {
+            let changes = item["changes"].as_object()?;
+            let mut diff = String::new();
+            for (path, change) in changes {
+                let target = change["move_path"].as_str().unwrap_or(path);
+                let body = |sign: char| {
+                    let content = change["content"].as_str().unwrap_or_default();
+                    let lines = content.lines().count();
+                    let range = if sign == '+' {
+                        format!("@@ -0,0 +1,{lines} @@\n")
+                    } else {
+                        format!("@@ -1,{lines} +0,0 @@\n")
+                    };
+                    content.lines().fold(range, |mut body, line| {
+                        body.push(sign);
+                        body.push_str(line);
+                        body.push('\n');
+                        body
+                    })
+                };
+                let part = match change["type"].as_str() {
+                    Some("add") => format!("--- /dev/null\n+++ b/{path}\n{}", body('+')),
+                    Some("delete") => format!("--- a/{path}\n+++ /dev/null\n{}", body('-')),
+                    _ => format!(
+                        "--- a/{path}\n+++ b/{target}\n{}",
+                        change["unified_diff"].as_str().unwrap_or_default()
+                    ),
+                };
+                diff.push_str(&part);
+                if !diff.ends_with('\n') {
+                    diff.push('\n');
+                }
+            }
+            let paths: Vec<&str> = changes.keys().map(String::as_str).collect();
+            let title = match paths.as_slice() {
+                [path] => (*path).to_owned(),
+                _ => format!(
+                    "{} files: {}",
+                    paths.len(),
+                    paths
+                        .iter()
+                        .take(3)
+                        .map(|path| path.rsplit('/').next().unwrap_or(path))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            Some(
+                json!({"call_id":call,"name":"apply_patch","category":"edit","title":title,"input":{"files":paths},"status":status(false),"result":{"text":output(),"diff":diff,"exit":null}}),
+            )
+        }
+        "Extension" if item["kind"] == "web.search" => {
+            let action = &item["action"];
+            let title = [&item["query"], &action["query"], &action["url"]]
+                .iter()
+                .filter_map(|value| value.as_str())
+                .find(|value| !value.is_empty())
+                .unwrap_or("Web search");
+            let results = item["results"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|result| result["title"].as_str().or(result["url"].as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            Some(
+                json!({"call_id":call,"name":"web.search","category":"web","title":title,"input":{"query":item["query"],"action":action},"status":"ok","result":{"text":(!results.is_empty()).then_some(results),"diff":null,"exit":null}}),
+            )
+        }
+        "ImageView" => Some(
+            json!({"call_id":call,"name":"view_image","category":"read","title":item["path"].as_str().unwrap_or("Image"),"input":{"path":item["path"]},"status":"ok","result":{"text":null,"diff":null,"exit":null}}),
+        ),
+        _ => None,
+    }
+}
+fn spoken(payload: &Value) -> Option<(String, Vec<Value>)> {
+    const INJECTED: [&str; 3] = [
+        "# AGENTS.md instructions",
+        "<environment_context>",
+        "<user_instructions>",
+    ];
+    let kinds = &payload["internal_chat_message_metadata_passthrough"]["content_item_kinds"];
+    let kept = |index: usize, part: &Value| match kinds[index].as_str() {
+        Some(kind) if kind != "unknown" => kind.starts_with("user."),
+        _ => {
+            let body = text(part);
+            !INJECTED
+                .iter()
+                .any(|prefix| body.trim_start().starts_with(prefix))
+        }
+    };
+    let Some(parts) = payload["content"].as_array() else {
+        return kept(0, &payload["content"]).then(|| (text(&payload["content"]), Vec::new()));
+    };
+    let parts: Vec<Value> = parts
+        .iter()
+        .enumerate()
+        .filter(|(index, part)| kept(*index, part))
+        .map(|(_, part)| part.clone())
+        .collect();
+    let images: Vec<Value> = parts
+        .iter()
+        .filter(|part| part["type"] == "input_image")
+        .enumerate()
+        .map(|(index, part)| {
+            let size = part["image_url"].as_str().map_or(0, |data| data.len() / 4 * 3);
+            json!({"name":format!("Image {}", index + 1),"host_path":"","size":size,"kind":"image"})
+        })
+        .collect();
+    let value = text(&Value::Array(parts));
+    (!value.trim().is_empty() || !images.is_empty()).then_some((value, images))
 }
 fn patch(value: &str) -> Option<String> {
     let mut files = String::new();

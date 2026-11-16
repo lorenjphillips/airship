@@ -445,7 +445,10 @@ async fn dispatch_inner(
     }
     if matches!(invocation.command, CommandId::Search | CommandId::Usage)
         || invocation.command == CommandId::Transcript
-            && (!text(invocation, "session").is_empty() || !text(invocation, "around").is_empty())
+            && (!text(invocation, "around").is_empty()
+                || !text(invocation, "session").is_empty()
+                    && text(invocation, "after").is_empty()
+                    && !airship_engine::delivery::transcript::owns(text(invocation, "before")))
     {
         return sessions::dispatch(service, invocation).await;
     }

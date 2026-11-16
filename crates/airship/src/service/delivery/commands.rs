@@ -101,11 +101,17 @@ pub async fn dispatch(
         let unit = find_unit(service, text(invocation, "target")).await?;
         let full = text(invocation, "full");
         let before = text(invocation, "before");
-        let around = text(invocation, "around");
-        if !full.is_empty() && (flag(invocation, "follow") || !before.is_empty()) {
+        let after = text(invocation, "after");
+        if [full, before, after]
+            .iter()
+            .filter(|value| !value.is_empty())
+            .count()
+            > 1
+            || !full.is_empty() && flag(invocation, "follow")
+        {
             return Err(error(
                 "bad_args",
-                "full is incompatible with follow or before",
+                "full, before, after and follow select different reads",
             ));
         }
         let tail = if invocation.arguments.get("tail").is_none_or(Value::is_null) {
@@ -114,6 +120,7 @@ pub async fn dispatch(
             number(invocation, "tail")
         }
         .filter(|tail| *tail > 0)
+        .and_then(|tail| usize::try_from(tail).ok())
         .ok_or_else(|| error("invalid_value", "tail must be positive"))?;
         let requested = text(invocation, "session");
         let selected_session = if requested.is_empty() {
@@ -140,12 +147,24 @@ pub async fn dispatch(
         let config = adapter.config_home(&unit.spec.launch.env);
         let cwd = std::path::PathBuf::from(&unit.spec.cwd);
         let saved_session = session.clone();
+        let selection = [full, before, after].map(str::to_owned);
         let snapshot = tokio::task::spawn_blocking(move || -> storage::Result<_> {
+            use delivery::transcript::Window;
             let path = match observed {
                 Some(path) => Some(path),
                 None => adapter.retained_transcript(&config, &cwd, &saved_session)?,
             };
-            path.map(|path| adapter.read_transcript(&path, &saved_session))
+            let [full, before, after] = &selection;
+            let window = if !full.is_empty() {
+                Window::Full(full)
+            } else if !before.is_empty() {
+                Window::Before(before, tail)
+            } else if !after.is_empty() {
+                Window::After(after, tail)
+            } else {
+                Window::Tail(tail)
+            };
+            path.map(|path| adapter.read_transcript(&path, &saved_session, window))
                 .transpose()
         })
         .await
@@ -156,51 +175,45 @@ pub async fn dispatch(
             value["reason"] = json!("transcript_missing");
             return Ok((value, None));
         };
-        let Reply::Receipts(receipts) = request(
-            service,
-            Request::Receipts {
-                unit: unit.id.clone(),
-                session: session.clone(),
-            },
-        )
-        .await?
-        else {
-            return Err(error("internal", "attachment receipt reply"));
-        };
-        for event in &mut snapshot.events {
-            if event["kind"] != "user" {
-                continue;
-            }
-            if let Some(receipt) = receipts.iter().find(|receipt| {
-                receipt.source.as_ref().is_some_and(|source| {
-                    source.path == snapshot.source.path
-                        && source.device == snapshot.source.device
-                        && source.inode == snapshot.source.inode
-                        && snapshot.offsets.get(&receipt.native_id) == Some(&source.offset)
-                }) && event["id"] == receipt.native_id
-                    && event["text"].as_str()
-                        == Some(
-                            receipt
-                                .display_text
-                                .as_deref()
-                                .unwrap_or(&receipt.attempt.text),
-                        )
-                    && event["ts"].as_f64() == Some(receipt.ts)
-            }) {
-                event["text"] = json!(receipt.attempt.original);
-                event["attachments"] = json!(receipt.attempt.attachments);
+        if snapshot.events.iter().any(|event| event["kind"] == "user") {
+            let Reply::Receipts(receipts) = request(
+                service,
+                Request::Receipts {
+                    unit: unit.id.clone(),
+                    session: session.clone(),
+                },
+            )
+            .await?
+            else {
+                return Err(error("internal", "attachment receipt reply"));
+            };
+            for event in &mut snapshot.events {
+                if event["kind"] != "user" {
+                    continue;
+                }
+                if let Some(receipt) = receipts.iter().find(|receipt| {
+                    receipt.source.as_ref().is_some_and(|source| {
+                        source.path == snapshot.source.path
+                            && source.device == snapshot.source.device
+                            && source.inode == snapshot.source.inode
+                            && snapshot.offsets.get(&receipt.native_id) == Some(&source.offset)
+                    }) && event["id"] == receipt.native_id
+                        && event["text"].as_str()
+                            == Some(
+                                receipt
+                                    .display_text
+                                    .as_deref()
+                                    .unwrap_or(&receipt.attempt.text),
+                            )
+                        && event["ts"].as_f64() == Some(receipt.ts)
+                }) {
+                    event["text"] = json!(receipt.attempt.original);
+                    event["attachments"] = json!(receipt.attempt.attachments);
+                }
             }
         }
         let mut result = base;
-        let page = delivery::transcript::page(
-            snapshot,
-            usize::try_from(tail).unwrap_or(usize::MAX),
-            before,
-            full,
-            around,
-        )
-        .map_err(storage_error)?;
-        if let Some(fields) = page.as_object() {
+        if let Some(fields) = snapshot.page().as_object() {
             for (key, value) in fields {
                 result[key] = value.clone();
             }

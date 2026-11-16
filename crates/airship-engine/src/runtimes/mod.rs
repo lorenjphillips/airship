@@ -116,6 +116,8 @@ pub struct TranscriptEvent {
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attachments: Option<Value>,
 }
 
 pub trait Runtime: RuntimeRead {

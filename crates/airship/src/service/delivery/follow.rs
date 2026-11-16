@@ -1,24 +1,16 @@
 use super::*;
-use std::collections::BTreeMap;
 
-fn emit(data: &Value, kind: &str, mut event: Value) -> Result<bool, ErrorRecord> {
-    let host = data["host"].as_str().unwrap_or_default();
-    for key in [
-        "unit_id",
-        "launch_id",
-        "conversation_revision",
-        "session_id",
-    ] {
-        event[key] = data[key].clone();
-    }
-    let line = EventLine {
-        schema: airship_protocol::SCHEMA.into(),
-        command: "transcript".into(),
-        host: host.into(),
-        event: json!({"type":kind,"unit":data["unit"],"host":host,"ts":service::now(),"data":event}),
-    };
+const IDENTITY: [&str; 4] = [
+    "unit_id",
+    "launch_id",
+    "conversation_revision",
+    "session_id",
+];
+
+fn write(line: serde_json::Result<Value>) -> Result<bool, ErrorRecord> {
     let mut output = io::stdout().lock();
-    let result = serde_json::to_writer(&mut output, &line)
+    let result = line
+        .and_then(|line| serde_json::to_writer(&mut output, &line))
         .map_err(io::Error::other)
         .and_then(|()| output.write_all(b"\n"))
         .and_then(|()| output.flush());
@@ -29,11 +21,22 @@ fn emit(data: &Value, kind: &str, mut event: Value) -> Result<bool, ErrorRecord>
     }
 }
 
-fn scope(data: &Value) -> &str {
-    data["cursor"]
-        .as_str()
-        .and_then(|cursor| cursor.split_once(':'))
-        .map_or("", |(scope, _)| scope)
+fn emit(data: &Value, kind: &str, event: Value) -> Result<bool, ErrorRecord> {
+    let host = data["host"].as_str().unwrap_or_default();
+    write(serde_json::to_value(EventLine {
+        schema: airship_protocol::SCHEMA.into(),
+        command: "transcript".into(),
+        host: host.into(),
+        event: json!({"type":kind,"unit":data["unit"],"host":host,"data":event}),
+    }))
+}
+
+fn identity(data: &Value) -> Value {
+    IDENTITY
+        .iter()
+        .map(|key| ((*key).to_owned(), data[*key].clone()))
+        .collect::<serde_json::Map<_, _>>()
+        .into()
 }
 
 fn terminal_reason(data: &Value) -> bool {
@@ -42,36 +45,28 @@ fn terminal_reason(data: &Value) -> bool {
         .is_some_and(|reason| !matches!(reason, "session_unknown" | "transcript_missing"))
 }
 
-fn same_conversation(left: &Value, right: &Value) -> bool {
-    [
-        "unit_id",
-        "launch_id",
-        "conversation_revision",
-        "session_id",
-    ]
-    .iter()
-    .all(|key| left[key] == right[key])
+fn pause(idle: u32) -> Duration {
+    Duration::from_millis(match idle {
+        0..=20 => 250,
+        21..=120 => 500,
+        _ => 1000,
+    })
 }
 
 pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value, ErrorRecord> {
-    if invocation
-        .arguments
-        .get("full")
-        .and_then(Value::as_str)
-        .is_some_and(|full| !full.is_empty())
+    if ["full", "session", "around", "before", "after"]
+        .iter()
+        .any(|name| {
+            invocation
+                .arguments
+                .get(*name)
+                .and_then(Value::as_str)
+                .is_some_and(|value| !value.is_empty())
+        })
     {
-        return Err(error("bad_args", "full is incompatible with follow"));
-    }
-    if ["session", "around"].iter().any(|name| {
-        invocation
-            .arguments
-            .get(*name)
-            .and_then(Value::as_str)
-            .is_some_and(|value| !value.is_empty())
-    }) {
         return Err(error(
             "bad_args",
-            "session and around are incompatible with follow",
+            "follow reads the latest page of the current conversation",
         ));
     }
     invocation.arguments.remove("follow");
@@ -81,20 +76,16 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
             .arguments
             .insert("target".into(), json!(format!("{host}:{unit}")));
     }
-    let mut seen = BTreeMap::new();
-    let mut anchor = None;
-    for event in data["events"].as_array().into_iter().flatten() {
-        let id = event["id"].as_str().unwrap_or_default().to_owned();
-        if anchor.is_none() {
-            anchor = Some(id.clone());
-        }
-        seen.insert(id, event.clone());
-        if !emit(&data, "transcript", event.clone())? {
-            return Ok(Value::Null);
-        }
-    }
-    if terminal_reason(&data) {
+    let page = airship_protocol::public::Envelope::success(
+        "transcript",
+        data["host"].as_str().unwrap_or_default(),
+        data.clone(),
+    );
+    if !write(serde_json::to_value(page))? || terminal_reason(&data) {
         return Ok(Value::Null);
+    }
+    if let Some(page) = data.as_object_mut() {
+        page.remove("events");
     }
     let (closed_tx, mut closed) = tokio::sync::oneshot::channel();
     std::thread::Builder::new()
@@ -113,106 +104,60 @@ pub(super) async fn run(home: &Path, mut invocation: Invocation) -> Result<Value
             let _ = closed_tx.send(());
         })
         .map_err(|_| error("internal", "transcript input monitor unavailable"))?;
-    invocation.arguments.remove("before");
-    invocation.arguments.remove("around");
+    let mut idle = 0u32;
+    let mut failures = 0u32;
     loop {
         if matches!(
-            race(&mut closed, tokio::time::sleep(Duration::from_millis(500))).await,
+            race(&mut closed, tokio::time::sleep(pause(idle))).await,
             Left(_)
         ) {
             return Ok(Value::Null);
         }
-        let next = match race(&mut closed, request(home, invocation.clone())).await {
+        let mut next = invocation.clone();
+        if let Some(cursor) = data["cursor"].as_str() {
+            next.arguments.insert("after".into(), json!(cursor));
+        }
+        let mut next = match race(&mut closed, request(home, next)).await {
             Left(_) => return Ok(Value::Null),
-            Right(result) => result?,
+            Right(Ok(next)) => next,
+            Right(Err(failure)) => {
+                failures += 1;
+                let transient = matches!(
+                    failure.code.as_str(),
+                    "unreachable"
+                        | "service_unavailable"
+                        | "timeout"
+                        | "store_busy"
+                        | "busy"
+                        | "revision_changed"
+                );
+                if failures > 5 || !transient {
+                    return Err(failure);
+                }
+                idle = idle.max(121);
+                continue;
+            }
         };
-        let length = |data: &Value| {
-            data["cursor"]
-                .as_str()
-                .and_then(|cursor| cursor.split(':').nth(1))
-                .and_then(|length| length.parse::<u64>().ok())
-                .unwrap_or(0)
-        };
-        let reset = !same_conversation(&next, &data)
-            || !scope(&data).is_empty()
-                && (scope(&next) != scope(&data) || length(&next) < length(&data));
-        if reset {
-            if !emit(
-                &next,
-                "transcript_reset",
-                json!({"session_id":next["session_id"]}),
-            )? {
+        failures = 0;
+        let events = next["events"].take();
+        let events = events.as_array().map(Vec::as_slice).unwrap_or_default();
+        let replaced = identity(&next) != identity(&data) || next["reset"] == true;
+        if replaced && !emit(&next, "transcript_reset", identity(&next))? {
+            return Ok(Value::Null);
+        }
+        for event in events {
+            if !emit(&next, "transcript", event.clone())? {
                 return Ok(Value::Null);
             }
-            seen.clear();
-            anchor = None;
-        }
-        let mut page = next.clone();
-        let mut events = page["events"].as_array().cloned().unwrap_or_default();
-        while !reset
-            && anchor
-                .as_ref()
-                .is_some_and(|anchor| !events.iter().any(|event| event["id"] == *anchor))
-        {
-            let Some(before) = page["before"].as_str() else {
-                break;
-            };
-            let mut older = invocation.clone();
-            older.arguments.insert("before".into(), json!(before));
-            page = match race(&mut closed, request(home, older)).await {
-                Left(_) => return Ok(Value::Null),
-                Right(result) => result?,
-            };
-            if !same_conversation(&page, &next) || scope(&page) != scope(&next) {
-                break;
-            }
-            let mut previous = page["events"].as_array().cloned().unwrap_or_default();
-            previous.extend(events);
-            events = previous;
-        }
-        if !reset
-            && anchor
-                .as_ref()
-                .is_some_and(|anchor| !events.iter().any(|event| event["id"] == *anchor))
-        {
-            if !emit(
-                &next,
-                "transcript_reset",
-                json!({"session_id":next["session_id"]}),
-            )? {
-                return Ok(Value::Null);
-            }
-            seen.clear();
-            anchor = None;
         }
         if terminal_reason(&next) {
             return Ok(Value::Null);
         }
-        let start = anchor
-            .as_ref()
-            .and_then(|anchor| events.iter().position(|event| event["id"] == *anchor))
-            .unwrap_or(0);
-        if anchor.is_none() {
-            anchor = events
-                .first()
-                .and_then(|event| event["id"].as_str())
-                .map(String::from);
-        }
-        for event in events.into_iter().skip(start) {
-            let id = event["id"].as_str().unwrap_or_default().to_owned();
-            if seen.get(&id) != Some(&event) {
-                if !emit(&next, "transcript", event.clone())? {
-                    return Ok(Value::Null);
-                }
-                seen.insert(id, event);
-            }
-        }
-        if seen.len() > 100_000 {
-            return Err(error(
-                "store_busy",
-                "transcript follow retention limit reached",
-            ));
-        }
+        idle = if events.is_empty() && !replaced {
+            idle.saturating_add(1)
+        } else {
+            0
+        };
         data = next;
     }
 }

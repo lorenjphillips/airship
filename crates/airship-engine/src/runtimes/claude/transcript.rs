@@ -94,6 +94,24 @@ fn harness_notice(record: &Value) -> Option<Option<String>> {
     command_markup(&body)
 }
 
+fn without_reminders(text: &str) -> String {
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(start) = rest.find("<system-reminder>") {
+        let Some(length) = rest[start..].find("</system-reminder>") else {
+            break;
+        };
+        output.push_str(&rest[..start]);
+        rest = &rest[start + length + "</system-reminder>".len()..];
+    }
+    output.push_str(rest);
+    if output.len() == text.len() {
+        output
+    } else {
+        output.trim().to_owned()
+    }
+}
+
 fn command_markup(body: &str) -> Option<Option<String>> {
     let trimmed = body.trim_start();
     if trimmed.starts_with("<command-name>") || trimmed.starts_with("<command-message>") {
@@ -239,6 +257,7 @@ impl Parser {
             truncated: false,
             model: None,
             tool: None,
+            attachments: None,
         }
     }
     fn store(&mut self, event: &TranscriptEvent) {
@@ -371,8 +390,15 @@ impl Parser {
             } else {
                 message["content"].as_array().cloned().unwrap_or_default()
             };
+            let mut images = Vec::new();
             for (index, block) in content.iter().enumerate() {
                 match string(&block["type"]) {
+                    "image" => {
+                        let size = block["source"]["data"]
+                            .as_str()
+                            .map(|data| data.len() / 4 * 3);
+                        images.push(json!({"name":format!("Image {}", images.len() + 1),"host_path":"","size":size.unwrap_or(0),"kind":"image"}));
+                    }
                     "text" | "thinking" | "redacted_thinking" => {
                         let typ = string(&block["type"]);
                         let value = match typ {
@@ -389,6 +415,14 @@ impl Parser {
                         } else {
                             value
                         };
+                        let value = if !self.raw_user_text && kind == "user" && typ == "text" {
+                            without_reminders(&value)
+                        } else {
+                            value
+                        };
+                        if value.trim().is_empty() && !(self.raw_user_text && kind == "user") {
+                            continue;
+                        }
                         let mut event = self.event(
                             record,
                             &format!("{key}:{index}"),
@@ -505,6 +539,19 @@ impl Parser {
                         output.push(event);
                     }
                     _ => {}
+                }
+            }
+            if !images.is_empty() {
+                let images = Some(Value::Array(images));
+                if let Some(event) = output
+                    .iter_mut()
+                    .find(|event| event.kind == kind && event.tool.is_none())
+                {
+                    event.attachments = images;
+                } else {
+                    let mut event = self.event(record, &format!("{key}:image"), kind, String::new());
+                    event.attachments = images;
+                    output.push(event);
                 }
             }
         }

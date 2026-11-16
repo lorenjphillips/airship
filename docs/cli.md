@@ -956,7 +956,8 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: transcri
 | `target` | true | [host:]name |
 | `--tail` | false | last N events |
 | `--before` | false | page before this opaque cursor |
-| `--follow` | false | follow file growth until stdin closes or the session changes |
+| `--after` | false | only events added or changed after this opaque cursor |
+| `--follow` | false | print the page, then only new or changed events until stdin closes |
 | `--session` | false | read a retained session id |
 | `--around` | false | context centered on this event |
 | `--full` | false | one event with untruncated text and diff |
