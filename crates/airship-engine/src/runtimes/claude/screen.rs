@@ -1,6 +1,6 @@
 use serde_json::Value;
 
-use super::super::{Blocked, Observation};
+use super::super::{Blocked, Observation, dialog_identity::stable};
 use super::{session, string};
 
 pub fn visible(frame: &str, drop_dim: bool) -> String {
@@ -381,16 +381,11 @@ fn login_error(line: &str) -> bool {
     false
 }
 
-pub fn fingerprint(kind: &str, text: &str, options: &[String]) -> String {
-    let bytes = format!("{kind}\0{text}\0{}", options.join("\0")).into_bytes();
-    sha1(&bytes)
-}
-
 fn blocked(kind: &str, text: String, options: Vec<String>, now: i64, source: &str) -> Blocked {
     let text: String = text.chars().take(200).collect();
     Blocked {
         kind: kind.into(),
-        fingerprint: fingerprint(kind, &text, &options),
+        fingerprint: String::new(),
         text,
         options,
         since: now,
@@ -399,6 +394,10 @@ fn blocked(kind: &str, text: String, options: Vec<String>, now: i64, source: &st
 }
 
 pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
+    let heads = |s: &str| option(s).is_some_and(|(n, _)| n == 1) || trust_label(s);
+    detect_layout(frame, now).map(|found| stable(found, &lines(frame), heads))
+}
+fn detect_layout(frame: &str, now: i64) -> Option<Blocked> {
     let lines = lines(frame);
     let errors: Vec<_> = lines.iter().filter(|s| login_error(s)).cloned().collect();
     if !errors.is_empty() {
@@ -692,7 +691,7 @@ pub fn ready_reason(observation: &Observation, running: bool) -> &'static str {
     }
 }
 
-fn sha1(bytes: &[u8]) -> String {
+pub(crate) fn sha1(bytes: &[u8]) -> String {
     let mut padded = bytes.to_vec();
     padded.push(0x80);
     while padded.len() % 64 != 56 {

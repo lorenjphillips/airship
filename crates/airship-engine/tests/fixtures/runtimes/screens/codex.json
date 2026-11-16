@@ -480,7 +480,7 @@
           "kind": "login",
           "text": "■ Your access token could not be refreshed because you have since logged out or signed in to another account. Please sign in again.",
           "options": [],
-          "fingerprint": "1ad7c09a907ef745c3780fbde5dea03e57f72d89",
+          "fingerprint": "035224693fe254936d0694cb9c2739f399d00e96",
           "since": 1792000000,
           "source": "screen"
         },
@@ -549,7 +549,7 @@
           "kind": "login",
           "text": "Sign in with Device Code",
           "options": [],
-          "fingerprint": "f36407e1ebf1a5e027f642b73c29f095e608d302",
+          "fingerprint": "8a9b2e3a094111e11d7c98b0a596d4434b6389ee",
           "since": 1792000000,
           "source": "screen"
         },
@@ -622,7 +622,7 @@
             "Sign in with Device Code Sign in from another device with a one-time code",
             "Provide your own API key"
           ],
-          "fingerprint": "4ad9915265052bddf8a0f792ff4e3664dd2ef7c9",
+          "fingerprint": "94ce04b815e8997a796d9f321ae837a39d41c306",
           "since": 1792000000,
           "source": "screen"
         },
@@ -691,7 +691,7 @@
           "kind": "login",
           "text": "■ Your access token could not be refreshed because your refresh token has expired. Please log out and sign in again.",
           "options": [],
-          "fingerprint": "3c74bb07a25cbcb4d35a617ba3f296428c306975",
+          "fingerprint": "7c02b64b02a22fe448cdbda66a8b73caa3a1411b",
           "since": 1792000000,
           "source": "screen"
         },
@@ -760,7 +760,7 @@
           "kind": "login",
           "text": "Your access token could not be refreshed. Please log out and sign in again.",
           "options": [],
-          "fingerprint": "f3ac6b038635b45a702c1ec72948c195d0c45a7b",
+          "fingerprint": "792e3a934ce3624eccb2c065ba385efeb58600f1",
           "since": 1792000000,
           "source": "screen"
         },
@@ -829,7 +829,7 @@
           "kind": "login",
           "text": "■ Your access token could not be refreshed because your refresh token was already used.",
           "options": [],
-          "fingerprint": "82d7fb7d48be95829a3a0fc4e46d5117ddacf63a",
+          "fingerprint": "89f225b5af9670723ccffa52c05b683db7f60b8e",
           "since": 1792000000,
           "source": "screen"
         },
@@ -898,7 +898,7 @@
           "kind": "login",
           "text": "■ Your access token could not be refreshed because your refresh token was revoked. Please log out and sign in again.",
           "options": [],
-          "fingerprint": "b3d647bde141ffccc4910a1b3aecf65f003f62d8",
+          "fingerprint": "4b487df39d152b168b9dada73670da898d76ef8f",
           "since": 1792000000,
           "source": "screen"
         },
@@ -967,7 +967,7 @@
           "kind": "login",
           "text": "Sign in with ChatGPT",
           "options": [],
-          "fingerprint": "4005aebaefcefdbf369178c4899be05da8e6337b",
+          "fingerprint": "e80e1d9b3e89211b919fd1823ab8c930783e52c5",
           "since": 1792000000,
           "source": "screen"
         },
@@ -1039,7 +1039,7 @@
             "Yes, proceed",
             "No, cancel"
           ],
-          "fingerprint": "c6ac60d1d616f859f42f381d19f27915fbfaae62",
+          "fingerprint": "f92e45743041eb72906c59f88f841f012bd0ccb1",
           "since": 1792000000,
           "source": "screen"
         },
@@ -1108,7 +1108,7 @@
           "kind": "picker",
           "text": "Working directory · resume",
           "options": [],
-          "fingerprint": "46ce2b1e6ab1b91068bdc997564be7ce01b85bfa",
+          "fingerprint": "7cab51bdb5e6f830f361382d4c2655ead445ac1d",
           "since": 1792000000,
           "source": "screen"
         },
@@ -1180,7 +1180,7 @@
             "First",
             "Second"
           ],
-          "fingerprint": "599426dde83410268c0e7d1a8da71db39128e821",
+          "fingerprint": "99b8851f1d71453750d2c1e9a62d22e481a02788",
           "since": 1792000000,
           "source": "screen"
         },
@@ -1252,7 +1252,7 @@
             "Yes, proceed",
             "No, cancel"
           ],
-          "fingerprint": "63255111f5fc0f13a339b29ee5760df1b276c114",
+          "fingerprint": "f93712f83a4ea1fc89e40e4a0ae5417b8503a88d",
           "since": 1792000000,
           "source": "screen"
         },
