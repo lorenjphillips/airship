@@ -443,13 +443,20 @@ async fn dispatch_inner(
     if invocation.command == CommandId::ModelsDefaults {
         return runtime_cmds::dispatch(service).await;
     }
-    if matches!(invocation.command, CommandId::Search | CommandId::Usage)
-        || invocation.command == CommandId::Transcript
-            && (!text(invocation, "around").is_empty()
-                || !text(invocation, "session").is_empty()
-                    && text(invocation, "after").is_empty()
-                    && !airship_engine::delivery::transcript::owns(text(invocation, "before")))
+    let retained = invocation.command == CommandId::Transcript
+        && (!text(invocation, "around").is_empty()
+            || !text(invocation, "session").is_empty()
+                && text(invocation, "after").is_empty()
+                && !airship_engine::delivery::transcript::owns(text(invocation, "before")));
+    if retained
+        && !text(invocation, "full").is_empty()
+        && text(invocation, "around").is_empty()
+        && let Ok(found) = delivery::dispatch(service, caller, invocation, key.clone()).await
+        && found.0.get("reason").is_none()
     {
+        return Ok(found);
+    }
+    if matches!(invocation.command, CommandId::Search | CommandId::Usage) || retained {
         return sessions::dispatch(service, invocation).await;
     }
     if matches!(

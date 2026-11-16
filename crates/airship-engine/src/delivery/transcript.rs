@@ -21,6 +21,8 @@ const SLACK: u64 = 4 * 1024 * 1024;
 const PENDING: u64 = 8 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
 
+pub type Feed = Box<dyn FnMut(&Value, u64) -> Vec<TranscriptEvent>>;
+
 pub enum Window<'a> {
     Tail(usize),
     Before(&'a str, usize),
@@ -100,7 +102,7 @@ fn scan(
 ) -> Result<Scan> {
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut offset = range.start;
-    let mut last = [b'\n'];
+    let mut last = *b"\n";
     if range.start > 0 {
         reader.seek(SeekFrom::Start(range.start - 1))?;
         offset = range.start - 1 + reader.skip_until(b'\n')? as u64;
@@ -198,7 +200,7 @@ fn backwards(
     end: u64,
     (limit, stop): (u64, u64),
     count: usize,
-    feed: &mut dyn FnMut() -> Box<dyn FnMut(&Value, u64) -> Vec<TranscriptEvent>>,
+    feed: &mut dyn FnMut() -> Feed,
 ) -> Result<(Scan, Option<u64>)> {
     let started = Instant::now();
     let mut size = FIRST;
@@ -240,7 +242,7 @@ pub fn read(
     path: &Path,
     session: &str,
     window: Window,
-    mut feed: impl FnMut() -> Box<dyn FnMut(&Value, u64) -> Vec<TranscriptEvent>>,
+    mut feed: impl FnMut() -> Feed,
 ) -> Result<Snapshot> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
@@ -269,7 +271,10 @@ pub fn read(
     }
     let mut first = Vec::new();
     (&mut file).take(4096).read_to_end(&mut first)?;
-    let first = first.split(|byte| *byte == b'\n').next().unwrap_or_default();
+    let first = first
+        .split(|byte| *byte == b'\n')
+        .next()
+        .unwrap_or_default();
     let scope = hash(
         format!(
             "{session}\0{}\0{}\0{}",
@@ -326,39 +331,39 @@ pub fn read(
             )?;
             (result, before, false)
         }
-        Window::After(token, count) => match parts::<2>(token, &scope)
-            .filter(|[emitted, resume]| {
+        Window::After(token, count) => {
+            match parts::<2>(token, &scope).filter(|[emitted, resume]| {
                 resume <= emitted && *emitted <= length && length - emitted <= LARGEST / 2
             }) {
-            Some([emitted, resume]) => {
-                let result = scan(
-                    &file,
-                    session,
-                    Range {
-                        start: resume,
-                        emit: emitted,
-                        limit: u64::MAX,
-                        stop: u64::MAX,
-                        only: None,
-                    },
-                    feed(),
-                )?;
-                (result, None, false)
+                Some([emitted, resume]) => {
+                    let result = scan(
+                        &file,
+                        session,
+                        Range {
+                            start: resume,
+                            emit: emitted,
+                            limit: u64::MAX,
+                            stop: u64::MAX,
+                            only: None,
+                        },
+                        feed(),
+                    )?;
+                    (result, None, false)
+                }
+                None => {
+                    reset = true;
+                    let (result, before) = backwards(
+                        &file,
+                        session,
+                        length,
+                        (u64::MAX, u64::MAX),
+                        count.max(1),
+                        &mut feed,
+                    )?;
+                    (result, before, false)
+                }
             }
-            None => {
-                reset = true;
-                let (result, before) =
-                    backwards(
-                    &file,
-                    session,
-                    length,
-                    (u64::MAX, u64::MAX),
-                    count.max(1),
-                    &mut feed,
-                )?;
-                (result, before, false)
-            }
-        },
+        }
         Window::Tail(count) => {
             if count == 0 {
                 return Err(Error::DeliveryCode("invalid_value"));
@@ -489,7 +494,9 @@ mod tests {
     #[test]
     fn pages_walk_backwards_without_gaps_and_reject_foreign_cursors() -> Result<()> {
         let fixture = Fixture::new()?;
-        let records: Vec<_> = (0..5).map(|index| user(index, &format!("m{index}"))).collect();
+        let records: Vec<_> = (0..5)
+            .map(|index| user(index, &format!("m{index}")))
+            .collect();
         fixture.append(&records)?;
         let latest = fixture.read(Window::Tail(2))?.page();
         assert_eq!(texts(&latest), ["m3", "m4"]);
@@ -533,7 +540,9 @@ mod tests {
         let settled = delta["cursor"].as_str().ok_or(Error::NotFound)?;
         let fields: Vec<_> = settled.rsplitn(3, '.').collect();
         assert_eq!(fields[0], fields[1]);
-        let mut partial = std::fs::OpenOptions::new().append(true).open(fixture.path())?;
+        let mut partial = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fixture.path())?;
         partial.write_all(b"{\"type\":\"user\"")?;
         let waiting = fixture.read(Window::After(settled, 50))?.page();
         assert_eq!(waiting["events"].as_array().map(Vec::len), Some(0));
@@ -561,7 +570,9 @@ mod tests {
         let filler = "x".repeat(64 * 1024);
         let records: Vec<_> = (0..40).map(|index| user(index, &filler)).collect();
         fixture.append(&records)?;
-        let mut file = std::fs::OpenOptions::new().append(true).open(fixture.path())?;
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fixture.path())?;
         file.write_all(b"{\"type\":\"user\",\"padding\":\"")?;
         let block = vec![b'y'; 1024 * 1024];
         for _ in 0..17 {
@@ -571,17 +582,31 @@ mod tests {
         drop(file);
         fixture.append(&[user(41, &"é".repeat(9000)), user(42, "latest")])?;
         let snapshot = fixture.read(Window::Tail(3))?;
-        let last = snapshot.events[1]["id"].as_str().ok_or(Error::NotFound)?.to_owned();
+        let last = snapshot.events[1]["id"]
+            .as_str()
+            .ok_or(Error::NotFound)?
+            .to_owned();
         let page = snapshot.page();
         assert_eq!(page["events"].as_array().map(Vec::len), Some(3));
         assert_eq!(page["events"][2]["text"], "latest");
-        assert_eq!(page["events"][1]["text"].as_str().map(str::len), Some(16384));
+        assert_eq!(
+            page["events"][1]["text"].as_str().map(str::len),
+            Some(16384)
+        );
         assert_eq!(page["events"][1]["truncated"], true);
         assert!(page["before"].is_string());
         let full = fixture.read(Window::Full(&last))?.page();
-        assert_eq!(full["events"][0]["text"].as_str().map(str::len), Some(18000));
+        assert_eq!(
+            full["events"][0]["text"].as_str().map(str::len),
+            Some(18000)
+        );
         let earliest = fixture.read(Window::Full(
-            fixture.read(Window::Before(page["before"].as_str().ok_or(Error::NotFound)?, 100))?.events[0]["id"]
+            fixture
+                .read(Window::Before(
+                    page["before"].as_str().ok_or(Error::NotFound)?,
+                    100,
+                ))?
+                .events[0]["id"]
                 .as_str()
                 .ok_or(Error::NotFound)?,
         ))?;

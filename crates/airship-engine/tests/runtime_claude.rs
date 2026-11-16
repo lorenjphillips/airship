@@ -925,14 +925,23 @@ fn claude_rows_skip_empty_blocks_and_keep_images() {
     assert_eq!(shot.len(), 1);
     assert_eq!(shot[0].kind, "user");
     assert!(shot[0].text.is_empty());
-    let attachments = shot[0].attachments.as_ref().and_then(Value::as_array).expect("attachments");
+    let attachments = shot[0]
+        .attachments
+        .as_ref()
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     assert_eq!(attachments[0]["kind"], "image");
     assert_eq!(attachments[0]["size"], 6);
     let both = parser.feed(&json!({"type":"user","uuid":"both","message":{"content":[{"type":"text","text":"<system-reminder>\nhidden context\n</system-reminder>\nlook at this"},{"type":"image","source":{"type":"base64","data":"AAAA"}},{"type":"image","source":{"type":"base64","data":"AAAA"}}]}}), 2);
     assert_eq!(both.len(), 1);
     assert_eq!(both[0].text, "look at this");
     assert_eq!(
-        both[0].attachments.as_ref().and_then(Value::as_array).map(Vec::len),
+        both[0]
+            .attachments
+            .as_ref()
+            .and_then(Value::as_array)
+            .map(Vec::len),
         Some(2)
     );
     let reminder = parser.feed(&json!({"type":"user","uuid":"reminder","message":{"content":[{"type":"text","text":"<system-reminder>only context</system-reminder>"}]}}), 3);

@@ -457,7 +457,9 @@ fn tool(name: &str, args: &Value) -> (&'static str, String) {
 }
 fn quoted(source: &str) -> Option<String> {
     let mut chars = source.chars();
-    let quote = chars.next().filter(|quote| ['"', '\'', '`'].contains(quote))?;
+    let quote = chars
+        .next()
+        .filter(|quote| ['"', '\'', '`'].contains(quote))?;
     let mut value = String::new();
     while let Some(next) = chars.next() {
         if next == quote {
@@ -493,18 +495,18 @@ fn script(source: &str) -> (&'static str, String) {
                 })
         })
     });
-    let category = if source.contains("tools.exec_command(") || source.contains("tools.write_stdin(")
-    {
-        "shell"
-    } else if source.contains("tools.apply_patch(") {
-        "edit"
-    } else if source.contains("tools.web__run(") {
-        "web"
-    } else if source.contains("tools.view_image(") {
-        "read"
-    } else {
-        "other"
-    };
+    let category =
+        if source.contains("tools.exec_command(") || source.contains("tools.write_stdin(") {
+            "shell"
+        } else if source.contains("tools.apply_patch(") {
+            "edit"
+        } else if source.contains("tools.web__run(") {
+            "web"
+        } else if source.contains("tools.view_image(") {
+            "read"
+        } else {
+            "other"
+        };
     let title = command.unwrap_or_else(|| match category {
         "edit" => "Apply patch".into(),
         "web" => "Web".into(),
@@ -685,7 +687,9 @@ fn spoken(payload: &Value) -> Option<(String, Vec<Value>)> {
         .filter(|part| part["type"] == "input_image")
         .enumerate()
         .map(|(index, part)| {
-            let size = part["image_url"].as_str().map_or(0, |data| data.len() / 4 * 3);
+            let size = part["image_url"]
+                .as_str()
+                .map_or(0, |data| data.len() / 4 * 3);
             json!({"name":format!("Image {}", index + 1),"host_path":"","size":size,"kind":"image"})
         })
         .collect();

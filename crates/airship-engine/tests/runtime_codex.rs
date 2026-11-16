@@ -950,7 +950,11 @@ fn codex_user_rows_keep_only_what_the_person_typed() {
     assert_eq!(mixed[0].kind, "user");
     assert_eq!(mixed[0].text.trim_end(), "ship the fix");
     assert_eq!(
-        mixed[0].attachments.as_ref().and_then(Value::as_array).map(Vec::len),
+        mixed[0]
+            .attachments
+            .as_ref()
+            .and_then(Value::as_array)
+            .map(Vec::len),
         Some(1)
     );
     let plain = parser.feed(&json!({"type":"response_item","payload":{"type":"message","id":"plain","role":"user","content":[{"type":"input_text","text":"hello"}]}}), 4);
@@ -970,13 +974,13 @@ fn codex_script_calls_become_the_commands_they_ran() {
         ),
         1,
     );
-    let tool = running[0].tool.as_ref().expect("tool");
+    let tool = running[0].tool.as_ref().unwrap_or(&Value::Null);
     assert_eq!(tool["title"], "git status --short");
     assert_eq!(tool["category"], "shell");
     assert_eq!(tool["status"], "running");
     let done = parser.feed(&command("exec-1", "git status --short", 0), 2);
     assert_eq!(done[0].id, running[0].id);
-    let tool = done[0].tool.as_ref().expect("tool");
+    let tool = done[0].tool.as_ref().unwrap_or(&Value::Null);
     assert_eq!(tool["name"], "exec_command");
     assert_eq!(tool["title"], "git status --short");
     assert_eq!(tool["status"], "ok");
@@ -995,20 +999,29 @@ fn codex_script_calls_become_the_commands_they_ran() {
     let second = parser.feed(&command("exec-3", "make lint", 0), 6);
     assert_eq!(first[0].id, fanned[0].id);
     assert_ne!(second[0].id, fanned[0].id);
-    assert_eq!(first[0].tool.as_ref().expect("tool")["status"], "error");
+    assert_eq!(
+        first[0].tool.as_ref().unwrap_or(&Value::Null)["status"],
+        "error"
+    );
     assert!(parser.feed(&script_output("call-b", "{}"), 7).is_empty());
 
     let typed = parser.feed(
-        &script_call("call-c", "text(await tools.write_stdin({session_id:7,chars:\"q\\n\"}))"),
+        &script_call(
+            "call-c",
+            "text(await tools.write_stdin({session_id:7,chars:\"q\\n\"}))",
+        ),
         8,
     );
-    assert_eq!(typed[0].tool.as_ref().expect("tool")["title"], "q\n");
+    assert_eq!(
+        typed[0].tool.as_ref().unwrap_or(&Value::Null)["title"],
+        "q\n"
+    );
     let settled = parser.feed(
         &script_output("call-c", "{\"output\":\"quit\",\"exit_code\":0}"),
         9,
     );
     assert_eq!(settled[0].id, typed[0].id);
-    let tool = settled[0].tool.as_ref().expect("tool");
+    let tool = settled[0].tool.as_ref().unwrap_or(&Value::Null);
     assert_eq!(tool["status"], "ok");
     assert_eq!(tool["result"]["text"], "quit");
     let late = parser.feed(&command("exec-4", "printf late", 0), 10);
@@ -1021,7 +1034,7 @@ fn codex_completed_items_carry_diffs_searches_and_images() {
     let mut parser = transcript::Parser::for_transcript(SID);
     parser.feed(&meta(SID, std::path::Path::new("/fixture")), 0);
     let change = parser.feed(&item(json!({"type":"FileChange","id":"change-1","status":"completed","changes":{"/fixture/src/lib.rs":{"type":"update","unified_diff":"@@ -1,1 +1,1 @@\n-old\n+new\n","move_path":null},"/fixture/notes.txt":{"type":"add","content":"one\ntwo\n"}}})), 1);
-    let tool = change[0].tool.as_ref().expect("tool");
+    let tool = change[0].tool.as_ref().unwrap_or(&Value::Null);
     assert_eq!(tool["category"], "edit");
     assert_eq!(tool["title"], "2 files: notes.txt, lib.rs");
     assert_eq!(
@@ -1029,7 +1042,7 @@ fn codex_completed_items_carry_diffs_searches_and_images() {
         "--- /dev/null\n+++ b//fixture/notes.txt\n@@ -0,0 +1,2 @@\n+one\n+two\n--- a//fixture/src/lib.rs\n+++ b//fixture/src/lib.rs\n@@ -1,1 +1,1 @@\n-old\n+new\n"
     );
     let search = parser.feed(&item(json!({"type":"Extension","kind":"web.search","id":"search-1","query":"synthetic query","action":{"type":"search"},"results":[{"type":"text_result","title":"First result"}]})), 2);
-    let tool = search[0].tool.as_ref().expect("tool");
+    let tool = search[0].tool.as_ref().unwrap_or(&Value::Null);
     assert_eq!(tool["category"], "web");
     assert_eq!(tool["title"], "synthetic query");
     assert_eq!(tool["result"]["text"], "First result");
@@ -1037,8 +1050,20 @@ fn codex_completed_items_carry_diffs_searches_and_images() {
         &item(json!({"type":"ImageView","id":"image-1","path":"/fixture/shot.png"})),
         3,
     );
-    assert_eq!(image[0].tool.as_ref().expect("tool")["title"], "/fixture/shot.png");
-    for ignored in ["Reasoning", "AgentMessage", "UserMessage", "ContextCompaction"] {
-        assert!(parser.feed(&item(json!({"type":ignored,"id":"ignored"})), 4).is_empty());
+    assert_eq!(
+        image[0].tool.as_ref().unwrap_or(&Value::Null)["title"],
+        "/fixture/shot.png"
+    );
+    for ignored in [
+        "Reasoning",
+        "AgentMessage",
+        "UserMessage",
+        "ContextCompaction",
+    ] {
+        assert!(
+            parser
+                .feed(&item(json!({"type":ignored,"id":"ignored"})), 4)
+                .is_empty()
+        );
     }
 }

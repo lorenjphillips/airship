@@ -549,7 +549,8 @@ impl Parser {
                 {
                     event.attachments = images;
                 } else {
-                    let mut event = self.event(record, &format!("{key}:image"), kind, String::new());
+                    let mut event =
+                        self.event(record, &format!("{key}:image"), kind, String::new());
                     event.attachments = images;
                     output.push(event);
                 }
