@@ -8,7 +8,7 @@ seed=${AIRSHIP_SWIFTPM_SEED:-}
 for candidate in "$HOME"/Library/Caches/*.swiftpm; do [ -n "$seed" ] || [ ! -d "$candidate/repositories" ] || seed=$candidate; done
 usertemp=$(CDPATH= cd -- "$(/usr/bin/getconf DARWIN_USER_TEMP_DIR)" && pwd -P)
 replacement=$(CDPATH= cd -- "$usertemp/TemporaryItems" && pwd -P)
-trap 'status=$?; find "$replacement" -maxdepth 1 -type d -name "NSIRD_*-${tag}_*" -exec rm -rf {} + 2>/dev/null || true; if [ "$status" -eq 0 ]; then rm -rf "$work"; else echo "Check evidence retained at $work" >&2; fi' EXIT
+trap 'status=$?; find "$replacement" -maxdepth 1 -type d -name "NSIRD_*-${tag}_*" -exec rm -rf {} + 2>/dev/null || true; if [ -n "${AIRSHIP_CHECK_ARTIFACTS:-}" ] && [ -d "$work/viewer-shots" ]; then mkdir -p "$AIRSHIP_CHECK_ARTIFACTS"; cp -R "$work/viewer-shots/." "$AIRSHIP_CHECK_ARTIFACTS/"; fi; if [ "$status" -eq 0 ]; then rm -rf "$work"; else echo "Check evidence retained at $work" >&2; fi' EXIT
 mkdir -p "$work/home" "$work/airship" "$work/tmp" "$work/cache"
 for kind in repositories artifacts; do
   [ ! -d "$seed/$kind" ] || cp -Rc "$seed/$kind" "$work/cache/$kind" 2>/dev/null || cp -R "$seed/$kind" "$work/cache/$kind"

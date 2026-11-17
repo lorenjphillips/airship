@@ -32,8 +32,15 @@ import AppKit
     }
 
     static func enabled(_ id: ShortcutID, _ s: AirshipStore) -> Bool {
+        if Shortcuts.find(id).scope == .viewer { return ViewerCommands.enabled(id, s) }
+        if ViewerCommands.owns(s) {
+            if [.sessionNext, .sessionPrevious, .pickWhere, .pickAgent, .pickModel, .chatSend].contains(id) { return false }
+            if id == .filter { return ViewerCommands.enabled(.viewerFind, s) }
+            if id == .findNext { return ViewerCommands.enabled(.viewerNextMatch, s) }
+            if id == .findPrevious { return ViewerCommands.enabled(.viewerPreviousMatch, s) }
+        }
         let st = ShellState.shared
-        let listLive = st.listFocused(s) && !st.terminalFocused && !st.explorerFocused
+        let listLive = st.listFocused(s) && !st.terminalFocused && !st.explorerFocused && !ViewerCommands.owns(s)
         let terminalDetail = s.terminal.map { s.showsTerminal($0) } == true && !st.sidebarFocused
         switch id {
         case .reconnect: return true
@@ -136,6 +143,12 @@ import AppKit
     static func disarm(_ s: AirshipStore) { if ShellState.shared.armed != nil { ShellState.shared.armed = nil; s.toast = nil } }
 
     static func perform(_ id: ShortcutID, _ s: AirshipStore, n: Int = 0) {
+        if Shortcuts.find(id).scope == .viewer { ViewerCommands.perform(id, s); return }
+        if ViewerCommands.owns(s), s.sheet == nil, !s.paletteOpen {
+            let mapped: [ShortcutID: ShortcutID] = [.close: .viewerClose, .filter: .viewerFind, .findNext: .viewerNextMatch, .findPrevious: .viewerPreviousMatch]
+            if let action = mapped[id] { ViewerCommands.perform(action, s); return }
+        }
+        if [.focusComposer, .focusTerminal, .focusList, .chatMode].contains(id) { s.viewer.showSession() }
         let st = ShellState.shared
         switch id {
         case .palette:

@@ -137,6 +137,17 @@ private final class SlowListings: @unchecked Sendable {
         tree.configure(.init(root: context.root, hidden: true, cwd: folders[0]), directories: [context.root] + folders)
         precondition(tree.children == cached && tree.rows.map(\.id) == identities, "same-root context refresh blanked cached rows")
         tree.stop()
+        let bounded = ExplorerListings { path, _, _ in
+            (0..<40_000).map { FileEntry(name: "item-\($0)", path: path + "/item-\($0)", isDir: false) }
+        }
+        bounded.configure(context, directories: [context.root])
+        try await until { !bounded.rows.isEmpty }
+        precondition(bounded.rows.count == 32_768 && bounded.children.values.reduce(0) { $0 + $1.count } <= 32_768 && bounded.notice.contains("truncated"), "publication and retained entries must be bounded with visible feedback")
+        bounded.stop()
+        let expanded = ExplorerListings { _, _, _ in [] }
+        expanded.configure(context, directories: [context.root] + (0..<200).map { "/synthetic/expanded-\($0)" })
+        precondition(expanded.notice.contains("126 expanded folders"), "expanded-folder overflow is explicit and recoverable")
+        expanded.stop()
         print("Explorer listing checks passed: responsive actor, single flight, context/expansion fences, stop, Finder ordering")
     }
 }

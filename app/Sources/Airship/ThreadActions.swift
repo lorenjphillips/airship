@@ -28,7 +28,7 @@ import SwiftUI
 
 extension ChatSession {
     func recoverStream(_ target: TermTarget, store: AirshipStore) {
-        guard store.active, store.chatVisible, contextSession == nil, failure?.error?.details?["resync"]?.bool != true,
+        guard store.active, store.sessionSurfaceVisible, contextSession == nil, failure?.error?.details?["resync"]?.bool != true,
               store.terminal?.id == target.id, !store.showsTerminal(target), store.unit(target.host, target.target)?.isAlive == true else { return }
         let waiting = failure
         let scheduled = recovery.schedule { [weak self, weak store] in

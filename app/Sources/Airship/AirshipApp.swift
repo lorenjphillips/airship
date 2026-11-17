@@ -55,7 +55,8 @@ struct ShellMenus: Commands {
             item(.addHost)
         }
         CommandGroup(replacing: .saveItem) {
-            item(.close)
+            item(.close, title: ViewerCommands.owns(store) ? "Close File" : "Close Session View")
+            Menu("Files") { ForEach(Shortcuts.scope(.viewer)) { action in item(action.id) } }
             item(.closeWindow)
         }
     }

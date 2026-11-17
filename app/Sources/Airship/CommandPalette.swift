@@ -139,7 +139,7 @@ enum PaletteLayout {
                 })
             }
         }
-        for id in Shortcuts.chatCommands + [.chatMode, .focusComposer, .nextUnit, .previousUnit, .focusList, .focusTerminal, .toggleExplorer] where ShellActions.enabled(id, s) {
+        for id in Shortcuts.scope(.viewer).map(\.id) + Shortcuts.chatCommands + [.chatMode, .focusComposer, .nextUnit, .previousUnit, .focusList, .focusTerminal, .toggleExplorer] where ShellActions.enabled(id, s) {
             let sc = Shortcuts.find(id)
             c.append(PaletteCommand(id: "action-" + id.rawValue, group: sc.scope == .chat ? "Conversation" : "Airship", title: sc.title,
                                     keywords: "chat conversation composer tool reply session chip navigation", searchOnly: true, key: sc.key) { ShellActions.perform(id, s) })

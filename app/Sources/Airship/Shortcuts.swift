@@ -80,9 +80,10 @@ struct Chord: Hashable, CustomStringConvertible {
 }
 
 enum ShortcutScope: String, CaseIterable {
-    case global, chat, find, slash, list, rows, needsYou, dialog, terminal, sheet, palette, settings, controls, tour, explorer
+    case global, chat, find, slash, list, rows, needsYou, dialog, terminal, sheet, palette, settings, controls, tour, explorer, viewer
     var title: String {
         switch self {
+        case .viewer: return "File Viewer"
         case .explorer: return "Explorer"; case .chat: return "Conversation"; case .controls: return "Controls"; case .tour: return "Tour"
         case .global: return "General"; case .list: return "List"; case .rows: return "Panes & history"; case .needsYou: return "Needs you"; case .terminal: return "Terminal"
         case .dialog: return "Dialog choices"
@@ -104,6 +105,7 @@ enum ShortcutID: String, CaseIterable {
     case fontBigger, fontSmaller, fontReset, escape, undoAction, tour, appearance, snoozeEvacuate
     case takeOver, attachFiles, focusComposer, interruptTurn, chatSend, chatNewline, chatLatest, chatEarlier, toolToggle, copyLastReply, sessionNext, sessionPrevious
     case slashOpen, slashNext, slashPrevious, slashComplete, slashClose
+    case viewerClose, viewerKeep, viewerReopen, viewerFocus, viewerRefresh, viewerFind, viewerNextMatch, viewerPreviousMatch, viewerNext, viewerPrevious, viewerWrap, viewerAddPath
     case explorerOpen, explorerInsert, explorerCopy, explorerReveal, explorerHidden, explorerOrigin
     case usage, controlActivate, controlMenu, tourNext, tourBack, tourClose
     case openTerminal, openShell, sendMessage, details, modelContext, refreshContext, autoNudges, restart, rename, move, copyName, stop, closeToHistory
@@ -140,6 +142,19 @@ struct Shortcut: Identifiable, Hashable {
 
 enum Shortcuts {
     static let all: [Shortcut] = [
+        Shortcut(id: .viewerClose, title: "Close File", chord: Chord("W"), scope: .viewer, menu: .file, bindsInMenu: false),
+        Shortcut(id: .viewerKeep, title: "Keep File Open", chord: nil, scope: .viewer, menu: .file, bindsInMenu: false, noKeyReason: "Available in File actions and the command palette."),
+        Shortcut(id: .viewerReopen, title: "Reopen Closed File", chord: Chord("T", [.command, .shift]), scope: .viewer, menu: .file, bindsInMenu: false),
+        Shortcut(id: .viewerFocus, title: "Focus File Viewer", chord: nil, scope: .viewer, menu: .file, bindsInMenu: false, noKeyReason: "Available in File actions and the command palette."),
+        Shortcut(id: .viewerRefresh, title: "Refresh File", chord: nil, scope: .viewer, menu: .file, bindsInMenu: false, noKeyReason: "Available in File actions and the command palette."),
+        Shortcut(id: .viewerFind, title: "Find in Page", chord: Chord("F"), scope: .viewer, menu: .file, bindsInMenu: false),
+        Shortcut(id: .viewerNextMatch, title: "Next Match in Page", chord: Chord("G"), scope: .viewer, menu: .file, bindsInMenu: false),
+        Shortcut(id: .viewerPreviousMatch, title: "Previous Match in Page", chord: Chord("G", [.command, .shift]), scope: .viewer, menu: .file, bindsInMenu: false),
+        Shortcut(id: .viewerNext, title: "Next File", chord: Chord("]", [.command, .shift]), scope: .viewer, menu: .file, bindsInMenu: false),
+        Shortcut(id: .viewerPrevious, title: "Previous File", chord: Chord("[", [.command, .shift]), scope: .viewer, menu: .file, bindsInMenu: false),
+        Shortcut(id: .viewerWrap, title: "Toggle File Wrap", chord: Chord("Z", .option), scope: .viewer, menu: .file, bindsInMenu: false),
+        Shortcut(id: .viewerAddPath, title: "Add File Path to Composer", chord: Chord("⏎"), scope: .viewer, menu: .file, bindsInMenu: false),
+
         Shortcut(id: .slashOpen, title: "Commands at Message Start", chord: Chord("/", []), scope: .slash, bindsInMenu: false),
         Shortcut(id: .slashNext, title: "Next Command", chord: Chord("↓", []), scope: .slash, bindsInMenu: false),
         Shortcut(id: .slashPrevious, title: "Previous Command", chord: Chord("↑", []), scope: .slash, bindsInMenu: false),

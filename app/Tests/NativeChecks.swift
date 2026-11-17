@@ -92,6 +92,7 @@ final class NativeChecks {
         try compile("zoom", sources: sources(["DesignSystem/Zoom"]) + [harness("ZoomHarness")])
         try compile("notifications", sources: sources(["Model", "Notifier"]) + [labels, harness("NotificationPersistenceHarness")], arguments: [work.appendingPathComponent("ledger.json").path])
         try compile("icons", sources: sources(["DesignSystem/AppIconAssets", "DesignSystem/AppIconManager"]) + [harness("IconHarness")])
+        try viewer()
         try explorer()
         try moves()
         try shortcuts()
@@ -99,12 +100,23 @@ final class NativeChecks {
         try compilerOverlay()
     }
 
+    func viewer() throws {
+        let names = ["ViewerProvider", "ViewerStore", "ViewerMarkdown", "Markdown", "FileWatchBroker", "ExplorerWatcher"]
+        try compile("viewer", sources: names.map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path } + [app.appendingPathComponent("Tests/ViewerHarness.swift").path])
+        try viewerPDF()
+    }
+
+    func viewerPDF() throws {
+        let names = ["ViewerProvider", "ViewerMarkdown", "Markdown"]
+        try compile("viewer-pdf", sources: names.map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path } + [app.appendingPathComponent("Tests/ViewerPDFHarness.swift").path], arguments: [work.appendingPathComponent("viewer-pdf").path])
+    }
+
     func explorer() throws {
         let loader = try slice(text("Sources/Airship/Explorer.swift"), from: "@MainActor @Observable\nfinal class ExplorerListings", to: "enum DropPaths")
         let explorer = try write("ExplorerListings.swift", "import Foundation\nimport Observation\n" + loader)
         let fixture = work.appendingPathComponent("explorer-fixture")
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
-        try compile("explorer", sources: [explorer, app.appendingPathComponent("Sources/Airship/ExplorerWatcher.swift").path, app.appendingPathComponent("Tests/ExplorerListingHarness.swift").path], arguments: [fixture.path])
+        try compile("explorer", sources: [explorer, app.appendingPathComponent("Sources/Airship/ExplorerWatcher.swift").path, app.appendingPathComponent("Sources/Airship/FileWatchBroker.swift").path, app.appendingPathComponent("Tests/ExplorerListingHarness.swift").path], arguments: [fixture.path])
     }
 
     func moves() throws {
@@ -211,6 +223,9 @@ final class NativeChecks {
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
         if rendering {
+            let viewerText = sources.appendingPathComponent("ViewerText.swift")
+            try String(contentsOf: viewerText, encoding: .utf8).replacingOccurrences(of: "final class ViewerTextView: NSTextView {", with: "final class ViewerTextView: NSTextView {\n    override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); ViewerDrawProbe.record(self) }").write(to: viewerText, atomically: true, encoding: .utf8)
+            try text("Tests/ViewerRendering.swift").write(to: sources.appendingPathComponent("ViewerRendering.swift"), atomically: true, encoding: .utf8)
             try text("Tests/SwitchRendering.swift").write(to: sources.appendingPathComponent("SwitchRendering.swift"), atomically: true, encoding: .utf8)
             let probes: [String: [(String, String)]] = [
                 "Transcript.swift": [
@@ -238,10 +253,10 @@ final class NativeChecks {
             try text("Tests/RenderingHarness.swift").write(to: sources.appendingPathComponent("RenderingHarness.swift"), atomically: true, encoding: .utf8)
             try text("Tests/RenderStateHarness.swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent("RenderStateHarness.swift"), atomically: true, encoding: .utf8)
         } else {
-            for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness", "AppDataHarness", "RenderStateHarness"] {
+            for name in ["ViewerIntegrationHarness", "DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness", "AppDataHarness", "RenderStateHarness"] {
                 try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
             }
-            try "@main struct RegressionHarness { @MainActor static func main() async throws { try await RenderStateHarness.main(); try await AppDataHarness.main(); try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
+            try "@main struct RegressionHarness { @MainActor static func main() async throws { try await ViewerIntegrationHarness.main(); try await RenderStateHarness.main(); try await AppDataHarness.main(); try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         }
         let package = try text("Package.swift")
         guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
@@ -250,6 +265,8 @@ final class NativeChecks {
         try run(["swift", "build", "--jobs", "2", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path], timeout: 600)
         let binary = try run(["swift", "build", "--show-bin-path", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path]).out.trimmingCharacters(in: .whitespacesAndNewlines)
         if rendering {
+            let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
+            try FileManager.default.copyItem(at: URL(fileURLWithPath: binary).appendingPathComponent("Airship"), to: executable)
             let fixture = work.appendingPathComponent("switch-fixture")
             try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/SwitchTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
             let configurations: [(String, [String: String])] = ProcessInfo.processInfo.environment["AIRSHIP_RENDER_MATRIX"] == "1"
@@ -257,7 +274,7 @@ final class NativeChecks {
                 : [("rendering", [:])]
             for (name, settings) in configurations {
                 let environment = ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat", "AIRSHIP_SWITCH_FIXTURE": fixture.path].merging(settings) { _, value in value }
-                let result = try run([URL(fileURLWithPath: binary).appendingPathComponent("Airship").path, work.appendingPathComponent(name + ".json").path], environment: environment, timeout: 300)
+                let result = try run([executable.path, work.appendingPathComponent(name + ".json").path], environment: environment, timeout: 300)
                 print(name + "\n" + result.out)
             }
             return
@@ -282,6 +299,8 @@ struct NativeChecksMain {
         let checks = NativeChecks(work: URL(fileURLWithPath: CommandLine.arguments[1]))
         let mode = CommandLine.arguments.dropFirst(2).first ?? "harnesses"
         switch mode {
+        case "viewer": try checks.viewer()
+        case "viewer-pdf": try checks.viewerPDF()
         case "harnesses": try checks.harnesses()
         case "explorer": try checks.explorer()
         case "drafts": try checks.drafts()

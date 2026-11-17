@@ -4,8 +4,11 @@ import Darwin
 
 final class ExplorerWatcher: Sendable {
     private struct State {
+        var failed: Set<String> = []
+        var opening: Set<String> = []
         var sources: [String: DispatchSourceFileSystemObject] = [:]
         var paths: Set<String> = []
+        var priority: Set<String> = []
         var dirty: Set<String> = []
         var delivery: DispatchWorkItem?
         var fallback: DispatchSourceTimer?
@@ -13,9 +16,14 @@ final class ExplorerWatcher: Sendable {
     }
     private let state = Mutex(State())
     private let queue = DispatchQueue(label: "airship.explorer.events", qos: .utility)
+    private let openQueue = DispatchQueue(label: "airship.explorer.watch-open", qos: .utility, attributes: .concurrent)
+    private let openFile: @Sendable (String) -> Int32
+    private let notifyAdded: Bool
     private let changed: @Sendable (Set<String>) -> Void
 
-    init(changed: @escaping @Sendable (Set<String>) -> Void) { self.changed = changed }
+    init(notifyAdded: Bool = true, openFile: @escaping @Sendable (String) -> Int32 = { open($0, O_EVTONLY | O_NONBLOCK | O_CLOEXEC) }, changed: @escaping @Sendable (Set<String>) -> Void) {
+        self.notifyAdded = notifyAdded; self.openFile = openFile; self.changed = changed
+    }
 
     deinit {
         state.withLock { state in
@@ -24,38 +32,61 @@ final class ExplorerWatcher: Sendable {
         }
     }
 
-    func configure(_ paths: Set<String>) {
+    func configure(_ paths: Set<String>, priority: Set<String> = []) {
         queue.async { [weak self] in
             guard let self else { return }
             self.state.withLock { state in
                 let added = paths.subtracting(state.paths)
+                state.failed.formIntersection(paths)
                 state.paths = paths
+                state.priority = priority
+                let admitted = Set(self.ordered(state).prefix(128))
+                for path in state.sources.keys where !admitted.contains(path) { state.sources.removeValue(forKey: path)?.cancel() }
                 for path in state.sources.keys where !paths.contains(path) { state.sources.removeValue(forKey: path)?.cancel() }
                 self.install(&state)
-                self.changedSoon(added, state: &state)
+                if self.notifyAdded { self.changedSoon(added, state: &state) }
             }
         }
     }
 
+    private func ordered(_ state: State) -> [String] {
+        state.paths.sorted { lhs, rhs in
+            let a = state.priority.contains(lhs), b = state.priority.contains(rhs)
+            return a == b ? lhs < rhs : a
+        }
+    }
+
     private func install(_ state: inout State) {
-        for path in state.paths.sorted() where state.sources[path] == nil && state.sources.count < 128 {
-            let descriptor = open(path, O_EVTONLY | O_CLOEXEC)
-            guard descriptor >= 0 else { continue }
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .delete, .rename, .revoke], queue: queue)
-            source.setCancelHandler { close(descriptor) }
-            source.setEventHandler { [weak self] in
-                guard let self else { return }
-                self.state.withLock { state in
-                    guard let source = state.sources[path] else { return }
-                    if !source.data.intersection([.delete, .rename, .revoke]).isEmpty {
-                        state.sources.removeValue(forKey: path)?.cancel()
+        for path in ordered(state).prefix(128) where state.sources[path] == nil && !state.opening.contains(path) && !state.failed.contains(path) && state.opening.count < 2 {
+            state.opening.insert(path)
+            let openFile = self.openFile
+            openQueue.async { [weak self] in
+                let descriptor = openFile(path)
+                guard let self else { if descriptor >= 0 { close(descriptor) }; return }
+                self.queue.async {
+                    self.state.withLock { state in
+                        state.opening.remove(path)
+                        guard descriptor >= 0 else { state.failed.insert(path); self.install(&state); return }
+                        guard state.paths.contains(path), state.sources[path] == nil else { close(descriptor); self.install(&state); return }
+                        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .extend, .attrib, .delete, .rename, .revoke], queue: self.queue)
+                        source.setCancelHandler { close(descriptor) }
+                        source.setEventHandler { [weak self] in
+                            guard let self else { return }
+                            self.state.withLock { state in
+                                guard let source = state.sources[path] else { return }
+                                if !source.data.intersection([.delete, .rename, .revoke]).isEmpty {
+                                    state.sources.removeValue(forKey: path)?.cancel()
+                                    self.install(&state)
+                                }
+                                self.changedSoon([path], state: &state)
+                            }
+                        }
+                        state.sources[path] = source
+                        source.resume()
                         self.install(&state)
                     }
-                    self.changedSoon([path], state: &state)
                 }
             }
-            state.sources[path] = source
-            source.resume()
         }
         if state.paths.count > state.sources.count, state.fallback == nil {
             let timer = DispatchSource.makeTimerSource(queue: queue)
@@ -68,6 +99,7 @@ final class ExplorerWatcher: Sendable {
                     let batch = (0..<min(32, missing.count)).map { missing[(state.fallbackIndex + $0) % missing.count] }
                     state.fallbackIndex = (state.fallbackIndex + batch.count) % missing.count
                     self.changedSoon(Set(batch), state: &state)
+                    state.failed = []
                     self.install(&state)
                 }
             }
