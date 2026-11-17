@@ -2,6 +2,7 @@ import AppKit
 import SwiftUI
 import Darwin
 import Synchronization
+import ObjectiveC
 
 @MainActor private struct RenderHost: View {
     let store: AirshipStore
@@ -97,6 +98,7 @@ private final class RenderingListingGate: Sendable {
     @MainActor static var metrics: [String: [Double]] = [:]
     @MainActor static var samples = 0
     @MainActor static weak var scrollTarget: NSScrollView?
+    @MainActor static var deliveredWheelDelta: CGFloat = 0
     @MainActor static var window: NSWindow!
     @MainActor static var store: AirshipStore!
 
@@ -199,19 +201,105 @@ private final class RenderingListingGate: Sendable {
         }
     }
 
-    @MainActor static func scroll(_ view: NSScrollView, delta: Int32) {
+    @MainActor static func scroll(_ view: NSScrollView, delta: Int32, phase: Int64 = 0, momentum: Int64 = 0) {
         scrollTarget = view
         let center = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
         if let event = CGEvent(scrollWheelEvent2Source: nil, units: .pixel, wheelCount: 1, wheel1: delta, wheel2: 0, wheel3: 0) {
+            event.timestamp = UInt64(ProcessInfo.processInfo.systemUptime * 1_000_000_000)
+            event.setIntegerValueField(.scrollWheelEventIsContinuous, value: 1)
+            event.setIntegerValueField(.scrollWheelEventScrollPhase, value: phase)
+            event.setIntegerValueField(.scrollWheelEventMomentumPhase, value: momentum)
             event.setIntegerValueField(.eventTargetUnixProcessID, value: Int64(getpid()))
             event.setIntegerValueField(.mouseEventWindowUnderMousePointer, value: Int64(window.windowNumber))
             event.setIntegerValueField(.mouseEventWindowUnderMousePointerThatCanHandleThisEvent, value: Int64(window.windowNumber))
             let point = window.convertPoint(toScreen: center)
             event.location = CGPoint(x: point.x, y: (NSScreen.main?.frame.height ?? 0) - point.y)
             if let native = NSEvent(cgEvent: event) {
+                check(phase == 0 || !native.phase.isEmpty, "wheel phase lost")
+                check(momentum == 0 || !native.momentumPhase.isEmpty, "wheel momentum lost")
                 NSApp.postEvent(native, atStart: false)
             }
         }
+    }
+
+    @MainActor static func bounceFixtures() async throws {
+        let home = NSHomeDirectory()
+        let root = home + "/bounce"
+        let target = store.terminal?.target ?? "thread-0"
+        store.chat.close()
+        store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: target, runtime: "codex", activity: "idle", session_id: "synthetic-0", dir: home)])
+        for count in [12, 500] {
+            try? FileManager.default.removeItem(atPath: root)
+            var folders = [root]
+            for _ in 0..<8 { folders.append(folders.last! + "/nested") }
+            try FileManager.default.createDirectory(atPath: folders.last!, withIntermediateDirectories: true)
+            for index in 0..<(count - folders.count) {
+                let directory = folders[index % folders.count]
+                try Data().write(to: URL(fileURLWithPath: directory + "/file-\(index).swift"))
+            }
+            let model = ExplorerListings(watchFiles: true) { path, hidden, cwd in
+                path == home ? [FileEntry(name: "bounce", path: root, isDir: true)] : FileEntry.list(path, hidden: hidden, keep: cwd)
+            }
+            model.configure(.init(root: home, hidden: false, cwd: home), directories: [home] + folders)
+            let deadline = Date().addingTimeInterval(5)
+            while model.rows.count != count && Date() < deadline { await settle() }
+            window.setContentSize(NSSize(width: 300, height: 240))
+            await mount(ExplorerPane(listings: model, expanded: Set(folders)).environment(store))
+            guard let table = views(NSTableView.self).first, let scroll = table.enclosingScrollView else { preconditionFailure("missing explorer") }
+            check(table.numberOfRows == count + 1, "bounce fixture row count")
+            check(table.rect(ofRow: 0).height >= 28, "explorer options header clips controls")
+            print("BOUNCE SCROLL", count, scroll.verticalScrollElasticity.rawValue, scroll.wantsLayer, scroll.contentInsets)
+            var ancestor = scroll.superview
+            var nested = 0
+            while let view = ancestor { if view is NSScrollView { nested += 1 }; ancestor = view.superview }
+            check(nested == 0, "explorer has nested scroll ancestors")
+            for _ in 0..<100 where !NSLocationInRange(table.numberOfRows - 1, table.rows(in: table.visibleRect)) {
+                self.scroll(scroll, delta: -560)
+                await settle()
+            }
+            for mode in ["quiet", "status", "updates", "reveal"] {
+                self.scroll(scroll, delta: 160)
+                await settle(0.4)
+                let name = "bounce.\(count)." + mode
+                let probe = BounceFrames(table: table, name: name) { frame in
+                    if mode != "quiet" && frame == 12 {
+                        self.store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: [Unit(name: target, runtime: "codex", activity: mode == "updates" ? "idle" : "working", session_id: "synthetic-0", dir: mode == "reveal" ? folders.last! : home)]), ts: nil))
+                        if mode == "updates" { try! Data().write(to: URL(fileURLWithPath: folders.last! + "/arriving.swift")) }
+                    }
+                }
+                await probe.run()
+                check(probe.maximumOvershoot > 2, name + " did not rubber-band")
+                check(probe.heightChanges == 0, name + " content height changed during gesture/bounce")
+                check(probe.insetChanges == 0 && probe.rowHeightChanges == 0, name + " row height/insets changed")
+                let maximumStep = scroll.contentView.bounds.height / 2
+                check(probe.maximumOffsetStep <= maximumStep && probe.maximumBackwardStep <= maximumStep, name + " scroll position jumped")
+                check(probe.maximumAdded <= 8 && probe.maximumRemoved <= 8 && probe.maximumLayouts <= 16, name + " unbounded row churn")
+                check(probe.cpu.max() ?? 0 < 16, name + " exceeded 16 ms main-thread frame budget")
+                check(probe.dropped <= 2, name + " missed display deadlines")
+                let settlementBudget: Double = mode == "reveal" ? 64 : 32
+                check(probe.settledCPU.max() ?? 0 <= settlementBudget, name + " stalled after settlement")
+                check(probe.returnedToRest, name + " did not settle at bottom")
+                await settle(0.3)
+                if mode == "updates" { check(model.rows.count == count + 1 && table.numberOfRows == count + 2, name + " lost filesystem update") }
+                if mode == "reveal", let index = model.rows.firstIndex(where: { $0.id == folders.last }) {
+                    check(NSLocationInRange(index + 1, table.rows(in: table.visibleRect)), name + " lost deferred reveal")
+                }
+                let visible = table.rows(in: table.visibleRect)
+                if visible.location != NSNotFound {
+                    for row in max(1, visible.location)..<min(table.numberOfRows, NSMaxRange(visible)) {
+                        if let cell = table.view(atColumn: 0, row: row, makeIfNecessary: false) as? NSTableCellView, let label = cell.textField {
+                            check(label.stringValue == model.rows[row - 1].entry.name, name + " stale reused cell")
+                        }
+                    }
+                }
+                try? FileManager.default.removeItem(atPath: folders.last! + "/arriving.swift")
+                await settle(0.2)
+            }
+            store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: target, runtime: "codex", activity: "idle", session_id: "synthetic-0", dir: home)])
+            model.stop()
+            await mount(Text("Finished"))
+        }
+        try FileManager.default.removeItem(atPath: root)
     }
 
     static func event(_ index: Int, delta: Int = 0) -> TranscriptEvent {
@@ -261,6 +349,13 @@ private final class RenderingListingGate: Sendable {
         window.makeKeyAndOrderFront(nil)
         metrics["mount.wall_ms"] = [(CACurrentMediaTime() - firstRender) * 1000]
         await settle(3)
+        if env["AIRSHIP_RENDER_BOUNCE"] == "1" {
+            listings.stop()
+            try await bounceFixtures()
+            try finish()
+            window.close()
+            return
+        }
         metrics["first_render.wall_ms"] = [(CACurrentMediaTime() - firstRender) * 1000]
         inspect("initial")
         print("initial tables", views(NSTableView.self).map(\.numberOfRows), "texts", views(MessageTextView.self).count)
@@ -316,6 +411,9 @@ private final class RenderingListingGate: Sendable {
                 moved = moved || abs(scroll.contentView.bounds.minY - startOffset) > 100
             }
             check(moved, kind + " did not receive scroll events")
+            if kind == "explorer", let costs = metrics[kind + ".scroll.main_ms"], !costs.isEmpty {
+                check(costs.reduce(0, +) / Double(costs.count) <= 16, "explorer scroll exceeded 16 ms per step")
+            }
             table.scrollRowToVisible(table.numberOfRows / 2)
             await settle(0.1)
             let offset = scroll.contentView.bounds.minY
@@ -519,6 +617,16 @@ private final class RenderingListingGate: Sendable {
             await settle()
             inspect("long-stream-resize")
         }
+        listings.stop()
+        try await bounceFixtures()
+        try finish()
+        listings.stop()
+        store.chat.close()
+        window.close()
+        if !failures.isEmpty && env["AIRSHIP_RENDER_BASELINE"] != "1" { exit(1) }
+    }
+
+    @MainActor static func finish() throws {
         let summary = metrics.mapValues { values -> [String: Double] in
             let sorted = values.sorted()
             return ["mean": values.reduce(0, +) / Double(values.count), "p95": sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))], "max": sorted.last ?? 0]
@@ -527,17 +635,19 @@ private final class RenderingListingGate: Sendable {
         let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])
         try data.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
         print(String(decoding: data, as: UTF8.self))
-        listings.stop()
-        store.chat.close()
-        window.close()
-        if !failures.isEmpty && env["AIRSHIP_RENDER_BASELINE"] != "1" { exit(1) }
+        if !failures.isEmpty && ProcessInfo.processInfo.environment["AIRSHIP_RENDER_BASELINE"] != "1" { exit(1) }
     }
 
     @MainActor static func main() {
         setbuf(stdout, nil)
         NSApplication.shared.setActivationPolicy(.accessory)
+        BounceRowWork.install()
         _ = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { event in
-            if let target = scrollTarget, target.window === window { target.scrollWheel(with: event); return nil }
+            if let target = scrollTarget, target.window === window {
+                deliveredWheelDelta += event.scrollingDeltaY
+                target.scrollWheel(with: event)
+                return nil
+            }
             return event
         }
         Task { @MainActor in
@@ -545,5 +655,164 @@ private final class RenderingListingGate: Sendable {
             exit(0)
         }
         NSApp.run()
+    }
+}
+
+@MainActor private final class BounceFrames: NSObject {
+    let table: NSTableView
+    let name: String
+    let mutation: (Int) -> Void
+    var link: CADisplayLink?
+    var continuation: CheckedContinuation<Void, Never>?
+    var frame = 0
+    var previousTime = CACurrentMediaTime()
+    var previousCPU = RenderingHarness.threadCPU()
+    var previousRows: [ObjectIdentifier: NSRect] = [:]
+    var previousHeight: CGFloat = 0
+    var previousInsets = NSEdgeInsets()
+    var previousRowHeight: CGFloat = 0
+    var cpu: [Double] = []
+    var dropped = 0
+    var droppedAll = 0
+    var settledCPU: [Double] = []
+    var maximumOvershoot: CGFloat = 0
+    var previousOvershoot: CGFloat = 0
+    var heightChanges = 0
+    var insetChanges = 0
+    var rowHeightChanges = 0
+    var returnedToRest = false
+    var maximumOffsetStep: CGFloat = 0
+    var maximumBackwardStep: CGFloat = 0
+    var previousOffset: CGFloat = 0
+    var previousWheelDelta: CGFloat = 0
+    var maximumAdded = 0
+    var maximumRemoved = 0
+    var maximumLayouts = 0
+
+    init(table: NSTableView, name: String, mutation: @escaping (Int) -> Void) {
+        self.table = table; self.name = name; self.mutation = mutation
+    }
+
+    func run() async {
+        guard let scroll = table.enclosingScrollView else { return }
+        BounceRowWork.table = table
+        BounceRowWork.layouts = 0
+        previousHeight = table.frame.height
+        previousRowHeight = table.rowHeight
+        previousInsets = scroll.contentInsets
+        previousOffset = scroll.contentView.bounds.minY
+        previousWheelDelta = RenderingHarness.deliveredWheelDelta
+        previousCPU = RenderingHarness.threadCPU()
+        previousTime = CACurrentMediaTime()
+        await withCheckedContinuation { continuation in
+            self.continuation = continuation
+            link = table.displayLink(target: self, selector: #selector(tick(_:)))
+            link?.add(to: .main, forMode: .common)
+        }
+    }
+
+    @objc func tick(_ link: CADisplayLink) {
+        guard let scroll = table.enclosingScrollView else { return }
+        let now = CACurrentMediaTime(), currentCPU = RenderingHarness.threadCPU()
+        let elapsed = now - previousTime
+        let cost = (currentCPU - previousCPU) * 1000
+        let overshoot = max(0, scroll.contentView.bounds.maxY - table.frame.maxY - scroll.contentInsets.bottom)
+        let active = frame <= 40 || overshoot > 0.5 || previousOvershoot > 0.5
+        if frame > 40 && abs(scroll.contentView.bounds.maxY - table.frame.maxY - scroll.contentInsets.bottom) <= 0.5 { returnedToRest = true }
+        previousOvershoot = overshoot
+        if cost > 16 { print("BOUNCE SLOW", name, frame, cost, "active", active) }
+        if active && abs(scroll.contentView.bounds.minY - previousOffset) > 50 {
+            print("BOUNCE OFFSET", name, frame, scroll.contentView.bounds.minY - previousOffset, "wheel", RenderingHarness.deliveredWheelDelta - previousWheelDelta)
+        }
+        previousWheelDelta = RenderingHarness.deliveredWheelDelta
+        if frame > 0 {
+            if active {
+                cpu.append(cost)
+                maximumOffsetStep = max(maximumOffsetStep, abs(scroll.contentView.bounds.minY - previousOffset))
+                maximumBackwardStep = max(maximumBackwardStep, previousOffset - scroll.contentView.bounds.minY)
+                maximumLayouts = max(maximumLayouts, BounceRowWork.layouts)
+            } else { settledCPU.append(cost) }
+            RenderingHarness.metrics[name + ".row_layouts", default: []].append(Double(BounceRowWork.layouts))
+            BounceRowWork.layouts = 0
+            RenderingHarness.metrics[name + ".frame_main_ms", default: []].append(cost)
+            RenderingHarness.metrics[name + ".frame_wall_ms", default: []].append(elapsed * 1000)
+            let missed = max(0, Int((elapsed / max(0.001, link.duration)).rounded()) - 1)
+            droppedAll += missed
+            if active { dropped += missed }
+        }
+        var rows: [ObjectIdentifier: NSRect] = [:]
+        table.enumerateAvailableRowViews { row, _ in rows[ObjectIdentifier(row)] = row.frame }
+        if frame > 0 {
+            RenderingHarness.metrics[name + ".rows_added", default: []].append(Double(rows.keys.filter { previousRows[$0] == nil }.count))
+            RenderingHarness.metrics[name + ".rows_removed", default: []].append(Double(previousRows.keys.filter { rows[$0] == nil }.count))
+            RenderingHarness.metrics[name + ".rows_reframed", default: []].append(Double(rows.filter { previousRows[$0.key] != nil && previousRows[$0.key] != $0.value }.count))
+            if active {
+                if table.frame.height != previousHeight { heightChanges += 1 }
+                let insets = scroll.contentInsets
+                if insets.top != previousInsets.top || insets.bottom != previousInsets.bottom || insets.left != previousInsets.left || insets.right != previousInsets.right { insetChanges += 1 }
+                if table.rowHeight != previousRowHeight { rowHeightChanges += 1 }
+            }
+        }
+        if active && frame > 0 {
+            maximumAdded = max(maximumAdded, rows.keys.filter { previousRows[$0] == nil }.count)
+            maximumRemoved = max(maximumRemoved, previousRows.keys.filter { rows[$0] == nil }.count)
+        }
+        previousOffset = scroll.contentView.bounds.minY
+        previousRows = rows
+        previousHeight = table.frame.height
+        previousInsets = scroll.contentInsets
+        previousRowHeight = table.rowHeight
+        maximumOvershoot = max(maximumOvershoot, overshoot)
+        RenderingHarness.metrics[name + ".offset", default: []].append(scroll.contentView.bounds.minY)
+        RenderingHarness.metrics[name + ".height", default: []].append(table.frame.height)
+        if frame == 0 { RenderingHarness.scroll(scroll, delta: -25, phase: 1) }
+        if (1..<20).contains(frame) { RenderingHarness.scroll(scroll, delta: -25, phase: 2) }
+        if frame == 20 { RenderingHarness.scroll(scroll, delta: 0, phase: 4) }
+        if frame == 21 { RenderingHarness.scroll(scroll, delta: -24, momentum: 1) }
+        if (22..<40).contains(frame) { RenderingHarness.scroll(scroll, delta: -Int32(40 - frame), momentum: 2) }
+        if frame == 40 { RenderingHarness.scroll(scroll, delta: 0, momentum: 3) }
+        mutation(frame)
+        frame += 1
+        previousTime = now; previousCPU = currentCPU
+        if frame == 90 {
+            link.invalidate(); self.link = nil
+            RenderingHarness.metrics[name + ".dropped"] = [Double(dropped)]
+            RenderingHarness.metrics[name + ".dropped_including_settlement"] = [Double(droppedAll)]
+            RenderingHarness.metrics[name + ".settled_main_ms"] = settledCPU
+            RenderingHarness.metrics[name + ".overshoot"] = [maximumOvershoot]
+            RenderingHarness.metrics[name + ".height_changes"] = [Double(heightChanges)]
+            RenderingHarness.metrics[name + ".active_main_ms"] = cpu
+            RenderingHarness.metrics[name + ".offset_step"] = [maximumOffsetStep]
+            RenderingHarness.metrics[name + ".backward_step"] = [maximumBackwardStep]
+            RenderingHarness.metrics[name + ".active_rows_added"] = [Double(maximumAdded)]
+            RenderingHarness.metrics[name + ".active_rows_removed"] = [Double(maximumRemoved)]
+            RenderingHarness.metrics[name + ".active_row_layouts"] = [Double(maximumLayouts)]
+            RenderingHarness.metrics[name + ".inset_changes"] = [Double(insetChanges)]
+            RenderingHarness.metrics[name + ".row_height_changes"] = [Double(rowHeightChanges)]
+            BounceRowWork.table = nil
+            continuation?.resume(); continuation = nil
+        }
+    }
+}
+
+@MainActor private enum BounceRowWork {
+    static weak var table: NSTableView?
+    static var layouts = 0
+
+    static func install() {
+        let originalSelector = #selector(NSView.layout)
+        let replacementSelector = #selector(NSTableRowView.bounceLayout)
+        guard let inherited = class_getInstanceMethod(NSTableRowView.self, originalSelector),
+              let replacement = class_getInstanceMethod(NSTableRowView.self, replacementSelector) else { preconditionFailure("missing row layout method") }
+        class_addMethod(NSTableRowView.self, originalSelector, method_getImplementation(inherited), method_getTypeEncoding(inherited))
+        guard let original = class_getInstanceMethod(NSTableRowView.self, originalSelector) else { preconditionFailure("missing row layout method") }
+        method_exchangeImplementations(original, replacement)
+    }
+}
+
+extension NSTableRowView {
+    @objc dynamic fileprivate func bounceLayout() {
+        if enclosingScrollView?.documentView === BounceRowWork.table { BounceRowWork.layouts += 1 }
+        bounceLayout()
     }
 }

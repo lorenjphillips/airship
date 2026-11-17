@@ -7,9 +7,8 @@ struct ExplorerPane: View {
     @AppStorage("explorerHidden") private var showHidden = false
     @State private var expanded: Set<String> = []
     @State private var listings: ExplorerListings
-    @State private var pendingReveal: String?
+    @State private var revealRequest = UUID()
     @State private var selection = Set<String>()
-    @FocusState private var keyboardFocused: Bool
 
     init(listings: ExplorerListings? = nil, expanded: Set<String> = []) {
         _listings = State(initialValue: listings ?? ExplorerListings())
@@ -45,43 +44,16 @@ struct ExplorerPane: View {
         let unitTitle = store.terminal?.title
         let openPaths = expanded
         let selectedPaths = selection
-        return ScrollViewReader { proxy in
-            ExplorerList(rows: listings.rows, root: root, cwd: currentFolder, unitTitle: unitTitle,
-                         expanded: openPaths, selected: selectedPaths, selection: $selection, hidden: showHidden,
-                         toggle: toggle, toggleHidden: { showHidden.toggle() }, reveal: { reveal(proxy) })
-                .equatable()
-            .listStyle(.sidebar)
-            .buttonStyle(.plain)
-            .environment(\.defaultMinListRowHeight, 32)
-            .scrollContentBackground(.hidden)
-            .contentMargins(.horizontal, 0, for: .scrollContent)
-            .contentMargins(.top, 8, for: .scrollContent)
+        return ExplorerTable(rows: listings.rows, revision: listings.revision, root: root, cwd: currentFolder, unitTitle: unitTitle,
+                             expanded: openPaths, selected: selectedPaths, selection: $selection, hidden: showHidden,
+                             revealRequest: revealRequest, toggle: toggle, toggleHidden: { showHidden.toggle() },
+                             reveal: reveal, disclose: discloseSelection, menu: items, command: command)
             .modifier(ASidebarBackground())
-            .background(AListChrome())
-            .onKeyPress(.rightArrow) { discloseSelection(true); return .handled }
-            .onKeyPress(.leftArrow) { discloseSelection(false); return .handled }
-            .contextMenu(forSelectionType: String.self) { paths in
-                if let path = paths.first { PanelMenuItems(items: items(for: paths.sorted(), primary: path)) }
-            } primaryAction: { paths in
-                guard let path = paths.first else { return }
-                if isDir(path) { toggle(path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
-            }
-            .focused($keyboardFocused)
-            .onChange(of: keyboardFocused) { _, focused in ShellState.shared.explorerFocused = focused }
             .onDisappear { ShellState.shared.explorerFocused = false; listings.stop() }
-            .onChord(Shortcuts.key(.explorerOpen)!) { if let path = selection.sorted().first { if isDir(path) { toggle(path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) } } }
-            .onChord(Shortcuts.key(.explorerInsert)!) { insertSelection() }
-            .onChord(Shortcuts.key(.explorerCopy)!) { if !selection.isEmpty { copyText(selection.sorted().joined(separator: "\n")) } }
-            .onChord(Shortcuts.key(.explorerReveal)!) { if !selection.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(selection.sorted().map { URL(fileURLWithPath: $0) }) } }
-            .onChord(Shortcuts.key(.explorerHidden)!) { showHidden.toggle() }
-            .onChord(Shortcuts.key(.explorerOrigin)!) { reveal(proxy) }
-            .onAppear { reveal(proxy) }
-            .onChange(of: cwd) { reveal(proxy) }
+            .onAppear { reveal() }
+            .onChange(of: cwd) { reveal() }
             .onChange(of: showHidden) { syncListings() }
-            .onChange(of: listings.revision) { scrollToRevealedFolder(proxy) }
-        }
-        .modifier(ASidePanelInsets())
-        .safeAreaInset(edge: .bottom, spacing: 0) {
+        .overlay(alignment: .bottom) {
             if let term = store.terminal, store.fileTransfers[term.id] != nil {
                 FileTransferFeedback(target: term).padding(.horizontal, 16).padding(.vertical, 8)
             }
@@ -90,6 +62,23 @@ struct ExplorerPane: View {
             guard !Task.isCancelled else { return }
             guard store.explorerOpen else { listings.stop(); return }
             syncListings()
+        }
+    }
+
+    private func command(_ id: ShortcutID) {
+        switch id {
+        case .explorerOpen:
+            if let path = selection.sorted().first {
+                if isDir(path) { toggle(path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+            }
+        case .explorerInsert: insertSelection()
+        case .explorerCopy:
+            if !selection.isEmpty { copyText(selection.sorted().joined(separator: "\n")) }
+        case .explorerReveal:
+            if !selection.isEmpty { NSWorkspace.shared.activateFileViewerSelecting(selection.sorted().map { URL(fileURLWithPath: $0) }) }
+        case .explorerHidden: showHidden.toggle()
+        case .explorerOrigin: reveal()
+        default: break
         }
     }
 
@@ -128,79 +117,21 @@ struct ExplorerPane: View {
     }
 
     private func syncListings() {
-        guard local else { listings.stop(); selection = []; pendingReveal = nil; return }
+        guard local else { listings.stop(); selection = []; return }
         listings.configure(listingContext, directories: [root] + expanded.sorted())
     }
 
-    private func reveal(_ proxy: ScrollViewProxy) {
-        pendingReveal = cwd
+    private func reveal() {
+        revealRequest = UUID()
         if let cwd { selection = [cwd] }
         expandAncestors()
         syncListings()
-        scrollToRevealedFolder(proxy)
-    }
-
-    private func scrollToRevealedFolder(_ proxy: ScrollViewProxy) {
-        guard let path = pendingReveal, path == cwd,
-              listings.children.values.contains(where: { $0.contains(where: { $0.path == path }) }) else { return }
-        pendingReveal = nil
-        DispatchQueue.main.async { withAnimation(Motion.fast) { proxy.scrollTo(path, anchor: .center) } }
     }
 
     private func expandAncestors() {
         guard let cwd else { return }
         expanded.formUnion(FileEntry.ancestors(of: cwd, below: root))
     }
-}
-
-private struct ExplorerList: View, Equatable {
-    let rows: [ExplorerListings.Row]
-    let root: String
-    let cwd: String?
-    let unitTitle: String?
-    let expanded: Set<String>
-    let selected: Set<String>
-    @Binding var selection: Set<String>
-    let hidden: Bool
-    let toggle: (String) -> Void
-    let toggleHidden: () -> Void
-    let reveal: () -> Void
-
-    static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.rows == rhs.rows && lhs.root == rhs.root && lhs.cwd == rhs.cwd && lhs.unitTitle == rhs.unitTitle
-            && lhs.expanded == rhs.expanded && lhs.selected == rhs.selected && lhs.hidden == rhs.hidden
-    }
-
-    var body: some View {
-        List(selection: $selection) {
-            Section {
-                ForEach(rows) { row in entryRow(row.entry, depth: row.depth) }
-            } header: {
-                HStack(spacing: 6) {
-                    Text(FileEntry.abbreviated(root)).font(.appSystem(size: 11, weight: .semibold)).foregroundStyle(P.text2).textCase(nil).lineLimit(1).truncationMode(.head)
-                    Spacer(minLength: 4)
-                    AIconMenu(help: "Explorer options") {
-                        Button((hidden ? "✓ " : "") + "Show Hidden Files", action: toggleHidden).help(Shortcuts.help("Show hidden files", .explorerHidden))
-                        Button("Reveal the Unit’s Folder", action: reveal)
-                            .disabled(cwd == nil).help(Shortcuts.help("Reveal unit folder", .explorerOrigin))
-                    }
-                }
-            }
-        }
-    }
-
-    private func entryRow(_ entry: FileEntry, depth: Int) -> some View {
-        HStack(spacing: 8) {
-            ExplorerRow(entry: entry, isCwd: entry.path == cwd, unit: unitTitle)
-            if entry.isDir {
-                SidebarDisclosure(open: expanded.contains(entry.path), label: entry.name) { toggle(entry.path) }
-            }
-        }
-        .padding(.leading, CGFloat(depth) * 16)
-        .modifier(ASidebarRow(selected: selected.contains(entry.path))).tag(entry.path)
-        .itemProvider { FileDropDecoder.provider(path: entry.path, selection: selected) }
-    }
-
 }
 
 @MainActor @Observable
@@ -289,7 +220,7 @@ final class ExplorerListings {
             }
         }
         append(context.root, depth: 0)
-        if rows != next { rows = next }
+        if rows != next { rows = next; revision &+= 1 }
     }
 
     private func startNext() {
@@ -305,7 +236,6 @@ final class ExplorerListings {
             if self.context == context, self.wanted[path] == token, self.children[path] != entries {
                 self.children[path] = entries
                 self.rebuildRows()
-                self.revision &+= 1
             }
             self.running = nil
             self.startNext()
@@ -349,36 +279,6 @@ struct FileEntry: Identifiable, Equatable, Sendable {
         let home = NSHomeDirectory()
         return path == home ? "~" : path.hasPrefix(home + "/") ? "~" + path.dropFirst(home.count) : path
     }
-}
-
-private struct ExplorerRow: View {
-    let entry: FileEntry
-    let isCwd: Bool
-    let unit: String?
-
-    var body: some View {
-        Label {
-            ViewThatFits(in: .horizontal) {
-                if isCwd, let unit {
-                    HStack(spacing: 6) {
-                        name.fixedSize()
-                        Spacer(minLength: 4)
-                        Text(unit).font(.appSystem(size: 11)).foregroundStyle(P.text2).fixedSize()
-                    }
-                }
-                name.frame(maxWidth: .infinity, alignment: .leading)
-            }
-        } icon: {
-            Image(systemName: entry.isDir ? "folder" : "doc").font(.appSystem(size: 13)).foregroundStyle(P.text2).frame(width: 16)
-        }
-        .help(FileEntry.abbreviated(entry.path) + (isCwd ? " · " + (unit ?? "Open unit") : ""))
-    }
-    private var name: some View {
-        Text(entry.name).lineLimit(1).truncationMode(.middle)
-            .fontWeight(isCwd ? .semibold : .regular)
-            .foregroundStyle(entry.isDir || isCwd ? P.text : P.text2)
-    }
-
 }
 
 enum DropPaths {

@@ -184,3 +184,91 @@ checkout. Native reentrant-table and contained Ghostty configuration-write warni
 occurred during the synthetic runs; the harness does not establish their cause.
 A remote file-listing API, Queue versus Steer, unread markers and visual redesign
 remain out of scope.
+
+## Explorer elastic scrolling
+
+The explorer now uses a fixed-height `NSTableView` with reusable native file cells.
+Fonts, symbols, colors, indentation, selection, hover, disclosure, multi-selection,
+dragged file URLs, context menus and explorer shortcuts retain the existing design.
+Only the options header is hosted SwiftUI. A row revision avoids comparing the flat
+array on unchanged parent updates. Changed listings update the resident cells and
+row count without an animated batch or a complete reload.
+
+The scroll view retains one latest pending presentation during wheel gestures,
+momentum, live scrolling and elastic recovery. Bounds notifications arm a single
+120 ms settlement timer; there is no idle poll. Listing, selection, zoom and reveal
+changes apply after settlement. Path-based anchoring then preserves the first visible
+file. Explicit folder reveals retain center alignment. Transfer feedback is an
+overlay, so it cannot resize the scrolling viewport during a gesture.
+
+The rendering matrix also runs eight display-link probes: 12 and 500 entries in
+nine nested folders, each with quiet input, a status-only snapshot, a real watched
+file creation plus status, and a status-driven folder reveal. It posts pixel wheel
+events with began/changed/ended and momentum began/changed/ended phases, starting
+160 points before the bottom. The native implementation must overscroll and return;
+a clamped scroll cannot pass. `AIRSHIP_RENDER_BOUNCE=1` runs just these probes.
+
+Each probe samples main-thread CPU, display callback intervals, content height,
+offset, all four content insets, row height, resident row identities/frames and
+AppKit row-layout calls. Row additions/removals count mounted native row views, not
+heap allocations or deallocations. Test-only method instrumentation counts AppKit
+row layouts; it does not count every SwiftUI body evaluation. Missed display
+callbacks are estimated from the display-link interval, not compositor captures.
+The report separates active gesture/recovery costs from subsequent settled updates.
+Assertions cover a 16 ms active CPU ceiling, bounded row churn, stable geometry,
+bounded offset steps, successful recovery, deferred reveals and current cell labels.
+The integrated explorer scroll mean must also remain at or below 16 ms.
+
+A matched `a736e28` run measured 50.60 ms per explorer scroll step. A watched file
+arrival changed the document height during the gesture and cost 87.68 ms in one
+main-thread sample, missing five display deadlines. A folder reveal during the
+gesture produced a 4,101-point offset step, ten content-height changes and a peak
+of twenty row layouts in one frame. The old implementation fails the new guard.
+On macOS 15 its posted phased events did not consistently produce elastic recovery;
+these results reproduce the update/position stalls, not the founder's exact macOS 26
+visual symptom. The native replacement does exercise and assert elastic recovery.
+
+The relevant old paths are `ExplorerList`'s SwiftUI `List`,
+`ExplorerListings.startNext` publishing changed rows immediately, and
+`scrollToRevealedFolder` dispatching an animated scroll without a gesture fence.
+The List dates to `0cd7890`; asynchronous listing delivery dates to `b20294a`;
+`b128586` added the filesystem-event trigger. Animated reveals already existed in
+`511629b`. This establishes the source history of the unsafe interaction, not a
+bisected first bad macOS 26 build. `074aaf5` caches rows rather than rebuilding them
+on every scroll. `1829d9d` only queues a follow-up scan. The viewport cache and
+geometry recovery in `1fcfc02` belong to chat. There is no nested explorer scroll
+view or explorer geometry/preference observer. Unchanged scans do not republish
+rows; unchanged status values are isolated from cell updates. The old explicit
+reveal animation and per-row hover animations are removed with the SwiftUI rows.
+The transfer footer was absent in the baseline reproduction, so its resizing is
+not an established cause. Lazy materialization and SwiftUI body evaluations were
+not isolated from native List layout; the measurements do not assign costs to them.
+
+Final matrix on macOS 15.7.9, main-thread milliseconds per scroll step:
+
+| Fixture | Explorer before → after | Sidebar before → after | Chat before → after |
+| --- | ---: | ---: | ---: |
+| 500 entries, matched `a736e28` | 50.60 → 10.57 | 41.58 → 39.81 | 13.11 → 15.95 |
+| 20,100 entries, published prior baseline | 115.19 → 9.36 | 67.45 → 42.05 | 44.01 → 10.95 |
+
+Across both matrix sizes, the sixteen bounce probes peaked at 8.02 ms active
+main-thread CPU. Content-height, row-height and inset changes were zero. At most
+one native row entered, two left and one row layout ran per active frame. One display deadline
+was missed during active recovery across those probes; one further deadline was
+missed after settlement. Elastic excursion was 55–78 points and recovered.
+The deferred file update peaked at 22.17 ms after recovery; deferred reveal peaked
+at 23.06 ms. Settled updates have separate 32 ms (file/status) and 64 ms (explicit
+reveal) guards. Offset steps are bounded by half the viewport: AppKit itself makes
+65–90-point elastic-entry steps from a single 25-point wheel event in quiet runs.
+
+The 500-entry fixture's chat result is slower; this lane changes no chat or sidebar
+rendering. The full fixture's 800-thread status/navigation bursts
+still exceed a frame budget. Bounce probes isolate the real explorer with a selected
+unit's status updates and watched files; they do not establish smooth whole-window
+scrolling during those large status bursts.
+
+Validation: contained `swift build` from `app/` through `Tests/check.sh build`,
+`Tests/check.sh harnesses`, `Tests/check.sh full`, and the final two-size rendering
+matrix passed. No Cargo or make commands ran. Disposable homes/build products were
+removed after each run. The macOS 26 compiler/SDK, Liquid Glass appearance and the
+founder's exact compositor flicker still need confirmation on macOS 26.
