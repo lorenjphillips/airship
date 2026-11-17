@@ -328,7 +328,6 @@ final class Transcript: @unchecked Sendable {
                     receivedPage = true; initialDeadline?.cancel(); initialDeadline = nil
                     prepare(page.events ?? [])
                 }
-                if case .event(let event) = parsed { prepare([event]) }
                 if case .failure = parsed {
                     reportedFailure = true; stopped = true; self.generation += 1; teardown()
                     deliver(lines + [parsed, .ended], generation: generation, bytes: bytes + line.count)
@@ -360,22 +359,29 @@ final class Transcript: @unchecked Sendable {
     }
     private func scheduleDelivery() {
         guard deliveryID == nil, !pendingLines.isEmpty else { return }
-        let id = UUID(), batch = pendingLines
-        deliveringEvents = batch.count; deliveringBytes = pendingBytes
-        pendingLines = []; pendingBytes = 0; deliveryID = id
-        let callback = handler
+        let id = UUID()
+        deliveryID = id
         let work = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            MainActor.assumeIsolated { callback(batch) }
-            self.queue.async {
-                guard self.deliveryID == id else { return }
-                self.delivery = nil; self.deliveryID = nil
-                self.deliveringEvents = 0; self.deliveringBytes = 0
-                self.scheduleDelivery()
+            guard let self, self.deliveryID == id else { return }
+            let batch = self.pendingLines
+            self.deliveringEvents = batch.count; self.deliveringBytes = self.pendingBytes
+            self.pendingLines = []; self.pendingBytes = 0
+            let callback = self.handler
+            let delivery = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                MainActor.assumeIsolated { callback(batch) }
+                self.queue.async {
+                    guard self.deliveryID == id else { return }
+                    self.delivery = nil; self.deliveryID = nil
+                    self.deliveringEvents = 0; self.deliveringBytes = 0
+                    self.scheduleDelivery()
+                }
             }
+            self.delivery = delivery
+            DispatchQueue.main.async(execute: delivery)
         }
         delivery = work
-        DispatchQueue.main.async(execute: work)
+        queue.asyncAfter(deadline: .now() + .milliseconds(16), execute: work)
     }
 }
 

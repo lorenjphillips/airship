@@ -2,7 +2,11 @@ import Foundation
 import Observation
 
 @MainActor @Observable final class ChatSession {
-    let history = ChatHistory()
+    private let timeline = ChatTimeline()
+    var history: ChatHistory { timeline.history }
+    func activateHistory(_ target: TermTarget, store: AirshipStore) {
+        if timeline.activate(target, unit: store.unitForDisplay(target)) { transcriptSession = history.session }
+    }
     let find = ConversationFind()
     var contextSession: String?
     var contextAnchor: String?
@@ -179,12 +183,6 @@ import Observation
         return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
     }
 
-    func projectionIdentity(_ target: TermTarget, store: AirshipStore) -> String {
-        let unit = store.unitForDisplay(target)
-        let parts = [target.id, unit?.conversationBinding.identity ?? "", unit?.runtime ?? "", unit?.started.map { String($0) } ?? ""]
-        return parts.joined(separator: "|")
-    }
-
     func reconnect(_ target: TermTarget, store: AirshipStore) {
         guard stream == nil, !loading, contextSession == nil, store.active, store.chatVisible,
               failure?.error?.details?["resync"]?.bool != true,
@@ -199,13 +197,14 @@ import Observation
 
     func close() { recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
     func invalidateProjection() {
-        close(); history.reset(); transcriptSession = nil; currentProjection = nil
+        close(); timeline.invalidate(retaining: contextSession == nil); transcriptSession = nil; currentProjection = nil
         find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil
         unavailable = nil; unavailableReason = nil; failure = nil
     }
     func open(_ target: TermTarget, store: AirshipStore, restarting: Bool = true) async {
         guard store.active, store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
         selectDraft(target, store: store)
+        activateHistory(target, store: store)
         let projection = projectionIdentity(target, store: store)
         let identity = projection + "|" + String(store.termGeneration)
         let expected = sessionIdentity(target, store: store)
@@ -214,7 +213,7 @@ import Observation
         if restarting || currentProjection != projection || changedSession { automaticResets = 0 }
         if !restarting, failure?.error?.details?["resync"]?.bool == true { return }
         close()
-        if currentProjection != projection || changedSession { history.reset(); transcriptSession = nil; find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
+        if currentProjection != projection || changedSession { find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
         currentTarget = target.id; currentProjection = projection
         guard store.chatVisible else { return }
         contextSession = nil; contextAnchor = nil
@@ -252,7 +251,7 @@ import Observation
         transcriptSession = page.session_id
         boundSession = page.session_id ?? boundSession
         if draftTarget == target.id { draftSession = page.session_id ?? draftSession; persistDraft() }
-        history.replace(page)
+        history.reconcile(page)
         observeInputs(target: target)
         if store.mock, let state = store.findPreview {
             find.show(); find.query = state == "zero" ? "unmatched phrase" : state == "one" ? "Conversation started" : "retry"
@@ -304,7 +303,6 @@ import Observation
                 }
                 automaticResets += 1; history.refetched = Date()
                 close()
-                if page != nil { history.reset() }
                 transcriptSession = nil
                 let reset = token
                 Task { if reset == token { await open(target, store: store, restarting: false) } }

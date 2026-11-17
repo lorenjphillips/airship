@@ -92,15 +92,19 @@ final class NativeChecks {
         try compile("zoom", sources: sources(["DesignSystem/Zoom"]) + [harness("ZoomHarness")])
         try compile("notifications", sources: sources(["Model", "Notifier"]) + [labels, harness("NotificationPersistenceHarness")], arguments: [work.appendingPathComponent("ledger.json").path])
         try compile("icons", sources: sources(["DesignSystem/AppIconAssets", "DesignSystem/AppIconManager"]) + [harness("IconHarness")])
-        let loader = try slice(text("Sources/Airship/Explorer.swift"), from: "@MainActor @Observable\nfinal class ExplorerListings", to: "private struct ExplorerRow:")
-        let explorer = try write("ExplorerListings.swift", "import Foundation\nimport Observation\n" + loader)
-        let fixture = work.appendingPathComponent("explorer-fixture")
-        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
-        try compile("explorer", sources: [explorer, harness("ExplorerListingHarness")], arguments: [fixture.path])
+        try explorer()
         try moves()
         try shortcuts()
         try permissions()
         try compilerOverlay()
+    }
+
+    func explorer() throws {
+        let loader = try slice(text("Sources/Airship/Explorer.swift"), from: "@MainActor @Observable\nfinal class ExplorerListings", to: "private struct ExplorerRow:")
+        let explorer = try write("ExplorerListings.swift", "import Foundation\nimport Observation\n" + loader)
+        let fixture = work.appendingPathComponent("explorer-fixture")
+        try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        try compile("explorer", sources: [explorer, app.appendingPathComponent("Sources/Airship/ExplorerWatcher.swift").path, app.appendingPathComponent("Tests/ExplorerListingHarness.swift").path], arguments: [fixture.path])
     }
 
     func moves() throws {
@@ -196,7 +200,7 @@ final class NativeChecks {
         try compile("transcript", sources: sources + [labels, app.appendingPathComponent("Tests/TranscriptHarness.swift").path], arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
     }
 
-    func fullHarness() throws {
+    func fullHarness(rendering: Bool = false) throws {
         let root = work.appendingPathComponent("full-harness"), sources = root.appendingPathComponent("Sources/Airship")
         try FileManager.default.createDirectory(at: sources.deletingLastPathComponent(), withIntermediateDirectories: true)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Sources/Airship"), to: sources)
@@ -206,16 +210,32 @@ final class NativeChecks {
         let launcher = sources.appendingPathComponent("AirshipApp.swift")
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
-        for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness", "AppDataHarness"] {
-            try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
+        if rendering {
+            try text("Tests/RenderingHarness.swift").write(to: sources.appendingPathComponent("RenderingHarness.swift"), atomically: true, encoding: .utf8)
+            try text("Tests/RenderStateHarness.swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent("RenderStateHarness.swift"), atomically: true, encoding: .utf8)
+        } else {
+            for name in ["DialogHarness", "AttachmentHarness", "SessionDraftHarness", "ReliabilityHarness", "ConversationLifecycleHarness", "TranscriptRecoveryHarness", "AppDataHarness", "RenderStateHarness"] {
+                try text("Tests/" + name + ".swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent(name + ".swift"), atomically: true, encoding: .utf8)
+            }
+            try "@main struct RegressionHarness { @MainActor static func main() async throws { try await RenderStateHarness.main(); try await AppDataHarness.main(); try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         }
-        try "@main struct RegressionHarness { @MainActor static func main() async throws { try await AppDataHarness.main(); try await TranscriptRecoveryHarness.main(); try await DialogHarness.main(); try await AttachmentHarness.main(); try await SessionDraftHarness.main(); try await ReliabilityHarness.main(); try await ConversationLifecycleHarness.main() } }".write(to: sources.appendingPathComponent("RegressionHarness.swift"), atomically: true, encoding: .utf8)
         let package = try text("Package.swift")
         guard let end = package.range(of: "        .testTarget(") else { throw CheckFailure(description: "Missing test target") }
         try (String(package[..<end.lowerBound]) + "    ]\n)\n").write(to: root.appendingPathComponent("Package.swift"), atomically: true, encoding: .utf8)
         try FileManager.default.copyItem(at: app.appendingPathComponent("Package.resolved"), to: root.appendingPathComponent("Package.resolved"))
         try run(["swift", "build", "--jobs", "2", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path], timeout: 600)
         let binary = try run(["swift", "build", "--show-bin-path", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+        if rendering {
+            let configurations: [(String, [String: String])] = ProcessInfo.processInfo.environment["AIRSHIP_RENDER_MATRIX"] == "1"
+                ? [("small", ["AIRSHIP_RENDER_FILES": "4", "AIRSHIP_RENDER_QUICK": "1"]), ("large", [:])]
+                : [("rendering", [:])]
+            for (name, settings) in configurations {
+                let environment = ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"].merging(settings) { _, value in value }
+                let result = try run([URL(fileURLWithPath: binary).appendingPathComponent("Airship").path, work.appendingPathComponent(name + ".json").path], environment: environment, timeout: 300)
+                print(name + "\n" + result.out)
+            }
+            return
+        }
         let fixture = work.appendingPathComponent("conversation-fixture-" + work.pathExtension)
         try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/ConversationTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
         let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
@@ -237,11 +257,13 @@ struct NativeChecksMain {
         let mode = CommandLine.arguments.dropFirst(2).first ?? "harnesses"
         switch mode {
         case "harnesses": try checks.harnesses()
+        case "explorer": try checks.explorer()
         case "drafts": try checks.drafts()
         case "transcript": try checks.transcript()
         case "overlay": try checks.compilerOverlay()
         case "moves": try checks.moves()
         case "full": try checks.fullHarness()
+        case "rendering": try checks.fullHarness(rendering: true)
         case "gui": try checks.previews()
         case "reliability-gui": try checks.reliabilityPreviews()
         case "dist": try checks.distribution()

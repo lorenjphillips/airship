@@ -8,17 +8,34 @@ extension TranscriptEvent {
     }
 }
 
-struct ChatItem: Equatable, Identifiable {
-    var event: TranscriptEvent
-    var document: MarkdownDocument
-    var diff: [String]
-    var id: String { event.id }
-    init(_ event: TranscriptEvent, reusing prior: ChatItem? = nil) {
+@Observable final class ChatItem: Equatable, Identifiable {
+    let id: String
+    private(set) var event: TranscriptEvent
+    private(set) var kind: String?
+    private(set) var document: MarkdownDocument
+    private(set) var diff: [String]
+
+    init(_ event: TranscriptEvent) {
+        id = event.id
         self.event = event
-        if let prior, prior.event.text == event.text { document = prior.document }
-        else { document = ChatPreparation.shared.take(event.text ?? "") ?? MarkdownDocument.parse(event.text ?? "") }
-        if let prior, prior.event.tool?.result?.diff == event.tool?.result?.diff { diff = prior.diff }
-        else { diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? [] }
+        kind = event.kind
+        document = ChatPreparation.shared.take(event.text ?? "") ?? MarkdownDocument.parse(event.text ?? "")
+        diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? []
+    }
+
+    func update(_ event: TranscriptEvent) {
+        if self.event.text != event.text {
+            document = document.updating(from: self.event.text ?? "", to: event.text ?? "")
+        }
+        if self.event.tool?.result?.diff != event.tool?.result?.diff {
+            diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? []
+        }
+        if kind != event.kind { kind = event.kind }
+        self.event = event
+    }
+
+    static func == (lhs: ChatItem, rhs: ChatItem) -> Bool {
+        lhs === rhs || lhs.event.sameContent(as: rhs.event)
     }
 }
 
@@ -65,9 +82,24 @@ final class ChatPreparation: @unchecked Sendable {
     private(set) var browsing = false
     var pending: Int { held.count }
     var revision = 0
+    @ObservationIgnored var scrollAnchor: String?
+    var byteCount: Int { items.reduce(0) { $0 + ($1.event.text?.utf8.count ?? 0) + ($1.event.tool?.result?.diff?.utf8.count ?? 0) } }
+
+    func reconcile(_ page: TranscriptPage) {
+        if !items.isEmpty, (page.events ?? []).isEmpty { return }
+        if !items.isEmpty, session == page.session_id, browsing {
+            apply(page.events ?? [])
+            learn(page)
+        } else {
+            let anchor = browsing ? scrollAnchor : nil
+            replace(page)
+            if let anchor, indices[anchor] != nil { browsing = true; scrollAnchor = anchor }
+        }
+    }
 
     func reset() {
         items = []; indices = [:]; held = []; anchors = [:]; anchorAttempt = 0; expanded = []
+        scrollAnchor = nil
         before = nil; browsing = false; revision += 1; epoch += 1; session = nil
     }
 
@@ -97,7 +129,7 @@ final class ChatPreparation: @unchecked Sendable {
         for raw in window {
             guard processed.insert(raw.id).inserted, let event = latest[raw.id] else { continue }
             if let index = indices[event.id] {
-                if !items[index].event.sameContent(as: event) { items[index] = ChatItem(event, reusing: items[index]); preparations += 1; changed = true }
+                if !items[index].event.sameContent(as: event) { items[index].update(event); preparations += 1; changed = true }
             } else if browsing && !earlier {
                 if let waiting = held.firstIndex(where: { $0.id == event.id }) { held[waiting] = event } else { held.append(event) }
             } else {
@@ -106,9 +138,13 @@ final class ChatPreparation: @unchecked Sendable {
         }
         if held.count > Self.limit { held.removeFirst(held.count - Self.limit) }
         guard changed else { return }
-        if earlier { items.insert(contentsOf: additions, at: 0) }
-        else { items.append(contentsOf: additions); if !browsing { trim() } }
-        reindex()
+        let count = items.count
+        if !additions.isEmpty {
+            if earlier { items.insert(contentsOf: additions, at: 0) }
+            else { items.append(contentsOf: additions) }
+        }
+        if !earlier && !browsing { trim() }
+        if !additions.isEmpty || items.count != count { reindex() }
         revision += 1
     }
 
@@ -116,8 +152,12 @@ final class ChatPreparation: @unchecked Sendable {
         let cached = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         var seen = Set<String>()
         items = (page.events ?? []).suffix(Self.limit).filter { seen.insert($0.id).inserted }.map { event in
-            if let item = cached[event.id], item.event.sameContent(as: event) { return item }
-            preparations += 1; return ChatItem(event, reusing: cached[event.id])
+            if let item = cached[event.id] {
+                if !item.event.sameContent(as: event) { item.update(event); preparations += 1 }
+                return item
+            }
+            preparations += 1
+            return ChatItem(event)
         }
         reindex()
         expanded = expanded.filter { indices[$0] != nil }

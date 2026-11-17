@@ -20,12 +20,34 @@ extension NSAttributedString.Key {
         return built
     }
 
+    private struct BlockKey: Hashable {
+        let block: MarkdownBlock
+        let style: String
+    }
+    private static var blocks: [BlockKey: NSAttributedString] = [:]
+    private static var blockOrder: [BlockKey] = []
+    private static var blockCost = 0
+
     static func markdown(_ document: MarkdownDocument, source: String, tone: String = "text") -> NSAttributedString {
-        cached("markdown", source, tone) {
-            let renderer = MarkdownRenderer(color: P.nsColor(tone))
-            renderer.render(document.blocks, indent: 0, containers: [], tight: false)
-            return renderer.finish()
+        let output = NSMutableAttributedString()
+        let style = "\(tone)|\(ThemeState.shared.revision)|\(ZoomState.shared.level)"
+        for block in document.blocks {
+            let key = BlockKey(block: block, style: style)
+            let rendered: NSAttributedString
+            if let cached = blocks[key] { rendered = cached }
+            else {
+                let renderer = MarkdownRenderer(color: P.nsColor(tone))
+                renderer.render([block], indent: 0, containers: [], tight: false)
+                rendered = renderer.finish(trim: false)
+                blocks[key] = rendered; blockOrder.append(key); blockCost += rendered.length
+                while blockOrder.count > 800 || blockCost > 1_048_576 {
+                    if let old = blocks.removeValue(forKey: blockOrder.removeFirst()) { blockCost -= old.length }
+                }
+            }
+            output.append(rendered)
         }
+        while output.string.hasSuffix("\n") { output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1)) }
+        return output
     }
 
     static func plain(_ text: String, size: CGFloat = 14, mono: Bool = false, tone: String = "text") -> NSAttributedString {
@@ -63,8 +85,8 @@ extension NSAttributedString.Key {
         output = NSMutableAttributedString()
     }
 
-    func finish() -> NSAttributedString {
-        while output.string.hasSuffix("\n") { output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1)) }
+    func finish(trim: Bool = true) -> NSAttributedString {
+        while trim && output.string.hasSuffix("\n") { output.deleteCharacters(in: NSRange(location: output.length - 1, length: 1)) }
         return output
     }
 

@@ -49,6 +49,16 @@ import Foundation
                                               "links": .array([.object(["url": .string("javascript:invalid")])]),
                                               "chips": .array([.object(["text": .string("PR #42"), "url": .string("https://example.com/pull/42")])])])
         precondition(LaneResult.links(linked).map(\.label) == ["abc1234", "PR #42"])
+        let many = (0..<800).map { unit("worker-\($0)", parent: $0 < 100 ? nil : "worker-\($0 % 100)") }
+        let expanded = Set((0..<100).map { "host-a:worker-\($0)" })
+        let large = SessionTree(units: many, host: "host-a").rows(expanded: expanded)
+        precondition(large.count == 800 && Set(large.map(\.unit.displayName)).count == 800)
+        precondition(large.filter { $0.depth == 0 }.allSatisfy { $0.childCount == 7 })
+        precondition(large.filter { $0.depth == 1 }.count == 700)
+        var updated = many
+        updated[400].activity = "idle"
+        let changed = SessionTree(units: updated, host: "host-a").rows(expanded: expanded)
+        precondition(large.map(\.unit.displayName) == changed.map(\.unit.displayName))
         print("Programmatic session checks passed")
     }
 }

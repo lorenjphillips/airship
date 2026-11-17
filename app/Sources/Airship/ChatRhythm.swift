@@ -16,7 +16,7 @@ enum ChatRhythm {
         var result: [String: CGFloat] = [:]
         result.reserveCapacity(items.count)
         for (index, item) in items.enumerated() {
-            result[item.id] = gap(after: item.event.kind, before: index + 1 < items.count ? items[index + 1].event.kind : nil)
+            result[item.id] = gap(after: item.kind, before: index + 1 < items.count ? items[index + 1].kind : nil)
         }
         return result
     }

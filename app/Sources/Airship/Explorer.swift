@@ -6,35 +6,50 @@ struct ExplorerPane: View {
     @Environment(AirshipStore.self) private var store
     @AppStorage("explorerHidden") private var showHidden = false
     @State private var expanded: Set<String> = []
-    @State private var listings = ExplorerListings()
+    @State private var listings: ExplorerListings
     @State private var pendingReveal: String?
     @State private var selection = Set<String>()
     @FocusState private var keyboardFocused: Bool
 
+    init(listings: ExplorerListings? = nil, expanded: Set<String> = []) {
+        _listings = State(initialValue: listings ?? ExplorerListings())
+        _expanded = State(initialValue: expanded)
+    }
+
     private let home = NSHomeDirectory()
 
-    private var cwd: String? { store.terminalFolder }
+    private var local: Bool { store.terminal == nil || store.inventory.contains(where: { $0.id == store.terminal?.host && $0.isLocal }) }
+    private var cwd: String? { store.terminal.flatMap { store.unitForDisplay($0)?.dir } }
     private var root: String { cwd.map { $0 == home || $0.hasPrefix(home + "/") ? home : "/" } ?? home }
 
     private var listingContext: ExplorerListings.Context { .init(root: root, hidden: showHidden, cwd: cwd) }
 
-    var body: some View {
-        ScrollViewReader { proxy in
-            List(selection: $selection) {
-                Section {
-                    rows(of: root)
-                } header: {
-                    HStack(spacing: 6) {
-                        Text(FileEntry.abbreviated(root)).font(.appSystem(size: 11, weight: .semibold)).foregroundStyle(P.text2).textCase(nil).lineLimit(1).truncationMode(.head)
-                        Spacer(minLength: 4)
-                        AIconMenu(help: "Explorer options") {
-                            Button((showHidden ? "✓ " : "") + "Show Hidden Files") { showHidden.toggle() }.help(Shortcuts.help("Show hidden files", .explorerHidden))
-                            Button("Reveal the Unit’s Folder") { reveal(proxy) }
-                                .disabled(cwd == nil).help(Shortcuts.help("Reveal unit folder", .explorerOrigin))
-                        }
-                    }
-                }
+    @ViewBuilder var body: some View {
+        if local { localPane }
+        else {
+            List {
+                Text("Folder unavailable on " + store.label(store.terminal?.host ?? ""))
+                    .font(.appSystem(size: 12)).foregroundStyle(P.text3)
+                    .accessibilityIdentifier("remote-folder-unavailable")
+                if let cwd { Text(cwd).font(.appSystem(size: 11)).foregroundStyle(P.text3) }
             }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .modifier(ASidebarBackground())
+            .onAppear { listings.stop() }
+        }
+    }
+
+    private var localPane: some View {
+        let currentFolder = cwd
+        let unitTitle = store.terminal?.title
+        let openPaths = expanded
+        let selectedPaths = selection
+        return ScrollViewReader { proxy in
+            ExplorerList(rows: listings.rows, root: root, cwd: currentFolder, unitTitle: unitTitle,
+                         expanded: openPaths, selected: selectedPaths, selection: $selection, hidden: showHidden,
+                         toggle: toggle, toggleHidden: { showHidden.toggle() }, reveal: { reveal(proxy) })
+                .equatable()
             .listStyle(.sidebar)
             .buttonStyle(.plain)
             .environment(\.defaultMinListRowHeight, 32)
@@ -43,6 +58,8 @@ struct ExplorerPane: View {
             .contentMargins(.top, 8, for: .scrollContent)
             .modifier(ASidebarBackground())
             .background(AListChrome())
+            .onKeyPress(.rightArrow) { discloseSelection(true); return .handled }
+            .onKeyPress(.leftArrow) { discloseSelection(false); return .handled }
             .contextMenu(forSelectionType: String.self) { paths in
                 if let path = paths.first { PanelMenuItems(items: items(for: paths.sorted(), primary: path)) }
             } primaryAction: { paths in
@@ -69,38 +86,21 @@ struct ExplorerPane: View {
                 FileTransferFeedback(target: term).padding(.horizontal, 16).padding(.vertical, 8)
             }
         }
-        .task(id: "\(store.explorerOpen)|\(showHidden)|\(root)|\(cwd ?? "")") {
+        .task(id: "\(store.explorerOpen)|\(local)|\(showHidden)|\(root)|\(cwd ?? "")") {
             guard !Task.isCancelled else { return }
             guard store.explorerOpen else { listings.stop(); return }
             syncListings()
-            while !Task.isCancelled {
-                listings.refresh()
-                do { try await Task.sleep(nanoseconds: 3_000_000_000) }
-                catch { return }
-            }
         }
     }
 
-    private func rows(of dir: String, depth: Int = 0) -> AnyView {
-        AnyView(ForEach(listings.children[dir] ?? []) { entry in
-            HStack(spacing: 8) {
-                ExplorerRow(entry: entry, isCwd: entry.path == cwd, unit: store.terminal?.title)
-                if entry.isDir {
-                    SidebarDisclosure(open: expanded.contains(entry.path), label: entry.name) { toggle(entry.path) }
-                }
-            }
-            .padding(.leading, CGFloat(depth) * 16)
-            .modifier(ASidebarRow(selected: selection.contains(entry.path))).tag(entry.path).id(entry.path)
-            .itemProvider { FileDropDecoder.provider(path: entry.path, selection: selection) }
-            .onKeyPress(.rightArrow) { if entry.isDir && !expanded.contains(entry.path) { toggle(entry.path) }; return .handled }
-            .onKeyPress(.leftArrow) { if expanded.contains(entry.path) { toggle(entry.path) }; return .handled }
-            if entry.isDir && expanded.contains(entry.path) { rows(of: entry.path, depth: depth + 1) }
-        })
+    private func isDir(_ path: String) -> Bool {
+        listings.rows.first(where: { $0.id == path })?.entry.isDir == true
     }
 
-    private func isDir(_ path: String) -> Bool {
-        var dir: ObjCBool = false
-        return FileManager.default.fileExists(atPath: path, isDirectory: &dir) && dir.boolValue && !NSWorkspace.shared.isFilePackage(atPath: path)
+    private func discloseSelection(_ open: Bool) {
+        let directories = selection.filter { isDir($0) }
+        if open { expanded.formUnion(directories) } else { expanded.subtract(directories) }
+        syncListings()
     }
 
     private func toggle(_ path: String) {
@@ -128,6 +128,7 @@ struct ExplorerPane: View {
     }
 
     private func syncListings() {
+        guard local else { listings.stop(); selection = []; pendingReveal = nil; return }
         listings.configure(listingContext, directories: [root] + expanded.sorted())
     }
 
@@ -152,6 +153,56 @@ struct ExplorerPane: View {
     }
 }
 
+private struct ExplorerList: View, Equatable {
+    let rows: [ExplorerListings.Row]
+    let root: String
+    let cwd: String?
+    let unitTitle: String?
+    let expanded: Set<String>
+    let selected: Set<String>
+    @Binding var selection: Set<String>
+    let hidden: Bool
+    let toggle: (String) -> Void
+    let toggleHidden: () -> Void
+    let reveal: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rows == rhs.rows && lhs.root == rhs.root && lhs.cwd == rhs.cwd && lhs.unitTitle == rhs.unitTitle
+            && lhs.expanded == rhs.expanded && lhs.selected == rhs.selected && lhs.hidden == rhs.hidden
+    }
+
+    var body: some View {
+        List(selection: $selection) {
+            Section {
+                ForEach(rows) { row in entryRow(row.entry, depth: row.depth) }
+            } header: {
+                HStack(spacing: 6) {
+                    Text(FileEntry.abbreviated(root)).font(.appSystem(size: 11, weight: .semibold)).foregroundStyle(P.text2).textCase(nil).lineLimit(1).truncationMode(.head)
+                    Spacer(minLength: 4)
+                    AIconMenu(help: "Explorer options") {
+                        Button((hidden ? "✓ " : "") + "Show Hidden Files", action: toggleHidden).help(Shortcuts.help("Show hidden files", .explorerHidden))
+                        Button("Reveal the Unit’s Folder", action: reveal)
+                            .disabled(cwd == nil).help(Shortcuts.help("Reveal unit folder", .explorerOrigin))
+                    }
+                }
+            }
+        }
+    }
+
+    private func entryRow(_ entry: FileEntry, depth: Int) -> some View {
+        HStack(spacing: 8) {
+            ExplorerRow(entry: entry, isCwd: entry.path == cwd, unit: unitTitle)
+            if entry.isDir {
+                SidebarDisclosure(open: expanded.contains(entry.path), label: entry.name) { toggle(entry.path) }
+            }
+        }
+        .padding(.leading, CGFloat(depth) * 16)
+        .modifier(ASidebarRow(selected: selected.contains(entry.path))).tag(entry.path)
+        .itemProvider { FileDropDecoder.provider(path: entry.path, selection: selected) }
+    }
+
+}
+
 @MainActor @Observable
 final class ExplorerListings {
     struct Context: Equatable, Hashable, Sendable {
@@ -159,8 +210,14 @@ final class ExplorerListings {
         let hidden: Bool
         let cwd: String?
     }
+    struct Row: Identifiable, Equatable {
+        let entry: FileEntry
+        let depth: Int
+        var id: String { entry.path }
+    }
     typealias Listing = @Sendable (String, Bool, String?) -> [FileEntry]
 
+    private(set) var rows: [Row] = []
     private(set) var children: [String: [FileEntry]] = [:]
     private(set) var revision: UInt = 0
     private var context: Context?
@@ -168,40 +225,71 @@ final class ExplorerListings {
     private var pending: [String] = []
     private var running: (path: String, token: UUID)?
     private let list: Listing
+    private var watcher: ExplorerWatcher?
+    private let watchesFiles: Bool
 
-    init(list: @escaping Listing = { FileEntry.list($0, hidden: $1, keep: $2) }) {
-        self.list = list
+    init(watchFiles: Bool? = nil, list: Listing? = nil) {
+        self.list = list ?? { FileEntry.list($0, hidden: $1, keep: $2) }
+        watchesFiles = watchFiles ?? (list == nil)
     }
 
     func configure(_ context: Context, directories: [String]) {
+        let changed = self.context != context || Set(directories) != Set(wanted.keys)
         if self.context != context {
+            if self.context?.root != context.root { children.removeAll() }
             self.context = context
             wanted.removeAll()
             pending.removeAll()
-            children.removeAll()
         }
         let paths = Set(directories)
+        if children.keys.contains(where: { !paths.contains($0) }) {
+            children = children.filter { paths.contains($0.key) }
+        }
         wanted = wanted.filter { paths.contains($0.key) }
         pending.removeAll { !paths.contains($0) }
         for path in directories where wanted[path] == nil {
             wanted[path] = UUID()
             if !pending.contains(path) { pending.append(path) }
         }
+        if watchesFiles {
+            if watcher == nil {
+                watcher = ExplorerWatcher { [weak self] paths in
+                    Task { @MainActor in self?.refresh(paths, rescanRunning: true) }
+                }
+            }
+            watcher?.configure(paths)
+        }
+        if changed { rebuildRows() }
         startNext()
     }
 
-    func refresh() {
-        for path in wanted.keys.sorted() where !pending.contains(path) {
-            if let running, running.path == path, running.token == wanted[path] { continue }
+    func refresh() { refresh(Set(wanted.keys)) }
+
+    private func refresh(_ paths: Set<String>, rescanRunning: Bool = false) {
+        for path in paths.sorted() where wanted[path] != nil && !pending.contains(path) {
+            if !rescanRunning, let running, running.path == path, running.token == wanted[path] { continue }
             pending.append(path)
         }
         startNext()
     }
 
     func stop() {
-        context = nil
+        watcher?.configure([])
         wanted.removeAll()
         pending.removeAll()
+    }
+
+    private func rebuildRows() {
+        guard let context else { return }
+        var next: [Row] = []
+        func append(_ directory: String, depth: Int) {
+            for entry in children[directory] ?? [] {
+                next.append(Row(entry: entry, depth: depth))
+                if entry.isDir, wanted[entry.path] != nil { append(entry.path, depth: depth + 1) }
+            }
+        }
+        append(context.root, depth: 0)
+        if rows != next { rows = next }
     }
 
     private func startNext() {
@@ -216,6 +304,7 @@ final class ExplorerListings {
             }.value
             if self.context == context, self.wanted[path] == token, self.children[path] != entries {
                 self.children[path] = entries
+                self.rebuildRows()
                 self.revision &+= 1
             }
             self.running = nil
@@ -223,6 +312,7 @@ final class ExplorerListings {
         }
     }
 }
+
 
 struct FileEntry: Identifiable, Equatable, Sendable {
     let name: String

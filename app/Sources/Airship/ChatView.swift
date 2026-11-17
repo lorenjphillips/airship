@@ -58,7 +58,7 @@ struct ChatPane: View {
     private var proposals: [(String, Decision)] { store.decisions.filter { ($0.1.action?.kind == "host.add" || $0.1.isDeliveryUnknown) && $0.1.asker?.unit == term.target && $0.0 == term.host } }
     private var unit: Unit? { store.unitForDisplay(term) }
     private var liveUnit: Bool { store.unit(term.host, term.target) != nil }
-    private var activity: String? { store.unit(term.host, term.target)?.activity }
+    private var activity: String? { store.activityForDisplay(term.host, term.target)?.value ?? unit?.activity }
 
     var body: some View {
         GeometryReader { geometry in
@@ -99,8 +99,12 @@ struct ChatPane: View {
                             }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
                         }
                         let gaps = ChatRhythm.gaps(chat.history.items)
+                        let expanded = chat.history.expanded
+                        let previewExpanded = store.chatPreviewExpanded
+                        let findQuery = chat.find.open ? chat.find.query : ""
+                        let currentMatch = chat.find.open ? chat.find.current : nil
                         ForEach(chat.history.items) { item in
-                            ChatEventRow(item: item, expanded: chat.history.expanded.contains(item.id) != (store.chatPreviewExpanded && item.event.tool?.category == "edit"), findQuery: chat.find.open ? chat.find.query : "", currentMatch: chat.find.open && chat.find.current?.event == item.id ? chat.find.current?.range : nil, onToggle: { toggle(item.id) }) {
+                            ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch?.range : nil, onToggle: { toggle(item.id) }) {
                                 Task { await chat.full(item.event, target: term, store: store) }
                             }.equatable().padding(.bottom, gaps[item.id] ?? Space.scaled(18)).id(item.id)
                         }
@@ -126,6 +130,11 @@ struct ChatPane: View {
                 .compositingGroup().clipped()
                 .padding(.top, 1)
                 .scrollPosition($position)
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
+                    if chat.history.browsing { chat.history.scrollAnchor = ids.first }
+                }
+                .onAppear { restorePosition() }
+                .onChange(of: ObjectIdentifier(chat.history)) { _, _ in restorePosition() }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(pinTop ? .top : .bottom, for: .sizeChanges)
                 .onScrollPhaseChange { _, phase in
@@ -133,21 +142,24 @@ struct ChatPane: View {
                     if phase == .idle && atBottom && chat.contextSession == nil { chat.history.follow() }
                 }
                 .onScrollGeometryChange(for: ChatScrollGeometry.self) { geometry in
-                    ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50)
+                    ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50, outside: geometry.contentSize.height > 0 && geometry.visibleRect.minY >= geometry.contentSize.height)
                 } action: { old, new in
                     atBottom = new.bottom
+                    if new.outside, let last = chat.history.items.last { position.scrollTo(id: last.id, anchor: .bottom) }
                     if userScrolling && new.offset < old.offset - 2 && !new.bottom { chat.history.browse() }
                     if userScrolling && new.top && !old.top && chat.history.browsing { page() }
                 }
-                .onChange(of: chat.history.revision) { _, _ in
-                    chat.observeQueue(chat.queue(unit), target: term)
-                    chat.find.update(chat.history.items)
-                    if let anchor = chat.contextAnchor {
-                        chat.contextAnchor = nil
-                        position.scrollTo(id: anchor, anchor: .top)
-                    } else if store.mock, let anchor = store.chatPreviewAnchor {
-                        chat.history.browse()
-                        position.scrollTo(id: anchor, anchor: .top)
+                .background {
+                    ChatRevisionObserver(history: chat.history) {
+                        chat.observeQueue(chat.queue(unit), target: term)
+                        chat.find.update(chat.history.items)
+                        if let anchor = chat.contextAnchor {
+                            chat.contextAnchor = nil
+                            position.scrollTo(id: anchor, anchor: .top)
+                        } else if store.mock, let anchor = store.chatPreviewAnchor {
+                            chat.history.browse()
+                            position.scrollTo(id: anchor, anchor: .top)
+                        }
                     }
                 }
                 .onChange(of: chat.find.revision) { _, _ in
@@ -186,6 +198,11 @@ struct ChatPane: View {
         .onChange(of: unit?.session_id) { _, _ in chat.selectDraft(term, store: store) }
         .onChange(of: commands.selected) { _, _ in chat.persistDraft() }
         .onChange(of: commands.dismissed) { _, _ in chat.persistDraft() }
+    }
+    private func restorePosition() {
+        if chat.history.browsing, let anchor = chat.history.scrollAnchor {
+            position.scrollTo(id: anchor, anchor: .top)
+        } else { position.scrollTo(edge: .bottom) }
     }
     private func latest() {
         Task {
@@ -316,13 +333,8 @@ struct ChatPane: View {
                 .defaultScrollAnchor(.top)
             }
             if chat.sending { Text("Requesting acceptance…").textStyle(.caption).foregroundStyle(P.text3) }
-            if working {
-                HStack(spacing: 6) {
-                    WorkingMark()
-                    Text(activity == "working" ? "Working" : activity == "starting" ? "Starting" : "Refreshing context").textStyle(.caption).foregroundStyle(P.text3)
-                    Spacer()
-
-                }
+            if ActivityPresentation.active(activity) {
+                TurnActivityLine(activity: activity, blocked: store.activityForDisplay(term.host, term.target)?.blocked ?? unit?.blocked?.kind, started: store.activityForDisplay(term.host, term.target)?.turnStart)
             }
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
@@ -390,7 +402,13 @@ struct ChatPane: View {
         return false
     }
 }
-private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool }
+private struct ChatRevisionObserver: View {
+    let history: ChatHistory
+    let action: () -> Void
+    var body: some View { Color.clear.onChange(of: history.revision) { _, _ in action() } }
+}
+
+private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool; var outside: Bool }
 
 struct ChatEventRow: View, Equatable {
     @Environment(AirshipStore.self) private var store
