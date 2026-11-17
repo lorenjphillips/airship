@@ -66,7 +66,7 @@ struct FileViewerPane: View {
                 if viewer.findOpen {
                     HStack(spacing: 6) {
                         TextField(viewer.page?.kind == .pdf ? "Find in PDF" : "Find in Page", text: $viewer.query).textFieldStyle(.plain).focused($finding)
-                            .accessibilityLabel("Find in loaded page")
+                            .accessibilityLabel(viewer.page?.kind == .pdf ? "Find in PDF" : "Find in loaded page")
                         Text("\(viewer.page?.kind == .pdf ? viewer.pdfMatches : ViewerFind.ranges(tab.rendered ? viewer.page?.markdown?.text ?? viewer.page?.text ?? "" : viewer.page?.text ?? "", query: viewer.query).count)").foregroundStyle(P.text3)
                         AIconButton("chevron.up", help: "Previous Match") { viewer.findStep -= 1 }
                         AIconButton("chevron.down", help: "Next Match") { viewer.findStep += 1 }

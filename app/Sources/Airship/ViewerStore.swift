@@ -129,7 +129,7 @@ final class ViewerPersistence {
         } else {
             var next = workspace
             next.tabs.removeAll { !$0.pinned }
-            var tab = ViewerTab(location: location, pinned: pinned, rendered: (location.path as NSString).pathExtension.lowercased() == "md")
+            var tab = ViewerTab(location: location, pinned: pinned, rendered: ["md", "markdown"].contains((location.path as NSString).pathExtension.lowercased()), wrap: ["md", "markdown", "txt"].contains((location.path as NSString).pathExtension.lowercased()))
             if next.tabs.count >= 32 { tab.pinned = false; notice = "32 files are kept open. Close one to keep this preview." }
             next.tabs.append(tab); next.active = tab.id; workspaces[key] = next
         }
