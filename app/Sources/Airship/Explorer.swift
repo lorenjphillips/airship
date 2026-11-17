@@ -54,6 +54,12 @@ struct ExplorerPane: View {
             .onChange(of: cwd) { reveal() }
             .onChange(of: showHidden) { syncListings() }
         .overlay(alignment: .bottom) {
+            if !listings.notice.isEmpty {
+                VStack {
+                    Text(listings.notice).font(.appSystem(size: 11))
+                    Button("Refresh visible folders") { listings.refresh() }
+                }.padding(8).background(P.surface)
+            }
             if let term = store.terminal, store.fileTransfers[term.id] != nil {
                 FileTransferFeedback(target: term).padding(.horizontal, 16).padding(.vertical, 8)
             }
@@ -148,6 +154,10 @@ final class ExplorerListings {
     }
     typealias Listing = @Sendable (String, Bool, String?) -> [FileEntry]
 
+    static let directoryLimit = 126
+    static let rowLimit = 32_768
+    private(set) var notice = ""
+    private var directoryOverflow = false
     private(set) var rows: [Row] = []
     private(set) var children: [String: [FileEntry]] = [:]
     private(set) var revision: UInt = 0
@@ -155,16 +165,19 @@ final class ExplorerListings {
     private var wanted: [String: UUID] = [:]
     private var pending: [String] = []
     private var running: (path: String, token: UUID)?
-    private let list: Listing
+    private let list: Listing?
+    private var truncated: Set<String> = []
     private var watchLease: UUID?
     private let watchesFiles: Bool
 
     init(watchFiles: Bool? = nil, list: Listing? = nil) {
-        self.list = list ?? { FileEntry.list($0, hidden: $1, keep: $2) }
+        self.list = list
         watchesFiles = watchFiles ?? (list == nil)
     }
 
     func configure(_ context: Context, directories: [String]) {
+        directoryOverflow = directories.count > Self.directoryLimit
+        let directories = Array(([context.root] + Set(directories).subtracting([context.root]).sorted()).prefix(Self.directoryLimit))
         let changed = self.context != context || Set(directories) != Set(wanted.keys)
         if self.context != context {
             if self.context?.root != context.root { children.removeAll() }
@@ -176,6 +189,7 @@ final class ExplorerListings {
         if children.keys.contains(where: { !paths.contains($0) }) {
             children = children.filter { paths.contains($0.key) }
         }
+        truncated.formIntersection(paths)
         wanted = wanted.filter { paths.contains($0.key) }
         pending.removeAll { !paths.contains($0) }
         for path in directories where wanted[path] == nil {
@@ -184,12 +198,13 @@ final class ExplorerListings {
         }
         if watchesFiles {
             if let watchLease { FileWatchBroker.shared.release(watchLease) }
-            watchLease = FileWatchBroker.shared.lease(paths) { [weak self] in
+            watchLease = FileWatchBroker.shared.lease(paths) { [weak self] dirty in
                 guard let self else { return }
-                self.refresh(Set(self.wanted.keys), rescanRunning: true)
+                self.refresh(dirty, rescanRunning: true)
             }
         }
         if changed { rebuildRows() }
+        updateNotice()
         startNext()
     }
 
@@ -213,13 +228,24 @@ final class ExplorerListings {
         guard let context else { return }
         var next: [Row] = []
         func append(_ directory: String, depth: Int) {
+            guard depth < Self.directoryLimit else { return }
             for entry in children[directory] ?? [] {
+                guard next.count < Self.rowLimit else { return }
                 next.append(Row(entry: entry, depth: depth))
                 if entry.isDir, wanted[entry.path] != nil { append(entry.path, depth: depth + 1) }
             }
         }
         append(context.root, depth: 0)
         if rows != next { rows = next; revision &+= 1 }
+        updateNotice()
+    }
+
+    private func updateNotice() {
+        var messages: [String] = []
+        if directoryOverflow { messages.append("126 expanded folders shown. Collapse folders to load others.") }
+        if rows.count >= Self.rowLimit || !truncated.isEmpty { messages.append("Folder listing truncated at 32,768 entries. Open a subfolder to narrow the listing.") }
+        if let watchLease, !FileWatchBroker.shared.unmonitored(watchLease).isEmpty { messages.append("Some folders require manual refresh.") }
+        notice = messages.joined(separator: " ")
     }
 
     private func startNext() {
@@ -229,12 +255,20 @@ final class ExplorerListings {
         running = (path, token)
         let list = list
         Task {
-            let entries = await Task.detached(priority: .utility) {
-                list(path, context.hidden, context.cwd)
+            let result = await Task.detached(priority: .utility) {
+                if let list {
+                    let entries = list(path, context.hidden, context.cwd)
+                    return FileEntry.Page(entries: Array(entries.prefix(FileEntry.limit)), truncated: entries.count >= FileEntry.limit)
+                }
+                return FileEntry.listPage(path, hidden: context.hidden, keep: context.cwd)
             }.value
-            if self.context == context, self.wanted[path] == token, self.children[path] != entries {
-                self.children[path] = entries
-                self.rebuildRows()
+            let entries = result.entries
+            if self.context == context, self.wanted[path] == token {
+                let remaining = max(0, Self.rowLimit - self.children.filter { $0.key != path }.values.reduce(0) { $0 + $1.count })
+                if result.truncated || entries.count > remaining { self.truncated.insert(path) } else { self.truncated.remove(path) }
+                let retained = Array(entries.prefix(remaining))
+                if self.children[path] != retained { self.children[path] = retained; self.rebuildRows() }
+                else { self.updateNotice() }
             }
             self.running = nil
             self.startNext()
@@ -249,19 +283,25 @@ struct FileEntry: Identifiable, Equatable, Sendable {
     let isDir: Bool
     var id: String { path }
 
-    static func list(_ dir: String, hidden: Bool, keep: String? = nil) -> [FileEntry] {
+    static let limit = 32_768
+    struct Page: Sendable { let entries: [FileEntry]; let truncated: Bool }
+    static func list(_ dir: String, hidden: Bool, keep: String? = nil) -> [FileEntry] { listPage(dir, hidden: hidden, keep: keep).entries }
+    static func listPage(_ dir: String, hidden: Bool, keep: String? = nil) -> Page {
         let keys: [URLResourceKey] = [.isDirectoryKey, .isPackageKey, .isHiddenKey]
-        let items = (try? FileManager.default.contentsOfDirectory(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: keys)) ?? []
-        return items.compactMap { u in
+        guard let items = FileManager.default.enumerator(at: URL(fileURLWithPath: dir), includingPropertiesForKeys: keys, options: [.skipsSubdirectoryDescendants]) else { return Page(entries: [], truncated: false) }
+        var entries: [FileEntry] = []
+        var scanned = 0
+        while scanned < limit, let u = items.nextObject() as? URL {
+            scanned += 1
             let name = u.lastPathComponent
-            if name == ".git" || name == ".DS_Store" { return nil }
+            if name == ".git" || name == ".DS_Store" { continue }
             let v = try? u.resourceValues(forKeys: Set(keys))
             let path = (dir as NSString).appendingPathComponent(name)
             let onPath = keep.map { $0 == path || $0.hasPrefix(path + "/") } ?? false
-            if !hidden, v?.isHidden ?? name.hasPrefix("."), !onPath { return nil }
-            return FileEntry(name: name, path: path, isDir: (v?.isDirectory ?? false) && !(v?.isPackage ?? false))
+            if !hidden, v?.isHidden ?? name.hasPrefix("."), !onPath { continue }
+            entries.append(FileEntry(name: name, path: path, isDir: (v?.isDirectory ?? false) && !(v?.isPackage ?? false)))
         }
-        .sorted { $0.isDir != $1.isDir ? $0.isDir : $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+        return Page(entries: entries.sorted { $0.isDir != $1.isDir ? $0.isDir : $0.name.localizedStandardCompare($1.name) == .orderedAscending }, truncated: scanned >= limit)
     }
 
     static func ancestors(of path: String, below root: String) -> [String] {

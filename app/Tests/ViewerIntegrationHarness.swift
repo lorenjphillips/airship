@@ -26,7 +26,8 @@ struct ViewerIntegrationHarness {
         }
         store.historyHit = nil
         check(store.chat.draft.isEmpty, "disabled viewer command never submits or changes draft")
-        check(store.viewer.findOpen, "file find is scoped")
+        check(!store.viewer.findOpen, "unavailable files do not offer find")
+        check(!ShellActions.enabled(.filter, store) && !ShellActions.enabled(.viewerWrap, store), "unavailable files disable Find and Wrap in app menus")
         check(!ShellActions.enabled(.pickWhere, store), "project picker cannot steal viewer focus")
         check(!ShellActions.enabled(.pickAgent, store), "agent picker cannot steal viewer focus")
         check(!ShellActions.enabled(.pickModel, store), "model picker cannot steal viewer focus")
@@ -36,8 +37,31 @@ struct ViewerIntegrationHarness {
         check(store.viewer.filesVisible && store.viewer.active != nil, "last file reopens")
         let oldKey = store.viewer.key
         store.inventory = [InventoryHost(id: "remote", ssh: "replacement.invalid", local: false)]
-        store.activateViewer(store.terminal!)
         check(store.viewer.key != oldKey && store.viewer.tabs.isEmpty, "host endpoint changes isolate restoration")
+        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSHomeDirectory()).appendingPathComponent("viewer-host-" + UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("local.txt")
+        try Data("original local bytes".utf8).write(to: file)
+        store.inventory = [InventoryHost(id: "remote", local: true)]
+        store.openViewer(file.path)
+        for _ in 0..<100 where store.viewer.loading { try await Task.sleep(for: .milliseconds(10)) }
+        check(store.viewer.page?.text == "original local bytes", "synthetic local file loads")
+        let localKey = store.viewer.key
+        store.inventory = [InventoryHost(id: "remote", ssh: "synthetic.invalid", local: false)]
+        try Data("must never read".utf8).write(to: file)
+        store.viewer.refresh()
+        check(store.viewer.key != localKey && store.viewer.page == nil && store.viewer.tabs.allSatisfy { !$0.location.local }, "inventory transition revokes local viewer immediately")
+        store.openViewer(file.path)
+        check(store.viewer.active?.location.local == false, "reopening under changed host uses remote provider")
+        let target = store.terminal!
+        store.terminalModes[target.id] = true
+        store.viewer.showSession()
+        try await Task.sleep(for: .milliseconds(20))
+        check(store.showsTerminal(target), "return to session preserves terminal mode")
+        store.terminalModes[target.id] = false
+        store.inventory = []
+        check(store.viewer.active == nil && store.viewer.page == nil, "host removal invalidates scope")
         for width in [440.0, 640.0] {
             for zoom in [1.0, 1.4] { check(ViewerWorkspaceView<EmptyView>.compact(width: width, zoom: zoom, previous: false), "compact at narrow actual width") }
         }

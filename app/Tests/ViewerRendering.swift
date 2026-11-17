@@ -7,9 +7,14 @@ import ScreenCaptureKit
     static func run() async throws {
         let output = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent().appendingPathComponent("viewer-shots")
         try FileManager.default.createDirectory(at: output, withIntermediateDirectories: true)
-        let root = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSHomeDirectory()).appendingPathComponent("viewer-render-" + UUID().uuidString)
+        let root = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("viewer-render-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        let empty = root.appendingPathComponent("empty.txt")
+        let binary = root.appendingPathComponent("binary.dat")
+        let missing = root.appendingPathComponent("missing.txt")
+        try Data().write(to: empty)
+        try Data([0, 1, 2, 3]).write(to: binary)
         let code = root.appendingPathComponent("navigation.swift")
         let largeSource = root.appendingPathComponent("large.swift")
         let markdown = root.appendingPathComponent("guide.md")
@@ -46,6 +51,9 @@ import ScreenCaptureKit
         let viewer = store.viewer
         viewer.activate("fixture|viewer", persistent: false)
         let window = RenderingHarness.window!
+        let previousWindow = PreviewWindow.window
+        PreviewWindow.window = window
+        defer { PreviewWindow.window = previousWindow }
         window.setContentSize(NSSize(width: 1000, height: 700))
         window.contentView = NSHostingView(rootView: FileViewerPane(viewer: viewer).environment(store))
         await RenderingHarness.settle(0.15)
@@ -54,9 +62,11 @@ import ScreenCaptureKit
         for index in 0..<(shotsOnly ? 0 : 100) {
             viewer.close()
             await RenderingHarness.settle(0.005)
+            let fresh = root.appendingPathComponent("paint-\(index).swift")
+            try FileManager.default.copyItem(at: code, to: fresh)
             ViewerDrawProbe.latest = nil
             let start = CACurrentMediaTime()
-            viewer.open(ViewerLocation(host: "fixture-\(index)", path: code.path, local: true))
+            viewer.open(ViewerLocation(host: "fixture", path: fresh.path, local: true))
             while viewer.loading { await RenderingHarness.settle(0.001) }
             let deadline = CACurrentMediaTime() + 2
             while ViewerDrawProbe.latest == nil, CACurrentMediaTime() < deadline { await RenderingHarness.settle(0.001) }
@@ -71,6 +81,7 @@ import ScreenCaptureKit
         await RenderingHarness.settle(0.2)
         store.activateViewer(store.terminal!)
         for appearance in ["dark", "light"] {
+            while viewer.active != nil { viewer.close() }
             ThemeState.shared.choose("airship-" + appearance)
             for (name, file) in [("code", code), ("markdown", markdown), ("image", picture), ("pdf", pdf), ("huge", huge)] {
                 store.lastSeen["fixture"] = Date()
@@ -78,6 +89,13 @@ import ScreenCaptureKit
                 while viewer.loading { await RenderingHarness.settle(0.005) }
                 await RenderingHarness.settle(0.1)
                 RenderingHarness.check(viewer.page != nil, "viewer \(name) loaded")
+                if name == "code" {
+                    let session = RenderingHarness.views(NSView.self).first { $0.identifier?.rawValue == "airship-viewer-session" }
+                    let file = RenderingHarness.views(NSView.self).first { $0.identifier?.rawValue == "airship-file-viewer" }
+                    let left = session?.convert(session?.bounds ?? .zero, to: nil) ?? .zero
+                    let right = file?.convert(file?.bounds ?? .zero, to: nil) ?? .zero
+                    RenderingHarness.check(!viewer.compact && viewer.sessionVisible && left.width >= 300 && right.width >= 300 && left.maxX <= right.minX + 1, "initial wide surfaces have valid nonoverlapping native frames: compact=\(viewer.compact), session=\(viewer.sessionVisible), left=\(left), right=\(right)")
+                }
                 try await snapshot(window, to: output.appendingPathComponent("\(name)-\(appearance).png"))
                 if !shotsOnly, appearance == "dark", name == "huge" || name == "code", let text = RenderingHarness.views(ViewerTextView.self).first {
                     if name == "code" {
@@ -97,8 +115,78 @@ import ScreenCaptureKit
             RenderingHarness.check(text?.visibleRect.width ?? 0 >= 300, "narrow viewer readable width")
             RenderingHarness.check(text?.visibleRect.height ?? 0 >= 200, "narrow viewer readable height")
             try await snapshot(window, to: output.appendingPathComponent("narrow-\(appearance).png"))
+            ZoomState.shared.set(4)
+            viewer.findOpen = true; viewer.query = "let"
+            for width in [700.0, 1200.0] {
+                window.setContentSize(NSSize(width: width, height: width == 700 ? 440 : 760))
+                for inspector in [false, true] {
+                    store.explorerOpen = inspector
+                    await RenderingHarness.settle(0.8)
+                    let text = RenderingHarness.views(ViewerTextView.self).first
+                    let frame = text?.visibleRect ?? .zero
+                    RenderingHarness.check(frame.width >= 200 && frame.height >= 200, "maximum zoom viewport at \(width), inspector \(inspector): \(frame)")
+                    RenderingHarness.metrics["viewer.viewport.\(Int(width)).inspector-\(inspector).width"] = [frame.width]
+                    RenderingHarness.metrics["viewer.viewport.\(Int(width)).inspector-\(inspector).height"] = [frame.height]
+                    try await snapshot(window, to: output.appendingPathComponent("zoom-\(Int(width))-inspector-\(inspector)-\(appearance).png"))
+                }
+            }
+            window.setContentSize(NSSize(width: 700, height: 440))
+            await RenderingHarness.settle(0.8)
+            store.openViewer(code.path, pinned: true, focus: true)
+            await RenderingHarness.settle(0.2)
+            RenderingHarness.check(!store.explorerOpen, "narrow keyboard open dismisses inspector")
+            viewer.findOpen = false; viewer.query = ""; viewer.selection = ""
+            ZoomState.shared.set(0)
             window.setContentSize(NSSize(width: 1200, height: 760))
+            await RenderingHarness.settle(0.2)
+            for (name, file) in [("empty", empty), ("binary", binary), ("missing", missing)] {
+                store.openViewer(file.path, focus: true)
+                while viewer.loading { await RenderingHarness.settle(0.005) }
+                await RenderingHarness.settle(0.1)
+                RenderingHarness.check(ViewerCommands.isDescendant(window.firstResponder as? NSView), "\(name) has a native focus destination")
+                try await snapshot(window, to: output.appendingPathComponent("\(name)-\(appearance).png"))
+            }
+            store.inventory = [InventoryHost(id: "fixture", ssh: "synthetic.invalid", local: false)]
+            store.openViewer(code.path, focus: true)
+            while viewer.loading { await RenderingHarness.settle(0.005) }
+            await RenderingHarness.settle(0.1)
+            RenderingHarness.check(viewer.page == nil && viewer.active?.location.local == false, "host reconfiguration removes local page")
+            try await snapshot(window, to: output.appendingPathComponent("remote-\(appearance).png"))
+            store.inventory = [InventoryHost(id: "fixture", local: true)]
+
         }
+        store.openViewer(code.path, pinned: true, focus: true)
+        while viewer.loading { await RenderingHarness.settle(0.005) }
+        await RenderingHarness.settle(0.1)
+        if let text = RenderingHarness.views(ViewerTextView.self).first, let scroll = text.enclosingScrollView {
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: 500))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            viewer.showSession()
+            RenderingHarness.check(viewer.active?.scroll == 500, "immediate native scroll and switch keeps anchor")
+            await RenderingHarness.settle(0.05)
+            viewer.showFiles()
+            while viewer.loading { await RenderingHarness.settle(0.005) }
+            await RenderingHarness.settle(0.1)
+            RenderingHarness.check((RenderingHarness.views(ViewerTextView.self).first?.enclosingScrollView?.contentView.bounds.minY ?? 0) >= 499, "native anchor restored after remount")
+        }
+        viewer.findOpen = true; viewer.query = "Synthetic workspace"
+        await RenderingHarness.settle(0.1)
+        RenderingHarness.check(!viewer.selection.isEmpty, "native find selection freezes revision")
+        viewer.findOpen = false; viewer.query = ""; viewer.selection = ""
+        await RenderingHarness.settle(0.05)
+        if let outside = RenderingHarness.views(PromptTextView.self).first {
+            RenderingHarness.check(window.makeFirstResponder(outside) && window.firstResponder === outside, "composer accepts native keyboard ownership")
+            viewer.focused = true
+            RenderingHarness.check(!ViewerCommands.owns(store), "outside native responder overrides remembered viewer ownership")
+            store.openViewer(empty.path, focus: false)
+            while viewer.loading { await RenderingHarness.settle(0.005) }
+            await RenderingHarness.settle(0.1)
+            RenderingHarness.check(window.firstResponder === outside, "no-focus preview does not replay historical request")
+        } else { RenderingHarness.check(false, "wide session contains a native composer for focus routing") }
+        store.openViewer(code.path)
+        while viewer.loading { await RenderingHarness.settle(0.005) }
+        await RenderingHarness.settle(0.2)
+
         for width in [440.0, 640.0] {
             for zoom in [1.0, 1.4] {
                 RenderingHarness.check(ViewerWorkspaceView<EmptyView>.compact(width: width, zoom: zoom, previous: false), "narrow layout at \(width)/\(zoom)")
@@ -114,6 +202,38 @@ import ScreenCaptureKit
         RenderingHarness.check(reload < 250, "viewer reload exceeds 250 ms budget")
         RenderingHarness.metrics["viewer.incremental_footprint_mb"] = [LiveMetrics.footprintMB() - footprint]
         RenderingHarness.check(LiveMetrics.footprintMB() - footprint < 192, "viewer memory budget")
+        for index in 0..<30 {
+            try Data("let streaming = \(index)\n".utf8).write(to: code)
+            await RenderingHarness.settle(0.04)
+        }
+        RenderingHarness.check(viewer.notice.contains("Changing too quickly"), "continuous native writer reaches stable busy state")
+        try await snapshot(window, to: output.appendingPathComponent("continuous-writer.png"))
+        viewer.refresh()
+        while viewer.loading { await RenderingHarness.settle(0.005) }
+        await RenderingHarness.settle(0.3)
+        let idleCPU = LiveMetrics.cpuSeconds(), idleMemory = LiveMetrics.footprintMB()
+        try await Task.sleep(for: .seconds(3))
+        RenderingHarness.metrics["viewer.idle_cpu_seconds"] = [LiveMetrics.cpuSeconds() - idleCPU]
+        RenderingHarness.metrics["viewer.idle_growth_mb"] = [LiveMetrics.footprintMB() - idleMemory]
+        viewer.popoverOpen = true
+        await RenderingHarness.settle(0.1)
+        RenderingHarness.check(viewer.popoverOpen, "Go opens its native popover")
+        if let popup = NSApp.windows.first(where: { candidate in
+            candidate !== window && candidate.isVisible && RenderingHarness.views(NSView.self, in: candidate.contentView).contains { $0.identifier?.rawValue == "airship-file-viewer" }
+        }), let field = RenderingHarness.views(NSTextField.self, in: popup.contentView).first {
+            popup.makeKey(); popup.makeFirstResponder(field); PreviewWindow.window = popup
+            RenderingHarness.check(ViewerCommands.owns(store), "Go field editor remains inside viewer command scope")
+            RenderingHarness.check(!ShellActions.enabled(.chatSend, store), "Go cannot submit the composer")
+            let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: popup.windowNumber, context: nil, characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)!
+            RenderingHarness.check(!ViewerCommands.route(escape, store: store), "native Go popover receives Escape first")
+            NSApp.sendEvent(escape)
+            await RenderingHarness.settle(0.1)
+            RenderingHarness.check(!viewer.popoverOpen && viewer.filesVisible, "Escape dismisses Go without hiding the file")
+            PreviewWindow.window = window
+        } else { RenderingHarness.check(false, "Go popover has a native field editor") }
+        while viewer.active != nil { viewer.close() }
+        await RenderingHarness.settle(0.1)
+        RenderingHarness.check(window.firstResponder is PromptTextView, "final close restores the native session composer")
         viewer.suspend()
         print("Viewer screenshots: " + output.path)
     }

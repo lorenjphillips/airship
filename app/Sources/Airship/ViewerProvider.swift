@@ -36,7 +36,7 @@ struct ViewerPage: Sendable {
     let markdown: ViewerMarkup?
     let pdf: ViewerPDFLease?
     var end: Int64 { offset + Int64(count) }
-    var cost: Int { data.count + text.utf8.count * 2 + tokens.count * 32 + (image.map { $0.bytesPerRow * $0.height } ?? 0) }
+    var cost: Int { data.count + text.utf8.count * 2 + tokens.count * 32 + (markdown.map { $0.text.utf8.count * 2 + $0.spans.count * 48 } ?? 0) + (image.map { $0.bytesPerRow * $0.height } ?? 0) }
     var interval: String { "Bytes \(offset)–\(end) of \(size) · selection and find in this page" }
 }
 
@@ -66,10 +66,10 @@ final class ViewerReadCompletion: Sendable {
     }
     private let state = Mutex(State())
     init(_ continuation: CheckedContinuation<Result<ViewerPage, ViewerFailure>, Never>) { state.withLock { $0.continuation = continuation } }
-    func arm() {
+    func arm(timeout: Double) {
         let timer = DispatchWorkItem { [weak self] in self?.finish(.failure(.timeout)) }
         state.withLock { $0.timer = timer }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 3, execute: timer)
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeout, execute: timer)
     }
     func finish(_ result: Result<ViewerPage, ViewerFailure>) {
         let continuation = state.withLock { value in let old = value.continuation; value.continuation = nil; value.timer?.cancel(); value.timer = nil; return old }
@@ -81,19 +81,25 @@ final class LocalFileProvider: ViewerContentProvider, Sendable {
     static let pageSize = 65_536
     static let mediaLimit = 8 * 1024 * 1024
     private let admitted = Mutex(0)
+    private let timeout: Double
+    private let loadPage: @Sendable (ViewerLocation, Int64) throws -> ViewerPage
+    init(timeout: Double = 3, load: @escaping @Sendable (ViewerLocation, Int64) throws -> ViewerPage = { try LocalFileProvider.load($0, offset: $1) }) {
+        self.timeout = timeout; loadPage = load
+    }
     private let queue = DispatchQueue(label: "airship.viewer.read", qos: .userInitiated, attributes: .concurrent)
 
     func read(_ location: ViewerLocation, offset: Int64) async -> Result<ViewerPage, ViewerFailure> {
+        guard !Task.isCancelled else { return .failure(.busy) }
         guard location.local else { return .failure(.unavailable) }
         guard location.valid, offset >= 0 else { return .failure(.invalid) }
         let accepted = admitted.withLock { count in guard count < 2 else { return false }; count += 1; return true }
         guard accepted else { return .failure(.busy) }
         return await withCheckedContinuation { continuation in
             let completion = ViewerReadCompletion(continuation)
-            completion.arm()
+            completion.arm(timeout: timeout)
             queue.async {
                 let result: Result<ViewerPage, ViewerFailure>
-                do { result = .success(try Self.load(location, offset: offset)) }
+                do { result = .success(try self.loadPage(location, offset)) }
                 catch let failure as ViewerFailure { result = .failure(failure) }
                 catch { result = .failure(.io(error.localizedDescription)) }
                 self.admitted.withLock { $0 -= 1 }
@@ -122,7 +128,23 @@ final class LocalFileProvider: ViewerContentProvider, Sendable {
         let offset = media ? 0 : min(requested, max(0, size - 1))
         let utf16LE = head.starts(with: [0xFF, 0xFE]), utf16BE = head.starts(with: [0xFE, 0xFF])
         let utf16 = utf16LE || utf16BE
-        let aligned = utf16 ? offset - offset % 2 : offset
+        var aligned = utf16 ? offset - offset % 2 : offset
+        if !media, aligned > 0 {
+            if utf16 {
+                try handle.seek(toOffset: UInt64(aligned))
+                let pair = Array(try handle.read(upToCount: 2) ?? Data())
+                if pair.count == 2 {
+                    let scalar = utf16LE ? UInt16(pair[0]) | UInt16(pair[1]) << 8 : UInt16(pair[0]) << 8 | UInt16(pair[1])
+                    if (0xDC00...0xDFFF).contains(scalar), aligned >= 2 { aligned -= 2 }
+                }
+            } else {
+                for _ in 0..<3 {
+                    try handle.seek(toOffset: UInt64(aligned))
+                    guard let byte = (try handle.read(upToCount: 1))?.first, byte & 0xC0 == 0x80, aligned > 0 else { break }
+                    aligned -= 1
+                }
+            }
+        }
         try handle.seek(toOffset: UInt64(aligned))
         let limit = media ? (size <= mediaLimit ? Int(size) : 0) : pageSize
         var bytes = try handle.read(upToCount: limit) ?? Data()

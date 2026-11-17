@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import Darwin
+import Synchronization
 
 @main struct ViewerHarness {
     @MainActor static func main() async throws {
@@ -17,6 +18,21 @@ import Darwin
         check(page.text.hasPrefix("let answer"), "source text")
         check(page.kind == .source && !page.tokens.isEmpty, "source highlighting")
         check(page.offset == 0 && page.end == page.size, "source range")
+        let gate = DispatchSemaphore(value: 0)
+        let blocked = LocalFileProvider(timeout: 0.05) { location, offset in
+            gate.wait()
+            return try LocalFileProvider.load(location, offset: offset)
+        }
+        async let firstRead = blocked.read(location, offset: 0)
+        async let secondRead = blocked.read(location, offset: 0)
+        for result in await [firstRead, secondRead] {
+            if case .failure(.timeout) = result { checks += 1 } else { preconditionFailure("blocked read must time out") }
+        }
+        if case .failure(.busy) = await blocked.read(location, offset: 0) { checks += 1 } else { preconditionFailure("timed-out physical reads retain admission slots") }
+        gate.signal(); gate.signal()
+        try await Task.sleep(for: .milliseconds(30))
+        gate.signal()
+        check((try await blocked.read(location, offset: 0).get()).text == page.text, "physical completion restores reader admission")
         let remote = ViewerLocation(host: "other", path: source.path, local: false)
         if case .success = await provider.read(remote, offset: 0) { preconditionFailure("remote became local") }
         if case .success = await RemoteUnavailableProvider().read(remote, offset: 0) { preconditionFailure("remote fallback") }
@@ -34,6 +50,14 @@ import Darwin
             check(first.kind == .text && next.kind == .text, "Unicode pages decode")
             check(first.end == next.offset, "Unicode pages contiguous")
             check(!first.text.contains("�") && !next.text.contains("�"), "Unicode preserved")
+        }
+        for (name, data) in [("seek-utf16.txt", Data([0xFF, 0xFE]) + "A𝄞B𝄞".data(using: .utf16LittleEndian)!), ("seek-utf16be.txt", Data([0xFE, 0xFF]) + "A𝄞B𝄞".data(using: .utf16BigEndian)!), ("seek-utf8.txt", Data("A𝄞".utf8))] {
+            let file = root.appendingPathComponent(name)
+            try data.write(to: file)
+            for offset in 0..<data.count {
+                let page = try await provider.read(ViewerLocation(host: "fixture", path: file.path, local: true), offset: Int64(offset)).get()
+                check(page.kind == .text && !page.text.isEmpty && page.offset <= offset && page.end > offset, "every Unicode byte seek retains its scalar")
+            }
         }
         let huge = root.appendingPathComponent("huge.log")
         FileManager.default.createFile(atPath: huge.path, contents: nil)
@@ -62,6 +86,24 @@ import Darwin
         viewer.refresh()
         try await wait { viewer.page?.text.contains("changed") == true }
         check(viewer.selection.isEmpty, "explicit refresh releases selection")
+        for index in 0..<30 {
+            try Data("let stream = \(index)\n".utf8).write(to: source)
+            try await Task.sleep(for: .milliseconds(40))
+        }
+        check(viewer.notice.contains("Changing too quickly"), "continuous writer reaches bounded busy state during writes")
+        viewer.refresh()
+        try await wait { !viewer.loading }
+        let stable = viewer.page?.revision
+        for index in 0..<5 {
+            try Data("sibling \(index)".utf8).write(to: root.appendingPathComponent("sibling.txt"), options: .atomic)
+            try await Task.sleep(for: .milliseconds(300))
+        }
+        check(viewer.page?.revision == stable && !viewer.notice.contains("Changing too quickly"), "sibling changes do not consume changed-revision budget")
+        let scrollID = viewer.active!.id
+        viewer.recordScroll(500, key: viewer.key, tab: scrollID)
+        viewer.showSession()
+        check(viewer.active?.scroll == 500, "immediate session switch retains memory anchor")
+        viewer.showFiles()
         viewer.close()
         check(!viewer.filesVisible && viewer.tabs.isEmpty, "last tab closes to session")
         viewer.reopen()
@@ -74,7 +116,49 @@ import Darwin
         check(viewer.workspaces.count <= 50, "workspace bound")
         viewer.open(ViewerLocation(host: "remote", path: "/synthetic/guide.markdown", local: false))
         check(viewer.active?.rendered == true && viewer.active?.wrap == true, "Markdown defaults to rendered wrapping")
+        viewer.activate("cap", persistent: false)
+        for index in 0..<33 { viewer.open(ViewerLocation(host: "remote", path: "/synthetic/cap-\(index)", local: false), pinned: true) }
+        try await wait { !viewer.loading }
+        check(viewer.tabs.count == 33 && !viewer.actionNotice.isEmpty && viewer.active?.pinned == false, "pin limit remains visible after load")
+        viewer.close(); viewer.open(ViewerLocation(host: "remote", path: "/synthetic/replacement", local: false), pinned: true)
+        viewer.close(); viewer.reopen()
+        check(!viewer.actionNotice.isEmpty && viewer.active?.pinned == false, "reopen at pin cap explains preview")
         viewer.suspend()
+        let watched = root.appendingPathComponent("watched")
+        try FileManager.default.createDirectory(at: watched, withIntermediateDirectories: true)
+        var delivered: Set<String> = []
+        let lease = FileWatchBroker.shared.lease([watched.path, root.path]) { delivered.formUnion($0) }
+        try await Task.sleep(for: .milliseconds(100))
+        try Data("event".utf8).write(to: watched.appendingPathComponent("new.txt"))
+        try await wait { !delivered.isEmpty }
+        check(delivered == [watched.path], "broker retains dirty directory specificity")
+        FileWatchBroker.shared.release(lease)
+        let excess = Set((0..<140).map { root.path + "/unwatched-\($0)" })
+        let overflowLease = FileWatchBroker.shared.lease(excess) { _ in }
+        check(FileWatchBroker.shared.unmonitored(overflowLease).count == 12, "watch overflow explicitly accounted")
+        FileWatchBroker.shared.release(overflowLease)
+        let watchGate = DispatchSemaphore(value: 0)
+        let watchStarts = Mutex(0)
+        let oldPaths = [root.appendingPathComponent("old-watch-1").path, root.appendingPathComponent("old-watch-2").path]
+        let currentPath = root.appendingPathComponent("current-watch").path
+        for path in oldPaths + [currentPath] { try FileManager.default.createDirectory(atPath: path, withIntermediateDirectories: true) }
+        var currentEvent = false
+        let switchingWatch = ExplorerWatcher(notifyAdded: false, openFile: { path in
+            if oldPaths.contains(path) { watchStarts.withLock { $0 += 1 }; watchGate.wait() }
+            return Darwin.open(path, O_EVTONLY | O_NONBLOCK | O_CLOEXEC)
+        }) { paths in
+            Task { @MainActor in if paths.contains(currentPath) { currentEvent = true } }
+        }
+        switchingWatch.configure(Set(oldPaths))
+        try await wait { watchStarts.withLock { $0 } == 2 }
+        switchingWatch.configure([currentPath])
+        try await Task.sleep(for: .milliseconds(30))
+        watchGate.signal(); watchGate.signal()
+        try await Task.sleep(for: .milliseconds(100))
+        try Data("changed".utf8).write(to: URL(fileURLWithPath: currentPath).appendingPathComponent("new.txt"))
+        try await wait { currentEvent }
+        check(currentEvent, "stale physical watch completion admits the current directory immediately")
+        switchingWatch.configure([])
         let tab = ViewerTab(location: location, pinned: true)
         let saved = ViewerManifest(workspaces: ["stable": ViewerWorkspace(tabs: [tab], active: UUID(), persistent: true)])
         let encoded = try JSONEncoder().encode(saved)

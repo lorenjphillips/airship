@@ -65,7 +65,7 @@ enum ConnectionPhase: String {
 }
 
 @MainActor @Observable final class AirshipStore {
-    var inventory: [InventoryHost] = [] { didSet { rebuildRows() } }
+    var inventory: [InventoryHost] = [] { didSet { rebuildRows(); if let terminal { activateViewer(terminal) } } }
     @ObservationIgnored private let frameTable = HostFrames()
     var frames: HostFrames {
         get { frameTable }

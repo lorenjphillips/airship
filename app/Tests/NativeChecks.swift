@@ -224,7 +224,7 @@ final class NativeChecks {
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
         if rendering {
             let viewerText = sources.appendingPathComponent("ViewerText.swift")
-            try String(contentsOf: viewerText, encoding: .utf8).replacingOccurrences(of: "if !string.isEmpty { drawn?() }", with: "if !string.isEmpty { ViewerDrawProbe.record(self); drawn?() }").write(to: viewerText, atomically: true, encoding: .utf8)
+            try String(contentsOf: viewerText, encoding: .utf8).replacingOccurrences(of: "final class ViewerTextView: NSTextView {", with: "final class ViewerTextView: NSTextView {\n    override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); ViewerDrawProbe.record(self) }").write(to: viewerText, atomically: true, encoding: .utf8)
             try text("Tests/ViewerRendering.swift").write(to: sources.appendingPathComponent("ViewerRendering.swift"), atomically: true, encoding: .utf8)
             try text("Tests/SwitchRendering.swift").write(to: sources.appendingPathComponent("SwitchRendering.swift"), atomically: true, encoding: .utf8)
             let probes: [String: [(String, String)]] = [

@@ -35,7 +35,9 @@ import AppKit
         if Shortcuts.find(id).scope == .viewer { return ViewerCommands.enabled(id, s) }
         if ViewerCommands.owns(s) {
             if [.sessionNext, .sessionPrevious, .pickWhere, .pickAgent, .pickModel, .chatSend].contains(id) { return false }
-            if [.filter, .findNext, .findPrevious].contains(id) { return true }
+            if id == .filter { return ViewerCommands.enabled(.viewerFind, s) }
+            if id == .findNext { return ViewerCommands.enabled(.viewerNextMatch, s) }
+            if id == .findPrevious { return ViewerCommands.enabled(.viewerPreviousMatch, s) }
         }
         let st = ShellState.shared
         let listLive = st.listFocused(s) && !st.terminalFocused && !st.explorerFocused && !ViewerCommands.owns(s)

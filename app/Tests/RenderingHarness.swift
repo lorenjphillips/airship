@@ -108,7 +108,7 @@ private final class RenderingListingGate: Sendable {
 
     @MainActor static func views<T: NSView>(_ type: T.Type, in root: NSView? = nil) -> [T] {
         guard let root = root ?? window.contentView else { return [] }
-        return (root as? T).map { [$0] } ?? [] + root.subviews.flatMap { views(type, in: $0) }
+        return ((root as? T).map { [$0] } ?? []) + root.subviews.flatMap { views(type, in: $0) }
     }
 
     @MainActor static func settle(_ seconds: Double = 0.025) async {
