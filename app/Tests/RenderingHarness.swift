@@ -311,6 +311,15 @@ private final class RenderingListingGate: Sendable {
     @MainActor static func run() async throws {
         let env = ProcessInfo.processInfo.environment
         precondition(env["AIRSHIP_TEST_NO_SERVICES"] == "1" && env["AIRSHIP_TEST_CONTAINED"] == "1")
+        if env["AIRSHIP_RENDER_VIEWER"] == "1" {
+            window = NSWindow(contentRect: NSRect(x: 50, y: 50, width: 1000, height: 700), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.makeKeyAndOrderFront(nil)
+            try await ViewerRendering.run()
+            try finish()
+            window.close()
+            return
+        }
         if env["AIRSHIP_RENDER_SWITCH"] == "1" {
             window = NSWindow(contentRect: NSRect(x: 50, y: 50, width: 1400, height: 850), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -629,6 +638,7 @@ private final class RenderingListingGate: Sendable {
         listings.stop()
         try await switchFixtures()
         try await bounceFixtures()
+        try await ViewerRendering.run()
         try finish()
         listings.stop()
         store.chat.close()
@@ -639,7 +649,7 @@ private final class RenderingListingGate: Sendable {
     @MainActor static func finish() throws {
         let summary = metrics.mapValues { values -> [String: Double] in
             let sorted = values.sorted()
-            return ["mean": values.reduce(0, +) / Double(values.count), "p95": sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))], "max": sorted.last ?? 0]
+            return ["p50": sorted[sorted.count / 2], "p99": sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.99))], "mean": values.reduce(0, +) / Double(values.count), "p95": sorted[min(sorted.count - 1, Int(Double(sorted.count) * 0.95))], "max": sorted.last ?? 0]
         }
         let report: [String: Any] = ["metrics": summary, "failures": failures, "samples": samples, "os": ProcessInfo.processInfo.operatingSystemVersionString]
         let data = try JSONSerialization.data(withJSONObject: report, options: [.prettyPrinted, .sortedKeys])

@@ -409,3 +409,110 @@ toolchain are not installed here, so SDK 26 compilation, Liquid Glass appearance
 and the reported macOS 26 compositor symptom remain unverified. The change adds no
 SDK-26-only APIs. Live SSH latency, real runtime transcripts and installed-app
 behavior were not exercised; the slow-host probe is a contained delay fixture.
+
+## Embedded file viewer v1
+
+The explorer opens files in Airship through a host-qualified document store. A
+single preview can be kept open, closed, or reopened. Wide windows use a native
+resizable split beside the existing session; compact windows retain a visible
+Session / Files switch and session activity. Only the active renderer is mounted.
+Hidden session surfaces stop transcript and lane reads without changing terminal
+attachment identity. Drops remain attached to the session surface.
+
+Local reads use two admitted background workers, a three-second foreground
+deadline, descriptor type validation and before/after revision checks. A timed-out
+system call keeps its worker slot until it returns. Remote locations return an
+explicit unavailable state and cannot fall back to a local path, including when a
+previous local-host ID is stale. No Rust or protocol addition ships in this lane.
+
+The document repository retains at most 32 pages and 8 MiB of accounted data.
+Text uses 64 KiB byte pages with native selectable scrolling, page-scoped find,
+wrap and byte navigation. UTF-8 and BOM UTF-16 page boundaries are aligned without
+replacement characters. Source tokens and Markdown parsing run on background
+workers. Markdown has rendered/raw modes; complete rendered documents are limited
+to 64 KiB. Images are downsampled to at most 2048 pixels on their longest side.
+PDF uses a read-only document with page/zoom controls and asynchronous native find,
+limited to 8 MiB and 100 pages. Binary, empty, missing, remote and oversized media
+have explicit states. External open, Finder, Copy Path and Add Path to Composer
+are explicit actions; Add Path never sends a message.
+
+Viewer and explorer subscriptions share a broker with 128 descriptors and at most
+128 additional fallback paths. Visible document watches have priority. File and
+parent events handle atomic saves; a selected page stays at its captured revision.
+Busy files stop automatic reload after the retry budget and offer Refresh.
+Pinned tab metadata uses validated, bounded, asynchronous restoration. The model
+harness includes startup activation racing restoration, preview churn, close/reopen,
+host refusal, FIFO refusal, Unicode boundaries, selection freeze and cache limits.
+
+### Measured gates
+
+M4, macOS 15.7.9, Swift 6.1.2, SDK 15.5, contained debug builds. All data is synthetic.
+The filesystem cache is warm; document identities are new to the viewer cache.
+The first-draw probe closes and unmounts the old renderer before each of 100 opens
+of a 200 KiB source file. Timing starts at the open action and ends after the native
+text view draws nonempty visible text. It does not measure compositor presentation.
+
+| Probe | Result | Guard |
+| --- | ---: | ---: |
+| First native draw, p50 / p95 / maximum | 25.09 / 27.68 / 56.89 ms | p95 <50 ms |
+| 100,000-line source, frame CPU p99 / maximum | 0.84 / 1.00 ms | p99 <16 ms, max <32 ms |
+| 50 MiB log, frame CPU p99 / maximum | 0.92 / 1.88 ms | p99 <16 ms, max <32 ms |
+| Missed display callbacks, source / log | 0 / 1 of 3600 each | Reported separately |
+| Atomic-save write to refreshed content | 211.57 ms | <250 ms |
+| Incremental process footprint through the fixture | 117.47 MiB | <192 MiB |
+| Retained raw page for the huge file | 65,536 bytes | <=65,536 bytes |
+| Cache after 40 distinct large-file pages | 4,194,304 bytes | <=8 MiB |
+
+Each scroll probe runs for 3600 display callbacks, approximately 60 seconds, and
+asserts actual viewport movement. CPU samples cover the explicit native scroll,
+layout and draw work in each callback. They are not compositor frame durations.
+One callback gap exceeded 25 ms in the log run. The maximum first draw is reported
+rather than hidden by the percentile guard. Reload is one measured atomic save;
+it does not establish a reload p95 distribution. The earlier two-size matrix
+measured 260–263 ms reload latency; reducing the debounce produced the guarded
+211.57 ms result above.
+
+The rendering matrix passed both existing configurations (178 and 602 viewport
+samples), including the new viewer entry. Its shorter viewer probes measured
+first-draw p95 26.08 / 27.42 ms and source/log frame CPU p99 below 2.4 ms. The
+separate 60-second probes above supersede those short scroll samples. The native
+hosting bridge now obeys its proposed size so it cannot cover the Session / Files
+controls at narrow widths. The 700 × 440 screenshot preserves the switch, path,
+close, overflow and a readable text viewport. Compact geometry is also asserted
+for 900-point windows and 140% zoom using the actual central width.
+
+Validation:
+
+- Contained `swift build` through `app/Tests/check.sh build` passed on SDK 15.5.
+- `app/Tests/check.sh harnesses` passed, including 30 viewer model checks, explorer
+  watcher checks and 939 shortcut catalog checks.
+- `app/Tests/check.sh full` passed, including 20 viewer integration checks, 117
+  app-data checks, 68 transcript recovery checks and 674 conversation lifecycle
+  checks, plus the existing attachment, draft and reliability suites.
+- `AIRSHIP_RENDER_MATRIX=1 app/Tests/check.sh rendering` passed both configurations.
+- `AIRSHIP_RENDER_VIEWER=1 app/Tests/check.sh rendering` passed the sustained viewer
+  probes. `AIRSHIP_VIEWER_SHOTS_ONLY=1` skips timing/scroll probes for visual QA.
+- `make lint` passed with zero violations and no baseline increase.
+
+The lane's `shots/` directory contains code, rendered Markdown, image, PDF, huge-file
+and narrow-window captures in dark and light. `AIRSHIP_CHECK_ARTIFACTS` exports these
+small artifacts after the sandbox exits; successful checks remove their disposable
+homes and builds. The screenshot fixture uses a synthetic transcript provider,
+never live threads or another application's data. PDFKit draws into layers omitted
+by AppKit's bitmap-cache capture, so PDF screenshots use ScreenCaptureKit's
+current-process shareable content and select only the harness window. The native
+PDF screenshot was visually verified; a separate provider check validates its
+page pixels and oversized-document fallback.
+
+Remote reading/listing, editing, whole-file find and cross-page selection, selection
+insertion, inferred transcript links, virtual hex, external editor selection and
+remote exports are deferred. Copy and find operate on the displayed text page;
+this is explicit in the UI and accessibility description. Native split-divider
+position is not persisted across launches; tabs, byte/scroll positions, wrap,
+renderer preference and maximize intent are persisted.
+
+The macOS 26 compiler/SDK and Liquid Glass appearance remain unverified on this
+macOS 15 host. No SDK-26-only API was added. Manual VoiceOver reading order, actual
+compositor hitch tracing, cold-volume latency, adversarial PDF framework allocation
+and long-duration viewer idle/pressure behavior remain unverified. The bounded
+cache counter is not a claim that PDFKit's internal allocations have a hard cap.
