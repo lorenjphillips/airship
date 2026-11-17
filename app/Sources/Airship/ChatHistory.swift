@@ -25,7 +25,7 @@ extension TranscriptEvent {
 
     func update(_ event: TranscriptEvent) {
         if self.event.text != event.text {
-            document = ChatPreparation.shared.take(event.text ?? "") ?? MarkdownDocument.parse(event.text ?? "")
+            document = document.updating(from: self.event.text ?? "", to: event.text ?? "")
         }
         if self.event.tool?.result?.diff != event.tool?.result?.diff {
             diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? []
@@ -82,9 +82,22 @@ final class ChatPreparation: @unchecked Sendable {
     private(set) var browsing = false
     var pending: Int { held.count }
     var revision = 0
+    @ObservationIgnored var scrollAnchor: String?
+    var byteCount: Int { items.reduce(0) { $0 + ($1.event.text?.utf8.count ?? 0) + ($1.event.tool?.result?.diff?.utf8.count ?? 0) } }
+
+    func reconcile(_ page: TranscriptPage) {
+        if !items.isEmpty, (page.events ?? []).isEmpty { return }
+        if !items.isEmpty, session == page.session_id, browsing {
+            apply(page.events ?? [])
+            learn(page)
+        } else {
+            replace(page)
+        }
+    }
 
     func reset() {
         items = []; indices = [:]; held = []; anchors = [:]; anchorAttempt = 0; expanded = []
+        scrollAnchor = nil
         before = nil; browsing = false; revision += 1; epoch += 1; session = nil
     }
 

@@ -254,7 +254,7 @@ struct UnitSidebarRow: View, Equatable {
     var body: some View {
         let index = store.showNumbers ? SidebarTree.visibleUnits(store).firstIndex { $0.0 == host && $0.1.displayName == unit.displayName } : nil
         HStack(spacing: 8) {
-            StatusGlyph(info: ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
+            StatusGlyph(info: ActivityInfo(store.activityForDisplay(host, unit.displayName)?.value ?? unit.activity, reason: unit.reason, since: store.activityForDisplay(host, unit.displayName)?.since ?? unit.since, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
             HStack(spacing: 6) {
                 Text(unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.middle)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)

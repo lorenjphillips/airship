@@ -6,9 +6,10 @@ import Observation
     init(_ status: HostStatus) { self.status = status }
 }
 
-@Observable final class UnitRow {
+@MainActor @Observable final class UnitRow {
     var unit: Unit
-    init(_ unit: Unit) { self.unit = unit }
+    let activity: ActivityPresentation
+    init(_ unit: Unit) { self.unit = unit; activity = ActivityPresentation(unit) }
 }
 
 @Observable final class HostFrames: ExpressibleByDictionaryLiteral {

@@ -58,7 +58,7 @@ struct ChatPane: View {
     private var proposals: [(String, Decision)] { store.decisions.filter { ($0.1.action?.kind == "host.add" || $0.1.isDeliveryUnknown) && $0.1.asker?.unit == term.target && $0.0 == term.host } }
     private var unit: Unit? { store.unitForDisplay(term) }
     private var liveUnit: Bool { store.unit(term.host, term.target) != nil }
-    private var activity: String? { store.unit(term.host, term.target)?.activity }
+    private var activity: String? { store.activityForDisplay(term.host, term.target)?.value ?? unit?.activity }
 
     var body: some View {
         GeometryReader { geometry in
@@ -130,6 +130,11 @@ struct ChatPane: View {
                 .compositingGroup().clipped()
                 .padding(.top, 1)
                 .scrollPosition($position)
+                .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
+                    if chat.history.browsing { chat.history.scrollAnchor = ids.first }
+                }
+                .onAppear { restorePosition() }
+                .onChange(of: ObjectIdentifier(chat.history)) { _, _ in restorePosition() }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
                 .defaultScrollAnchor(pinTop ? .top : .bottom, for: .sizeChanges)
                 .onScrollPhaseChange { _, phase in
@@ -193,6 +198,11 @@ struct ChatPane: View {
         .onChange(of: unit?.session_id) { _, _ in chat.selectDraft(term, store: store) }
         .onChange(of: commands.selected) { _, _ in chat.persistDraft() }
         .onChange(of: commands.dismissed) { _, _ in chat.persistDraft() }
+    }
+    private func restorePosition() {
+        if chat.history.browsing, let anchor = chat.history.scrollAnchor {
+            position.scrollTo(id: anchor, anchor: .top)
+        } else { position.scrollTo(edge: .bottom) }
     }
     private func latest() {
         Task {
@@ -323,13 +333,8 @@ struct ChatPane: View {
                 .defaultScrollAnchor(.top)
             }
             if chat.sending { Text("Requesting acceptance…").textStyle(.caption).foregroundStyle(P.text3) }
-            if working {
-                HStack(spacing: 6) {
-                    WorkingMark()
-                    Text(activity == "working" ? "Working" : activity == "starting" ? "Starting" : "Refreshing context").textStyle(.caption).foregroundStyle(P.text3)
-                    Spacer()
-
-                }
+            if ActivityPresentation.active(activity) {
+                TurnActivityLine(activity: activity, blocked: store.activityForDisplay(term.host, term.target)?.blocked ?? unit?.blocked?.kind, started: store.activityForDisplay(term.host, term.target)?.turnStart)
             }
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {

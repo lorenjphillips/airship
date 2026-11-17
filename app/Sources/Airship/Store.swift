@@ -143,6 +143,7 @@ enum ConnectionPhase: String {
     }
     var takenOver: Set<String> = []
     private var selectedUnit: (String, Unit)?
+    func activityForDisplay(_ host: String, _ name: String) -> ActivityPresentation? { _ = unitKeys; return unitRows[host + "|" + name]?.activity }
     private var retainedUnits: [String: Unit] = [:]
     func unitForDisplay(_ target: TermTarget) -> Unit? {
         let cached = selectedUnit?.0 == target.id ? selectedUnit?.1 : retainedUnits[target.id]
@@ -254,7 +255,7 @@ enum ConnectionPhase: String {
         for (host, unit) in nextUnits {
             let key = host + "|" + unit.displayName
             guard keys.insert(key).inserted else { continue }
-            if let row = unitRows[key] { if row.unit != unit { row.unit = unit } } else { unitRows[key] = UnitRow(unit) }
+            if let row = unitRows[key] { if row.unit != unit { row.unit = unit; row.activity.update(unit) } } else { unitRows[key] = UnitRow(unit) }
         }
         if keys != unitKeys {
             for key in unitKeys.subtracting(keys) { unitRows.removeValue(forKey: key) }
@@ -540,6 +541,7 @@ enum ConnectionPhase: String {
             }
             let changed = frames[id] != visible
             frames[id] = visible; lastSeen[id] = Date()
+            if let target = terminal, target.host == id { chat.activateHistory(target, store: self) }
             if changed, visible.reachable != false, visible.error == nil { snapshots.save(host: id, status: visible) }
             if visible.reachable != false, visible.error == nil, visible.units != nil { releaseClosedTerminals(host: id, status: visible) }
             if let target = terminal, target.host == id, let queue = visible.units?.first(where: { $0.displayName == target.target && $0.unit_id == unitForDisplay(target)?.unit_id })?.queue {
@@ -664,14 +666,11 @@ enum ConnectionPhase: String {
         saveNewDraft(pendingSession)
         pendingSession = nil
         terminal = destination
+        chat.activateHistory(destination, store: self)
         if terminals.peek(id)?.ended != false { endedTerminals.remove(id) }
     }
     func closeTerminal() { saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
-    var terminalFolder: String? {
-        guard let t = terminal, inventory.first(where: { $0.id == t.host })?.isLocal == true else { return nil }
-        return unit(t.host, t.target)?.dir
-    }
     func newAgent(in dir: String) {
         beginNew(host: inventory.first(where: \.isLocal)?.id ?? "local", folder: dir)
     }

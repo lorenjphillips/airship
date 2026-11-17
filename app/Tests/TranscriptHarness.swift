@@ -67,7 +67,36 @@ final class PreparationHeartbeat: @unchecked Sendable {
         print("Transcript deltas invalidate only their persistent row")
     }
 
+    static func incrementalMarkdown() {
+        let samples = [
+            "Intro **bold** 🛫\n\n# Heading\n\n```swift\nlet x = 1\n\nlet y = 2\n```\n\nAfter",
+            "Before\n\n| A | B |\n| --- | --- |\n| 1 | `a|b` |\n| 2 | end |\n\nAfter",
+            "Start\n\n- one\n\n  continuation\n  - nested\n- two\n\nAfter",
+            "> quote\n>\n> paragraph\n\nAfter\n\n---\nend",
+            "Heading\r\n\r\ntext\r\nnext"
+        ]
+        for sample in samples {
+            var previous = "", document = MarkdownDocument.parse("")
+            for character in sample {
+                let text = previous + String(character)
+                document = document.updating(from: previous, to: text)
+                precondition(document == MarkdownDocument.parse(text), "incremental markdown changed structure at \(text)")
+                previous = text
+            }
+            precondition(document.updating(from: previous, to: "Replacement") == MarkdownDocument.parse("Replacement"))
+        }
+        let prefix = String(repeating: "Completed paragraph with **bold** and `code`.\n\n", count: 300)
+        let initial = MarkdownDocument.parse(prefix + "tail")
+        let before = Date()
+        for index in 0..<100 { _ = MarkdownDocument.parse(prefix + "tail \(index)") }
+        let full = Date().timeIntervalSince(before)
+        let after = Date()
+        for index in 0..<100 { _ = initial.updating(from: prefix + "tail", to: prefix + "tail \(index)") }
+        print("Markdown 300 settled blocks: full \(full * 10) ms/update; incremental \(Date().timeIntervalSince(after) * 10) ms/update")
+    }
+
     @MainActor static func main() async throws {
+        incrementalMarkdown()
         rowInvalidation()
         let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
         let start = Date()

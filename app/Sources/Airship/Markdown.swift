@@ -1,10 +1,10 @@
 import Foundation
 
-enum MarkdownAlignment: Equatable, Sendable {
+enum MarkdownAlignment: Hashable, Sendable {
     case leading, center, trailing
 }
 
-indirect enum MarkdownBlock: Equatable, Sendable {
+indirect enum MarkdownBlock: Hashable, Sendable {
     case paragraph(String)
     case heading(level: Int, text: String)
     case code(language: String, text: String)
@@ -16,13 +16,26 @@ indirect enum MarkdownBlock: Equatable, Sendable {
 
 struct MarkdownDocument: Equatable, Sendable {
     var blocks: [MarkdownBlock]
+    var stableUTF8 = 0
+
+    func updating(from previous: String, to text: String) -> MarkdownDocument {
+        let normalized = text.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let old = previous.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        guard stableUTF8 > 0, normalized.hasPrefix(old) else { return Self.parse(text) }
+        let tail = Self.parse(String(decoding: normalized.utf8.dropFirst(stableUTF8), as: UTF8.self))
+        return MarkdownDocument(blocks: Array(blocks.dropLast()) + tail.blocks, stableUTF8: stableUTF8 + tail.stableUTF8)
+    }
+
+    static func == (lhs: Self, rhs: Self) -> Bool { lhs.blocks == rhs.blocks }
 
     static func parse(_ text: String) -> MarkdownDocument {
         let normalized = text.replacingOccurrences(of: "\r\n", with: "\n")
             .replacingOccurrences(of: "\r", with: "\n")
         var parser = MarkdownParser(lines: normalized.split(separator: "\n", omittingEmptySubsequences: false)
             .map { MarkdownLine(Array($0.utf8)) })
-        return MarkdownDocument(blocks: parser.parseBlocks(prefixes: [], depth: 0))
+        let blocks = parser.parseBlocks(prefixes: [], depth: 0)
+        let stable = parser.lines.prefix(parser.finalBlockLine).reduce(0) { $0 + $1.bytes.count + 1 }
+        return MarkdownDocument(blocks: blocks, stableUTF8: stable)
     }
 }
 
@@ -132,6 +145,7 @@ private enum MarkdownStart {
 private struct MarkdownParser {
     let lines: [MarkdownLine]
     var index = 0
+    var finalBlockLine = 0
 
     func resolve(_ position: Int, prefixes: [MarkdownPrefix]) -> MarkdownResolvedLine? {
         guard position < lines.count else { return nil }
@@ -171,6 +185,7 @@ private struct MarkdownParser {
                 index += 1
                 continue
             }
+            if prefixes.isEmpty { finalBlockLine = index }
             guard depth < 16, let start = blockStart(line, position: index, prefixes: prefixes) else {
                 blocks.append(parseParagraph(prefixes: prefixes, depth: depth))
                 continue
