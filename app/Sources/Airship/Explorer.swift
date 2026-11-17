@@ -18,7 +18,8 @@ struct ExplorerPane: View {
 
     private let home = NSHomeDirectory()
 
-    private var cwd: String? { store.terminalFolder }
+    private var local: Bool { store.terminal == nil || store.inventory.contains(where: { $0.id == store.terminal?.host && $0.isLocal }) }
+    private var cwd: String? { store.terminal.flatMap { store.unitForDisplay($0)?.dir } }
     private var root: String { cwd.map { $0 == home || $0.hasPrefix(home + "/") ? home : "/" } ?? home }
 
     private var listingContext: ExplorerListings.Context { .init(root: root, hidden: showHidden, cwd: cwd) }
@@ -30,6 +31,11 @@ struct ExplorerPane: View {
         let selectedPaths = selection
         return ScrollViewReader { proxy in
             List(selection: $selection) {
+                if !local {
+                    Text("Folder unavailable on " + store.label(store.terminal?.host ?? ""))
+                        .font(.appSystem(size: 12)).foregroundStyle(P.text3)
+                        .accessibilityIdentifier("remote-folder-unavailable")
+                } else {
                 Section {
                     ForEach(listings.rows) { row in
                         entryRow(row.entry, depth: row.depth, cwd: currentFolder, unitTitle: unitTitle, expanded: openPaths, selection: selectedPaths)
@@ -45,6 +51,7 @@ struct ExplorerPane: View {
                         }
                     }
                 }
+            }
             }
             .listStyle(.sidebar)
             .buttonStyle(.plain)
@@ -82,15 +89,10 @@ struct ExplorerPane: View {
                 FileTransferFeedback(target: term).padding(.horizontal, 16).padding(.vertical, 8)
             }
         }
-        .task(id: "\(store.explorerOpen)|\(showHidden)|\(root)|\(cwd ?? "")") {
+        .task(id: "\(store.explorerOpen)|\(local)|\(showHidden)|\(root)|\(cwd ?? "")") {
             guard !Task.isCancelled else { return }
             guard store.explorerOpen else { listings.stop(); return }
             syncListings()
-            while !Task.isCancelled {
-                listings.refresh()
-                do { try await Task.sleep(nanoseconds: 3_000_000_000) }
-                catch { return }
-            }
         }
     }
 
@@ -141,6 +143,7 @@ struct ExplorerPane: View {
     }
 
     private func syncListings() {
+        guard local else { listings.stop(); selection = []; pendingReveal = nil; return }
         listings.configure(listingContext, directories: [root] + expanded.sorted())
     }
 
@@ -187,9 +190,12 @@ final class ExplorerListings {
     private var pending: [String] = []
     private var running: (path: String, token: UUID)?
     private let list: Listing
+    private var watcher: ExplorerWatcher?
+    private let watchesFiles: Bool
 
-    init(list: @escaping Listing = { FileEntry.list($0, hidden: $1, keep: $2) }) {
-        self.list = list
+    init(list: Listing? = nil) {
+        self.list = list ?? { FileEntry.list($0, hidden: $1, keep: $2) }
+        watchesFiles = list == nil
     }
 
     func configure(_ context: Context, directories: [String]) {
@@ -210,12 +216,22 @@ final class ExplorerListings {
             wanted[path] = UUID()
             if !pending.contains(path) { pending.append(path) }
         }
+        if watchesFiles {
+            if watcher == nil {
+                watcher = ExplorerWatcher { [weak self] paths in
+                    Task { @MainActor in self?.refresh(paths) }
+                }
+            }
+            watcher?.configure(paths)
+        }
         if changed { rebuildRows() }
         startNext()
     }
 
-    func refresh() {
-        for path in wanted.keys.sorted() where !pending.contains(path) {
+    func refresh() { refresh(Set(wanted.keys)) }
+
+    private func refresh(_ paths: Set<String>) {
+        for path in paths.sorted() where wanted[path] != nil && !pending.contains(path) {
             if let running, running.path == path, running.token == wanted[path] { continue }
             pending.append(path)
         }
@@ -223,6 +239,7 @@ final class ExplorerListings {
     }
 
     func stop() {
+        watcher?.configure([])
         context = nil
         wanted.removeAll()
         pending.removeAll()
@@ -261,6 +278,7 @@ final class ExplorerListings {
         }
     }
 }
+
 
 struct FileEntry: Identifiable, Equatable, Sendable {
     let name: String

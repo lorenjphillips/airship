@@ -82,6 +82,18 @@ private final class SlowListings: @unchecked Sendable {
         for name in ["a.txt", ".env", ".DS_Store"] {
             try Data().write(to: root.appendingPathComponent(name))
         }
+        let watched = ExplorerListings()
+        watched.configure(.init(root: root.path, hidden: false, cwd: nil), directories: [root.path])
+        try await until { !watched.rows.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        try Data().write(to: root.appendingPathComponent("event-created.txt"))
+        try await until { watched.rows.contains { $0.entry.name == "event-created.txt" } }
+        try FileManager.default.removeItem(at: root.appendingPathComponent("event-created.txt"))
+        try await until { !watched.rows.contains { $0.entry.name == "event-created.txt" } }
+        let quietRevision = watched.revision
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(watched.revision == quietRevision)
+        watched.stop()
         let entries = await Task.detached {
             FileEntry.list(root.path, hidden: false, keep: root.appendingPathComponent(".hidden/inner").path)
         }.value
