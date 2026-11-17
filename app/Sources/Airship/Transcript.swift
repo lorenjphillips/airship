@@ -206,10 +206,12 @@ final class Transcript: @unchecked Sendable {
     private var input: FileHandle?
     private var output: FileHandle?
     private var buffer = Data()
+    private var scanned = 0
     private var generation = 0
     private var stopped = true
     private var eofSeen = false
     private var exitedStatus: Int32?
+    private let tail: Int
     private let awaitsPage: Bool
     private var receivedPage = false
     private var reportedFailure = false
@@ -221,11 +223,11 @@ final class Transcript: @unchecked Sendable {
     private var deliveringEvents = 0
     private var deliveringBytes = 0
 
-    init(path: String, target: TermTarget, selector: String? = nil, loadTail: Bool = false,
+    init(path: String, target: TermTarget, selector: String? = nil, loadTail: Bool = false, tail: Int = 200,
          prepare: @escaping @Sendable ([TranscriptEvent]) -> Void = { ChatPreparation.shared.prepare($0) },
          onLines: @escaping Handler) {
         self.path = path; self.target = target; self.selector = selector ?? target.target; awaitsPage = loadTail; handler = onLines
-        self.prepare = prepare
+        self.prepare = prepare; self.tail = tail
     }
     deinit { delivery?.cancel(); teardown() }
     func start() {
@@ -250,14 +252,14 @@ final class Transcript: @unchecked Sendable {
                 if process.isRunning { kill(process.processIdentifier, SIGKILL) }
             }
         }
-        process = nil; buffer.removeAll(keepingCapacity: false)
+        process = nil; buffer.removeAll(keepingCapacity: false); scanned = 0
     }
     private func launch() {
         let gen = generation
         eofSeen = false; exitedStatus = nil; receivedPage = false; reportedFailure = false
         let p = Process(), stdin = Pipe(), stdout = Pipe()
         p.executableURL = URL(fileURLWithPath: path)
-        p.arguments = CLIArgs.full(["transcript", selector, "--tail", "200", "--follow"], host: target.host)
+        p.arguments = CLIArgs.full(["transcript", selector, "--tail", String(tail), "--follow"], host: target.host)
         p.environment = CLIArgs.environment()
         p.standardInput = stdin; p.standardOutput = stdout; p.standardError = FileHandle.nullDevice
         stdout.fileHandleForReading.readabilityHandler = { [weak self] fh in
@@ -318,11 +320,11 @@ final class Transcript: @unchecked Sendable {
         var lines: [TranscriptLine] = []
         var bytes = 0
         let limit = awaitsPage && !receivedPage ? 64 * 1_048_576 : 1_048_576
-        while let newline = buffer.firstIndex(of: 10) {
+        while let newline = buffer.dropFirst(scanned).firstIndex(of: 10) {
             guard buffer.distance(from: buffer.startIndex, to: newline) <= limit else {
                 failRecordLimit(generation: generation); return
             }
-            let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline)
+            let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline); scanned = 0
             if let parsed = TranscriptParser.parse(line) {
                 if case .page(let page) = parsed {
                     receivedPage = true; initialDeadline?.cancel(); initialDeadline = nil
@@ -337,6 +339,7 @@ final class Transcript: @unchecked Sendable {
                 bytes += line.count
             }
         }
+        scanned = buffer.count
         guard buffer.count <= limit else { failRecordLimit(generation: generation); return }
         if !lines.isEmpty { deliver(lines, generation: generation, bytes: bytes) }
     }
@@ -381,7 +384,8 @@ final class Transcript: @unchecked Sendable {
             DispatchQueue.main.async(execute: delivery)
         }
         delivery = work
-        queue.asyncAfter(deadline: .now() + .milliseconds(16), execute: work)
+        if pendingLines.contains(where: { if case .page = $0 { return true }; return false }) { queue.async(execute: work) }
+        else { queue.asyncAfter(deadline: .now() + .milliseconds(16), execute: work) }
     }
 }
 

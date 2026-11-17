@@ -5,7 +5,10 @@ import Observation
     private let timeline = ChatTimeline()
     var history: ChatHistory { timeline.history }
     func activateHistory(_ target: TermTarget, store: AirshipStore) {
-        if timeline.activate(target, unit: store.unitForDisplay(target)) { transcriptSession = history.session }
+        if timeline.activate(target, unit: store.unitForDisplay(target)) {
+            transcriptSession = history.session
+            loading = history.items.isEmpty
+        }
     }
     let find = ConversationFind()
     var contextSession: String?
@@ -204,7 +207,6 @@ import Observation
     func open(_ target: TermTarget, store: AirshipStore, restarting: Bool = true) async {
         guard store.active, store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
         selectDraft(target, store: store)
-        activateHistory(target, store: store)
         let projection = projectionIdentity(target, store: store)
         let identity = projection + "|" + String(store.termGeneration)
         let expected = sessionIdentity(target, store: store)
@@ -220,7 +222,8 @@ import Observation
         let active = token
         followingIdentity = identity
         loading = true; ended = false; failure = nil; unavailable = nil; unavailableReason = nil
-        command = ["transcript", requestTarget(target, store: store), "--tail", "200"]
+        let tail = min(200, max(20, history.items.count))
+        command = ["transcript", requestTarget(target, store: store), "--tail", String(tail)]
         if store.mock {
             let result = await read(command, host: target.host, store: store)
             guard active == token, store.terminal?.id == target.id, store.chatVisible else { return }
@@ -232,7 +235,7 @@ import Observation
         guard let path = store.cli.path else {
             loading = false; failure = .local("cli_missing", "airship CLI not found", hint: "Choose the CLI path in Settings."); return
         }
-        let follower = Transcript(path: path, target: target, selector: requestTarget(target, store: store), loadTail: true) { [weak self, weak store] lines in
+        let follower = Transcript(path: path, target: target, selector: requestTarget(target, store: store), loadTail: true, tail: tail) { [weak self, weak store] lines in
             guard let self, let store, active == self.token, store.chatVisible else { return }
             if let loss = lines.first(where: { if case .failure(let error) = $0 { return error.error?.details?["resync"]?.bool == true }; return false }) {
                 self.consume([loss], target: target, store: store); return

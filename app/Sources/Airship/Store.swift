@@ -665,8 +665,8 @@ enum ConnectionPhase: String {
         chat.selectDraft(destination, store: self)
         saveNewDraft(pendingSession)
         pendingSession = nil
-        terminal = destination
         chat.activateHistory(destination, store: self)
+        terminal = destination
         if terminals.peek(id)?.ended != false { endedTerminals.remove(id) }
     }
     func closeTerminal() { saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }

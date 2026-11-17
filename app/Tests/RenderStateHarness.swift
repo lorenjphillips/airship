@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 
 @main struct RenderStateHarness {
     @MainActor static func main() async throws {
@@ -15,6 +16,11 @@ import Foundation
         store.openTerminal("box-a", "cached-1")
         precondition(store.chat.history.items.isEmpty, "new thread inherited another thread's rows")
         store.chat.history.apply([TranscriptEvent(id: "second", kind: "assistant", text: "Second conversation")])
+        withObservationTracking { _ = store.terminal } onChange: {
+            MainActor.assumeIsolated {
+                precondition(store.chat.history === first, "selection was published before cached history activated")
+            }
+        }
         store.openTerminal("box-a", "cached-0")
         precondition(store.chat.history === first && first.expanded.contains("first") && first.scrollAnchor == "first" && first.browsing, "warm switch lost prepared rows or viewport state")
         units[0].launch_id = "launch-1"; units[0].session_id = "session-rebound"

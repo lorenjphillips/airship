@@ -4,7 +4,7 @@ import Darwin
 import Synchronization
 import ObjectiveC
 
-@MainActor private struct RenderHost: View {
+@MainActor struct RenderHost: View {
     let store: AirshipStore
     let listings: ExplorerListings
     let expanded: Set<String>
@@ -311,6 +311,15 @@ private final class RenderingListingGate: Sendable {
     @MainActor static func run() async throws {
         let env = ProcessInfo.processInfo.environment
         precondition(env["AIRSHIP_TEST_NO_SERVICES"] == "1" && env["AIRSHIP_TEST_CONTAINED"] == "1")
+        if env["AIRSHIP_RENDER_SWITCH"] == "1" {
+            window = NSWindow(contentRect: NSRect(x: 50, y: 50, width: 1400, height: 850), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.makeKeyAndOrderFront(nil)
+            try await switchFixtures()
+            try finish()
+            window.close()
+            return
+        }
         let runner = RenderingRunner()
         store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"], runner: runner, feedsEnabled: false)
         store.inventory = [InventoryHost(id: "box-a", local: true)]
@@ -618,6 +627,7 @@ private final class RenderingListingGate: Sendable {
             inspect("long-stream-resize")
         }
         listings.stop()
+        try await switchFixtures()
         try await bounceFixtures()
         try finish()
         listings.stop()

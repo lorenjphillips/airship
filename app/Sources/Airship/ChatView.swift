@@ -91,7 +91,7 @@ struct ChatPane: View {
                                 .frame(maxWidth: .infinity)
                         }
                         if chat.loading && chat.history.items.isEmpty {
-                            Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3).padding(.top, 32)
+                            ChatWaiting(title: term.title).id(term.id)
                         } else if store.canCompose(term) && chat.inputs.isEmpty && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
@@ -402,6 +402,24 @@ struct ChatPane: View {
         return false
     }
 }
+private struct ChatWaiting: View {
+    let title: String
+    @State private var delayed = false
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(title).textStyle(.body).foregroundStyle(P.text2)
+            Text("Loading conversation…").textStyle(.small).foregroundStyle(P.text3)
+                .opacity(delayed ? 1 : 0)
+                .accessibilityHidden(!delayed)
+        }
+        .frame(maxWidth: .infinity, minHeight: 200, alignment: .center)
+        .task {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            delayed = true
+        }
+    }
+}
+
 private struct ChatRevisionObserver: View {
     let history: ChatHistory
     let action: () -> Void
