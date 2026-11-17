@@ -5,10 +5,7 @@ import Observation
     private let timeline = ChatTimeline()
     var history: ChatHistory { timeline.history }
     func activateHistory(_ target: TermTarget, store: AirshipStore) {
-        if timeline.activate(target, unit: store.unitForDisplay(target)) {
-            transcriptSession = history.session
-            loading = history.items.isEmpty
-        }
+        if timeline.activate(target, unit: store.unitForDisplay(target)) { transcriptSession = history.session; loading = history.items.isEmpty }
     }
     let find = ConversationFind()
     var contextSession: String?
