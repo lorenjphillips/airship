@@ -82,6 +82,19 @@ private final class SlowListings: @unchecked Sendable {
         for name in ["a.txt", ".env", ".DS_Store"] {
             try Data().write(to: root.appendingPathComponent(name))
         }
+        let eventScan = SlowListings()
+        let duringScan = ExplorerListings(watchFiles: true) { eventScan.list($0, $1, $2) }
+        duringScan.configure(.init(root: root.path, hidden: false, cwd: nil), directories: [root.path])
+        try await until { eventScan.count == 1 }
+        try await Task.sleep(for: .milliseconds(150))
+        try Data().write(to: root.appendingPathComponent("during-scan.txt"))
+        try await Task.sleep(for: .milliseconds(150))
+        eventScan.gate.signal()
+        try await until { eventScan.count == 2 }
+        eventScan.gate.signal()
+        try await until { duringScan.rows.first?.entry.name == "scan2" }
+        duringScan.stop()
+        try FileManager.default.removeItem(at: root.appendingPathComponent("during-scan.txt"))
         let watched = ExplorerListings()
         watched.configure(.init(root: root.path, hidden: false, cwd: nil), directories: [root.path])
         try await until { !watched.rows.isEmpty }

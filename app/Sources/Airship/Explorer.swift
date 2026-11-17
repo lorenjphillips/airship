@@ -193,9 +193,9 @@ final class ExplorerListings {
     private var watcher: ExplorerWatcher?
     private let watchesFiles: Bool
 
-    init(list: Listing? = nil) {
+    init(watchFiles: Bool? = nil, list: Listing? = nil) {
         self.list = list ?? { FileEntry.list($0, hidden: $1, keep: $2) }
-        watchesFiles = list == nil
+        watchesFiles = watchFiles ?? (list == nil)
     }
 
     func configure(_ context: Context, directories: [String]) {
@@ -219,7 +219,7 @@ final class ExplorerListings {
         if watchesFiles {
             if watcher == nil {
                 watcher = ExplorerWatcher { [weak self] paths in
-                    Task { @MainActor in self?.refresh(paths) }
+                    Task { @MainActor in self?.refresh(paths, rescanRunning: true) }
                 }
             }
             watcher?.configure(paths)
@@ -230,9 +230,9 @@ final class ExplorerListings {
 
     func refresh() { refresh(Set(wanted.keys)) }
 
-    private func refresh(_ paths: Set<String>) {
+    private func refresh(_ paths: Set<String>, rescanRunning: Bool = false) {
         for path in paths.sorted() where wanted[path] != nil && !pending.contains(path) {
-            if let running, running.path == path, running.token == wanted[path] { continue }
+            if !rescanRunning, let running, running.path == path, running.token == wanted[path] { continue }
             pending.append(path)
         }
         startNext()

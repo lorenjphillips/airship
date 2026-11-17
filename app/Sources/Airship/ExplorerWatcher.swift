@@ -28,9 +28,11 @@ final class ExplorerWatcher: Sendable {
         queue.async { [weak self] in
             guard let self else { return }
             self.state.withLock { state in
+                let added = paths.subtracting(state.paths)
                 state.paths = paths
                 for path in state.sources.keys where !paths.contains(path) { state.sources.removeValue(forKey: path)?.cancel() }
                 self.install(&state)
+                self.changedSoon(added, state: &state)
             }
         }
     }
@@ -79,7 +81,7 @@ final class ExplorerWatcher: Sendable {
 
     private func changedSoon(_ paths: Set<String>, state: inout State) {
         state.dirty.formUnion(paths.intersection(state.paths))
-        guard state.delivery == nil else { return }
+        guard !state.dirty.isEmpty, state.delivery == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             let paths = self.state.withLock { state in
