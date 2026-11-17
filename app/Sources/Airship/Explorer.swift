@@ -24,35 +24,32 @@ struct ExplorerPane: View {
 
     private var listingContext: ExplorerListings.Context { .init(root: root, hidden: showHidden, cwd: cwd) }
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if local { localPane }
+        else {
+            List {
+                Text("Folder unavailable on " + store.label(store.terminal?.host ?? ""))
+                    .font(.appSystem(size: 12)).foregroundStyle(P.text3)
+                    .accessibilityIdentifier("remote-folder-unavailable")
+                if let cwd { Text(cwd).font(.appSystem(size: 11)).foregroundStyle(P.text3) }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .modifier(ASidebarBackground())
+            .onAppear { listings.stop() }
+        }
+    }
+
+    private var localPane: some View {
         let currentFolder = cwd
         let unitTitle = store.terminal?.title
         let openPaths = expanded
         let selectedPaths = selection
         return ScrollViewReader { proxy in
-            List(selection: $selection) {
-                if !local {
-                    Text("Folder unavailable on " + store.label(store.terminal?.host ?? ""))
-                        .font(.appSystem(size: 12)).foregroundStyle(P.text3)
-                        .accessibilityIdentifier("remote-folder-unavailable")
-                } else {
-                Section {
-                    ForEach(listings.rows) { row in
-                        entryRow(row.entry, depth: row.depth, cwd: currentFolder, unitTitle: unitTitle, expanded: openPaths, selection: selectedPaths)
-                    }
-                } header: {
-                    HStack(spacing: 6) {
-                        Text(FileEntry.abbreviated(root)).font(.appSystem(size: 11, weight: .semibold)).foregroundStyle(P.text2).textCase(nil).lineLimit(1).truncationMode(.head)
-                        Spacer(minLength: 4)
-                        AIconMenu(help: "Explorer options") {
-                            Button((showHidden ? "✓ " : "") + "Show Hidden Files") { showHidden.toggle() }.help(Shortcuts.help("Show hidden files", .explorerHidden))
-                            Button("Reveal the Unit’s Folder") { reveal(proxy) }
-                                .disabled(cwd == nil).help(Shortcuts.help("Reveal unit folder", .explorerOrigin))
-                        }
-                    }
-                }
-            }
-            }
+            ExplorerList(rows: listings.rows, root: root, cwd: currentFolder, unitTitle: unitTitle,
+                         expanded: openPaths, selected: selectedPaths, selection: $selection, hidden: showHidden,
+                         toggle: toggle, toggleHidden: { showHidden.toggle() }, reveal: { reveal(proxy) })
+                .equatable()
             .listStyle(.sidebar)
             .buttonStyle(.plain)
             .environment(\.defaultMinListRowHeight, 32)
@@ -94,18 +91,6 @@ struct ExplorerPane: View {
             guard store.explorerOpen else { listings.stop(); return }
             syncListings()
         }
-    }
-
-    private func entryRow(_ entry: FileEntry, depth: Int, cwd: String?, unitTitle: String?, expanded: Set<String>, selection: Set<String>) -> some View {
-        HStack(spacing: 8) {
-            ExplorerRow(entry: entry, isCwd: entry.path == cwd, unit: unitTitle)
-            if entry.isDir {
-                SidebarDisclosure(open: expanded.contains(entry.path), label: entry.name) { toggle(entry.path) }
-            }
-        }
-        .padding(.leading, CGFloat(depth) * 16)
-        .modifier(ASidebarRow(selected: selection.contains(entry.path))).tag(entry.path)
-        .itemProvider { FileDropDecoder.provider(path: entry.path, selection: selection) }
     }
 
     private func isDir(_ path: String) -> Bool {
@@ -166,6 +151,56 @@ struct ExplorerPane: View {
         guard let cwd else { return }
         expanded.formUnion(FileEntry.ancestors(of: cwd, below: root))
     }
+}
+
+private struct ExplorerList: View, Equatable {
+    let rows: [ExplorerListings.Row]
+    let root: String
+    let cwd: String?
+    let unitTitle: String?
+    let expanded: Set<String>
+    let selected: Set<String>
+    @Binding var selection: Set<String>
+    let hidden: Bool
+    let toggle: (String) -> Void
+    let toggleHidden: () -> Void
+    let reveal: () -> Void
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.rows == rhs.rows && lhs.root == rhs.root && lhs.cwd == rhs.cwd && lhs.unitTitle == rhs.unitTitle
+            && lhs.expanded == rhs.expanded && lhs.selected == rhs.selected && lhs.hidden == rhs.hidden
+    }
+
+    var body: some View {
+        List(selection: $selection) {
+            Section {
+                ForEach(rows) { row in entryRow(row.entry, depth: row.depth) }
+            } header: {
+                HStack(spacing: 6) {
+                    Text(FileEntry.abbreviated(root)).font(.appSystem(size: 11, weight: .semibold)).foregroundStyle(P.text2).textCase(nil).lineLimit(1).truncationMode(.head)
+                    Spacer(minLength: 4)
+                    AIconMenu(help: "Explorer options") {
+                        Button((hidden ? "✓ " : "") + "Show Hidden Files", action: toggleHidden).help(Shortcuts.help("Show hidden files", .explorerHidden))
+                        Button("Reveal the Unit’s Folder", action: reveal)
+                            .disabled(cwd == nil).help(Shortcuts.help("Reveal unit folder", .explorerOrigin))
+                    }
+                }
+            }
+        }
+    }
+
+    private func entryRow(_ entry: FileEntry, depth: Int) -> some View {
+        HStack(spacing: 8) {
+            ExplorerRow(entry: entry, isCwd: entry.path == cwd, unit: unitTitle)
+            if entry.isDir {
+                SidebarDisclosure(open: expanded.contains(entry.path), label: entry.name) { toggle(entry.path) }
+            }
+        }
+        .padding(.leading, CGFloat(depth) * 16)
+        .modifier(ASidebarRow(selected: selected.contains(entry.path))).tag(entry.path)
+        .itemProvider { FileDropDecoder.provider(path: entry.path, selection: selected) }
+    }
+
 }
 
 @MainActor @Observable
@@ -240,7 +275,6 @@ final class ExplorerListings {
 
     func stop() {
         watcher?.configure([])
-        context = nil
         wanted.removeAll()
         pending.removeAll()
     }

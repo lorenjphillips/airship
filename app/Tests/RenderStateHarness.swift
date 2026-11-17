@@ -20,6 +20,8 @@ import Foundation
         units[0].launch_id = "launch-1"; units[0].session_id = "session-rebound"
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: units), ts: nil))
         precondition(store.chat.history === first, "session rebinding blanked known conversation")
+        first.reconcile(TranscriptPage(session_id: "session-rebound", events: first.items.map(\.event)))
+        precondition(first.browsing && first.scrollAnchor == "first" && first.expanded.contains("first"), "rebound page lost a valid anchor or disclosure")
         units[0].conversation_revision = 1
         store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: units), ts: nil))
         precondition(store.chat.history.items.isEmpty, "new conversation revision inherited old rows")

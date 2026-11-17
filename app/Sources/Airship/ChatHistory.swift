@@ -91,7 +91,9 @@ final class ChatPreparation: @unchecked Sendable {
             apply(page.events ?? [])
             learn(page)
         } else {
+            let anchor = browsing ? scrollAnchor : nil
             replace(page)
+            if let anchor, indices[anchor] != nil { browsing = true; scrollAnchor = anchor }
         }
     }
 

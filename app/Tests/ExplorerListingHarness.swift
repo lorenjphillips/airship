@@ -66,11 +66,12 @@ private final class SlowListings: @unchecked Sendable {
         loader.configure(current, directories: [current.root])
         try await until { slow.count == 6 }
         loader.stop()
+        let reopening = loader.children
         loader.configure(current, directories: [current.root])
         precondition(slow.count == 6)
         slow.gate.signal()
         try await until { slow.count == 7 }
-        precondition(loader.children.isEmpty, "closed inspector result survived reopening")
+        precondition(loader.children == reopening, "closed inspector result replaced cached rows on reopening")
         slow.gate.signal()
         try await until { loader.children[current.root]?.first?.name == "scan7" }
         loader.stop()

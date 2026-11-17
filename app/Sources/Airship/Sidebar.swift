@@ -40,7 +40,7 @@ struct SidebarView: View {
             .modifier(ASidebarBackground())
             .background(AListChrome())
             .onAppear {
-                shell.panel.scrollers[listID] = { key in DispatchQueue.main.async { withAnimation(Motion.reduced ? nil : Motion.panel) { proxy.scrollTo(key) } } }
+                shell.panel.scrollers[listID] = { key in DispatchQueue.main.async { withAnimation(Motion.reduced ? nil : Motion.panel) { proxy.scrollTo(key, anchor: .center) } } }
                 shell.panel.order = order
             }
             .onDisappear { shell.panel.scrollers[listID] = nil }
@@ -248,13 +248,16 @@ struct UnitSidebarRow: View, Equatable {
         lhs.host == rhs.host && lhs.unit == rhs.unit && lhs.childCount == rhs.childCount && lhs.attention == rhs.attention && lhs.stale == rhs.stale
     }
 
+    private var displayedActivity: ActivityPresentation? { store.activityForDisplay(host, unit.displayName) }
+    private var activity: String? { displayedActivity?.value ?? unit.activity }
+    private var activitySince: Double? { if let displayedActivity { return displayedActivity.since }; return unit.since }
     private var rowID: RowID { .unit(host: host, name: unit.displayName) }
     private var source: MoveSource { MoveSource(host: host, name: unit.displayName, unitID: unit.unit_id) }
 
     var body: some View {
         let index = store.showNumbers ? SidebarTree.visibleUnits(store).firstIndex { $0.0 == host && $0.1.displayName == unit.displayName } : nil
         HStack(spacing: 8) {
-            StatusGlyph(info: ActivityInfo(store.activityForDisplay(host, unit.displayName)?.value ?? unit.activity, reason: unit.reason, since: store.activityForDisplay(host, unit.displayName)?.since ?? unit.since, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
+            StatusGlyph(info: ActivityInfo(activity, reason: unit.reason, since: activitySince, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
             HStack(spacing: 6) {
                 Text(unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.middle)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -280,7 +283,7 @@ struct UnitSidebarRow: View, Equatable {
                 }
             }
         }
-        .opacity(unit.activity == "moving" ? 0.55 : 1)
+        .opacity(activity == "moving" ? 0.55 : 1)
         .help(tooltip)
         .contextMenu {
             PanelMenuItems(items: menuHead)
@@ -297,7 +300,7 @@ struct UnitSidebarRow: View, Equatable {
     private var isOpen: Bool { store.terminal?.host == host && store.terminal?.target == unit.displayName }
 
     private var age: String? {
-        guard let since = unit.since, ["working", "idle", "asked", "starting", "refreshing"].contains(unit.activity ?? "") else { return nil }
+        guard let since = activitySince, ["working", "idle", "asked", "starting", "refreshing"].contains(activity ?? "") else { return nil }
         let s = Fmt.elapsed(since: since)
         return s.isEmpty ? nil : s.split(separator: " ").first.map(String.init)
     }
@@ -305,7 +308,7 @@ struct UnitSidebarRow: View, Equatable {
     private var tooltip: String {
         let specs = [unit.runtime.map { $0 == "codex" ? "Codex" : $0 == "claude" ? "Claude" : $0 }, unit.model, unit.effort,
                      unit.ctx_limit.map { l in (unit.ctx_tokens.map { "\(Fmt.tokens($0)) of " } ?? "") + "\(Fmt.tokens(l)) context" }].compactMap { $0 }
-        var lines = [ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: nil).tooltip.components(separatedBy: "\n").first ?? ""]
+        var lines = [ActivityInfo(activity, reason: unit.reason, since: activitySince, runtime: nil).tooltip.components(separatedBy: "\n").first ?? ""]
         if let message = unit.last_message, unit.reason == nil { lines.append(message) }
         if !specs.isEmpty { lines.append(specs.joined(separator: " · ")) }
         lines.append(contentsOf: UnitChips.items(unit).map(\.text))
