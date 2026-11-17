@@ -130,6 +130,7 @@ private final class SlowListings: @unchecked Sendable {
         precondition(tree.revision == revision && tree.rows.map(\.id) == identities, "unchanged refresh rebuilt rows")
         tree.configure(context, directories: [context.root])
         precondition(tree.rows.count == 100 && tree.rows.allSatisfy { $0.depth == 0 })
+        precondition(tree.revision > revision, "collapse did not invalidate native rows")
         tree.configure(context, directories: [context.root] + folders)
         try await until { tree.rows.map(\.id) == identities }
         let cached = tree.children

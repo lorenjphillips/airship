@@ -100,7 +100,7 @@ final class NativeChecks {
     }
 
     func explorer() throws {
-        let loader = try slice(text("Sources/Airship/Explorer.swift"), from: "@MainActor @Observable\nfinal class ExplorerListings", to: "private struct ExplorerRow:")
+        let loader = try slice(text("Sources/Airship/Explorer.swift"), from: "@MainActor @Observable\nfinal class ExplorerListings", to: "enum DropPaths")
         let explorer = try write("ExplorerListings.swift", "import Foundation\nimport Observation\n" + loader)
         let fixture = work.appendingPathComponent("explorer-fixture")
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
