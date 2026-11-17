@@ -18,6 +18,7 @@ struct ExplorerTable: NSViewRepresentable {
     let disclose: (Bool) -> Void
     let menu: ([String], String) -> [AMenuItem]
     let command: (ShortcutID) -> Void
+    var openFile: (String, Bool) -> Void = { _, _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -192,11 +193,12 @@ struct ExplorerTable: NSViewRepresentable {
             guard let table, table.clickedRow > 0, table.clickedRow <= value.rows.count else { return }
             let entry = value.rows[table.clickedRow - 1].entry
             if entry.isDir { value.toggle(entry.path) }
-            else { NSWorkspace.shared.open(URL(fileURLWithPath: entry.path)) }
+            else { value.openFile(entry.path, true) }
         }
 
         func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> NSPasteboardWriting? {
             guard row > 0, row <= value.rows.count else { return nil }
+            (tableView as? ExplorerNativeTable)?.draggedDuringClick = true
             return NSURL(fileURLWithPath: value.rows[row - 1].id)
         }
     }
@@ -205,6 +207,17 @@ struct ExplorerTable: NSViewRepresentable {
 final class ExplorerNativeTable: NSTableView {
     weak var owner: ExplorerTable.Coordinator?
     private var actions: [AMenuItem] = []
+    var draggedDuringClick = false
+    override func mouseDown(with event: NSEvent) {
+        draggedDuringClick = false
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        super.mouseDown(with: event)
+        guard event.clickCount == 1, !draggedDuringClick, Mods(event.modifierFlags).isEmpty, NSEvent.pressedMouseButtons == 0,
+              let owner, row > 0, row <= owner.value.rows.count else { return }
+        let entry = owner.value.rows[row - 1].entry
+        if !entry.isDir { owner.value.openFile(entry.path, false) }
+    }
+
 
     override func becomeFirstResponder() -> Bool {
         let result = super.becomeFirstResponder()

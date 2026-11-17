@@ -16,7 +16,7 @@ import AppKit
             if e.type == .keyUp { HoldToQuit.shared.keyUp(e) }
             DispatchQueue.main.async { ShellState.shared.refreshFocus() }; return e
         }) { eventMonitors.append(m) }
-        if let m = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { e in AFocus.keyboard = false; return e }) { eventMonitors.append(m) }
+        if let m = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown], handler: { [weak self] e in AFocus.keyboard = false; if let store = self?.store { ViewerCommands.mouse(e, store: store) }; return e }) { eventMonitors.append(m) }
         for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
             observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
                 DispatchQueue.main.async { MainActor.assumeIsolated { ShellState.shared.refreshFocus() } }
@@ -64,6 +64,7 @@ import AppKit
         }
         if s.paletteOpen { return palette(e, s) }
         if Shortcuts.find(.settings).chord?.match(e) != nil, s.sheet == nil { ShellActions.perform(.settings, s); return nil }
+        if ViewerCommands.route(e, store: s) { return nil }
         for id: ShortcutID in [.sessionNext, .sessionPrevious, .pickWhere, .pickAgent, .pickModel] {
             if Shortcuts.find(id).chord?.match(e) != nil, ShellActions.enabled(id, s) {
                 ShellActions.perform(id, s); return nil
@@ -79,7 +80,7 @@ import AppKit
         for id: ShortcutID in [.findNext, .findPrevious, .findClose] {
             if Shortcuts.find(id).chord?.match(e) != nil, ShellActions.enabled(id, s) { ShellActions.perform(id, s); return nil }
         }
-        if !st.fieldFocused && !st.terminalFocused && !st.sidebarFocused && !st.explorerFocused && DialogKeys.route(e) { return nil }
+        if !st.fieldFocused && !st.terminalFocused && !st.sidebarFocused && !st.explorerFocused && !ViewerCommands.owns(s) && DialogKeys.route(e) { return nil }
         for sc in Shortcuts.all where sc.scope == .global && !sc.system && sc.chord?.mods.contains(.command) == true {
             if st.terminalFocused && !Shortcuts.terminalAppActions.contains(sc.id) { continue }
             if let n = sc.chord?.match(e), ShellActions.enabled(sc.id, s) { ShellActions.perform(sc.id, s, n: n); return nil }
@@ -90,7 +91,7 @@ import AppKit
         if Shortcuts.find(.undoAction).chord?.match(e) != nil, ShellActions.enabled(.undoAction, s) {
             ShellActions.perform(.undoAction, s); return nil
         }
-        if st.explorerFocused { return e }
+        if st.explorerFocused || ViewerCommands.owns(s) { return e }
         let modsOnly = Mods(e.modifierFlags.intersection(.deviceIndependentFlagsMask))
         if !st.fieldFocused && !st.terminalFocused && modsOnly.isEmpty && [123, 124].contains(e.keyCode),
            SidebarTree.disclose(e.keyCode == 124, s) { return nil }

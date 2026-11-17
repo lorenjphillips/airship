@@ -35,6 +35,7 @@ struct ShortcutsSheet: View {
             ("Sheets", Shortcuts.scope(.sheet)),
             ("Palette", Shortcuts.scope(.palette)),
             ("Explorer", Shortcuts.scope(.explorer)),
+            ("File Viewer", Shortcuts.scope(.viewer)),
             ("Settings", Shortcuts.scope(.settings)),
             ("Controls", Shortcuts.scope(.controls)),
             ("Tour", Shortcuts.scope(.tour)),

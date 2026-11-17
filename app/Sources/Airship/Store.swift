@@ -1,7 +1,6 @@
 import SwiftUI
 import Observation
 import AppKit
-
 struct QueuedAnswer: Codable, Equatable {
     var id: String
     var host: String
@@ -170,6 +169,7 @@ enum ConnectionPhase: String {
     var chatPreviewExpanded = false
     var commandPreview: String?
     var chatPreviewAnchor: String?
+    let viewer: ViewerStore
     var chat: ChatSession
     var termGeneration = 0
     var endedTerminals: Set<String> = []
@@ -216,6 +216,7 @@ enum ConnectionPhase: String {
     @ObservationIgnored private var resumeAfterWake = false
 
     init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard, feedsEnabled: Bool? = nil, snapshotDirectory: URL? = nil) {
+        viewer = ViewerStore(preferences: env["AIRSHIP_MOCK"] == "1" || env["AIRSHIP_PREVIEW"] == "1" || runner != nil ? nil : preferences)
         sessionPreferences = preferences
         terminalFirst = (env["AIRSHIP_THREAD_MODE"] ?? ProcessInfo.processInfo.environment["AIRSHIP_THREAD_MODE"]) != "chat"
         durableModes = env["AIRSHIP_MOCK"] != "1" && (env["AIRSHIP_PREVIEW"] ?? ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"]) != "1"
@@ -666,10 +667,10 @@ enum ConnectionPhase: String {
         saveNewDraft(pendingSession)
         pendingSession = nil
         chat.activateHistory(destination, store: self)
-        terminal = destination
+        terminal = destination; activateViewer(destination)
         if terminals.peek(id)?.ended != false { endedTerminals.remove(id) }
     }
-    func closeTerminal() { saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
+    func closeTerminal() { viewer.showSession(); saveNewDraft(pendingSession); historyHit = nil; chat.find.close(); chat.close(); pendingSession = nil; terminal = nil }
     func toggleExplorer() { explorerOpen.toggle(); if !mock { UserDefaults.standard.set(explorerOpen, forKey: "explorerOpen") } }
     func newAgent(in dir: String) {
         beginNew(host: inventory.first(where: \.isLocal)?.id ?? "local", folder: dir)
@@ -751,10 +752,10 @@ enum ConnectionPhase: String {
     }
     func visibility(_ visible: Bool, locked: Bool = false) {
         chatVisible = visible && !locked
-        if !chatVisible { chat.close() }
+        if !chatVisible { chat.close(); viewer.suspend() } else if viewer.filesVisible { viewer.refresh() }
         let desired = IntervalPolicy.desired(visible: visible, locked: locked)
         if let feed { feed.setInterval(desired) } else { feedInterval = desired }
     }
     func refresh() { feed?.refresh() }
-    func shutdown() { active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
+    func shutdown() { viewer.suspend(); viewer.flush(); active = false; terminals.releaseAll(); laneDetails.invalidate(); saveNewDraft(pendingSession); launchCatalog.cancel(); chat.close(); launchID = UUID(); feed?.stop(); feed = nil; feedUp = false; notifier.flush(); snapshots.flush(); PowerWatch.releaseAssertion() }
 }

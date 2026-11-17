@@ -39,7 +39,7 @@ struct LaneDetail: View {
             if !unit.isCommand { Divider(); ChatPane(term: term, chat: store.chat) }
         }
         .background(P.canvas)
-        .task(id: "\(reader.identity(term, unit: unit))|\(unit.activity ?? "")|\(unit.isFinished)|\(unit.isCommand)|\(store.chatVisible)|\(store.canMutate(term.host))|\(store.frames[term.host]?.reachable != false)|\(store.frames[term.host]?.error == nil)|\(retry)") {
+        .task(id: "\(reader.identity(term, unit: unit))|\(unit.activity ?? "")|\(unit.isFinished)|\(unit.isCommand)|\(store.sessionSurfaceVisible)|\(store.canMutate(term.host))|\(store.frames[term.host]?.reachable != false)|\(store.frames[term.host]?.error == nil)|\(retry)") {
             await reader.open(term, unit: unit, store: store)
         }
     }

@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-
 @MainActor @Observable final class ChatSession {
     private let timeline = ChatTimeline()
     var history: ChatHistory { timeline.history }
@@ -187,7 +186,7 @@ import Observation
     }
 
     func reconnect(_ target: TermTarget, store: AirshipStore) {
-        guard stream == nil, !loading, contextSession == nil, store.active, store.chatVisible,
+        guard stream == nil, !loading, contextSession == nil, store.active, store.sessionSurfaceVisible,
               failure?.error?.details?["resync"]?.bool != true,
               store.terminal?.id == target.id, !store.showsTerminal(target) else { return }
         Task { await open(target, store: store, restarting: false) }
@@ -211,13 +210,13 @@ import Observation
         let identity = projection + "|" + String(store.termGeneration)
         let expected = sessionIdentity(target, store: store)
         let changedSession = transcriptSession.map { !expected.isEmpty && $0 != expected } == true
-        if !restarting, followingIdentity == identity, stream != nil, !changedSession, store.chatVisible { return }
+        if !restarting, followingIdentity == identity, stream != nil, !changedSession, store.sessionSurfaceVisible { return }
         if restarting || currentProjection != projection || changedSession { automaticResets = 0 }
         if !restarting, failure?.error?.details?["resync"]?.bool == true { return }
         close()
         if currentProjection != projection || changedSession { find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
         currentTarget = target.id; currentProjection = projection
-        guard store.chatVisible else { return }
+        guard store.sessionSurfaceVisible else { return }
         contextSession = nil; contextAnchor = nil
         let active = token
         followingIdentity = identity
@@ -226,7 +225,7 @@ import Observation
         command = ["transcript", requestTarget(target, store: store), "--tail", String(tail)]
         if store.mock {
             let result = await read(command, host: target.host, store: store)
-            guard active == token, store.terminal?.id == target.id, store.chatVisible else { return }
+            guard active == token, store.terminal?.id == target.id, store.sessionSurfaceVisible else { return }
             loading = false
             if result.succeeded, let page = result.data(as: TranscriptPage.self) { apply(page, target: target, store: store) }
             else { rejectRead(result) }
@@ -236,7 +235,7 @@ import Observation
             loading = false; failure = .local("cli_missing", "airship CLI not found", hint: "Choose the CLI path in Settings."); return
         }
         let follower = Transcript(path: path, target: target, selector: requestTarget(target, store: store), loadTail: true, tail: tail) { [weak self, weak store] lines in
-            guard let self, let store, active == self.token, store.chatVisible else { return }
+            guard let self, let store, active == self.token, store.sessionSurfaceVisible else { return }
             if let loss = lines.first(where: { if case .failure(let error) = $0 { return error.error?.details?["resync"]?.bool == true }; return false }) {
                 self.consume([loss], target: target, store: store); return
             }
@@ -355,7 +354,7 @@ import Observation
         history.follow(); observeInputs(target: target)
     }
     func earlier(_ target: TermTarget, store: AirshipStore) async {
-        guard !paging, let before = history.before, store.chatVisible else { return }
+        guard !paging, let before = history.before, store.sessionSurfaceVisible else { return }
         paging = true; history.browse(); let active = token
         let args = ["transcript", requestTarget(target, store: store), "--tail", "100", "--before", before] + ((contextSession ?? transcriptSession).map { ["--session", $0] } ?? [])
         let result = await read(args, host: target.host, store: store)
@@ -386,13 +385,13 @@ import Observation
     func clearDialog() { dialogToken = UUID(); dialog = nil; dialogOutput = nil; dialogFailure = nil }
     func readDialog(_ target: TermTarget, blocked: Blocked?, store: AirshipStore) async {
         guard store.terminal?.id == target.id, !target.isPane, !store.showsTerminal(target) else { return }
-        guard let blocked, store.chatVisible else { clearDialog(); return }
+        guard let blocked, store.sessionSurfaceVisible else { clearDialog(); return }
         guard store.unit(target.host, target.target)?.blocked?.fingerprint == blocked.fingerprint else { return }
         dialogToken = UUID(); let reading = dialogToken
         if dialog?.fingerprint != blocked.fingerprint { dialog = blocked; dialogOutput = nil }
         dialogFailure = nil
         let result = await read(["dialog", requestTarget(target, store: store)], host: target.host, store: store)
-        guard reading == dialogToken, store.terminal?.id == target.id, store.chatVisible else { return }
+        guard reading == dialogToken, store.terminal?.id == target.id, store.sessionSurfaceVisible else { return }
         if result.succeeded {
             dialog = result.data?["blocked"]?.decode(Blocked.self)
             dialogOutput = result.data?["screen_tail"]?.string
@@ -470,7 +469,7 @@ import Observation
             && !(queue(store.unitForDisplay(target)).messages ?? []).contains(where: draftBinding.blocksInput)
             && contextSession == nil && draftTarget == target.id && !sending
             && draftBinding == (store.unitForDisplay(target)?.conversationBinding ?? ConversationBinding())
-            && store.chatVisible && store.terminal?.id == target.id
+            && store.sessionSurfaceVisible && store.terminal?.id == target.id
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
             && (!draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)))
     }

@@ -27,7 +27,7 @@ struct ExplorerPane: View {
         if local { localPane }
         else {
             List {
-                Text("Folder unavailable on " + store.label(store.terminal?.host ?? ""))
+                Text("Remote file viewing unavailable on " + store.label(store.terminal?.host ?? ""))
                     .font(.appSystem(size: 12)).foregroundStyle(P.text3)
                     .accessibilityIdentifier("remote-folder-unavailable")
                 if let cwd { Text(cwd).font(.appSystem(size: 11)).foregroundStyle(P.text3) }
@@ -47,7 +47,7 @@ struct ExplorerPane: View {
         return ExplorerTable(rows: listings.rows, revision: listings.revision, root: root, cwd: currentFolder, unitTitle: unitTitle,
                              expanded: openPaths, selected: selectedPaths, selection: $selection, hidden: showHidden,
                              revealRequest: revealRequest, toggle: toggle, toggleHidden: { showHidden.toggle() },
-                             reveal: reveal, disclose: discloseSelection, menu: items, command: command)
+                             reveal: reveal, disclose: discloseSelection, menu: items, command: command, openFile: { path, pinned in store.openViewer(path, pinned: pinned) })
             .modifier(ASidebarBackground())
             .onDisappear { ShellState.shared.explorerFocused = false; listings.stop() }
             .onAppear { reveal() }
@@ -69,7 +69,7 @@ struct ExplorerPane: View {
         switch id {
         case .explorerOpen:
             if let path = selection.sorted().first {
-                if isDir(path) { toggle(path) } else { NSWorkspace.shared.open(URL(fileURLWithPath: path)) }
+                if isDir(path) { toggle(path) } else { store.openViewer(path, pinned: true, focus: true) }
             }
         case .explorerInsert: insertSelection()
         case .explorerCopy:
@@ -110,7 +110,7 @@ struct ExplorerPane: View {
         if store.terminal != nil { out.append(AMenuItem("Insert Path in Session", key: Shortcuts.key(.explorerInsert)) { guard let target = store.terminal else { return }
             store.dropFiles(DroppedFiles(urls: paths.map { URL(fileURLWithPath: $0) }), on: target) }) }
         if isDir(path) { out.append(AMenuItem("New Thread Here…") { store.newAgent(in: path) }) }
-        else { out.append(AMenuItem("Open", key: Shortcuts.key(.explorerOpen)) { NSWorkspace.shared.open(url) }) }
+        else { out.append(AMenuItem("Open in Airship", key: Shortcuts.key(.explorerOpen)) { store.openViewer(path, pinned: true, focus: true) }) }
         out.append(AMenuItem("Reveal in Finder", key: Shortcuts.key(.explorerReveal), separatorBefore: true) { NSWorkspace.shared.activateFileViewerSelecting([url]) })
         out.append(AMenuItem("Copy Path", key: Shortcuts.key(.explorerCopy)) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(path, forType: .string) })
         return out
@@ -156,7 +156,7 @@ final class ExplorerListings {
     private var pending: [String] = []
     private var running: (path: String, token: UUID)?
     private let list: Listing
-    private var watcher: ExplorerWatcher?
+    private var watchLease: UUID?
     private let watchesFiles: Bool
 
     init(watchFiles: Bool? = nil, list: Listing? = nil) {
@@ -183,12 +183,11 @@ final class ExplorerListings {
             if !pending.contains(path) { pending.append(path) }
         }
         if watchesFiles {
-            if watcher == nil {
-                watcher = ExplorerWatcher { [weak self] paths in
-                    Task { @MainActor in self?.refresh(paths, rescanRunning: true) }
-                }
+            if let watchLease { FileWatchBroker.shared.release(watchLease) }
+            watchLease = FileWatchBroker.shared.lease(paths) { [weak self] in
+                guard let self else { return }
+                self.refresh(Set(self.wanted.keys), rescanRunning: true)
             }
-            watcher?.configure(paths)
         }
         if changed { rebuildRows() }
         startNext()
@@ -205,7 +204,7 @@ final class ExplorerListings {
     }
 
     func stop() {
-        watcher?.configure([])
+        if let watchLease { FileWatchBroker.shared.release(watchLease); self.watchLease = nil }
         wanted.removeAll()
         pending.removeAll()
     }

@@ -6,6 +6,7 @@ final class ExplorerWatcher: Sendable {
     private struct State {
         var sources: [String: DispatchSourceFileSystemObject] = [:]
         var paths: Set<String> = []
+        var priority: Set<String> = []
         var dirty: Set<String> = []
         var delivery: DispatchWorkItem?
         var fallback: DispatchSourceTimer?
@@ -13,9 +14,10 @@ final class ExplorerWatcher: Sendable {
     }
     private let state = Mutex(State())
     private let queue = DispatchQueue(label: "airship.explorer.events", qos: .utility)
+    private let notifyAdded: Bool
     private let changed: @Sendable (Set<String>) -> Void
 
-    init(changed: @escaping @Sendable (Set<String>) -> Void) { self.changed = changed }
+    init(notifyAdded: Bool = true, changed: @escaping @Sendable (Set<String>) -> Void) { self.notifyAdded = notifyAdded; self.changed = changed }
 
     deinit {
         state.withLock { state in
@@ -24,24 +26,34 @@ final class ExplorerWatcher: Sendable {
         }
     }
 
-    func configure(_ paths: Set<String>) {
+    func configure(_ paths: Set<String>, priority: Set<String> = []) {
         queue.async { [weak self] in
             guard let self else { return }
             self.state.withLock { state in
                 let added = paths.subtracting(state.paths)
                 state.paths = paths
+                state.priority = priority
+                let admitted = Set(self.ordered(state).prefix(128))
+                for path in state.sources.keys where !admitted.contains(path) { state.sources.removeValue(forKey: path)?.cancel() }
                 for path in state.sources.keys where !paths.contains(path) { state.sources.removeValue(forKey: path)?.cancel() }
                 self.install(&state)
-                self.changedSoon(added, state: &state)
+                if self.notifyAdded { self.changedSoon(added, state: &state) }
             }
         }
     }
 
+    private func ordered(_ state: State) -> [String] {
+        state.paths.sorted { lhs, rhs in
+            let a = state.priority.contains(lhs), b = state.priority.contains(rhs)
+            return a == b ? lhs < rhs : a
+        }
+    }
+
     private func install(_ state: inout State) {
-        for path in state.paths.sorted() where state.sources[path] == nil && state.sources.count < 128 {
-            let descriptor = open(path, O_EVTONLY | O_CLOEXEC)
+        for path in ordered(state) where state.sources[path] == nil && state.sources.count < 128 {
+            let descriptor = open(path, O_EVTONLY | O_NONBLOCK | O_CLOEXEC)
             guard descriptor >= 0 else { continue }
-            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .delete, .rename, .revoke], queue: queue)
+            let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: descriptor, eventMask: [.write, .extend, .attrib, .delete, .rename, .revoke], queue: queue)
             source.setCancelHandler { close(descriptor) }
             source.setEventHandler { [weak self] in
                 guard let self else { return }
