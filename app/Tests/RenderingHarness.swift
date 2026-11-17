@@ -316,6 +316,16 @@ private final class RenderingListingGate: Sendable {
                 moved = moved || abs(scroll.contentView.bounds.minY - startOffset) > 100
             }
             check(moved, kind + " did not receive scroll events")
+            table.scrollRowToVisible(table.numberOfRows / 2)
+            await settle(0.1)
+            let offset = scroll.contentView.bounds.minY
+            let firstRow = table.rows(in: table.visibleRect).location
+            units[0].reason = "Synthetic status update while browsing"
+            store.frames["box-a"] = HostStatus(id: "box-a", units: units)
+            listings.refresh()
+            await settle(0.1)
+            check(abs(scroll.contentView.bounds.minY - offset) < 1 && table.rows(in: table.visibleRect).location == firstRow, kind + " status/refresh moved the viewport")
+            inspect(kind + "-scrolled-status")
         }
         if let sidebar = views(NSTableView.self).first(where: { $0.convert($0.bounds, to: nil).minX < 300 }) {
             let key = RowID.unit(host: "box-a", name: "thread-799").key
@@ -351,7 +361,7 @@ private final class RenderingListingGate: Sendable {
                 await settle(0.5)
                 inspect("resize-stable-\(i)")
             }
-            store.chat.queueOverride = i % 2 == 0 ? MessageQueue(revision: i, messages: [QueuedMessage(id: "queued", text: "Synthetic pending request", status: "pending")]) : nil
+            if let target = store.terminal { store.chat.observeQueue(MessageQueue(revision: i, messages: i % 2 == 0 ? [QueuedMessage(id: "queued", text: "Synthetic pending request", status: "pending")] : []), target: target) }
             await settle()
             inspect("queue-\(i)")
             if let term = store.terminal { store.terminalModes[term.id] = true; await settle(); store.terminalModes[term.id] = false; await settle() }
@@ -360,7 +370,11 @@ private final class RenderingListingGate: Sendable {
         for i in 0..<(quick ? 4 : 10) {
             store.openTerminal("box-a", "thread-\(i % 2)")
             store.chat.close()
-            store.chat.history.replace(TranscriptPage(events: (0..<400).map { event($0) }))
+            store.chat.history.replace(TranscriptPage(events: (0..<400).map {
+                var row = event($0)
+                row.id = "thread-\(i % 2)-" + row.id
+                return row
+            }))
             await settle()
             inspect("thread-\(i)")
         }
@@ -400,8 +414,27 @@ private final class RenderingListingGate: Sendable {
         await mount(RenderHost(store: store, listings: listings, expanded: Set(folders), lifecycle: true))
         await ready("workspace initial")
         check(store.chat.history.items.count == 400, "workspace did not load mock transcript")
-        for index in 0..<(quick ? 2 : 8) {
+        var remembered: [String: ChatHistory] = [:]
+        for index in 0..<(quick ? 4 : 8) {
+            if let previous = store.terminal {
+                store.chat.history.browse()
+                if let scroll = chatScroll() { self.scroll(scroll, delta: 380); await settle(0.1) }
+                if let id = store.chat.history.items.first?.id { store.chat.history.toggle(id) }
+                check(store.chat.history.scrollAnchor != nil, "scrolling did not record a conversation anchor")
+                remembered[previous.id] = store.chat.history
+            }
+            runner.hold = true
             store.openTerminal("box-a", "thread-\(index % 2)")
+            if let target = store.terminal, let cached = remembered[target.id] {
+                check(store.chat.history === cached && !store.chat.history.items.isEmpty, "warm switch did not restore target synchronously")
+                await settle()
+                inspect("warm-switch-pending-\(index)")
+                if let anchor = cached.scrollAnchor, let row = cached.items.first(where: { $0.id == anchor }), let firstLine = row.event.text?.components(separatedBy: "\n").first {
+                    check(views(MessageTextView.self).contains { $0.visibleRect.intersects($0.bounds) && $0.string.hasPrefix(firstLine) }, "warm switch lost visible anchor")
+                }
+            }
+            if let target = store.terminal { check(store.chat.history.items.allSatisfy { $0.id.hasPrefix(target.target + "-") }, "new target displayed previous thread") }
+            runner.release()
             await ready("thread")
             inspect("workspace-thread-\(index)")
             guard let target = store.terminal else { preconditionFailure("missing target") }
@@ -426,7 +459,13 @@ private final class RenderingListingGate: Sendable {
             units[index % 2].model = "synthetic-model-\(index)"
             units[index % 2].effort = "high"
             runner.sessions[target.target] = units[index % 2].session_id
+            runner.hold = true
+            let cachedSession = store.chat.history
             store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: units), ts: nil))
+            await settle()
+            check(store.chat.history === cachedSession && !store.chat.history.items.isEmpty, "session rebinding blanked cached rows")
+            inspect("rebind-pending-\(index)")
+            runner.release()
             await ready("session")
             check(store.chat.history.items.count == 400, "session change lost rows")
             inspect("session-change-\(index)")
@@ -437,6 +476,13 @@ private final class RenderingListingGate: Sendable {
             store.apply(.host(id: "box-a", status: HostStatus(id: "box-a", units: units), ts: nil))
             await settle()
         }
+        store.inventory = [InventoryHost(id: "box-a", local: false)]
+        await settle(0.1)
+        check(!views(NSTableView.self).contains { $0.numberOfRows == 101 + filesPerFolder * 100 }, "remote explorer displayed local disk")
+        store.inventory = [InventoryHost(id: "box-a", local: true)]
+        let restoredDeadline = Date().addingTimeInterval(15)
+        while (listings.rows.count != 100 + filesPerFolder * 100 || !views(NSTableView.self).contains(where: { $0.numberOfRows == 101 + filesPerFolder * 100 })) && Date() < restoredDeadline { await settle(0.1) }
+        check(listings.rows.count == 100 + filesPerFolder * 100, "local explorer did not restore before idle measurement")
         await settle(0.25)
         try await Task.sleep(for: .seconds(2))
         print("IDLE BEGIN", "calls", runner.calls, "rows", store.chat.history.items.count, "loading", store.chat.loading, "failure", store.chat.failure?.error?.code as Any)
@@ -449,7 +495,7 @@ private final class RenderingListingGate: Sendable {
         for table in views(NSTableView.self) where table.numberOfRows > 0 {
             if let scroll = table.enclosingScrollView { self.scroll(scroll, delta: -Int32(min(table.bounds.height, CGFloat(Int32.max)))) }
             await settle(0.1)
-            for _ in 0..<8 where !NSLocationInRange(table.numberOfRows - 1, table.rows(in: table.visibleRect)) {
+            for _ in 0..<80 where !NSLocationInRange(table.numberOfRows - 1, table.rows(in: table.visibleRect)) {
                 if let scroll = table.enclosingScrollView { self.scroll(scroll, delta: -560) }
                 await settle(0.1)
             }
@@ -495,7 +541,7 @@ private final class RenderingListingGate: Sendable {
             return event
         }
         Task { @MainActor in
-            do { try await run() } catch { print(error); exit(1) }
+            do { try await RenderStateHarness.main(); try await run() } catch { print(error); exit(1) }
             exit(0)
         }
         NSApp.run()
