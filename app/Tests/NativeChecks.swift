@@ -211,6 +211,30 @@ final class NativeChecks {
         let original = try String(contentsOf: launcher, encoding: .utf8)
         try original.replacingOccurrences(of: "@main enum Launcher", with: "enum Launcher").write(to: launcher, atomically: true, encoding: .utf8)
         if rendering {
+            try text("Tests/SwitchRendering.swift").write(to: sources.appendingPathComponent("SwitchRendering.swift"), atomically: true, encoding: .utf8)
+            let probes: [String: [(String, String)]] = [
+                "Transcript.swift": [
+                    ("let gen = generation", "SwitchTrace.mark(\"launch\"); let gen = generation"),
+                    ("try p.run(); process = p", "try p.run(); SwitchTrace.mark(\"process\"); process = p"),
+                    ("if let parsed = TranscriptParser.parse(line)", "SwitchTrace.mark(\"bytes\"); SwitchTrace.record(\"page_bytes\", Double(line.count)); if let parsed = TranscriptParser.parse(line)"),
+                    ("prepare(page.events ?? [])", "SwitchTrace.mark(\"prepare_start\"); prepare(page.events ?? []); SwitchTrace.mark(\"prepared\")")
+                ],
+                "ChatSession.swift": [("history.reconcile(page)", "SwitchTrace.mark(\"apply_start\"); history.reconcile(page); SwitchTrace.mark(\"applied\")")]
+            ]
+            let chatView = sources.appendingPathComponent("ChatView.swift")
+            let viewSource = try String(contentsOf: chatView, encoding: .utf8)
+            try viewSource.replacingOccurrences(of: "delayed = true", with: "delayed = true; SwitchTrace.mark(\"hint\")")
+                .replacingOccurrences(of: "ChatWaiting(title: term.title).id(term.id)", with: "ChatWaiting(title: term.title).id(term.id).onAppear { SwitchTrace.mark(\"placeholder\") }")
+                .write(to: chatView, atomically: true, encoding: .utf8)
+            for (file, replacements) in probes {
+                let url = sources.appendingPathComponent(file)
+                var source = try String(contentsOf: url, encoding: .utf8)
+                for (old, new) in replacements {
+                    guard source.contains(old) else { throw CheckFailure(description: "Missing switch probe: " + old) }
+                    source = source.replacingOccurrences(of: old, with: new)
+                }
+                try source.write(to: url, atomically: true, encoding: .utf8)
+            }
             try text("Tests/RenderingHarness.swift").write(to: sources.appendingPathComponent("RenderingHarness.swift"), atomically: true, encoding: .utf8)
             try text("Tests/RenderStateHarness.swift").replacingOccurrences(of: "@main struct", with: "struct").write(to: sources.appendingPathComponent("RenderStateHarness.swift"), atomically: true, encoding: .utf8)
         } else {
@@ -226,11 +250,13 @@ final class NativeChecks {
         try run(["swift", "build", "--jobs", "2", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path], timeout: 600)
         let binary = try run(["swift", "build", "--show-bin-path", "--disable-sandbox", "--cache-path", work.appendingPathComponent("cache").path, "--package-path", root.path, "--scratch-path", root.appendingPathComponent("build").path]).out.trimmingCharacters(in: .whitespacesAndNewlines)
         if rendering {
+            let fixture = work.appendingPathComponent("switch-fixture")
+            try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/SwitchTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
             let configurations: [(String, [String: String])] = ProcessInfo.processInfo.environment["AIRSHIP_RENDER_MATRIX"] == "1"
                 ? [("small", ["AIRSHIP_RENDER_FILES": "4", "AIRSHIP_RENDER_QUICK": "1"]), ("large", [:])]
                 : [("rendering", [:])]
             for (name, settings) in configurations {
-                let environment = ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"].merging(settings) { _, value in value }
+                let environment = ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat", "AIRSHIP_SWITCH_FIXTURE": fixture.path].merging(settings) { _, value in value }
                 let result = try run([URL(fileURLWithPath: binary).appendingPathComponent("Airship").path, work.appendingPathComponent(name + ".json").path], environment: environment, timeout: 300)
                 print(name + "\n" + result.out)
             }

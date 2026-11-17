@@ -272,3 +272,140 @@ Validation: contained `swift build` from `app/` through `Tests/check.sh build`,
 matrix passed. No Cargo or make commands ran. Disposable homes/build products were
 removed after each run. The macOS 26 compiler/SDK, Liquid Glass appearance and the
 founder's exact compositor flicker still need confirmation on macOS 26.
+
+## Session selection and first transcript paint
+
+Measured on this M4 with macOS 15.7.9, Swift 6.1.2 and SDK 15.5, debug builds.
+The matched baseline is `11ed178`. These runs use disposable synthetic conversations,
+not the installed CLI or real runtime homes. The previously reported 30 ms CLI read
+was not remeasured against a real conversation. The synthetic 94 KB page reached
+parsing in 5–6 ms after process startup, confirming that small local pipe reads are
+not the dominant cost here.
+
+`SwitchRendering.swift` drives the sidebar's `ShellState.activate` selection route
+with a four-thread `SidebarView` and `UnitWorkspace` mounted in a native split view. A separate
+synthetic executable serves pre-encoded transcript pages through the production
+`Transcript` follower. Each source conversation has 200 events. The tool-heavy
+source has 134 collapsed tools, each with 500 output lines and 500 diff lines;
+its complete page is 3,323,252 bytes. A 350 ms delayed response represents a slow
+host without contacting one. The warm probe holds that response while checking the
+cached frame, then checks row identities and a less-than-one-point offset change
+when the response arrives. The smaller cold page also has to load 100 older events
+through its cursor while retaining its last row.
+
+Run just these probes with:
+
+```sh
+AIRSHIP_RENDER_SWITCH=1 ./app/Tests/check.sh rendering
+```
+
+The normal rendering matrix includes them as well. Test-only source instrumentation
+records activation, follower launch, process startup, complete page bytes, decoding,
+preparation, delivery and main-thread application. No timing hooks ship in the app.
+A display-link callback forces pending native layout/display and checks nonempty
+visible transcript glyphs for the selected conversation. First paint means the
+first such display callback, not a compositor capture or a measurement of photons
+on screen. The layout interval includes run-loop/display scheduling after model
+application. Warm paint precedes the fresh page, so its refresh stages are separate
+from its selection-to-paint total.
+
+The baseline already restored its memory cache synchronously in Store (up to eight
+inactive conversations plus the active history). It passed the first-frame warm guard on macOS 15; a late cache activation
+was not reproduced here. Activation now precedes publishing the selected target,
+and `open()` no longer activates history from the SwiftUI task. Cold activation
+also establishes waiting state immediately, avoiding the empty-conversation welcome
+message before the task starts. While waiting, the selected conversation title is
+visible immediately; the loading label appears only after 150 ms and is cancelled
+when content arrives. Fast loads do not flash that label.
+
+The large-page bottleneck was repeated newline scanning: each incoming chunk made
+`consume` scan the entire accumulated page again. On both baseline matrix runs,
+about 2,070 ms elapsed before the 3.3 MB page reached parsing. The reader now scans
+only newly appended bytes, retaining the existing record limits, cancellation and
+ordering. Initial pages bypass the 16 ms live-event batching delay. Cold followers
+request the most recent 20 events; warm followers request their cached window size,
+bounded between 20 and 200. Preparation remains on the reader queue. Existing opaque
+cursor pagination supplies older messages on demand. No persisted transcript cache,
+hover prefetch, additional follower or automatic replay was added.
+
+The matched rendering matrix retained its 3,000-event scroll fixture, 800 sidebar
+threads and both explorer sizes. Main-thread milliseconds per posted scroll event:
+
+| Fixture | Chat before → after | Sidebar before → after | Explorer before → after |
+| --- | ---: | ---: | ---: |
+| 500 explorer entries | 15.47 → 14.93 | 40.66 → 38.20 | 11.27 → 10.54 |
+| 20,100 explorer entries | 10.64 → 10.68 | 42.53 → 39.88 | 9.21 → 8.50 |
+
+Both patched matrix sizes passed all viewport and elastic-scrolling guards (178 and
+602 samples). These are individual matched runs, not statistically significant
+claims of scroll acceleration; no scrolling implementation changed. The initial
+pane-only switch probes in those runs measured 54–59 → 44–58 ms for a cold normal
+page and 2,163–2,174 → 71–75 ms for the tool-heavy source. The baseline failed the
+new 100 ms cold-paint guard in both sizes. Warm content was present on the first
+sampled display callback both before and after.
+
+The matched sidebar-route probe measured the following wall-clock milliseconds.
+The warm refresh was deliberately held for 350 ms in both versions. Its cached
+layout interval is selection-to-paint minus activation; refresh stages do not add
+to that paint total. Cold and tool totals include every listed stage.
+
+| Phase | Cold before → after | Warm before → after | Tool-heavy before → after |
+| --- | ---: | ---: | ---: |
+| Activation | 0.79 → 0.39 | 0.94 → 0.56 | 0.62 → 0.25 |
+| SwiftUI task / launch scheduling | 29.24 → 27.46 | 38.82 → 41.64 | 24.50 → 14.48 |
+| Process startup | 0.84 → 0.59 | 0.61 → 0.50 | 0.76 → 0.56 |
+| Complete page bytes / framing | 6.97 → 3.42 | 373.79 → 365.09 | 2032.26 → 5.65 |
+| Decode | 1.00 → 0.11 | 2.86 → 1.90 | 13.29 → 1.53 |
+| Preparation on reader queue | 11.16 → 0.89 | 21.86 → 18.00 | 8.99 → 0.94 |
+| Delivery wait | 17.75 → 0.07 | 19.59 → 0.16 | 20.71 → 0.08 |
+| Main-thread application | 4.15 → 0.07 | 0.71 → 0.42 | 18.75 → 1.85 |
+| First layout / display scheduling | 11.73 → 7.42 | 38.47 → 41.37 | 21.79 → 27.22 |
+| Selection → first transcript paint | 83.63 → 40.43 | 39.41 → 41.93 | 2141.67 → 52.55 |
+
+The cold response shrank from 94,194 to 9,534 bytes, excluding the newline; the
+tool-heavy response shrank from 3,323,251 to 346,905 bytes. The warm test paged in
+older history before leaving, so it retained and refreshed 120 prepared rows after
+the change, versus 200 before. Both warm probes had visible target glyphs on the
+first display callback, retained row identities and passed the scroll-position
+check. This does not establish a warm latency improvement; the baseline already
+passed on macOS 15.
+
+A separate patched reader probe requested the complete 200-event, 3.3 MB tool page:
+bytes/framing took 42.57 ms versus 2,032.26 ms in the baseline sidebar probe. That
+isolates the framing improvement from the smaller initial request. The guard allows
+150 ms for this full-page read. The simulated slow-host transcript painted at
+484.92 → 407.13 ms; the patched placeholder and delayed loading-label checks passed.
+The baseline failed the cold tool-paint guard and the new placeholder checks.
+`RenderStateHarness` additionally observes selection publication and requires the
+cached history to have activated already, directly guarding the old Store ordering.
+
+The final matrix, with the sidebar-route probes and three refresh frames checked,
+passed both sizes. Cold normal paint was 53.10/57.82 ms, tool-heavy paint was
+58.89/78.42 ms and warm paint was 42.38/41.10 ms. Both full-page framing probes
+passed at 43.72/42.27 ms. The scroll table above uses this final run. All six scroll
+means remain below the previously published explorer-lane results; full-size chat
+is 0.04 ms above this lane's matched baseline, within the observed run variation.
+An intervening run during another build failed the existing explorer guard at
+17.74 ms and measured sidebar scrolling at 92.02 ms. Its switch checks passed.
+That report was retained before deleting its disposable build; the final repeat after that build finished passed the unchanged guards.
+
+Validation completed through contained Swift builds and `Tests/check.sh rendering`:
+the matched baseline matrix, sidebar-only baseline and patched probes, and the final
+two-size matrix. The final matrix includes the new selection-publication check,
+first-frame warm visibility, three refresh frames, cursor pagination, delayed remote
+placeholder and full-page framing checks. `git diff --check` passed. No Cargo or
+make commands ran.
+
+`Tests/check.sh full` was started but interrupted when shared free disk space fell
+below the requested 5 GB floor. Its disposable build was removed immediately; free
+space continued falling and later recovered only to about 4.8 GiB. No remaining
+build directories from this task were found. The full suite did not finish, and
+`Tests/check.sh harnesses` was not run. The rendering matrix did finish before this
+disk constraint; the interrupted full build is not a test pass or a code failure.
+Only small timing reports were retained outside the checkout.
+
+SDK 15.5 compilation and macOS 15 rendering were exercised. SDK 26 and a Swift 6.2+
+toolchain are not installed here, so SDK 26 compilation, Liquid Glass appearance
+and the reported macOS 26 compositor symptom remain unverified. The change adds no
+SDK-26-only APIs. Live SSH latency, real runtime transcripts and installed-app
+behavior were not exercised; the slow-host probe is a contained delay fixture.
