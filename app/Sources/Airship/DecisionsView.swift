@@ -24,8 +24,8 @@ enum NeedsItem: Identifiable {
     }
     static func matches(_ item: NeedsItem, _ store: AirshipStore) -> Bool {
         switch item {
-        case .decision(let host, let d): return store.matchesFilter(any: [d.question, d.asker?.unit, d.asker?.label, host, store.label(host)])
-        case .dialog(let host, let target, let b, _, _, _): return store.matchesFilter(any: [target, b.kindLabel, b.text, host, store.label(host)])
+        case .decision(let host, let d): return store.matchesFilter(any: [d.question, d.asker?.unit.flatMap { store.unit(host, $0)?.visibleTitle }, d.asker?.unit, d.asker?.label, host, store.label(host)])
+        case .dialog(let host, let target, let b, _, _, _): return store.matchesFilter(any: [store.unit(host, target)?.visibleTitle, target, b.kindLabel, b.text, host, store.label(host)])
         }
     }
 }
@@ -58,7 +58,7 @@ struct DecisionCard: View {
     @FocusState private var focusedChoice: Int?
 
     static func meta(_ d: Decision, host: String, store: AirshipStore) -> String {
-        let who = d.asker?.unit ?? d.asker?.label.map { "\($0) (external)" } ?? "operator"
+        let who = d.asker?.unit.map { store.unit(host, $0)?.visibleTitle ?? $0 } ?? d.asker?.label.map { "\($0) (external)" } ?? "operator"
         let age = Fmt.elapsed(since: d.created)
         return "\(who) · \(store.label(host))" + (age.isEmpty ? "" : " · \(age) ago")
     }
@@ -257,7 +257,7 @@ struct DialogCard: View {
                     Text(title).textStyle(.heading)
                         .lineLimit(3).help(title)
                         .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-                    Text("\(target) · \(store.label(host))" + (blocked.since.map { " · \(Fmt.elapsed(since: $0)) ago" } ?? "") + (adoptFirst ? " · adopts the pane first" : ""))
+                    Text("\(owner?.visibleTitle ?? target) · \(store.label(host))" + (blocked.since.map { " · \(Fmt.elapsed(since: $0)) ago" } ?? "") + (adoptFirst ? " · adopts the pane first" : ""))
                         .textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
                         .help(adoptFirst ? "Airship takes over the pane in place; nothing restarts" : "\(target) · \(store.label(host))")
                 }

@@ -242,7 +242,7 @@ struct UnitComposerBar: View {
         switch id {
         case "explorer": store.toggleExplorer()
         case "copy": copyText(unit.dir ?? "~")
-        case "shell": store.openShell(term.host, term.target, title: term.title)
+        case "shell": store.openShell(term.host, term.target, title: store.displayTitle(term))
         case "new": store.beginNew(host: term.host, folder: unit.dir)
         default:
             guard id.hasPrefix("move|") else { return }

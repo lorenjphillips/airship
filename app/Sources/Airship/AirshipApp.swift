@@ -144,7 +144,7 @@ struct ShellMenus: Commands {
             if !units.isEmpty {
                 Divider()
                 ForEach(Array(units.enumerated()), id: \.offset) { i, pair in
-                    Button(pair.1.displayName) { ShellActions.perform(.unitN, store, n: i + 1) }
+                    Button(pair.1.visibleTitle) { ShellActions.perform(.unitN, store, n: i + 1) }
                         .keyboardShortcut(KeyEquivalent(Character("\(i + 1)")), modifiers: Shortcuts.find(.unitN).chord!.mods.event)
                 }
             }
@@ -355,7 +355,7 @@ struct RootView: View {
 
     private var title: String {
         if store.pendingSession != nil { return "New thread" }
-        if let t = store.terminal { return t.title }
+        if let t = store.terminal { return store.unit(t.host, t.target)?.visibleTitle ?? t.title }
         return shell.page.title
     }
     private var titleBinding: Binding<String> {
@@ -364,7 +364,7 @@ struct RootView: View {
     private func renameShownUnit(_ proposed: String) {
         let name = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !store.mock, store.pendingSession == nil, let target = store.terminal, let unit = store.unitForDisplay(target),
-              store.canMutate(target.host), !name.isEmpty, name != unit.displayName else { return }
+              store.canMutate(target.host), !name.isEmpty, name != unit.visibleTitle else { return }
         let host = target.host
         Task { await store.rename(unit, host: host, to: name) }
     }

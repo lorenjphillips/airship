@@ -342,9 +342,9 @@ struct ConversationBinding: Codable, Equatable {
 }
 
 struct Unit: Codable, Equatable, Identifiable {
+    var title: String?; var title_source: String?; var visibleTitle: String { title.flatMap { $0.isEmpty ? nil : $0 } ?? displayName }
     var id: String?
-    var name: String?
-    var host: String?
+    var name: String?; var host: String?
     var role: String?
     var kind: String?
     var result: JSONValue?
@@ -481,10 +481,10 @@ struct Decision: Codable, Equatable, Identifiable {
 }
 
 struct HistoryEntry: Codable, Equatable, Identifiable {
+    var title: String?; var title_source: String?; var visibleTitle: String { title ?? name ?? id ?? "Session" }
     var id: String?
     var host: String?
-    var name: String?
-    var role: String?
+    var name: String?; var role: String?
     var runtime: String?
     var cwd: String?
     var session_id: String?

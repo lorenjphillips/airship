@@ -533,3 +533,5 @@ terminal-cache eviction, adversarial PDF framework allocation and long-duration
 viewer idle/pressure behavior remain unverified. Dense 64 KiB Markdown and wrapped
 single-line publication were not separately benchmarked. The bounded
 cache counter is not a claim that PDFKit's internal allocations have a hard cap.
+
+The `titled-rows-dark.png` and `titled-rows-light.png` entries show a conversation title in the sidebar, using the original unit identifier for selection and terminal attachment. The long title exercises single-line truncation.

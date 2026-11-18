@@ -208,11 +208,11 @@ struct ViewerWorkspaceView<Session: View>: View {
                         Button("Files (\(viewer.tabs.count))") { viewer.showFiles() }.fixedSize()
                         Spacer(minLength: 0)
                         if geometry.size.width >= 400 * ZoomState.shared.scale {
-                            Text(term.title).lineLimit(1).foregroundStyle(P.text3)
+                            Text(store.displayTitle(term)).lineLimit(1).foregroundStyle(P.text3)
                             if let activity = store.unitForDisplay(term)?.activity { Text(activity).foregroundStyle(P.text3).lineLimit(1) }
                         } else {
                             AIconMenu(help: "Session details") {
-                                Text(term.title)
+                                Text(store.displayTitle(term))
                                 if let activity = store.unitForDisplay(term)?.activity { Text(activity) }
                             }
                         }

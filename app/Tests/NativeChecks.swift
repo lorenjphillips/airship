@@ -239,7 +239,7 @@ final class NativeChecks {
             let chatView = sources.appendingPathComponent("ChatView.swift")
             let viewSource = try String(contentsOf: chatView, encoding: .utf8)
             try viewSource.replacingOccurrences(of: "delayed = true", with: "delayed = true; SwitchTrace.mark(\"hint\")")
-                .replacingOccurrences(of: "ChatWaiting(title: term.title).id(term.id)", with: "ChatWaiting(title: term.title).id(term.id).onAppear { SwitchTrace.mark(\"placeholder\") }")
+                .replacingOccurrences(of: "ChatWaiting(title: store.displayTitle(term)).id(term.id)", with: "ChatWaiting(title: store.displayTitle(term)).id(term.id).onAppear { SwitchTrace.mark(\"placeholder\") }")
                 .write(to: chatView, atomically: true, encoding: .utf8)
             for (file, replacements) in probes {
                 let url = sources.appendingPathComponent(file)

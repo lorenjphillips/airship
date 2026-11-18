@@ -412,6 +412,16 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
 
     @MainActor static func main() async throws {
         _ = NSApplication.shared
+        let titleRunner = DataRunner()
+        let titleStore = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: titleRunner, feedsEnabled: false)
+        let titled = Unit(title: "Automatic title", title_source: "local", name: "stable-unit", runtime: "codex", unit_id: "stable-id")
+        titleStore.frames["box-a"] = HostStatus(id: "box-a", units: [titled])
+        let renamed = await titleStore.rename(titled, host: "box-a", to: "Chosen title")
+        check(renamed.succeeded && titleRunner.calls.contains(["title", "stable-id", "Chosen title"]))
+        check(titleStore.frames["box-a"]?.units?.first?.displayName == "stable-unit")
+        check(titleStore.frames["box-a"]?.units?.first?.visibleTitle == "Chosen title")
+        _ = await titleStore.rename(titled, host: "box-a", to: "")
+        check(titleRunner.calls.contains(["title", "stable-id", "--clear"]))
         await testDeadHostNeverStarvesOtherHostsOrKinds()
         try await testSlowReadTimesOutQuicklyWithoutBlockingAnotherHost()
         try testSnapshotCacheRoundTripsPerHostAndMockWritesNothing()

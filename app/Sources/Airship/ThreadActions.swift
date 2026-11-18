@@ -40,26 +40,15 @@ extension ChatSession {
 }
 
 extension AirshipStore {
+    func displayTitle(_ target: TermTarget) -> String { unit(target.host, target.target)?.visibleTitle ?? target.title }
     @discardableResult func rename(_ unit: Unit, host: String, to name: String, silent: Bool = true) async -> Envelope {
-        let previous = unit.displayName
-        let result = await action(["rename", unit.commandTarget, name], host: host, silent: silent)
+        let args = ["title", unit.commandTarget] + (name.isEmpty ? ["--clear"] : [name])
+        let result = await action(args, host: host, silent: silent)
         guard result.succeeded else { return result }
-        let renamed = result.data?["unit"]?["name"]?.string ?? result.data?["name"]?.string ?? name
-        guard renamed != previous else { return result }
-        var updated = unit
-        updated.name = renamed
-        if let index = frames[host]?.units?.firstIndex(where: { $0.displayName == previous && $0.unit_id == unit.unit_id }) {
-            frames[host]?.units?[index].name = renamed
-            if let listed = frames[host]?.units?[index] { updated = listed }
+        if let index = frames[host]?.units?.firstIndex(where: { $0.commandTarget == unit.commandTarget }) {
+            frames[host]?.units?[index].title = result.data?["unit"]?["title"]?.string ?? (name.isEmpty ? nil : name)
+            frames[host]?.units?[index].title_source = result.data?["unit"]?["title_source"]?.string ?? (name.isEmpty ? nil : "manual")
         }
-        let before = host + "|" + previous, after = host + "|" + renamed
-        if let mode = terminalModes[before] { terminalModes[after] = mode; terminalModes[before] = nil }
-        guard let shown = terminal, shown.id == before else { return result }
-        let terminalMode = showsTerminal(shown)
-        ShellState.shared.selection = .unit(host: host, name: renamed)
-        openTerminal(host, renamed, unit: updated)
-        terminals.release(before)
-        if let opened = terminal, showsTerminal(opened) != terminalMode { terminalModes[opened.id] = terminalMode }
         return result
     }
 }

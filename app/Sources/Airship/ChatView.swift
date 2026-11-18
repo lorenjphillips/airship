@@ -90,7 +90,7 @@ struct ChatPane: View {
                                 .frame(maxWidth: .infinity)
                         }
                         if chat.loading && chat.history.items.isEmpty {
-                            ChatWaiting(title: term.title).id(term.id)
+                            ChatWaiting(title: store.displayTitle(term)).id(term.id)
                         } else if store.canCompose(term) && chat.inputs.isEmpty && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
@@ -189,7 +189,7 @@ struct ChatPane: View {
         }
         .background(P.canvas)
         .clipped()
-        .accessibilityLabel("Conversation with \(term.title)")
+        .accessibilityLabel("Conversation with \(store.displayTitle(term))")
         .task(id: commandIdentity + "|\(slashRequested)|\(store.canCompose(term))") {
             commands.invalidate(commandIdentity)
             if store.canCompose(term) && slashRequested { await commands.load(term, identity: commandIdentity, store: store) }

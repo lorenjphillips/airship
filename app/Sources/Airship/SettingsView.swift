@@ -95,6 +95,7 @@ struct SettingsView: View {
             ASettingsRow("Hold ⌘Q to quit", info: "A tap of ⌘Q shows a reminder instead of quitting; hold it for a second to quit. Quit from the menu or the Dock quits at once.", alignment: .center) {
                 ASwitch(holdToQuit ? "On" : "Off", isOn: $holdToQuit)
             }
+            TitleSettings()
             ASettingsRow("Notifications", alignment: .center) {
                 HStack(spacing: Space.x8) {
                     ADot(color: P.tone(notifications.tone).dot, size: 6)

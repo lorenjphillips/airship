@@ -44,7 +44,7 @@ import ScreenCaptureKit
         try document.dataRepresentation()!.write(to: pdf)
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"], runner: ViewerFixtureRunner(), feedsEnabled: false)
         store.inventory = [InventoryHost(id: "fixture", local: true)]
-        let unit = Unit(name: "viewer-session", runtime: "codex", activity: "working", session_id: "synthetic", dir: root.path)
+        let unit = Unit(title: "Improve search results and navigation", title_source: "local", name: "viewer-session", runtime: "codex", activity: "working", session_id: "synthetic", dir: root.path)
         store.frames["fixture"] = HostStatus(id: "fixture", units: [unit])
         store.openTerminal("fixture", "viewer-session")
         store.chat.close(); store.connection = .connected; store.feedUp = true; store.lastSeen["fixture"] = Date()
@@ -83,6 +83,8 @@ import ScreenCaptureKit
         for appearance in ["dark", "light"] {
             while viewer.active != nil { viewer.close() }
             ThemeState.shared.choose("airship-" + appearance)
+            await RenderingHarness.settle(0.1)
+            try await snapshot(window, to: output.appendingPathComponent("titled-rows-\(appearance).png"))
             for (name, file) in [("code", code), ("markdown", markdown), ("image", picture), ("pdf", pdf), ("huge", huge)] {
                 store.lastSeen["fixture"] = Date()
                 store.openViewer(file.path)

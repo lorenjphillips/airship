@@ -266,7 +266,7 @@ private struct TerminalHost: NSViewRepresentable {
         self.onClose = onClose
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 800, height: 520),
                               styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
-        window.title = "Shell · \(term.title) · \(store.label(term.host))"
+        window.title = "Shell · \(store.displayTitle(term)) · \(store.label(term.host))"
         window.isReleasedWhenClosed = false
         window.contentViewController = NSHostingController(rootView: PlainShellPane(term: term).environment(store))
         super.init(window: window)

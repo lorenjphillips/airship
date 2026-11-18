@@ -41,7 +41,7 @@ struct ExplorerPane: View {
 
     private var localPane: some View {
         let currentFolder = cwd
-        let unitTitle = store.terminal?.title
+        let unitTitle = store.terminal.map { store.displayTitle($0) }
         let openPaths = expanded
         let selectedPaths = selection
         return ExplorerTable(rows: listings.rows, revision: listings.revision, root: root, cwd: currentFolder, unitTitle: unitTitle,

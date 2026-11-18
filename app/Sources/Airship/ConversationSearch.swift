@@ -3,6 +3,8 @@ import AppKit
 import Observation
 
 struct HistoryHit: Codable, Identifiable, Equatable {
+    var title: String?
+    var title_source: String?
     var host: String
     var unit: String
     var session_id: String
@@ -207,6 +209,7 @@ struct SearchResults: View {
                         ForEach(search.results.filter { $0.host + ":" + $0.unit == group }) { hit in
                             Button { select(hit) } label: {
                                 VStack(alignment: .leading, spacing: Space.scaled(3)) {
+                                    Text(hit.title ?? hit.unit).textStyle(.captionMedium).lineLimit(1).help(hit.unit)
                                     Text(FindText.snippet(hit, query: query)).textStyle(.body).foregroundStyle(P.text).lineLimit(3).multilineTextAlignment(.leading)
                                     HStack(spacing: Space.x6) {
                                         Text(String(hit.session_id.prefix(8))).textStyle(.caption)
