@@ -152,8 +152,20 @@ pub(super) fn run(
         .map(|value| serde_json::from_str(&value))
         .transpose()?;
     let folded = super::fold::fold(&request.query);
+    let title_matches = references
+        .iter()
+        .filter(|reference| {
+            super::fold::fold(&format!(
+                "{} {}",
+                reference.name,
+                reference.title["title"].as_str().unwrap_or_default()
+            ))
+            .contains(&folded)
+        })
+        .map(index::Reference::key)
+        .collect::<Vec<_>>();
     let (results, next) = timed(&index, || {
-        let mut statement = index.prepare("SELECT v.ts,o.name,o.runtime,o.session,v.id,v.text FROM versions v JOIN owners o ON o.source=v.source WHERE v.born<=?1 AND (v.dead IS NULL OR v.dead>?1) AND instr(v.folded,?2)>0 AND (?3 IS NULL OR (v.ts,o.name,o.session,v.id)<(?3,?4,?5,?6)) ORDER BY v.ts DESC,o.name DESC,o.session DESC,v.id DESC LIMIT ?7")?;
+        let mut statement = index.prepare("SELECT v.ts,o.name,o.runtime,o.session,v.id,v.text FROM versions v JOIN owners o ON o.source=v.source WHERE v.born<=?1 AND (v.dead IS NULL OR v.dead>?1) AND (instr(v.folded,?2)>0 OR v.source IN (SELECT value FROM json_each(?8))) AND (?3 IS NULL OR (v.ts,o.name,o.session,v.id)<(?3,?4,?5,?6)) ORDER BY v.ts DESC,o.name DESC,o.session DESC,v.id DESC LIMIT ?7")?;
         let mut rows = statement.query(params![
             db(snapshot)?,
             folded,
@@ -161,7 +173,8 @@ pub(super) fn run(
             boundary.as_ref().and_then(|b| b[1].as_str()),
             boundary.as_ref().and_then(|b| b[2].as_str()),
             boundary.as_ref().and_then(|b| b[3].as_str()),
-            i64::try_from(request.limit + 1).map_err(|_| invalid())?
+            i64::try_from(request.limit + 1).map_err(|_| invalid())?,
+            serde_json::to_string(&title_matches)?
         ])?;
         let mut results = Vec::new();
         let mut last = None;
@@ -178,7 +191,12 @@ pub(super) fn run(
             let session: String = row.get(3)?;
             let event: String = row.get(4)?;
             last = Some(json!([ts, name, session, event]));
-            results.push(json!({"host":request.host,"unit":name,"runtime":row.get::<_,String>(2)?,"session_id":session,"event_id":event,"ts":ts,"snippet":snippet,"ranges":ranges}));
+            let title = references
+                .iter()
+                .find(|reference| reference.name == name && reference.session == session)
+                .map(|reference| &reference.title)
+                .unwrap_or(&Value::Null);
+            results.push(json!({"title":title["title"],"title_source":title["title_source"],"host":request.host,"unit":name,"runtime":row.get::<_,String>(2)?,"session_id":session,"event_id":event,"ts":ts,"snippet":snippet,"ranges":ranges}));
         }
         Ok((results, more.then_some(last).flatten()))
     })?;

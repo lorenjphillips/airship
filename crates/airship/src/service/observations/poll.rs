@@ -721,6 +721,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     projection.data["input_error"] = json!(turn.input_error);
     projection.data["input_unavailable"] = json!(false);
     projection.data["history_seen"] = json!(turn.history_seen);
+    projection.data["runtime_title"] = json!(turn.title);
     projection.data["continuation"] = json!(turn.continuation);
     projection.data["reconciliation"] = json!(turn.reconciliation);
     projection.data["diagnostic"] = json!(turn.diagnostic);

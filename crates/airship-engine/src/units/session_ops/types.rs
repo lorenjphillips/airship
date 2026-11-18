@@ -1,0 +1,191 @@
+use super::*;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Cycle {
+    pub id: String,
+    pub launch: String,
+    pub session: Option<String>,
+    pub phase: String,
+    pub started: u64,
+    pub operation: Option<String>,
+    pub handoff: String,
+    #[serde(default)]
+    pub handoff_before: Option<(u64, u64, u64, i64, i64)>,
+    pub asks: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct State {
+    #[serde(default)]
+    pub aliases: Vec<String>,
+    #[serde(default)]
+    pub adoption: Option<crate::host::tmux::Adoption>,
+    #[serde(default)]
+    pub alias_launches: BTreeMap<String, String>,
+    #[serde(default)]
+    pub framework_sent_at: u64,
+    pub disabled: bool,
+    pub in_place: bool,
+    pub origin: Option<String>,
+    pub refresh: Option<Cycle>,
+    #[serde(default)]
+    pub cooldown_until: u64,
+    #[serde(default)]
+    pub exited_seen: Option<u64>,
+    #[serde(default)]
+    pub restart_times: Vec<u64>,
+    #[serde(default)]
+    pub restart_launch: Option<String>,
+    #[serde(default)]
+    pub restart_giveup: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub enum Action {
+    Title(Option<String>),
+    Rename { name: String, spec: Box<Spec> },
+    Auto(bool),
+    Refresh(Cycle),
+    Work(Value),
+    Release,
+    Forget(String),
+}
+
+#[derive(Clone, Debug)]
+pub struct Mutation {
+    pub authorization: Authorization,
+    pub generation: String,
+    pub key: RequestKey,
+    pub command: String,
+    pub payload: Value,
+    pub unit: Option<String>,
+    pub revision: u64,
+    pub action: Action,
+    pub dry_run: bool,
+}
+
+#[derive(Clone, Debug)]
+pub enum Request {
+    Titles(crate::titles::Request),
+    WorkFailure {
+        operation: String,
+        error: Value,
+    },
+    RetireAlias {
+        unit: String,
+        alias: String,
+        launch: String,
+    },
+    FrameworkMessage {
+        unit: String,
+        launch: String,
+        min_gap: u64,
+    },
+    AdoptionComplete {
+        operation: String,
+        replacement: String,
+        result: Value,
+    },
+    Adopted {
+        unit: String,
+        launch: String,
+        adoption: crate::host::tmux::Adoption,
+    },
+    Read(String),
+    Claim(String),
+    ClaimAtPolicy {
+        operation: String,
+        policy: u64,
+    },
+    WorkResult {
+        operation: String,
+        result: Value,
+    },
+    Refresh {
+        unit: String,
+        launch: String,
+        expected: Option<String>,
+        cycle: Option<Cycle>,
+        cooldown_until: u64,
+    },
+    Health {
+        unit: String,
+        launch: String,
+        revision: u64,
+        state: Box<State>,
+    },
+    Mutate(Box<Mutation>),
+    Finish {
+        operation: String,
+        result: Value,
+    },
+}
+
+#[derive(Clone, Debug)]
+pub enum Reply {
+    Titles(Value),
+    State(Box<State>),
+    Work(Value),
+    Intent(String),
+    Complete { operation: String, result: Value },
+    Validated,
+}
+
+impl Request {
+    pub(in crate::units) fn changes_state(&self) -> bool {
+        match self {
+            Self::Read(_) => false,
+            Self::Titles(
+                crate::titles::Request::Read(_) | crate::titles::Request::Valid { .. },
+            ) => false,
+            Self::Titles(_) => true,
+            Self::Mutate(mutation) => !mutation.dry_run,
+            Self::WorkFailure { .. }
+            | Self::RetireAlias { .. }
+            | Self::FrameworkMessage { .. }
+            | Self::AdoptionComplete { .. }
+            | Self::Adopted { .. }
+            | Self::Claim(_)
+            | Self::ClaimAtPolicy { .. }
+            | Self::WorkResult { .. }
+            | Self::Refresh { .. }
+            | Self::Health { .. }
+            | Self::Finish { .. } => true,
+        }
+    }
+    pub(in crate::units) fn bytes(&self) -> Result<usize> {
+        Ok(match self {
+            Self::Titles(request) => serde_json::to_vec(request)?.len(),
+            Self::WorkFailure { operation, error } => {
+                operation.len() + serde_json::to_vec(error)?.len()
+            }
+            Self::RetireAlias {
+                unit,
+                alias,
+                launch,
+            } => unit.len() + alias.len() + launch.len(),
+            Self::FrameworkMessage { unit, launch, .. } => unit.len() + launch.len() + 128,
+            Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
+            Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
+            Self::Read(unit) | Self::Claim(unit) => unit.len(),
+            Self::ClaimAtPolicy { operation, .. } => operation.len() + 8,
+            Self::WorkResult { operation, result } => {
+                operation.len() + serde_json::to_vec(result)?.len()
+            }
+            Self::Refresh { unit, cycle, .. } => {
+                unit.len() + serde_json::to_vec(cycle)?.len() + 4096
+            }
+            Self::Health { unit, state, .. } => {
+                unit.len() + serde_json::to_vec(state)?.len() + 4096
+            }
+            Self::Mutate(mutation) => {
+                serde_json::to_vec(&mutation.payload)?.len()
+                    + serde_json::to_vec(&mutation.action)?.len()
+                    + 4096
+            }
+            Self::Finish { operation, result } => {
+                operation.len() + serde_json::to_vec(result)?.len()
+            }
+        })
+    }
+}

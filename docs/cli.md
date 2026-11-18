@@ -1318,6 +1318,18 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: history.
 |---|---|---|
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
 
+## title
+
+Set a conversation display title, or restore automatic naming
+
+Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `target` | true | stable unit target |
+| `text` | false | display title |
+| `--clear` | false | restore automatic naming |
+
 ## rename
 
 Rename a unit

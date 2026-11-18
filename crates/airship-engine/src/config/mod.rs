@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 pub mod document;
 pub mod models;
+mod notification_settings;
 pub mod permissions;
 pub mod write;
 
@@ -230,6 +231,7 @@ impl Config {
                         "context",
                         "tiers",
                         "notify",
+                        "titles",
                         "checkpoints",
                         "moves",
                         "providers",
@@ -382,6 +384,7 @@ fn unknown_warnings(raw: &Value) -> Vec<Warning> {
         "tiers",
         "decisions",
         "notify",
+        "titles",
         "tick",
         "history",
         "tmux",
@@ -407,6 +410,7 @@ fn unknown_warnings(raw: &Value) -> Vec<Warning> {
         "context",
         "tiers",
         "notify",
+        "titles",
         "checkpoints",
         "moves",
         "providers",

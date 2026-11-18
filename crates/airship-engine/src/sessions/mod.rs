@@ -12,6 +12,9 @@ pub const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS retained_usage(unit TEXT NOT NULL,runtime TEXT NOT NULL,data TEXT NOT NULL,observed REAL NOT NULL,PRIMARY KEY(unit,runtime));
 CREATE TABLE IF NOT EXISTS retained_session_purges(unit TEXT NOT NULL,launch TEXT NOT NULL,PRIMARY KEY(unit,launch));
 CREATE TABLE IF NOT EXISTS retained_sessions(unit TEXT NOT NULL,launch TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,name TEXT NOT NULL,host TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,path TEXT,offset INTEGER NOT NULL DEFAULT 0,started INTEGER NOT NULL,observed INTEGER NOT NULL,ended INTEGER,PRIMARY KEY(unit,launch,runtime,session));
+CREATE TRIGGER IF NOT EXISTS forget_conversation_title AFTER DELETE ON retained_sessions WHEN NOT EXISTS(SELECT 1 FROM retained_sessions WHERE unit=OLD.unit AND session=OLD.session) AND NOT EXISTS(SELECT 1 FROM units WHERE id=OLD.unit AND session_id=OLD.session AND closed IS NULL) BEGIN
+ DELETE FROM conversation_titles WHERE unit=OLD.unit AND key='session:'||OLD.session;
+END;
 CREATE INDEX IF NOT EXISTS retained_session_lookup ON retained_sessions(name,runtime,session);
 CREATE TRIGGER IF NOT EXISTS retain_session_insert AFTER INSERT ON units WHEN NEW.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges WHERE unit=NEW.id AND launch=NEW.launch_id) BEGIN
  INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) VALUES(NEW.id,NEW.launch_id,json_extract(NEW.spec,'$.runtime'),NEW.session_id,NEW.name,NEW.host,json_extract(NEW.spec,'$.cwd'),coalesce(json_extract(NEW.spec,'$.launch.env'),'{}'),NEW.started,NEW.started,NEW.closed);

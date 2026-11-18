@@ -230,6 +230,7 @@ pub(crate) fn import_move(
             ],
         )?;
     }
+    crate::titles::import(transaction, &unit.id, &source.spec["display_title"])?;
     transaction.execute("INSERT OR IGNORE INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES(?1,?2,?3,'released',?4)",params![unit.launch_id,unit.operation_id,unit.id,db(now)?])?;
     let bound: bool = transaction.query_row(
         "SELECT EXISTS(SELECT 1 FROM unit_launches WHERE id=?1 AND unit_id=?2)",

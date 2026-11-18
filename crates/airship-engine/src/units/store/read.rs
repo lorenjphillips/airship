@@ -179,6 +179,10 @@ pub(crate) fn history(connection: &Connection, limit: u32) -> Result<Vec<History
         }
         let imported: Option<String> = connection.query_row("SELECT payload FROM unit_history_details WHERE launch=?1",[&row.launch_id],|saved|saved.get(0)).optional()?;
         if let Some(imported) = imported { row.record = serde_json::from_str(&imported)?; }
+        if let Some(session) = row.record["session_id"].as_str() {
+            let key = format!("session:{session}");
+            crate::titles::decorate(connection, &row.unit_id, &key, &mut row.record)?;
+        }
         row.record["unit_id"] = serde_json::json!(row.unit_id);
         row.record["launch_id"] = serde_json::json!(row.launch_id);
         let unsettled = if let Some(value) = delivery_states.get(&row.unit_id) { *value } else {

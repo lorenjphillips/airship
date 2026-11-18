@@ -184,6 +184,8 @@
             {
               "type": "object",
               "properties": {
+        "title": {"type": ["string", "null"], "description": "Conversation display title; identifiers remain stable"},
+        "title_source": {"enum": ["manual", "runtime", "generated", "local", null]},
                 "kind": {
                   "enum": [
                     "operator"

@@ -337,6 +337,16 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
         "DELETE FROM delivery_receipt_owners WHERE unit=?1 AND attempt=?2",
         params![attempt.fence.unit, attempt.id],
     )?;
+    if attempt.decisions.is_empty()
+        && attempt.channel != "draft"
+        && attempt.belongs_to(crate::units::conversation::revision(
+            &tx,
+            &attempt.fence.unit,
+        )?)
+        && crate::titles::input(&tx, &attempt.fence.unit, &attempt.text)?
+    {
+        event(&tx, "unit.title_changed", &attempt.fence.unit, 1, now)?;
+    }
     attempt.confirmed = true;
     attempt.receipt_closed = false;
     attempt.receipt_diagnostic = None;

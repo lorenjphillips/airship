@@ -321,6 +321,7 @@ impl Reader {
             turn.diagnostic
                 .get_or_insert_with(|| "observation budget exhausted".into());
         }
+        turn.title = self.title(input);
         self.reconcile_activity(input, &mut turn);
         turn
     }
@@ -501,6 +502,7 @@ impl Reader {
                         },
                     ));
                 ReadTurn {
+                    title: None,
                     first_input_ready,
                     source_present: before.is_some() || after.is_some(),
                     input_error: identity_error.or_else(|| reader.input_error().map(str::to_owned)),
@@ -651,6 +653,7 @@ impl Reader {
                     diagnostic
                 };
                 ReadTurn {
+                    title: None,
                     first_input_ready,
                     source_present,
                     input_error: identity_error.or_else(|| {

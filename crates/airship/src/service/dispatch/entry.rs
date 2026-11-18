@@ -1,0 +1,36 @@
+use super::*;
+
+pub(in crate::service) async fn dispatch(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    input: Option<&str>,
+) -> ReplyResult {
+    dispatch_secret(service, caller, invocation, key, input, None).await
+}
+
+pub(in crate::service) async fn dispatch_secret(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+    input: Option<&str>,
+    secret_input: Option<airship_protocol::ipc::SecretInput>,
+) -> ReplyResult {
+    let result = dispatch_inner(service, caller, invocation, key, input, secret_input)
+        .await
+        .map_err(|failure| explain(caller, failure));
+    let mut reply = DispatchReply::from_result(result)?;
+    if framework_cmds::is_read(invocation.command) {
+        let home = service.home.clone();
+        let host = service.host.clone();
+        let invocation = invocation.clone();
+        reply.warnings = tokio::task::spawn_blocking(move || {
+            framework_cmds::warnings(&home, &host, &invocation)
+        })
+        .await
+        .map_err(|failure| error("internal", failure.to_string()))?;
+    }
+    Ok(reply)
+}

@@ -738,3 +738,30 @@ unconditional exit-6 refusal of the outer command.
 Queue messages may include `control_receipt` with `kind="clear"`, authenticated next `session_id` and next `conversation_revision`. Such a delivered row acknowledges its original accepted conversation-control operation while retaining its original `session_id` and `conversation_revision`; it has no `native_event_id`. Clients acknowledge that local control input without creating a transcript user event or applying it to another conversation's draft. Ordinary message receipts continue to identify native user events.
 
 History rows may expose `delivery_unsettled` for their retained immutable `unit_id`. Clients offer queue/operation inspection for that unit and preserve the original delivery states. The flag is not permission to resume, edit, cancel or replay closed work; history resume reports `busy` while delivery remains unsettled.
+
+## Conversation display titles
+
+Unit, history and search objects optionally include `title` and `title_source` (`manual`,
+`runtime`, `generated`, `local`, or null). Titles belong to native conversations; unit names,
+IDs, selectors and tmux targets remain stable. Full status frames carry changes through the
+existing event stream. A new conversation starts with its own title; retained history preserves
+its previous title. Clients display `title ?? name`, keep the identifier available, and never
+use the title as a command target or row identity. Search matches titles and unit names as well
+as transcript text.
+
+`airship title TARGET "Improve search results"` sets a manual title (1–120 characters).
+`airship title TARGET --clear` restores automatic naming. The app's Rename action edits this
+display title and offers Use automatic title. The older `rename` command still explicitly
+renames a unit and is separate from conversation naming.
+
+`airship config set titles.mode local` is the default: a conservative local phrase appears on
+confirmed first input, then a runtime-recorded title can replace it. `off` hides automatic titles
+and stops automatic work, preserving manual titles. `generated` additionally permits an isolated
+Claude Code print request after the first exchange: no session persistence, hooks or tools,
+empty MCP configuration, the inexpensive runtime model alias, capped input and output, a
+15-second timeout, one request per minute per host and at most two durable attempts per conversation.
+Manual naming or conversation replacement cancels/fences the result. Generation errors remain
+silent. Custom providers and Codex use local/runtime titles only; no clean cross-version,
+tool-free Codex invocation is assumed. Historical titles backfill one retained session per five
+seconds, with bounded transcript reads and no model request. Clearing a manual title does not
+restart generation that was cancelled by that edit.

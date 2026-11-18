@@ -128,6 +128,10 @@ impl Paths {
         self.home.join("secrets")
     }
 
+    pub fn title_scratch(&self) -> PathBuf {
+        self.home.join("title-work")
+    }
+
     pub fn session_index(&self) -> PathBuf {
         self.home.join("state/transcripts.sqlite3")
     }

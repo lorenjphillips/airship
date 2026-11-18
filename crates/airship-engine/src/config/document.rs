@@ -84,6 +84,7 @@ impl Document {
                 "context",
                 "tiers",
                 "notify",
+                "titles",
                 "checkpoints",
                 "moves",
                 "providers",
@@ -164,6 +165,7 @@ impl Document {
             "context",
             "tiers",
             "notify",
+            "titles",
             "checkpoints",
             "moves",
             "providers",
@@ -433,6 +435,7 @@ fn known_path(parts: &[&str]) -> bool {
             "tiers",
             "decisions",
             "notify",
+            "titles",
             "tick",
             "history",
             "tmux",
@@ -570,6 +573,7 @@ pub fn validate(raw: &Value) -> Result<(), ErrorRecord> {
             "context",
             "tiers",
             "notify",
+            "titles",
             "checkpoints",
             "moves",
         ] {
@@ -593,7 +597,7 @@ pub fn validate(raw: &Value) -> Result<(), ErrorRecord> {
         }
         validate_model_sections(host, &format!("hosts.{id}."))?;
         if let Some(notify) = host.get("notify") {
-            validate_notify(notify, &format!("hosts.{id}.notify"))?;
+            super::notification_settings::validate_notify(notify, &format!("hosts.{id}.notify"))?;
         }
     }
     if raw.get("hosts").is_some_and(|value| !value.is_object()) {
@@ -619,8 +623,18 @@ pub fn validate(raw: &Value) -> Result<(), ErrorRecord> {
     {
         return Err(invalid_key("operator", "at most 40 characters"));
     }
+    if let Some(mode) = raw.get("titles").and_then(|titles| titles.get("mode"))
+        && !mode
+            .as_str()
+            .is_some_and(|mode| ["off", "local", "generated"].contains(&mode))
+    {
+        return Err(error(
+            "invalid_value",
+            "titles.mode must be off, local or generated",
+        ));
+    }
     if let Some(notify) = raw.get("notify") {
-        validate_notify(notify, "notify")?;
+        super::notification_settings::validate_notify(notify, "notify")?;
     }
     if let Some(defaults) = raw["defaults"].as_object() {
         for (key, runtime) in defaults {
@@ -676,30 +690,6 @@ fn validate_shape(key: &str, value: &Value, expected: &Value) -> Result<(), Erro
                 validate_shape(&format!("{key}.{child}"), value, expected)?;
             }
         }
-    }
-    Ok(())
-}
-
-fn validate_notify(value: &Value, key: &str) -> Result<(), ErrorRecord> {
-    if value
-        .get("desktop")
-        .is_some_and(|value| value != "auto" && value != "app" && !value.is_boolean())
-    {
-        return Err(invalid_key(
-            &format!("{key}.desktop"),
-            "must be auto, app or boolean",
-        ));
-    }
-    if value.get("command").is_some_and(|value| {
-        !value.is_null()
-            && !value
-                .as_array()
-                .is_some_and(|values| values.iter().all(Value::is_string))
-    }) {
-        return Err(invalid_key(
-            &format!("{key}.command"),
-            "must be an argv list or null",
-        ));
     }
     Ok(())
 }
@@ -789,7 +779,7 @@ fn validate_model_record(value: &Value, key: &str) -> Result<(), ErrorRecord> {
     Ok(())
 }
 
-fn invalid_key(key: &str, message: &str) -> ErrorRecord {
+pub(super) fn invalid_key(key: &str, message: &str) -> ErrorRecord {
     let mut failure = error("config_invalid", format!("{key}: {message}"));
     failure.details = json!({"path":null,"line":null,"key":key});
     failure
