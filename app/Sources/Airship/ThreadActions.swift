@@ -40,12 +40,18 @@ extension ChatSession {
 }
 
 extension AirshipStore {
-    func displayTitle(_ target: TermTarget) -> String { unit(target.host, target.target)?.visibleTitle ?? target.title }
+    func displayTitle(_ target: TermTarget) -> String {
+        if let hit = historyHit, hit.host == target.host, hit.unit == target.target { return hit.title ?? hit.unit }
+        return unitForDisplay(target)?.visibleTitle ?? target.title
+    }
     @discardableResult func rename(_ unit: Unit, host: String, to name: String, silent: Bool = true) async -> Envelope {
-        let args = ["title", unit.commandTarget] + (name.isEmpty ? ["--clear"] : [name])
+        guard mock || unit.title_edit_supported == true else {
+            return .local("unsupported", "Title editing is unavailable on " + label(host), hint: "Update the Airship service on this host, then refresh.")
+        }
+        let args = ["title", unit.commandTarget] + (name.isEmpty ? ["--clear"] : [name]) + unit.conversationBinding.sendArguments + ["--expected-session", unit.session_id ?? ""]
         let result = await action(args, host: host, silent: silent)
         guard result.succeeded else { return result }
-        if let index = frames[host]?.units?.firstIndex(where: { $0.commandTarget == unit.commandTarget }) {
+        if let index = frames[host]?.units?.firstIndex(where: { $0.commandTarget == unit.commandTarget && $0.conversationBinding == unit.conversationBinding && $0.session_id == unit.session_id }) {
             frames[host]?.units?[index].title = result.data?["unit"]?["title"]?.string ?? (name.isEmpty ? nil : name)
             frames[host]?.units?[index].title_source = result.data?["unit"]?["title_source"]?.string ?? (name.isEmpty ? nil : "manual")
         }

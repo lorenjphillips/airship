@@ -67,7 +67,7 @@ fn apply_action(
                 }
                 Action::Rename { name, spec } => {
                     let prior: String = transaction.query_row(
-                        "SELECT host||':'||name FROM units WHERE id=?1",
+                        "SELECT name FROM units WHERE id=?1",
                         [unit],
                         |row| row.get(0),
                     )?;
@@ -538,7 +538,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                         [unit],
                         |row| row.get(0),
                     )?;
-                    result["unit"] = serde_json::json!({"id":name,"name":name.split_once(':').map(|(_, name)| name).unwrap_or(&name),"unit_id":unit});
+                    result["unit"] = serde_json::json!({"id":name,"name":name.split_once(':').map(|(_, name)| name).unwrap_or(&name),"unit_id":unit,"host":name.split_once(':').map(|(host,_)|host).unwrap_or_default()});
                     crate::titles::decorate(
                         &transaction,
                         unit,

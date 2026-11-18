@@ -14,6 +14,8 @@ pub mod write;
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod title_tests;
 
 pub struct Config {
     pub host: String,

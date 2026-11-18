@@ -85,6 +85,29 @@ pub(in crate::service) async fn dispatch(
     let mut renamed = saved.clone();
     let action = match invocation.command {
         CommandId::Title => {
+            let unit = saved
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+            if invocation
+                .arguments
+                .get("launch_id")
+                .is_some_and(|launch| launch.as_str() != Some(unit.launch_id.as_str()))
+                || invocation
+                    .arguments
+                    .get("conversation_revision")
+                    .is_some_and(|revision| revision.as_u64() != Some(unit.conversation_revision))
+                || invocation
+                    .arguments
+                    .get("expected_session")
+                    .is_some_and(|session| {
+                        session.as_str() != Some(unit.session_id.as_deref().unwrap_or_default())
+                    })
+            {
+                return Err(error(
+                    "busy",
+                    "The conversation changed; reopen the title editor",
+                ));
+            }
             let title = text(invocation, "text").trim();
             if flag(invocation, "clear") {
                 if !title.is_empty() {

@@ -754,14 +754,28 @@ as transcript text.
 display title and offers Use automatic title. The older `rename` command still explicitly
 renames a unit and is separate from conversation naming.
 
-`airship config set titles.mode local` is the default: a conservative local phrase appears on
-confirmed first input, then a runtime-recorded title can replace it. `off` hides automatic titles
-and stops automatic work, preserving manual titles. `generated` additionally permits an isolated
-Claude Code print request after the first exchange: no session persistence, hooks or tools,
-empty MCP configuration, the inexpensive runtime model alias, capped input and output, a
-15-second timeout, one request per minute per host and at most two durable attempts per conversation.
-Manual naming or conversation replacement cancels/fences the result. Generation errors remain
-silent. Custom providers and Codex use local/runtime titles only; no clean cross-version,
-tool-free Codex invocation is assumed. Historical titles backfill one retained session per five
-seconds, with bounded transcript reads and no model request. Clearing a manual title does not
-restart generation that was cancelled by that edit.
+`airship config set titles.mode local` is the default. A local phrase appears on confirmed
+input; a greeting can refine when a useful topic arrives. Native titles override local titles,
+and manual titles override every automatic candidate. Local text is a heuristic, not redaction:
+private topics can remain visible in the app. Notifications use unit identifiers.
+
+`off` hides automatic candidates and stops automatic work, preserving manual titles.
+Generated requests are disabled for every runtime because no verified hook-free invocation
+is available. A saved `generated` setting behaves as local naming. No title request sends
+user or assistant excerpts, credentials, or other data to a model, runtime process, account,
+or provider. No raw generation seeds are retained. There is no model charge for naming.
+Claude and Codex support native names and local derivation. Other runtimes support local
+names when Airship observes confirmed input. Unsupported or absent native metadata leaves
+the last known title in place; explicit native clears restore the next candidate.
+
+Historical backfill uses an indexed, durable progress queue with bounded reads, five-second
+spacing, and hourly retries for unavailable files. Transcript updates requeue work immediately;
+completed entries do not require periodic history scans. Unusable input does not finalize a
+generic title. All candidates survive moves. Provisional title state binds transactionally and
+is pruned when its launch or conversation ends.
+
+Units advertise `title_edit_supported` when fenced title edits are available. Clients must
+check this before enabling editing and pass `--launch-id`, `--conversation-revision`, and
+`--expected-session` from the displayed unit. Empty expected-session means not yet bound.
+A stale edit fails instead of targeting a replacement conversation. Title-only search returns
+one conversation hit with an empty event ID, including while transcript indexing is pending.

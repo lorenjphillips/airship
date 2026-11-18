@@ -6,6 +6,9 @@ pub(super) const TITLE: CommandSpec = command! {
     args: &[
         arg!("target", [], Target, "stable unit target", required: true, dynamic_choices: Some("units")),
         arg!("text", [], String, "display title"),
+        arg!("launch_id", ["--launch-id"], String, "expected launch identifier"),
+        arg!("conversation_revision", ["--conversation-revision"], Int, "expected conversation revision"),
+        arg!("expected_session", ["--expected-session"], String, "expected native session; empty before binding"),
         arg!("clear", ["--clear"], Bool, "restore automatic naming"),
     ],
     dry_run: true,

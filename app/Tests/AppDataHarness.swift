@@ -417,11 +417,25 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
         let titled = Unit(title: "Automatic title", title_source: "local", name: "stable-unit", runtime: "codex", unit_id: "stable-id")
         titleStore.frames["box-a"] = HostStatus(id: "box-a", units: [titled])
         let renamed = await titleStore.rename(titled, host: "box-a", to: "Chosen title")
-        check(renamed.succeeded && titleRunner.calls.contains(["title", "stable-id", "Chosen title"]))
+        check(renamed.succeeded && titleRunner.calls.contains(["title", "stable-id", "Chosen title", "--expected-session", ""]))
         check(titleStore.frames["box-a"]?.units?.first?.displayName == "stable-unit")
         check(titleStore.frames["box-a"]?.units?.first?.visibleTitle == "Chosen title")
         _ = await titleStore.rename(titled, host: "box-a", to: "")
-        check(titleRunner.calls.contains(["title", "stable-id", "--clear"]))
+        check(titleRunner.calls.contains(["title", "stable-id", "--clear", "--expected-session", ""]))
+        titleRunner.delay = 50_000_000
+        let late = Task { await titleStore.rename(titled, host: "box-a", to: "Stale title") }
+        try await Task.sleep(nanoseconds: 10_000_000)
+        var replacement = titled
+        replacement.session_id = "replacement"
+        replacement.title = "Replacement conversation"
+        titleStore.frames["box-a"]?.units = [replacement]
+        _ = await late.value
+        check(titleStore.frames["box-a"]?.units?.first?.title == "Replacement conversation")
+        let oldService = AirshipStore(env: [:], runner: titleRunner, feedsEnabled: false)
+        let beforeUnsupported = titleRunner.calls.count
+        let unsupported = await oldService.rename(titled, host: "box-a", to: "Unavailable")
+        check(unsupported.code == "unsupported" && titleRunner.calls.count == beforeUnsupported)
+        oldService.shutdown(); titleStore.shutdown()
         await testDeadHostNeverStarvesOtherHostsOrKinds()
         try await testSlowReadTimesOutQuicklyWithoutBlockingAnotherHost()
         try testSnapshotCacheRoundTripsPerHostAndMockWritesNothing()

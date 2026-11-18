@@ -456,7 +456,7 @@ fn known_host_path(parts: &[&str]) -> bool {
     match parts {
         [
             "models" | "context" | "tiers" | "notify" | "checkpoints" | "moves" | "providers"
-            | "terminal",
+            | "terminal" | "titles",
             ..,
         ] => known_path(parts),
         ["repos", _] => true,
@@ -623,15 +623,23 @@ pub fn validate(raw: &Value) -> Result<(), ErrorRecord> {
     {
         return Err(invalid_key("operator", "at most 40 characters"));
     }
-    if let Some(mode) = raw.get("titles").and_then(|titles| titles.get("mode"))
-        && !mode
-            .as_str()
-            .is_some_and(|mode| ["off", "local", "generated"].contains(&mode))
-    {
-        return Err(error(
-            "invalid_value",
-            "titles.mode must be off, local or generated",
-        ));
+    for (scope, value) in std::iter::once(("titles".to_owned(), &raw["titles"])).chain(
+        raw["hosts"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(id, host)| (format!("hosts.{id}.titles"), &host["titles"])),
+    ) {
+        if let Some(mode) = value.get("mode")
+            && !mode
+                .as_str()
+                .is_some_and(|mode| ["off", "local", "generated"].contains(&mode))
+        {
+            return Err(invalid_key(
+                &scope,
+                "mode must be off, local or generated (generation is unavailable)",
+            ));
+        }
     }
     if let Some(notify) = raw.get("notify") {
         super::notification_settings::validate_notify(notify, "notify")?;

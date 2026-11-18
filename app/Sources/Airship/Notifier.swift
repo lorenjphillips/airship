@@ -40,6 +40,7 @@ enum NotificationState: String {
     private var live: Set<String> = []
     private var epoch = Date()
     private var checked = Date()
+    static func conversationTitle(_ unit: Unit, host: String) -> String { unit.displayName + " · " + host }
     static let silence: TimeInterval = 30
     static let gap: TimeInterval = 60
     init(url: URL?, enabled: Bool) {
@@ -75,7 +76,7 @@ enum NotificationState: String {
                 focus[id] = { decisionFocus(String(key.dropFirst("decision:".count))) }
             } else { focus[id] = { handler(event.unit) } }
             guard ledger.take(host: host, seq: seq) else { continue }
-            post(id: id, title: event.unit.map { name in "\(frame.units?.first(where: { $0.displayName == name })?.visibleTitle ?? frame.history?.first(where: { $0.name == name })?.visibleTitle ?? name) · \(host)" } ?? event.title ?? host, body: event.body ?? event.title ?? event.type ?? "Needs you", urgent: event.level == "urgent", quiet: event.level == "quiet")
+            post(id: id, title: event.unit.map { "\($0) · \(host)" } ?? event.title ?? host, body: event.body ?? event.title ?? event.type ?? "Needs you", urgent: event.level == "urgent", quiet: event.level == "quiet")
         }
         if let pct = frame.metrics?.memoryFreePercent, pct < 15 { appEvent(key: "memory:\(host)", title: "Memory low · \(host)", body: "\(String(format: "%.0f", pct))% free") }
         else { ledger.keys.remove("memory:\(host)") }
@@ -83,7 +84,7 @@ enum NotificationState: String {
             let key = NotificationLedger.laneKey(host: host, unit: unit.displayName, started: unit.started)
             if ledger.take(key: key) {
                 focus[key] = { handler(unit.displayName) }
-                post(id: key, title: "\(unit.visibleTitle) · \(host)", body: unit.last_message ?? (unit.activity == "failed" ? "Lane failed" : "Lane finished"), urgent: false, quiet: true)
+                post(id: key, title: Self.conversationTitle(unit, host: host), body: unit.last_message ?? (unit.activity == "failed" ? "Lane failed" : "Lane finished"), urgent: false, quiet: true)
             }
         }
         save()

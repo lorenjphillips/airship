@@ -229,7 +229,7 @@ pub async fn dispatch(
                 Err(failure) if failure.code == "partial" => failure.details,
                 Err(failure) => return Err(failure),
             };
-            refresh_path(service).await?;
+            super::titles::refresh_path(service).await?;
             if invocation.command == CommandId::HostAdd && flag(invocation, "no_deploy") {
                 data["deployed"] = json!(false);
                 return Ok((data, None));
@@ -760,7 +760,7 @@ pub(super) async fn apply_host(
         DbReply::HostApplied(result) => {
             let data = result?;
             if invocation.options.get("dry_run") != Some(&json!(true)) {
-                refresh_path(service).await?;
+                super::titles::refresh_path(service).await?;
             }
             if let Some(peers) = body
                 .and_then(|body| serde_json::from_str::<Value>(body).ok())
@@ -865,34 +865,4 @@ pub(super) async fn rotate_controller(
             .store(false, std::sync::atomic::Ordering::Release);
     }
     result
-}
-
-async fn refresh_path(service: &Service) -> Result<(), ErrorRecord> {
-    if let Some(context) = &service.units {
-        let temporary = std::env::var_os("TMUX_TMPDIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/tmp"));
-        let socket = context
-            .launcher
-            .server
-            .socket()
-            .path(service.uid, &temporary);
-        match std::fs::symlink_metadata(socket) {
-            Err(failure) if failure.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(failure) => return Err(error("unreachable", failure.to_string())),
-            Ok(_) => {}
-        }
-        context
-            .launcher
-            .server
-            .on_blocking_pool(|server| {
-                if server.read().running()? {
-                    server.refresh_path()?;
-                }
-                Ok(())
-            })
-            .await
-            .map_err(|failure| error("unreachable", failure.to_string()))?;
-    }
-    Ok(())
 }

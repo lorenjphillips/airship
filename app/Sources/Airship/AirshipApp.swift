@@ -355,7 +355,7 @@ struct RootView: View {
 
     private var title: String {
         if store.pendingSession != nil { return "New thread" }
-        if let t = store.terminal { return store.unit(t.host, t.target)?.visibleTitle ?? t.title }
+        if let t = store.terminal { return store.displayTitle(t) }
         return shell.page.title
     }
     private var titleBinding: Binding<String> {
@@ -363,7 +363,7 @@ struct RootView: View {
     }
     private func renameShownUnit(_ proposed: String) {
         let name = proposed.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !store.mock, store.pendingSession == nil, let target = store.terminal, let unit = store.unitForDisplay(target),
+        guard !store.mock, store.pendingSession == nil, store.historyHit == nil, let target = store.terminal, let unit = store.unitForDisplay(target),
               store.canMutate(target.host), !name.isEmpty, name != unit.visibleTitle else { return }
         let host = target.host
         Task { await store.rename(unit, host: host, to: name) }

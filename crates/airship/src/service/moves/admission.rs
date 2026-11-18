@@ -163,7 +163,7 @@ pub(super) async fn admit_move(
                 let (on_move, resume_note) = move_policy(service, &saved)?;
                 let display_title = airship_engine::titles::request(
                     &service.writer,
-                    airship_engine::titles::Request::Read(saved.id.clone()),
+                    airship_engine::titles::Request::Export(saved.id.clone()),
                 )
                 .await
                 .map_err(storage_error)?;

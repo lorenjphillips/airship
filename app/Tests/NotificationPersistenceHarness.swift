@@ -10,6 +10,10 @@ enum Shell {
 
 @main struct NotificationPersistenceHarness {
     @MainActor static func main() throws {
+        for content in ["My recovery code is maple-cedar-elm", "The PIN is 731", "Use passphrase amber meadow lake"] {
+            let unit = Unit(title: content, title_source: "local", name: "fixture")
+            precondition(Notifier.conversationTitle(unit, host: "box") == "fixture · box")
+        }
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         let notifier = Notifier(url: url, enabled: false)
         let start = Date()

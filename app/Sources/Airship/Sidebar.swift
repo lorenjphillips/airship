@@ -259,7 +259,7 @@ struct UnitSidebarRow: View, Equatable {
         HStack(spacing: 8) {
             StatusGlyph(info: ActivityInfo(activity, reason: unit.reason, since: activitySince, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
             HStack(spacing: 6) {
-                Text(unit.visibleTitle).help(unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
+                Text(unit.visibleTitle).help(unit.visibleTitle + " · " + unit.displayName).accessibilityLabel(unit.visibleTitle + " · " + unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
                 if let account = unit.account, let runtime = unit.runtime, LaunchResolver.multipleAccounts(store.launchCatalog.snapshot, host: host, runtime: runtime) {
@@ -424,7 +424,7 @@ struct PanelUnitDetails: View {
     var body: some View {
         let info = ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime)
         VStack(alignment: .leading, spacing: 8) {
-            Text(unit.visibleTitle).help(unit.displayName).font(AType.heading.font)
+            Text(unit.visibleTitle).help(unit.visibleTitle + " · " + unit.displayName).accessibilityLabel(unit.visibleTitle + " · " + unit.displayName).font(AType.heading.font)
             Text(info.tooltip).font(AType.small.font).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
             let specs = [unit.runtime.map { $0 == "codex" ? "Codex" : $0 == "claude" ? "Claude" : $0 }, unit.model, unit.effort, unit.ctx_limit.map { l in (unit.ctx_tokens.map { "\(Fmt.tokens($0)) of " } ?? "") + Fmt.tokens(l) }].compactMap { $0 }
             if !specs.isEmpty { Text(specs.joined(separator: " · ")).font(AType.small.font).lineLimit(2) }

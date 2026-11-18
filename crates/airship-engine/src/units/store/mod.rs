@@ -780,6 +780,7 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                 "UPDATE units SET session_id=?1,spec=?2,revision=revision+1 WHERE id=?3",
                 params![session, payload, unit],
             )?;
+            crate::titles::bind(&transaction, &unit)?;
             transaction.execute("INSERT INTO unit_session_bindings VALUES(?1,?2,?3) ON CONFLICT(launch) DO UPDATE SET session=excluded.session,evidence=excluded.evidence",params![launch,session,serde_json::to_string(&evidence)?])?;
             transaction.execute("INSERT INTO unit_launch_specs VALUES(?1,?2) ON CONFLICT(launch) DO UPDATE SET spec=excluded.spec",params![launch,payload])?;
             transaction.execute(

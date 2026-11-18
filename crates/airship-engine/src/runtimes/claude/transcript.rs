@@ -152,6 +152,7 @@ fn command_markup(body: &str) -> Option<Option<String>> {
 #[derive(Clone, Debug)]
 pub struct Parser {
     pub title: Option<String>,
+    pub(crate) custom_title_seen: bool,
     session_id: String,
     full: bool,
     raw_user_text: bool,
@@ -171,6 +172,7 @@ impl Parser {
     pub fn new(session_id: &str) -> Self {
         Self {
             title: None,
+            custom_title_seen: false,
             session_id: session_id.into(),
             full: false,
             raw_user_text: false,
@@ -284,13 +286,19 @@ impl Parser {
             self.session_mismatch = true;
             return Vec::new();
         }
-        if self.title.is_none() {
-            let title = match record["type"].as_str() {
-                Some("custom-title") => record["customTitle"].as_str(),
-                Some("summary") => record["summary"].as_str(),
-                _ => None,
-            };
-            self.title = title.and_then(crate::titles::candidate);
+        match record["type"].as_str() {
+            Some("custom-title") => {
+                self.custom_title_seen = true;
+                self.title = record["customTitle"]
+                    .as_str()
+                    .and_then(crate::titles::candidate);
+            }
+            Some("summary") if !self.custom_title_seen => {
+                self.title = record["summary"]
+                    .as_str()
+                    .and_then(crate::titles::candidate);
+            }
+            _ => {}
         }
         let bytes = record.to_string().len();
         let content = record["message"]["content"].as_array();

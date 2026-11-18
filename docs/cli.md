@@ -1328,6 +1328,9 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 |---|---|---|
 | `target` | true | stable unit target |
 | `text` | false | display title |
+| `--launch-id` | false | expected launch identifier |
+| `--conversation-revision` | false | expected conversation revision |
+| `--expected-session` | false | expected native session; empty before binding |
 | `--clear` | false | restore automatic naming |
 
 ## rename

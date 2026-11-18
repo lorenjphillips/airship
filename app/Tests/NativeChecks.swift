@@ -77,7 +77,7 @@ final class NativeChecks {
 
     func harnesses() throws {
         let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
-        func sources(_ names: [String]) -> [String] { names.map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path } }
+        func sources(_ names: [String]) -> [String] { (names + (names.contains("Model") ? ["ConversationBinding"] : [])).map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path } }
         func harness(_ name: String) -> String { app.appendingPathComponent("Tests/" + name + ".swift").path }
         let protocolSources = sources(["Model", "CLI", "Feed", "CLIInstall"])
         try compile("protocol", sources: protocolSources + sources(["ModelDisplay"]) + [labels, harness("ProtocolHarness")])
@@ -127,7 +127,7 @@ final class NativeChecks {
         }
         let labels = try scratch("MoveActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
         let moveState = try scratch("MoveState.swift", "import Foundation\n" + slice(text("Sources/Airship/Moves.swift"), from: "struct MoveSource:", to: "enum MovePhase"))
-        try compile("moves", sources: [app.appendingPathComponent("Sources/Airship/Model.swift").path, labels, moveState, app.appendingPathComponent("Tests/MoveHarness.swift").path])
+        try compile("moves", sources: [app.appendingPathComponent("Sources/Airship/Model.swift").path, app.appendingPathComponent("Sources/Airship/ConversationBinding.swift").path, labels, moveState, app.appendingPathComponent("Tests/MoveHarness.swift").path])
     }
 
     func shortcuts() throws {
@@ -203,13 +203,19 @@ final class NativeChecks {
     }
 
     func drafts() throws {
-        try compile("drafts", sources: ["Sources/Airship/Model.swift", "Sources/Airship/ConversationDrafts.swift", "Tests/DraftHarness.swift"].map { app.appendingPathComponent($0).path })
+        try compile("drafts", sources: ["Sources/Airship/Model.swift", "Sources/Airship/ConversationBinding.swift", "Sources/Airship/ConversationDrafts.swift", "Tests/DraftHarness.swift"].map { app.appendingPathComponent($0).path })
     }
 
     func transcript() throws {
         let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
-        let sources = ["Model", "CLI", "Feed", "CLIInstall", "Transcript", "Markdown", "ChatHistory"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
+        let sources = ["Model", "ConversationBinding", "CLI", "Feed", "CLIInstall", "Transcript", "Markdown", "ChatHistory"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
         try compile("transcript", sources: sources + [labels, app.appendingPathComponent("Tests/TranscriptHarness.swift").path], arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
+    }
+
+    func notifications() throws {
+        let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
+        let sources = ["Model", "ConversationBinding", "Notifier"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
+        try compile("notifications", sources: sources + [labels, app.appendingPathComponent("Tests/NotificationPersistenceHarness.swift").path], arguments: [work.appendingPathComponent("ledger.json").path])
     }
 
     func fullHarness(rendering: Bool = false) throws {
@@ -299,6 +305,7 @@ struct NativeChecksMain {
         let checks = NativeChecks(work: URL(fileURLWithPath: CommandLine.arguments[1]))
         let mode = CommandLine.arguments.dropFirst(2).first ?? "harnesses"
         switch mode {
+        case "notifications": try checks.notifications()
         case "viewer": try checks.viewer()
         case "viewer-pdf": try checks.viewerPDF()
         case "harnesses": try checks.harnesses()

@@ -534,4 +534,4 @@ viewer idle/pressure behavior remain unverified. Dense 64 KiB Markdown and wrapp
 single-line publication were not separately benchmarked. The bounded
 cache counter is not a claim that PDFKit's internal allocations have a hard cap.
 
-The `titled-rows-dark.png` and `titled-rows-light.png` entries show a conversation title in the sidebar, using the original unit identifier for selection and terminal attachment. The long title exercises single-line truncation.
+The title rendering matrix includes `titled-rows-dark.png`, `titled-rows-light.png`, and narrow variants, with long, duplicate, and generic titles. These are planned output names, not verified images. The audit follow-up attempted the contained rendering build on SDK 15.5, but its disk-reserve guard stopped compilation before images were produced. No title-layout screenshot has been inspected. SDK 26 rendering remains unverified.

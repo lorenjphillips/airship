@@ -116,6 +116,7 @@ pub(super) fn run(
     let (root, mut snapshot, references, warnings, prepared, boundary) =
         saved(&index, &token, &scope)?;
     let references: Vec<index::Reference> = serde_json::from_str(&references)?;
+    let title_hits = super::title_search::hits(&references, &request);
     let prepared = usize::try_from(prepared).map_err(|_| invalid())?;
     if prepared > references.len() {
         return Err(invalid());
@@ -143,7 +144,7 @@ pub(super) fn run(
         )?;
         if !complete {
             return Ok(
-                json!({"results":[],"complete":false,"before":token,"cursor":token,"warnings":warnings}),
+                json!({"results":title_hits.iter().take(request.limit).collect::<Vec<_>>(),"complete":false,"before":token,"cursor":token,"warnings":warnings}),
             );
         }
     }
@@ -152,20 +153,8 @@ pub(super) fn run(
         .map(|value| serde_json::from_str(&value))
         .transpose()?;
     let folded = super::fold::fold(&request.query);
-    let title_matches = references
-        .iter()
-        .filter(|reference| {
-            super::fold::fold(&format!(
-                "{} {}",
-                reference.name,
-                reference.title["title"].as_str().unwrap_or_default()
-            ))
-            .contains(&folded)
-        })
-        .map(index::Reference::key)
-        .collect::<Vec<_>>();
     let (results, next) = timed(&index, || {
-        let mut statement = index.prepare("SELECT v.ts,o.name,o.runtime,o.session,v.id,v.text FROM versions v JOIN owners o ON o.source=v.source WHERE v.born<=?1 AND (v.dead IS NULL OR v.dead>?1) AND (instr(v.folded,?2)>0 OR v.source IN (SELECT value FROM json_each(?8))) AND (?3 IS NULL OR (v.ts,o.name,o.session,v.id)<(?3,?4,?5,?6)) ORDER BY v.ts DESC,o.name DESC,o.session DESC,v.id DESC LIMIT ?7")?;
+        let mut statement = index.prepare("SELECT ts,name,runtime,session,id,text FROM (SELECT v.ts,o.name,o.runtime,o.session,v.id,v.text FROM versions v JOIN owners o ON o.source=v.source WHERE v.born<=?1 AND (v.dead IS NULL OR v.dead>?1) AND instr(v.folded,?2)>0 UNION ALL SELECT 0,json_extract(value,'$.unit'),json_extract(value,'$.runtime'),json_extract(value,'$.session_id'),'',json_extract(value,'$.snippet') FROM json_each(?8)) WHERE (?3 IS NULL OR (ts,name,session,id)<(?3,?4,?5,?6)) ORDER BY ts DESC,name DESC,session DESC,id DESC LIMIT ?7")?;
         let mut rows = statement.query(params![
             db(snapshot)?,
             folded,
@@ -174,7 +163,7 @@ pub(super) fn run(
             boundary.as_ref().and_then(|b| b[2].as_str()),
             boundary.as_ref().and_then(|b| b[3].as_str()),
             i64::try_from(request.limit + 1).map_err(|_| invalid())?,
-            serde_json::to_string(&title_matches)?
+            serde_json::to_string(&title_hits)?
         ])?;
         let mut results = Vec::new();
         let mut last = None;
@@ -196,7 +185,7 @@ pub(super) fn run(
                 .find(|reference| reference.name == name && reference.session == session)
                 .map(|reference| &reference.title)
                 .unwrap_or(&Value::Null);
-            results.push(json!({"title":title["title"],"title_source":title["title_source"],"host":request.host,"unit":name,"runtime":row.get::<_,String>(2)?,"session_id":session,"event_id":event,"ts":ts,"snippet":snippet,"ranges":ranges}));
+            results.push(json!({"title":title["title"],"title_source":title["title_source"],"host":request.host,"unit":name,"runtime":row.get::<_,String>(2)?,"session_id":session,"event_id":event,"ts":if event.is_empty() {None} else {Some(ts)},"snippet":snippet,"ranges":ranges}));
         }
         Ok((results, more.then_some(last).flatten()))
     })?;
