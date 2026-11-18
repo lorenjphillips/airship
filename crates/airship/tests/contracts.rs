@@ -16,7 +16,7 @@ use airship_protocol::{
     schema,
 };
 use serde_json::{Value, json};
-use std::{collections::BTreeSet, path::Path};
+use std::collections::BTreeSet;
 
 fn args(words: &[&str]) -> Vec<String> {
     words.iter().map(|v| (*v).into()).collect()
@@ -71,15 +71,15 @@ fn minimal(spec: &CommandSpec, selected: Option<&ArgSpec>) -> Vec<String> {
 }
 #[test]
 fn catalog_and_all_arguments_parse() {
-    assert_eq!(catalog::COMMANDS.len(), 162);
-    assert_eq!(CommandId::ALL.len(), 162);
+    assert_eq!(catalog::COMMANDS.len(), 163);
+    assert_eq!(CommandId::ALL.len(), 163);
     assert_eq!(
         catalog::COMMANDS
             .iter()
             .map(|s| s.id.wire())
             .collect::<BTreeSet<_>>()
             .len(),
-        162
+        163
     );
     let mut tested = 0;
     for spec in catalog::COMMANDS {
@@ -126,7 +126,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 416);
+    assert_eq!(tested, 422);
 }
 
 #[test]
@@ -217,37 +217,6 @@ fn envelope_shapes() -> Result<(), Box<dyn std::error::Error>> {
         event: json!({"type":"phase"}),
     };
     assert!(serde_json::to_value(event)?.get("ok").is_none());
-    Ok(())
-}
-#[test]
-fn schema_bytes_match_reference() -> Result<(), Box<dyn std::error::Error>> {
-    assert_eq!(schema::SCHEMAS.len(), 49);
-    let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
-    for (name, source) in schema::SCHEMAS {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join(format!("tests/fixtures/reference-schemas/{name}.json"));
-        if !additions["schemas"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|v| v == name)
-        {
-            if additions["schema_fields"].get(*name).is_some() {
-                let mut native: Value = serde_json::from_str(source)?;
-                let reference: Value = serde_json::from_slice(&std::fs::read(path)?)?;
-                remove_schema_fields(name, &mut native, &reference)?;
-                assert_eq!(native, reference, "{name}");
-            } else {
-                assert_eq!(source.as_bytes(), std::fs::read(path)?, "{name}");
-            }
-        } else {
-            assert!(
-                !path.exists(),
-                "native schema already present in reference: {name}"
-            );
-        }
-        let _: Value = serde_json::from_str(source)?;
-    }
     Ok(())
 }
 #[test]
@@ -436,59 +405,6 @@ fn native_service_operation_catalog() -> Result<(), Box<dyn std::error::Error>> 
         assert!(!spec.agent_safe);
         assert!(spec.dry_run);
         assert!(spec.operator_only);
-    }
-    Ok(())
-}
-
-fn remove_schema_fields(
-    name: &str,
-    native: &mut Value,
-    reference: &Value,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let additions: Value = serde_json::from_str(include_str!("fixtures/native-additions.json"))?;
-    for (pointer, expected) in additions["schema_fields"][name]
-        .as_object()
-        .ok_or("missing schema additions")?
-    {
-        if let Some(additions) = expected.as_array() {
-            let values = native
-                .pointer_mut(pointer)
-                .and_then(Value::as_array_mut)
-                .ok_or("missing extended values")?;
-            let prior = reference
-                .pointer(pointer)
-                .and_then(Value::as_array)
-                .ok_or("missing reference values")?;
-            for value in additions {
-                assert_eq!(values.iter().filter(|saved| *saved == value).count(), 1);
-                assert!(!prior.contains(value));
-            }
-            values.retain(|value| !additions.contains(value));
-            assert_eq!(values, prior);
-        } else if let Some(field) = expected.as_str() {
-            let values = native
-                .pointer_mut(pointer)
-                .and_then(Value::as_array_mut)
-                .ok_or("missing required fields")?;
-            assert_eq!(values.iter().filter(|value| *value == field).count(), 1);
-            assert!(
-                !reference
-                    .pointer(pointer)
-                    .and_then(Value::as_array)
-                    .ok_or("missing reference required")?
-                    .contains(expected)
-            );
-            values.retain(|value| value != field);
-        } else {
-            assert_eq!(native.pointer(pointer), Some(expected));
-            assert!(reference.pointer(pointer).is_none());
-            let (parent, field) = pointer.rsplit_once('/').ok_or("bad pointer")?;
-            native
-                .pointer_mut(parent)
-                .and_then(Value::as_object_mut)
-                .ok_or("missing parent")?
-                .remove(field);
-        }
     }
     Ok(())
 }

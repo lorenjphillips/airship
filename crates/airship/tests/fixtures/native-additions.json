@@ -111,6 +111,43 @@
       },
       "/$defs/history/properties/delivery_unsettled": {
         "type": "boolean"
+      },
+      "/$defs/history/properties/title": {
+        "type": [
+          "string",
+          "null"
+        ]
+      },
+      "/$defs/history/properties/title_source": {
+        "enum": [
+          "manual",
+          "runtime",
+          "generated",
+          "local",
+          null
+        ]
+      },
+      "/$defs/status_host/properties/title_settings_supported": {
+        "type": "boolean"
+      },
+      "/$defs/unit/properties/title": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Conversation display title; identifiers remain stable"
+      },
+      "/$defs/unit/properties/title_source": {
+        "enum": [
+          "manual",
+          "runtime",
+          "generated",
+          "local",
+          null
+        ]
+      },
+      "/$defs/unit/properties/title_edit_supported": {
+        "type": "boolean"
       }
     },
     "unit": {
@@ -167,6 +204,25 @@
       },
       "/$defs/history/properties/delivery_unsettled": {
         "type": "boolean"
+      },
+      "/$defs/unit/properties/title": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Conversation display title; identifiers remain stable"
+      },
+      "/$defs/unit/properties/title_source": {
+        "enum": [
+          "manual",
+          "runtime",
+          "generated",
+          "local",
+          null
+        ]
+      },
+      "/$defs/unit/properties/title_edit_supported": {
+        "type": "boolean"
       }
     },
     "move-report": {
@@ -203,6 +259,22 @@
       },
       "/$defs/history/properties/delivery_unsettled": {
         "type": "boolean"
+      },
+      "/$defs/history/properties/title": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Conversation display title; identifiers remain stable"
+      },
+      "/$defs/history/properties/title_source": {
+        "enum": [
+          "manual",
+          "runtime",
+          "generated",
+          "local",
+          null
+        ]
       }
     },
     "queue": {
@@ -314,6 +386,35 @@
     "move-show": {
       "/$defs/move_row/properties/unit_id": {
         "type": "string"
+      }
+    },
+    "search": {
+      "/$defs/hit/properties/title": {
+        "type": [
+          "string",
+          "null"
+        ],
+        "description": "Conversation display title; identifiers remain stable"
+      },
+      "/$defs/hit/properties/title_source": {
+        "enum": [
+          "manual",
+          "runtime",
+          "generated",
+          "local",
+          null
+        ]
+      }
+    }
+  },
+  "schema_replacements": {
+    "search": {
+      "/$defs/hit/properties/ts/type": {
+        "before": "number",
+        "after": [
+          "number",
+          "null"
+        ]
       }
     }
   }

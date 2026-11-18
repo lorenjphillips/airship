@@ -247,6 +247,7 @@ import ScreenCaptureKit
         await RenderingHarness.settle(0.1)
         RenderingHarness.check(window.firstResponder is PromptTextView, "final close restores the native session composer")
         viewer.suspend()
+        try await TitleRendering.run(window, output: output)
         print("Viewer screenshots: " + output.path)
     }
     static func snapshot(_ window: NSWindow, to path: URL) async throws {

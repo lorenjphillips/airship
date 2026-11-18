@@ -337,7 +337,7 @@ import Observation
         close(); history.reset(); currentTarget = target.id; loading = true; failure = nil; ended = false
         contextSession = hit.session_id; contextAnchor = hit.event_id
         let active = token
-        command = ["transcript", hit.unit, "--session", hit.session_id, "--tail", "40"] + (hit.event_id.isEmpty ? [] : ["--around", hit.event_id])
+        command = ["transcript", hit.unit, "--session", hit.session_id] + (hit.event_id.isEmpty ? [] : ["--around", hit.event_id]) + ["--tail", "40"]
         let result = await read(command, host: hit.host, store: store)
         guard active == token, store.terminal?.id == target.id else { return }
         loading = false

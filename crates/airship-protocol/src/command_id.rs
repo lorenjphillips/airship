@@ -443,6 +443,7 @@ impl CommandId {
         Self::Restart,
         Self::Refresh,
         Self::Close,
+        Self::Title,
         Self::Rename,
         Self::Auto,
         Self::Set,

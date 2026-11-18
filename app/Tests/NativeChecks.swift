@@ -81,6 +81,7 @@ final class NativeChecks {
         func harness(_ name: String) -> String { app.appendingPathComponent("Tests/" + name + ".swift").path }
         let protocolSources = sources(["Model", "CLI", "Feed", "CLIInstall"])
         try compile("protocol", sources: protocolSources + sources(["ModelDisplay"]) + [labels, harness("ProtocolHarness")])
+        try compile("title-compatibility", sources: protocolSources + [labels, harness("TitleCompatibilityHarness")])
         try compile("installer", sources: protocolSources + [labels, harness("CLIInstallHarness")])
         try transcript()
         try drafts()
@@ -117,6 +118,22 @@ final class NativeChecks {
         let fixture = work.appendingPathComponent("explorer-fixture")
         try FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
         try compile("explorer", sources: [explorer, app.appendingPathComponent("Sources/Airship/ExplorerWatcher.swift").path, app.appendingPathComponent("Sources/Airship/FileWatchBroker.swift").path, app.appendingPathComponent("Tests/ExplorerListingHarness.swift").path], arguments: [fixture.path])
+    }
+
+    func titleCompatibility() throws {
+        let reference = ProcessInfo.processInfo.environment["AIRSHIP_COMPAT_REF"] ?? "main"
+        let revision = try run(["git", "rev-parse", reference]).out.trimmingCharacters(in: .whitespacesAndNewlines)
+        func prior(_ name: String) throws -> String {
+            try run(["git", "show", revision + ":app/Sources/Airship/" + name + ".swift"]).out
+        }
+        let labels = try write("ActivityLabels.swift", slice(prior("Activity"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
+        let files = try run(["git", "ls-tree", "-r", "--full-tree", "--name-only", revision, "app/Sources/Airship"]).out.split(separator: "\n")
+        let names = ["Model", "CLI", "Feed", "CLIInstall"] + (files.contains("app/Sources/Airship/ConversationBinding.swift") ? ["ConversationBinding"] : [])
+        let sources = try names.map { name in
+            try write("Prior" + name + ".swift", prior(name))
+        }
+        try compile("old-app-title-compatibility", sources: sources + [labels, app.appendingPathComponent("Tests/TitleCompatibilityHarness.swift").path], extra: ["-D", "OLD_APP"])
+        print("Old app protocol revision: " + revision)
     }
 
     func moves() throws {
@@ -232,6 +249,7 @@ final class NativeChecks {
             let viewerText = sources.appendingPathComponent("ViewerText.swift")
             try String(contentsOf: viewerText, encoding: .utf8).replacingOccurrences(of: "final class ViewerTextView: NSTextView {", with: "final class ViewerTextView: NSTextView {\n    override func draw(_ dirtyRect: NSRect) { super.draw(dirtyRect); ViewerDrawProbe.record(self) }").write(to: viewerText, atomically: true, encoding: .utf8)
             try text("Tests/ViewerRendering.swift").write(to: sources.appendingPathComponent("ViewerRendering.swift"), atomically: true, encoding: .utf8)
+            try text("Tests/TitleRendering.swift").write(to: sources.appendingPathComponent("TitleRendering.swift"), atomically: true, encoding: .utf8)
             try text("Tests/SwitchRendering.swift").write(to: sources.appendingPathComponent("SwitchRendering.swift"), atomically: true, encoding: .utf8)
             let probes: [String: [(String, String)]] = [
                 "Transcript.swift": [
@@ -240,13 +258,10 @@ final class NativeChecks {
                     ("if let parsed = TranscriptParser.parse(line)", "SwitchTrace.mark(\"bytes\"); SwitchTrace.record(\"page_bytes\", Double(line.count)); if let parsed = TranscriptParser.parse(line)"),
                     ("prepare(page.events ?? [])", "SwitchTrace.mark(\"prepare_start\"); prepare(page.events ?? []); SwitchTrace.mark(\"prepared\")")
                 ],
-                "ChatSession.swift": [("history.reconcile(page)", "SwitchTrace.mark(\"apply_start\"); history.reconcile(page); SwitchTrace.mark(\"applied\")")]
+                "ChatSession.swift": [("history.reconcile(page)", "SwitchTrace.mark(\"apply_start\"); history.reconcile(page); SwitchTrace.mark(\"applied\")")],
+                "ChatWaiting.swift": [("delayed = true", "delayed = true; SwitchTrace.mark(\"hint\")")],
+                "ChatView.swift": [("ChatWaiting(title: store.displayTitle(term)).id(term.id)", "ChatWaiting(title: store.displayTitle(term)).id(term.id).onAppear { SwitchTrace.mark(\"placeholder\") }")]
             ]
-            let chatView = sources.appendingPathComponent("ChatView.swift")
-            let viewSource = try String(contentsOf: chatView, encoding: .utf8)
-            try viewSource.replacingOccurrences(of: "delayed = true", with: "delayed = true; SwitchTrace.mark(\"hint\")")
-                .replacingOccurrences(of: "ChatWaiting(title: store.displayTitle(term)).id(term.id)", with: "ChatWaiting(title: store.displayTitle(term)).id(term.id).onAppear { SwitchTrace.mark(\"placeholder\") }")
-                .write(to: chatView, atomically: true, encoding: .utf8)
             for (file, replacements) in probes {
                 let url = sources.appendingPathComponent(file)
                 var source = try String(contentsOf: url, encoding: .utf8)
@@ -309,6 +324,7 @@ struct NativeChecksMain {
         case "viewer": try checks.viewer()
         case "viewer-pdf": try checks.viewerPDF()
         case "harnesses": try checks.harnesses()
+        case "title-compatibility": try checks.titleCompatibility()
         case "explorer": try checks.explorer()
         case "drafts": try checks.drafts()
         case "transcript": try checks.transcript()
