@@ -15,6 +15,7 @@ pub(in crate::service) async fn dispatch(
     if matches!(
         invocation.command,
         CommandId::Adopt
+            | CommandId::Title
             | CommandId::Rename
             | CommandId::Auto
             | CommandId::Release
@@ -83,6 +84,49 @@ pub(in crate::service) async fn dispatch(
     };
     let mut renamed = saved.clone();
     let action = match invocation.command {
+        CommandId::Title => {
+            let unit = saved
+                .as_ref()
+                .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+            if invocation
+                .arguments
+                .get("launch_id")
+                .is_some_and(|launch| launch.as_str() != Some(unit.launch_id.as_str()))
+                || invocation
+                    .arguments
+                    .get("conversation_revision")
+                    .is_some_and(|revision| revision.as_u64() != Some(unit.conversation_revision))
+                || invocation
+                    .arguments
+                    .get("expected_session")
+                    .is_some_and(|session| {
+                        session.as_str() != Some(unit.session_id.as_deref().unwrap_or_default())
+                    })
+            {
+                return Err(error(
+                    "busy",
+                    "The conversation changed; reopen the title editor",
+                ));
+            }
+            let title = text(invocation, "text").trim();
+            if flag(invocation, "clear") {
+                if !title.is_empty() {
+                    return Err(error("bad_args", "use a title or --clear"));
+                }
+                Action::Title(None)
+            } else {
+                if title.is_empty()
+                    || title.chars().count() > 120
+                    || title.chars().any(char::is_control)
+                {
+                    return Err(error(
+                        "invalid_value",
+                        "title must contain 1 to 120 characters on one line",
+                    ));
+                }
+                Action::Title(Some(title.into()))
+            }
+        }
         CommandId::Auto => Action::Auto(text(invocation, "state") == "on"),
         CommandId::Release => Action::Release,
         CommandId::HistoryForget => Action::Forget(text(invocation, "id").into()),

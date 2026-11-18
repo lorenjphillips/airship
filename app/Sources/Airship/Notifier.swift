@@ -40,6 +40,7 @@ enum NotificationState: String {
     private var live: Set<String> = []
     private var epoch = Date()
     private var checked = Date()
+    static func conversationTitle(_ unit: Unit, host: String) -> String { unit.displayName + " · " + host }
     static let silence: TimeInterval = 30
     static let gap: TimeInterval = 60
     init(url: URL?, enabled: Bool) {
@@ -83,7 +84,7 @@ enum NotificationState: String {
             let key = NotificationLedger.laneKey(host: host, unit: unit.displayName, started: unit.started)
             if ledger.take(key: key) {
                 focus[key] = { handler(unit.displayName) }
-                post(id: key, title: "\(unit.displayName) · \(host)", body: unit.last_message ?? (unit.activity == "failed" ? "Lane failed" : "Lane finished"), urgent: false, quiet: true)
+                post(id: key, title: Self.conversationTitle(unit, host: host), body: unit.last_message ?? (unit.activity == "failed" ? "Lane failed" : "Lane finished"), urgent: false, quiet: true)
             }
         }
         save()

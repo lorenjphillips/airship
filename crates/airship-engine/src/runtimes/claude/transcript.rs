@@ -1,3 +1,5 @@
+mod edit;
+use edit::edit_diff;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -149,6 +151,8 @@ fn command_markup(body: &str) -> Option<Option<String>> {
 
 #[derive(Clone, Debug)]
 pub struct Parser {
+    pub title: Option<String>,
+    pub(crate) custom_title_seen: bool,
     session_id: String,
     full: bool,
     raw_user_text: bool,
@@ -167,6 +171,8 @@ pub struct Parser {
 impl Parser {
     pub fn new(session_id: &str) -> Self {
         Self {
+            title: None,
+            custom_title_seen: false,
             session_id: session_id.into(),
             full: false,
             raw_user_text: false,
@@ -279,6 +285,20 @@ impl Parser {
             self.reconciliation_required = true;
             self.session_mismatch = true;
             return Vec::new();
+        }
+        match record["type"].as_str() {
+            Some("custom-title") => {
+                self.custom_title_seen = true;
+                self.title = record["customTitle"]
+                    .as_str()
+                    .and_then(crate::titles::candidate);
+            }
+            Some("summary") if !self.custom_title_seen => {
+                self.title = record["summary"]
+                    .as_str()
+                    .and_then(crate::titles::candidate);
+            }
+            _ => {}
         }
         let bytes = record.to_string().len();
         let content = record["message"]["content"].as_array();
@@ -561,35 +581,6 @@ impl Parser {
         }
         output
     }
-}
-
-fn edit_diff(path: &str, old: &str, new: &str) -> String {
-    if old == new {
-        return "\n".into();
-    }
-    let before: Vec<_> = old.lines().collect();
-    let after: Vec<_> = new.lines().collect();
-    let range = |len: usize| match len {
-        0 => "0,0".into(),
-        1 => "1".into(),
-        _ => format!("1,{len}"),
-    };
-    let mut patch = format!(
-        "--- a/{path}\n+++ b/{path}\n@@ -{} +{} @@\n",
-        range(before.len()),
-        range(after.len())
-    );
-    for line in before {
-        patch.push('-');
-        patch.push_str(line);
-        patch.push('\n');
-    }
-    for line in after {
-        patch.push('+');
-        patch.push_str(line);
-        patch.push('\n');
-    }
-    patch
 }
 
 type Stamp = (u64, i64, i64, i64, i64);

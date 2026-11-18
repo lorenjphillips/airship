@@ -275,7 +275,7 @@ struct HistoryPane: View {
     struct Row: Identifiable { let id: String; let host: String; let entry: HistoryEntry }
 
     var body: some View {
-        let rows = store.hosts.flatMap { h in (store.frames[h]?.history ?? []).filter { store.matchesFilter($0.name ?? $0.id ?? "") }.map { Row(id: "\(h):\($0.id ?? $0.name ?? "")", host: h, entry: $0) } }
+        let rows = store.hosts.flatMap { h in (store.frames[h]?.history ?? []).filter { store.matchesFilter(any: [$0.name, $0.title, $0.id]) }.map { Row(id: "\(h):\($0.id ?? $0.name ?? "")", host: h, entry: $0) } }
             .sorted { ($0.entry.closed ?? 0) > ($1.entry.closed ?? 0) }
         if rows.isEmpty {
             EmptyState {
@@ -285,7 +285,7 @@ struct HistoryPane: View {
             Table(rows, selection: $selection) {
                 TableColumn("Name") { r in
                     Label {
-                        Text(r.entry.name ?? r.entry.id ?? "Session").lineLimit(1)
+                        Text(r.entry.visibleTitle).help(r.entry.name ?? "").lineLimit(1)
                     } icon: {
                         Image(systemName: r.entry.failed ? "xmark.circle" : "checkmark.circle").foregroundStyle(r.entry.failed ? P.badFg : P.text2)
                     }

@@ -196,6 +196,7 @@ pub(crate) async fn run_inner(
         stop,
     });
     service.jobs.spawn(checkpoints::run(service.clone())).await;
+    service.jobs.spawn(titles::run(service.clone())).await;
     let tick = tick_period();
     let periodic_service = service.clone();
     let mut periodic_stop = service.stop.subscribe();

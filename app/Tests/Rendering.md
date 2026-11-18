@@ -526,10 +526,36 @@ this is explicit in the UI and accessibility description. The split ratio is fix
 tabs, byte/scroll positions, wrap, renderer preference and maximize intent are
 persisted. Memory anchors update immediately; only persistence is delayed.
 
-The macOS 26 compiler/SDK and Liquid Glass appearance remain unverified on this
-macOS 15 host. No SDK-26-only API was added. Manual VoiceOver reading order, actual
+The original viewer audit did not verify the macOS 26 compiler/SDK or Liquid
+Glass appearance on this macOS 15 host. The title follow-up below verifies SDK 26
+compilation. No SDK-26-only API was added. Manual VoiceOver reading order, actual
 compositor hitch tracing, blocked/cold-volume latency, Reduce Motion interaction,
 terminal-cache eviction, adversarial PDF framework allocation and long-duration
 viewer idle/pressure behavior remain unverified. Dense 64 KiB Markdown and wrapped
 single-line publication were not separately benchmarked. The bounded
 cache counter is not a claim that PDFKit's internal allocations have a hard cap.
+
+The title follow-up passed the contained rendering matrix on SDK 15.5: 178 small
+and 602 large viewport samples, both with empty failure lists. Ten title captures
+were inspected in both appearances: wide and narrow sidebar rows, long-title
+truncation, Rename, History and Search. The fixture includes duplicate titles and
+an untitled legacy unit. Its transcript session matches the selected unit, and the
+harness requires a readable conversation before capturing sidebar rows.
+
+The loading-hint probe now instruments `ChatWaiting.swift`, where the delayed state
+lives, and verifies each replacement before building. Historical-selection checks
+cover both anchored transcript hits and title-only hits without an event anchor.
+
+Contained `swift build` passed with Swift 6.1.2 / SDK 15.5 and Swift 6.4.2 / SDK
+26.5. The native harness group and full app harness passed, including 32 historical
+selection and 674 conversation lifecycle checks. SDK 26 rendering remains
+unverified; the captures and rendering measurements use SDK 15.5.
+
+`Tests/check.sh harnesses` includes four status and watch compatibility cases with
+absent, null, present and unknown title metadata. `Tests/check.sh title-compatibility`
+compiles the same cases against a historical decoder from `main`; set
+`AIRSHIP_COMPAT_REF` to choose a specific revision. The follow-up verified the old
+app at `d8c8afcf61097d6805e882195d6aae407ac11c05` against title-bearing snapshots and
+the new app against snapshots without title fields. Unit and session identifiers
+remain stable in both directions. All checks use disposable homes and synthetic
+responses, and successful runs remove their builds.

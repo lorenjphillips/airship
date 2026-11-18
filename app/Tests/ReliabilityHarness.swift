@@ -48,13 +48,13 @@ import Foundation
         let shell = ShellState.shared
         let selected = shell.panel.id, page = shell.page, autofocus = shell.terminalAutofocus
         defer { shell.panel.id = selected; shell.page = page; shell.terminalAutofocus = autofocus }
-        for live in [false, true] {
+        for (live, anchor) in [(false, "anchor"), (true, "anchor"), (false, ""), (true, "")] {
             let runner = ReliabilityRunner()
             runner.transcriptReply = .success(.object(["events": .array([])]))
             let store = AirshipStore(env: [:], runner: runner)
             defer { store.shutdown() }
             if live { store.frames["box-a"] = HostStatus(id: "box-a", units: [Unit(name: "worker", activity: "working")]) }
-            let hit = HistoryHit(host: "box-a", unit: "worker", session_id: "earlier-session", event_id: "anchor", snippet: "retry")
+            let hit = HistoryHit(host: "box-a", unit: "worker", session_id: "earlier-session", event_id: anchor, snippet: "retry")
             store.chat.find.query = "retry"
             store.openHistoryHit(hit)
             let target = store.terminal!
@@ -69,7 +69,8 @@ import Foundation
             ShellActions.perform(.interruptTurn, store); ShellActions.perform(.chatSend, store)
             check(store.chat.find.open && store.chat.draft == "  Keep the live draft.\n", "Disabled history shortcuts retain Find and exact draft")
             check(!store.showsTerminal(target), "History stays in Chat")
-            check(runner.calls == [["transcript", hit.unit, "--session", hit.session_id, "--around", hit.event_id, "--tail", "40"]], "Historical context only reads the captured anchor")
+            let expected = ["transcript", hit.unit, "--session", hit.session_id] + (anchor.isEmpty ? [] : ["--around", anchor]) + ["--tail", "40"]
+            check(runner.calls == [expected], "Historical context only reads the captured session and optional anchor")
             shell.activate(RowID.page(.moves).key, store, focusTerminal: false)
             check(store.terminal == nil && store.historyHit == nil && !store.chat.find.open, "Selecting a different page closes historical context")
         }

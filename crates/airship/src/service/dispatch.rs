@@ -1,39 +1,7 @@
 use super::*;
 
-pub(super) async fn dispatch(
-    service: &Service,
-    caller: &mut VerifiedCaller,
-    invocation: &Invocation,
-    key: Option<airship_protocol::ipc::RequestKey>,
-    input: Option<&str>,
-) -> ReplyResult {
-    dispatch_secret(service, caller, invocation, key, input, None).await
-}
-
-pub(super) async fn dispatch_secret(
-    service: &Service,
-    caller: &mut VerifiedCaller,
-    invocation: &Invocation,
-    key: Option<airship_protocol::ipc::RequestKey>,
-    input: Option<&str>,
-    secret_input: Option<airship_protocol::ipc::SecretInput>,
-) -> ReplyResult {
-    let result = dispatch_inner(service, caller, invocation, key, input, secret_input)
-        .await
-        .map_err(|failure| explain(caller, failure));
-    let mut reply = DispatchReply::from_result(result)?;
-    if framework_cmds::is_read(invocation.command) {
-        let home = service.home.clone();
-        let host = service.host.clone();
-        let invocation = invocation.clone();
-        reply.warnings = tokio::task::spawn_blocking(move || {
-            framework_cmds::warnings(&home, &host, &invocation)
-        })
-        .await
-        .map_err(|failure| error("internal", failure.to_string()))?;
-    }
-    Ok(reply)
-}
+mod entry;
+pub(super) use entry::{dispatch, dispatch_secret};
 
 async fn dispatch_inner(
     service: &Service,
@@ -229,6 +197,7 @@ async fn dispatch_inner(
             | CommandId::Stop
             | CommandId::Restart
             | CommandId::Close
+            | CommandId::Title
             | CommandId::Rename
             | CommandId::Tick
             | CommandId::Reap
@@ -364,6 +333,7 @@ async fn dispatch_inner(
     if matches!(
         invocation.command,
         CommandId::Adopt
+            | CommandId::Title
             | CommandId::Rename
             | CommandId::Auto
             | CommandId::Release

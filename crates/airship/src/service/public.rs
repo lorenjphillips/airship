@@ -91,7 +91,7 @@ pub(super) fn public_operation(operation: Operation) -> Result<Value, ErrorRecor
 }
 
 pub fn empty_host(host: &str, decisions: Vec<Value>, brief: bool) -> Value {
-    let mut data = json!({"id": host, "reachable": true, "capacity": {"slots": 0, "used": 0, "available": 0}, "metrics": {}});
+    let mut data = json!({"id": host, "title_settings_supported":true, "reachable": true, "capacity": {"slots": 0, "used": 0, "available": 0}, "metrics": {}});
     if !brief {
         data["units"] = json!([]);
         data["decisions"] = json!(decisions);

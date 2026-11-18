@@ -9,187 +9,8 @@ CREATE TABLE IF NOT EXISTS unit_session_state(unit TEXT PRIMARY KEY REFERENCES u
 CREATE TABLE IF NOT EXISTS unit_session_intents(operation TEXT PRIMARY KEY REFERENCES operations(id),unit TEXT NOT NULL,revision INTEGER NOT NULL,action TEXT NOT NULL);
 ";
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct Cycle {
-    pub id: String,
-    pub launch: String,
-    pub session: Option<String>,
-    pub phase: String,
-    pub started: u64,
-    pub operation: Option<String>,
-    pub handoff: String,
-    #[serde(default)]
-    pub handoff_before: Option<(u64, u64, u64, i64, i64)>,
-    pub asks: u64,
-}
-
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
-pub struct State {
-    #[serde(default)]
-    pub aliases: Vec<String>,
-    #[serde(default)]
-    pub adoption: Option<crate::host::tmux::Adoption>,
-    #[serde(default)]
-    pub alias_launches: BTreeMap<String, String>,
-    #[serde(default)]
-    pub framework_sent_at: u64,
-    pub disabled: bool,
-    pub in_place: bool,
-    pub origin: Option<String>,
-    pub refresh: Option<Cycle>,
-    #[serde(default)]
-    pub cooldown_until: u64,
-    #[serde(default)]
-    pub exited_seen: Option<u64>,
-    #[serde(default)]
-    pub restart_times: Vec<u64>,
-    #[serde(default)]
-    pub restart_launch: Option<String>,
-    #[serde(default)]
-    pub restart_giveup: bool,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub enum Action {
-    Rename { name: String, spec: Box<Spec> },
-    Auto(bool),
-    Refresh(Cycle),
-    Work(Value),
-    Release,
-    Forget(String),
-}
-
-#[derive(Clone, Debug)]
-pub struct Mutation {
-    pub authorization: Authorization,
-    pub generation: String,
-    pub key: RequestKey,
-    pub command: String,
-    pub payload: Value,
-    pub unit: Option<String>,
-    pub revision: u64,
-    pub action: Action,
-    pub dry_run: bool,
-}
-
-#[derive(Clone, Debug)]
-pub enum Request {
-    WorkFailure {
-        operation: String,
-        error: Value,
-    },
-    RetireAlias {
-        unit: String,
-        alias: String,
-        launch: String,
-    },
-    FrameworkMessage {
-        unit: String,
-        launch: String,
-        min_gap: u64,
-    },
-    AdoptionComplete {
-        operation: String,
-        replacement: String,
-        result: Value,
-    },
-    Adopted {
-        unit: String,
-        launch: String,
-        adoption: crate::host::tmux::Adoption,
-    },
-    Read(String),
-    Claim(String),
-    ClaimAtPolicy {
-        operation: String,
-        policy: u64,
-    },
-    WorkResult {
-        operation: String,
-        result: Value,
-    },
-    Refresh {
-        unit: String,
-        launch: String,
-        expected: Option<String>,
-        cycle: Option<Cycle>,
-        cooldown_until: u64,
-    },
-    Health {
-        unit: String,
-        launch: String,
-        revision: u64,
-        state: Box<State>,
-    },
-    Mutate(Box<Mutation>),
-    Finish {
-        operation: String,
-        result: Value,
-    },
-}
-
-#[derive(Clone, Debug)]
-pub enum Reply {
-    State(Box<State>),
-    Work(Value),
-    Intent(String),
-    Complete { operation: String, result: Value },
-    Validated,
-}
-
-impl Request {
-    pub(super) fn changes_state(&self) -> bool {
-        match self {
-            Self::Read(_) => false,
-            Self::Mutate(mutation) => !mutation.dry_run,
-            Self::WorkFailure { .. }
-            | Self::RetireAlias { .. }
-            | Self::FrameworkMessage { .. }
-            | Self::AdoptionComplete { .. }
-            | Self::Adopted { .. }
-            | Self::Claim(_)
-            | Self::ClaimAtPolicy { .. }
-            | Self::WorkResult { .. }
-            | Self::Refresh { .. }
-            | Self::Health { .. }
-            | Self::Finish { .. } => true,
-        }
-    }
-    pub(super) fn bytes(&self) -> Result<usize> {
-        Ok(match self {
-            Self::WorkFailure { operation, error } => {
-                operation.len() + serde_json::to_vec(error)?.len()
-            }
-            Self::RetireAlias {
-                unit,
-                alias,
-                launch,
-            } => unit.len() + alias.len() + launch.len(),
-            Self::FrameworkMessage { unit, launch, .. } => unit.len() + launch.len() + 128,
-            Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
-            Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
-            Self::Read(unit) | Self::Claim(unit) => unit.len(),
-            Self::ClaimAtPolicy { operation, .. } => operation.len() + 8,
-            Self::WorkResult { operation, result } => {
-                operation.len() + serde_json::to_vec(result)?.len()
-            }
-            Self::Refresh { unit, cycle, .. } => {
-                unit.len() + serde_json::to_vec(cycle)?.len() + 4096
-            }
-            Self::Health { unit, state, .. } => {
-                unit.len() + serde_json::to_vec(state)?.len() + 4096
-            }
-            Self::Mutate(mutation) => {
-                serde_json::to_vec(&mutation.payload)?.len()
-                    + serde_json::to_vec(&mutation.action)?.len()
-                    + 4096
-            }
-            Self::Finish { operation, result } => {
-                operation.len() + serde_json::to_vec(result)?.len()
-            }
-        })
-    }
-}
+mod types;
+pub use types::{Action, Cycle, Mutation, Reply, Request, State};
 
 pub async fn request(writer: &storage::Writer, request: Request) -> Result<Reply> {
     match super::request(writer, super::Request::Session(Box::new(request))).await? {
@@ -233,6 +54,7 @@ fn apply_action(
         action => {
             let unit = unit.ok_or(Error::InvalidRequest("unit"))?;
             match action {
+                Action::Title(title) => crate::titles::manual(transaction, unit, title)?,
                 Action::Refresh(cycle) => {
                     let mut saved = state(transaction, unit)?;
                     saved.refresh = Some(cycle);
@@ -299,6 +121,9 @@ fn apply_action(
 }
 
 pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<Reply> {
+    if let Request::Titles(request) = request {
+        return crate::titles::apply(connection, request, now).map(Reply::Titles);
+    }
     let expected_policy = match &request {
         Request::ClaimAtPolicy { policy, .. } => Some(*policy),
         _ => None,
@@ -308,6 +133,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let reply = match request {
+        Request::Titles(_) => return Err(Error::InvalidRequest("title request")),
         Request::WorkFailure { operation, error } => {
             if transaction.execute("UPDATE unit_session_work SET phase='failed' WHERE operation=?1 AND phase='intended'",[&operation])?!=1 {return Err(Error::RevisionChanged);}
             transaction.execute("UPDATE operations SET phase='failed',outcome='unknown',result=json_set(result,'$.error',json(?1)),updated_at=?2,revision=revision+1 WHERE id=?3",params![error.to_string(),db(now)?,operation])?;
@@ -653,7 +479,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                         return Err(Error::InvalidRequest("refresh"));
                     }
                 }
-                Action::Auto(_) | Action::Work(_) => {}
+                Action::Auto(_) | Action::Title(_) | Action::Work(_) => {}
             }
             if mutation.dry_run {
                 return Ok(Reply::Validated);
@@ -687,8 +513,12 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     now,
                 )?;
                 Reply::Intent(operation)
-            } else if matches!(mutation.action, Action::Auto(_) | Action::Forget(_)) {
-                let result = match &mutation.action {
+            } else if matches!(
+                mutation.action,
+                Action::Auto(_) | Action::Title(_) | Action::Forget(_)
+            ) {
+                let mut result = match &mutation.action {
+                    Action::Title(_) => serde_json::json!({"unit":{}}),
                     Action::Auto(enabled) => {
                         let target: String = transaction.query_row(
                             "SELECT host||':'||name FROM units WHERE id=?1",
@@ -701,6 +531,21 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     _ => return Err(Error::Closed),
                 };
                 apply_action(&transaction, mutation.unit.as_deref(), mutation.action, now)?;
+                if mutation.command == "title" {
+                    let unit = mutation.unit.as_deref().ok_or(Error::NotFound)?;
+                    let name: String = transaction.query_row(
+                        "SELECT host||':'||name FROM units WHERE id=?1",
+                        [unit],
+                        |row| row.get(0),
+                    )?;
+                    result["unit"] = serde_json::json!({"id":name,"name":name.split_once(':').map(|(_, name)| name).unwrap_or(&name),"unit_id":unit,"host":name.split_once(':').map(|(host,_)|host).unwrap_or_default()});
+                    crate::titles::decorate(
+                        &transaction,
+                        unit,
+                        &crate::titles::key(&transaction, unit)?,
+                        &mut result["unit"],
+                    )?;
+                }
                 transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1 WHERE id=?2", params![serde_json::json!({"command":mutation.command,"result":result}).to_string(),operation])?;
                 Reply::Complete { operation, result }
             } else if let Action::Work(payload) = &mutation.action {

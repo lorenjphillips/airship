@@ -129,6 +129,10 @@ pub(crate) fn initialize(
 
 pub(crate) fn clear(db: &Connection, unit: &str, launch: &str, revision: u64) -> Result<()> {
     db.execute(
+        "DELETE FROM conversation_titles WHERE unit=?1 AND key LIKE 'launch:%'",
+        [unit],
+    )?;
+    db.execute(
         "INSERT INTO unit_conversation_facts VALUES(?1,?2,1,0,0,0)",
         params![launch, storage::db(revision)?],
     )?;

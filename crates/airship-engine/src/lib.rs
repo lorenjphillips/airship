@@ -24,5 +24,6 @@ pub mod server;
 pub mod sessions;
 pub mod storage;
 pub mod tick;
+pub mod titles;
 pub mod transport;
 pub mod units;

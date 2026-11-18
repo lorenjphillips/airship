@@ -359,6 +359,8 @@
     "history": {
       "type": "object",
       "properties": {
+        "title": {"type": ["string", "null"]},
+        "title_source": {"enum": ["manual", "runtime", "generated", "local", null]},
         "unit_id": {
           "type": "string"
         },
@@ -869,6 +871,7 @@
     "status_host": {
       "type": "object",
       "properties": {
+        "title_settings_supported": {"type": "boolean"},
         "id": {
           "type": "string"
         },
@@ -1120,6 +1123,9 @@
     "unit": {
       "type": "object",
       "properties": {
+        "title": {"type": ["string", "null"], "description": "Conversation display title; identifiers remain stable"},
+        "title_source": {"enum": ["manual", "runtime", "generated", "local", null]},
+        "title_edit_supported": {"type": "boolean"},
         "unit_id": {
           "type": "string"
         },

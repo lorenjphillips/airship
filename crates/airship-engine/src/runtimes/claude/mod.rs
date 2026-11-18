@@ -140,6 +140,9 @@ fn json_spaced(value: &Value) -> String {
 }
 
 impl super::RuntimeRead for Claude {
+    fn title_command(&self) -> Option<Vec<String>> {
+        super::ReadAdapter::Claude.title_command()
+    }
     fn capabilities(&self) -> std::collections::BTreeSet<String> {
         [
             ("permission_modes", self.capabilities.permission_modes),

@@ -55,6 +55,11 @@ fn units_recover_after_their_terminal_server_dies() -> Result<(), Box<dyn std::e
     if fixture.tmux(&["-V"]).is_none() {
         return Ok(());
     }
+    assert_eq!(
+        fixture.gauges().ok_or("service stopped answering")?["jobs"],
+        2,
+        "checkpoint and title workers are the only persistent jobs"
+    );
     let work = fixture.root.join("work");
     let work = work.to_str().ok_or("temporary path is not text")?;
     succeeded(fixture.run(&[
@@ -88,7 +93,8 @@ fn units_recover_after_their_terminal_server_dies() -> Result<(), Box<dyn std::e
     );
     assert_eq!(
         fixture.gauges().ok_or("service stopped answering")?["jobs"],
-        1
+        2,
+        "terminal recovery must return to the checkpoint and title workers"
     );
     Ok(())
 }

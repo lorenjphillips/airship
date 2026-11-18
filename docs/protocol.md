@@ -738,3 +738,44 @@ unconditional exit-6 refusal of the outer command.
 Queue messages may include `control_receipt` with `kind="clear"`, authenticated next `session_id` and next `conversation_revision`. Such a delivered row acknowledges its original accepted conversation-control operation while retaining its original `session_id` and `conversation_revision`; it has no `native_event_id`. Clients acknowledge that local control input without creating a transcript user event or applying it to another conversation's draft. Ordinary message receipts continue to identify native user events.
 
 History rows may expose `delivery_unsettled` for their retained immutable `unit_id`. Clients offer queue/operation inspection for that unit and preserve the original delivery states. The flag is not permission to resume, edit, cancel or replay closed work; history resume reports `busy` while delivery remains unsettled.
+
+## Conversation display titles
+
+Unit, history and search objects optionally include `title` and `title_source` (`manual`,
+`runtime`, `generated`, `local`, or null). Titles belong to native conversations; unit names,
+IDs, selectors and tmux targets remain stable. Full status frames carry changes through the
+existing event stream. A new conversation starts with its own title; retained history preserves
+its previous title. Clients display `title ?? name`, keep the identifier available, and never
+use the title as a command target or row identity. Search matches titles and unit names as well
+as transcript text.
+
+`airship title TARGET "Improve search results"` sets a manual title (1–120 characters).
+`airship title TARGET --clear` restores automatic naming. The app's Rename action edits this
+display title and offers Use automatic title. The older `rename` command still explicitly
+renames a unit and is separate from conversation naming.
+
+`airship config set titles.mode local` is the default. A local phrase appears on confirmed
+input; a greeting can refine when a useful topic arrives. Native titles override local titles,
+and manual titles override every automatic candidate. Local text is a heuristic, not redaction:
+private topics can remain visible in the app. Notifications use unit identifiers.
+
+`off` hides automatic candidates and stops automatic work, preserving manual titles.
+Generated requests are disabled for every runtime because no verified hook-free invocation
+is available. A saved `generated` setting behaves as local naming. No title request sends
+user or assistant excerpts, credentials, or other data to a model, runtime process, account,
+or provider. No raw generation seeds are retained. There is no model charge for naming.
+Claude and Codex support native names and local derivation. Other runtimes support local
+names when Airship observes confirmed input. Unsupported or absent native metadata leaves
+the last known title in place; explicit native clears restore the next candidate.
+
+Historical backfill uses an indexed, durable progress queue with bounded reads, five-second
+spacing, and hourly retries for unavailable files. Transcript updates requeue work immediately;
+completed entries do not require periodic history scans. Unusable input does not finalize a
+generic title. All candidates survive moves. Provisional title state binds transactionally and
+is pruned when its launch or conversation ends.
+
+Units advertise `title_edit_supported` when fenced title edits are available. Clients must
+check this before enabling editing and pass `--launch-id`, `--conversation-revision`, and
+`--expected-session` from the displayed unit. Empty expected-session means not yet bound.
+A stale edit fails instead of targeting a replacement conversation. Title-only search returns
+one conversation hit with an empty event ID, including while transcript indexing is pending.

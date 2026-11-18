@@ -46,8 +46,9 @@ struct UnitTextSheet: View {
         _message = State(initialValue: UnitMessageDraft(host: host, unit: unit))
     }
     var body: some View {
-        ASheet(rename ? "Rename \(unit.displayName)" : "Send to \(unit.displayName)", subtitle: store.label(host), width: .narrow, busy: rename ? busy : message.busy, onCancel: { dismiss() }) {
-            if rename { AField("Name", text: $text, placeholder: unit.displayName, selectAllOnFocus: true, autofocus: true, onSubmit: submit) }
+        ASheet(rename ? "Rename \(unit.visibleTitle)" : "Send to \(unit.visibleTitle)", subtitle: store.label(host), width: .narrow, busy: rename ? busy : message.busy, onCancel: { dismiss() }) {
+            if rename && !titleSupported { Text("Title editing requires an updated Airship service on " + store.label(host)).textStyle(.small) }
+            if rename { AField("Title", text: $text, placeholder: unit.visibleTitle, selectAllOnFocus: true, autofocus: true, onSubmit: submit).disabled(!titleSupported) }
             else {
                 if let receipt = message.receipt {
                     VStack(alignment: .leading, spacing: Space.x4) {
@@ -66,14 +67,16 @@ struct UnitTextSheet: View {
                     AButton("Inspect message", kind: .quiet, size: .sm, loading: message.inspecting) { Task { await message.inspect(store: store) } }
                 }
             }
-            if rename, let error { ErrorBlock(message: error.error?.message ?? "Rename failed", hint: error.error?.hint, command: "airship " + Shell.join(CLIArgs.full(["rename", unit.commandTarget, text], host: host))) }
+            if rename, let error { ErrorBlock(message: error.error?.message ?? "Rename failed", hint: error.error?.hint, command: "airship " + Shell.join(CLIArgs.full(["title", unit.commandTarget] + (text.isEmpty ? ["--clear"] : [text]), host: host))) }
         } footer: {
-            ASheetActions(primary: rename ? "Rename" : "Send", disabled: rename ? text.isEmpty || busy || sameName : !message.canSubmit, loading: rename ? busy : message.busy,
+            if rename { AButton("Use automatic title", kind: .quiet) { text = ""; submit() }.disabled(busy || !titleSupported) }
+            ASheetActions(primary: rename ? "Rename" : "Send", disabled: rename ? text.isEmpty || busy || sameName || !titleSupported : !message.canSubmit, loading: rename ? busy : message.busy,
                           disabledReason: sameName ? "Same name" : rename ? "Type the new name" : message.receipt?.fenced == true ? "Inspect the previous message before sending again" : "Type a message", onCancel: { dismiss() }, onPrimary: submit)
         }
-        .onAppear { if rename { text = unit.displayName } else { message.load(store: store) } }
+        .onAppear { if rename { text = unit.visibleTitle } else { message.load(store: store) } }
     }
-    private var sameName: Bool { rename && text == unit.displayName }
+    private var titleSupported: Bool { store.mock || unit.title_edit_supported == true }
+    private var sameName: Bool { rename && text == unit.visibleTitle }
     private func submit() {
         if !rename {
             Task {
@@ -82,7 +85,7 @@ struct UnitTextSheet: View {
             }
             return
         }
-        guard !text.isEmpty, !busy, !sameName else { return }
+        guard !busy, !sameName, titleSupported else { return }
         busy = true
         Task {
             let e = await store.rename(unit, host: host, to: text, silent: false)

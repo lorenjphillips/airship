@@ -20,6 +20,8 @@ const RECORD: usize = 4 * 1024 * 1024;
 
 #[derive(Clone, serde::Deserialize, serde::Serialize)]
 pub(super) struct Reference {
+    #[serde(default)]
+    pub title: Value,
     pub unit: String,
     pub name: String,
     pub runtime: String,
@@ -45,6 +47,11 @@ pub(super) fn references(connection: &Connection, unit: &str) -> Result<Vec<Refe
         }
         let env: String = row.get(5)?;
         let reference = Reference {
+            title: crate::titles::read(
+                connection,
+                &row.get::<_, String>(0)?,
+                &format!("session:{}", row.get::<_, String>(3)?),
+            )?,
             unit: row.get(0)?,
             name: row.get(1)?,
             runtime: row.get(2)?,

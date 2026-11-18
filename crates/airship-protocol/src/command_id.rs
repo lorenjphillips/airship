@@ -230,6 +230,8 @@ pub enum CommandId {
     Close,
     #[serde(rename = "rename")]
     Rename,
+    #[serde(rename = "title")]
+    Title,
     #[serde(rename = "auto")]
     Auto,
     #[serde(rename = "set")]
@@ -441,6 +443,7 @@ impl CommandId {
         Self::Restart,
         Self::Refresh,
         Self::Close,
+        Self::Title,
         Self::Rename,
         Self::Auto,
         Self::Set,
@@ -608,6 +611,7 @@ impl CommandId {
             Self::Refresh => "refresh",
             Self::Close => "close",
             Self::Rename => "rename",
+            Self::Title => "title",
             Self::Auto => "auto",
             Self::Set => "set",
             Self::HistoryResume => "history resume",

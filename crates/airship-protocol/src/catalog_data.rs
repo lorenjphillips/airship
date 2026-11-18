@@ -57,6 +57,9 @@ macro_rules! command {
     };
 }
 
+#[path = "catalog_data/titles.rs"]
+mod titles;
+
 pub static GLOBAL_FLAGS: &[ArgSpec] = &[
     arg!("json", ["--json"], Bool, "JSON envelope on stdout"),
     arg!(
@@ -1649,20 +1652,8 @@ pub static COMMANDS: &[CommandSpec] = &[
         output_schema: Some("history"),
         exits: &[0, 4, 5, 6, 7, 9],
     },
-    command! {
-        Rename, ["rename"], "sessions", Write, Remote,
-        "Rename a unit";
-        args: &[
-            arg!(
-                "target", [], Target, "[host:]name, or a pane ([host:]server:%pane)", required: true,
-                dynamic_choices: Some("units"),
-            ),
-            arg!("new", [], String, "new unit name", required: true),
-        ],
-        dry_run: true,
-        output_schema: Some("unit"),
-        exits: &[0, 4, 5, 6, 7, 9],
-    },
+    titles::TITLE,
+    titles::RENAME,
     command! {
         Auto, ["auto"], "sessions", Write, Remote,
         "Turn tick nudges and restarts on or off for a unit";

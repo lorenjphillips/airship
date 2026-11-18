@@ -3,6 +3,13 @@ import Foundation
 @main struct ProtocolHarness {
     static func main() async throws {
         let decoder = JSONDecoder()
+        let titled = try decoder.decode(Unit.self, from: Data(#"{"id":"box-a:fixture","name":"fixture","title":"Improve search results","title_source":"local"}"#.utf8))
+        precondition(titled.visibleTitle == "Improve search results" && titled.displayName == "fixture" && titled.commandTarget == "fixture")
+        precondition(titled.title_edit_supported == nil)
+        let supported = try decoder.decode(Unit.self, from: Data(#"{"id":"box-a:fixture","name":"fixture","title_edit_supported":true}"#.utf8))
+        precondition(supported.title_edit_supported == true)
+        let future = try decoder.decode(Unit.self, from: Data(#"{"name":"fixture","title":"Future title","title_source":"future"}"#.utf8))
+        precondition(future.visibleTitle == "Future title")
         let host = try decoder.decode(HostStatus.self, from: Data(#"{"id":"box-a","units":[null,7,{"name":"worker","ctx_limit":"bad"}],"permissions":{"mode":"unattended"}}"#.utf8))
         precondition(host.units?.count == 1 && host.units?.first?.name == "worker")
         precondition(host.units?.first?.ctx_limit == nil && host.permissions?.mode == "unattended")

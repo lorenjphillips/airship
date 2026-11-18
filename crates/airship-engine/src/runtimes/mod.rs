@@ -21,6 +21,7 @@ pub mod roster;
 pub mod sessions;
 pub mod signin;
 pub mod stub;
+pub mod titles;
 
 use std::collections::BTreeMap;
 
@@ -214,6 +215,9 @@ pub trait Runtime: RuntimeRead {
 }
 
 pub trait RuntimeRead {
+    fn title_command(&self) -> Option<Vec<String>> {
+        None
+    }
     fn read_adapter(&self) -> ReadAdapter;
     fn capabilities(&self) -> std::collections::BTreeSet<String> {
         std::collections::BTreeSet::new()
@@ -281,6 +285,7 @@ pub struct ReadInput<'a> {
 }
 
 pub struct ReadTurn {
+    pub title: Option<String>,
     pub observation: Observation,
     pub events: Vec<TranscriptEvent>,
     pub retained: Option<Vec<String>>,

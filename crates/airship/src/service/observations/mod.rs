@@ -585,6 +585,7 @@ fn deferred(
         observation.turn_active = Some(false);
     }
     airship_engine::runtimes::ReadTurn {
+        title: None,
         first_input_ready: false,
         source_present: state["source_present"] == true,
         input_error: state["input_error"].as_str().map(str::to_owned),
@@ -681,6 +682,7 @@ pub async fn projection(service: &Service, unit: &Unit) -> Result<Projection, Er
 pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorRecord> {
     let projection = projection(service, unit).await?;
     let mut value = observations::public_unit(unit, Some(&projection));
+    super::titles::decorate(service, &unit.id, &mut value).await?;
     if projection.fence.launch == unit.launch_id
         && projection.fence.session == unit.session_id
         && value["blocked"].is_null()

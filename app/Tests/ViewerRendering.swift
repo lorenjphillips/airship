@@ -44,8 +44,10 @@ import ScreenCaptureKit
         try document.dataRepresentation()!.write(to: pdf)
         let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"], runner: ViewerFixtureRunner(), feedsEnabled: false)
         store.inventory = [InventoryHost(id: "fixture", local: true)]
-        let unit = Unit(name: "viewer-session", runtime: "codex", activity: "working", session_id: "synthetic", dir: root.path)
-        store.frames["fixture"] = HostStatus(id: "fixture", units: [unit])
+        let unit = Unit(title: "Improve search results and navigation", title_source: "local", name: "viewer-session", runtime: "codex", activity: "working", session_id: "synthetic", dir: root.path)
+        store.frames["fixture"] = HostStatus(id: "fixture", units: [unit,
+            Unit(title: unit.title, title_source: "manual", name: "duplicate-title", runtime: "claude", activity: "idle", session_id: "synthetic-duplicate"),
+            Unit(title: "New conversation", title_source: "local", name: "generic-title", runtime: "codex", activity: "idle", session_id: "synthetic-generic")])
         store.openTerminal("fixture", "viewer-session")
         store.chat.close(); store.connection = .connected; store.feedUp = true; store.lastSeen["fixture"] = Date()
         let viewer = store.viewer
@@ -83,6 +85,12 @@ import ScreenCaptureKit
         for appearance in ["dark", "light"] {
             while viewer.active != nil { viewer.close() }
             ThemeState.shared.choose("airship-" + appearance)
+            await RenderingHarness.settle(0.1)
+            try await snapshot(window, to: output.appendingPathComponent("titled-rows-\(appearance).png"))
+            window.setContentSize(NSSize(width: 700, height: 620))
+            await RenderingHarness.settle(0.1)
+            try await snapshot(window, to: output.appendingPathComponent("titled-rows-narrow-\(appearance).png"))
+            window.setContentSize(NSSize(width: 1200, height: 760))
             for (name, file) in [("code", code), ("markdown", markdown), ("image", picture), ("pdf", pdf), ("huge", huge)] {
                 store.lastSeen["fixture"] = Date()
                 store.openViewer(file.path)
@@ -139,6 +147,10 @@ import ScreenCaptureKit
             ZoomState.shared.set(0)
             window.setContentSize(NSSize(width: 1200, height: 760))
             await RenderingHarness.settle(0.2)
+            window.setContentSize(NSSize(width: 700, height: 620))
+            await RenderingHarness.settle(0.1)
+            try await snapshot(window, to: output.appendingPathComponent("titled-rows-narrow-\(appearance).png"))
+            window.setContentSize(NSSize(width: 1200, height: 760))
             for (name, file) in [("empty", empty), ("binary", binary), ("missing", missing)] {
                 store.openViewer(file.path, focus: true)
                 while viewer.loading { await RenderingHarness.settle(0.005) }
@@ -235,6 +247,7 @@ import ScreenCaptureKit
         await RenderingHarness.settle(0.1)
         RenderingHarness.check(window.firstResponder is PromptTextView, "final close restores the native session composer")
         viewer.suspend()
+        try await TitleRendering.run(window, output: output)
         print("Viewer screenshots: " + output.path)
     }
     static func snapshot(_ window: NSWindow, to path: URL) async throws {

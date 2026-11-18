@@ -86,7 +86,7 @@ struct SidebarView: View {
     }
     static func rows(_ host: String, _ s: AirshipStore) -> [SessionTree.Row] {
         tree(host, s).rows(expanded: ShellState.shared.expandedParents,
-                          matching: s.filterActive ? { s.matchesFilter($0.displayName) } : nil)
+                          matching: s.filterActive ? { s.matchesFilter(any: [$0.displayName, $0.visibleTitle]) } : nil)
     }
     static func disclose(_ expanded: Bool, _ s: AirshipStore) -> Bool {
         let shell = ShellState.shared
@@ -259,7 +259,7 @@ struct UnitSidebarRow: View, Equatable {
         HStack(spacing: 8) {
             StatusGlyph(info: ActivityInfo(activity, reason: unit.reason, since: activitySince, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
             HStack(spacing: 6) {
-                Text(unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.middle)
+                Text(unit.visibleTitle).help(unit.visibleTitle + " · " + unit.displayName).accessibilityLabel(unit.visibleTitle + " · " + unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
                     .foregroundStyle(stale ? AnyShapeStyle(P.text2) : AnyShapeStyle(P.text))
                 if let account = unit.account, let runtime = unit.runtime, LaunchResolver.multipleAccounts(store.launchCatalog.snapshot, host: host, runtime: runtime) {
@@ -270,7 +270,7 @@ struct UnitSidebarRow: View, Equatable {
                 }
                 if childCount > 0 {
                     Text(String(childCount)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)
-                    SidebarDisclosure(open: ShellState.shared.expandedParents.contains(host + ":" + unit.displayName), label: unit.displayName) {
+                    SidebarDisclosure(open: ShellState.shared.expandedParents.contains(host + ":" + unit.displayName), label: unit.visibleTitle) {
                         let key = host + ":" + unit.displayName
                         if !ShellState.shared.expandedParents.insert(key).inserted { ShellState.shared.expandedParents.remove(key) }
                     }
@@ -327,7 +327,7 @@ struct UnitSidebarRow: View, Equatable {
             items.append(AMenuItem("Auto Nudges", key: Shortcuts.key(.autoNudges), checked: unit.auto == true) { store.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
         }
         items.append(AMenuItem("Restart", key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.commandTarget], host: host) })
-        items.append(AMenuItem("Rename…", key: Shortcuts.key(.rename)) { store.sheet = .rename(host, unit) })
+        items.append(AMenuItem("Rename title…", key: Shortcuts.key(.rename)) { store.sheet = .rename(host, unit) })
         return items
     }
     private var menuTail: [AMenuItem] {
@@ -424,7 +424,7 @@ struct PanelUnitDetails: View {
     var body: some View {
         let info = ActivityInfo(unit.activity, reason: unit.reason, since: unit.since, runtime: unit.runtime)
         VStack(alignment: .leading, spacing: 8) {
-            Text(unit.displayName).font(AType.heading.font)
+            Text(unit.visibleTitle).help(unit.visibleTitle + " · " + unit.displayName).accessibilityLabel(unit.visibleTitle + " · " + unit.displayName).font(AType.heading.font)
             Text(info.tooltip).font(AType.small.font).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
             let specs = [unit.runtime.map { $0 == "codex" ? "Codex" : $0 == "claude" ? "Claude" : $0 }, unit.model, unit.effort, unit.ctx_limit.map { l in (unit.ctx_tokens.map { "\(Fmt.tokens($0)) of " } ?? "") + Fmt.tokens(l) }].compactMap { $0 }
             if !specs.isEmpty { Text(specs.joined(separator: " · ")).font(AType.small.font).lineLimit(2) }
