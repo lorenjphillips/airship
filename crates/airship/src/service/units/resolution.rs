@@ -105,7 +105,7 @@ pub(super) fn resolve(
         .and_then(|home| {
             airship_engine::paths::working_directory(
                 &home,
-                option(invocation, "cwd").as_deref(),
+                start_cwd(invocation).as_deref(),
                 &std::env::current_dir()?,
             )
         })
@@ -205,7 +205,7 @@ pub(super) fn resolve(
             .to_owned();
         let mut scope = authority.scope;
         scope.framework_label = label;
-        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":option(invocation,"cwd").unwrap_or_else(||".".into()),"repo":{}}}});
+        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":start_cwd(invocation).unwrap_or_else(||".".into()),"repo":{}}}});
         resolved = super::super::framework::dispatch(
             &authority.writer,
             &context,
@@ -668,4 +668,39 @@ pub(in crate::service) async fn adoption_spec(
     })
     .await
     .map_err(|_| error("internal", "adoption resolution failed"))?
+}
+
+fn start_cwd(invocation: &Invocation) -> Option<String> {
+    option(invocation, "cwd").or_else(|| {
+        (invocation.command == CommandId::Lane)
+            .then(|| invocation.options.get("caller_cwd"))
+            .flatten()
+            .and_then(Value::as_str)
+            .map(String::from)
+    })
+}
+
+#[cfg(test)]
+mod caller_cwd_tests {
+    use super::*;
+
+    #[test]
+    fn role_lane_uses_caller_cwd_unless_cwd_is_given() -> Result<(), ErrorRecord> {
+        let mut invocation = Invocation {
+            command: CommandId::Lane,
+            arguments: json!({"role":"build","ref":"task"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+            options: json!({"caller_cwd":"/fixture/project"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        };
+        let checked = crate::cli::validate_invocation(&invocation)?;
+        assert_eq!(start_cwd(&checked).as_deref(), Some("/fixture/project"));
+        invocation.command = CommandId::Start;
+        assert_eq!(start_cwd(&invocation), None);
+        Ok(())
+    }
 }
