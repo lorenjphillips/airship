@@ -62,7 +62,7 @@ struct UnitTextSheet: View {
                     }
                 }
                 ATextArea("Message", text: $message.text, placeholder: "What should it do next?", lines: 3...8)
-                if let failure = message.failure { ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint, command: message.inspectCommand) }
+                if let failure = message.failure { ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.error?.hint, command: message.inspectCommand) }
                 if message.receipt?.fenced == true {
                     AButton("Inspect message", kind: .quiet, size: .sm, loading: message.inspecting) { Task { await message.inspect(store: store) } }
                 }

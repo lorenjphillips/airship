@@ -68,7 +68,9 @@ impl fmt::Display for Error {
             Self::Paths(error) => write!(formatter, "{error}"),
             Self::InvalidRequest(field) => write!(formatter, "Invalid request: {field}"),
             Self::FieldTooLong(field) => write!(formatter, "{field} is too long"),
-            Self::AnswerForgery => formatter.write_str("That answer does not match the open question"),
+            Self::AnswerForgery => {
+                formatter.write_str("That answer does not match the open question")
+            }
             Self::DeliveryCode(code) => formatter.write_str(delivery_message(code)),
             Self::AskCap => formatter.write_str("Too many open questions for this unit"),
             Self::AskCapHost => formatter.write_str("Too many open questions on this host"),
@@ -87,7 +89,7 @@ impl fmt::Display for Error {
     }
 }
 
-pub fn delivery_message(code: &str) -> &'static str {
+fn delivery_message(code: &str) -> &'static str {
     match code {
         "queue_changed" => "The queue changed before this action applied",
         "queue_delivering" => "That message is already being delivered",
@@ -105,7 +107,13 @@ pub fn delivery_message(code: &str) -> &'static str {
         "decision_moving" => "That decision is moving with its session",
         "decision_delivery_unknown" => "The answer's delivery could not be confirmed",
         "decision_not_unknown" => "That answer's delivery is already settled",
-        "bad_args" => "The request was not valid",
+        "bad_args" | "invalid_value" => "The request was not valid",
+        "attachment_source_missing" => "The attached file is no longer available",
+        "attachment_type_unsupported" => "That kind of attachment is not supported",
+        "attachment_range_invalid" => "The attached line range is not valid",
+        "attachment_changed" => "The attached file changed after it was added",
+        "attachment_too_large" => "The attachment is too large",
+        "attachment_upload_failed" => "The attachment could not be uploaded",
         _ => "The request could not be completed",
     }
 }
@@ -754,5 +762,7 @@ enum Fault {
 
 #[cfg(test)]
 mod memo_tests;
+#[cfg(test)]
+mod message_tests;
 #[cfg(test)]
 mod tests;
