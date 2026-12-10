@@ -3,6 +3,8 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
+    thread,
+    time::{Duration, Instant},
 };
 
 type Outcome = Result<(), Box<dyn std::error::Error>>;
@@ -71,6 +73,85 @@ fn candidate(
 
 fn install(source: &str, digest: &str, home: &str) -> std::io::Result<Output> {
     deploy(&["--install", source, digest, home, "0", "5", "1"], &[])
+}
+
+const LAUNCHCTL: &str = r#"#!/bin/sh
+state=$(dirname "$0")
+printf '%s\n' "$1" >>"$state/calls"
+case "$1" in
+  print) [ -e "$state/loaded" ] ;;
+  bootout) rm -f "$state/loaded" ;;
+  bootstrap)
+    if [ -e "$state/hold" ]; then
+      : >"$state/held"
+      tries=0
+      while [ -e "$state/hold" ] && [ "$tries" -lt 100 ]; do
+        sleep 0.1
+        tries=$((tries + 1))
+      done
+      exit 5
+    fi
+    [ ! -e "$state/deny" ] || exit 5
+    : >"$state/loaded"
+    ;;
+esac
+"#;
+
+struct Launchd {
+    root: PathBuf,
+    state: PathBuf,
+    home: String,
+    installed: PathBuf,
+}
+
+impl Launchd {
+    fn new(name: &str, registered: bool) -> Result<Self, Box<dyn std::error::Error>> {
+        let root = scratch(name)?;
+        let state = root.join("launchd");
+        fs::create_dir_all(&state)?;
+        fs::write(state.join("launchctl"), LAUNCHCTL)?;
+        fs::set_permissions(state.join("launchctl"), fs::Permissions::from_mode(0o755))?;
+        if registered {
+            let agents = root.join("Library/LaunchAgents");
+            fs::create_dir_all(&agents)?;
+            fs::write(agents.join("party.airship.service.plist"), "<plist/>\n")?;
+            fs::write(state.join("loaded"), "")?;
+        }
+        let home = root.join("home");
+        Ok(Self {
+            installed: home.join("bin/airship"),
+            home: home
+                .to_str()
+                .ok_or("temporary path is not text")?
+                .to_owned(),
+            root,
+            state,
+        })
+    }
+
+    fn command(&self, source: &str, digest: &str, timeout: &str) -> Command {
+        let mut command = Command::new("/bin/sh");
+        command
+            .arg(script())
+            .args(["--install", source, digest, &self.home, "0", timeout, "1"])
+            .env("HOME", &self.root)
+            .env("AIRSHIP_TEST_NO_SERVICES", "1")
+            .env("DEPLOY_TEST_LAUNCHCTL", self.state.join("launchctl"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        command
+    }
+
+    fn calls(&self) -> std::io::Result<Vec<String>> {
+        let calls = fs::read_to_string(self.state.join("calls"))?;
+        fs::remove_file(self.state.join("calls"))?;
+        Ok(calls.lines().map(str::to_owned).collect())
+    }
+
+    fn loaded(&self) -> bool {
+        self.state.join("loaded").exists()
+    }
 }
 
 #[test]
@@ -175,5 +256,134 @@ fn install_refuses_binary_without_valid_signature() -> Outcome {
     assert_eq!(fs::read(&installed)?, fs::read(&first)?);
     assert!(!installed.with_extension("prev").exists());
     fs::remove_dir_all(root)?;
+    Ok(())
+}
+
+#[test]
+fn restart_registers_the_service_again() -> Outcome {
+    let launchd = Launchd::new("register", true)?;
+    let (first, first_digest) = candidate(&launchd.root, "first", true)?;
+
+    let output = launchd.command(&first, &first_digest, "5").output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("installed; sha256={first_digest}; ready\n")
+    );
+    assert_eq!(
+        launchd.calls()?,
+        ["enable", "bootout", "bootstrap", "kickstart"]
+    );
+    assert!(launchd.loaded());
+
+    let output = launchd.command(&first, &first_digest, "5").output()?;
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("unchanged; sha256={first_digest}; ready\n")
+    );
+    assert_eq!(launchd.calls()?, ["print"]);
+    fs::remove_dir_all(&launchd.root)?;
+    Ok(())
+}
+
+#[test]
+fn missing_registration_fails_before_the_binary_is_replaced() -> Outcome {
+    let launchd = Launchd::new("unregistered", false)?;
+    let (first, first_digest) = candidate(&launchd.root, "first", true)?;
+    let (second, second_digest) = candidate(&launchd.root, "second", true)?;
+    assert!(
+        install(&first, &first_digest, &launchd.home)?
+            .status
+            .success()
+    );
+
+    let output = launchd.command(&second, &second_digest, "5").output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("party.airship.service.plist is missing; installed binary left in place"),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&launchd.installed)?, fs::read(&first)?);
+    assert!(!launchd.installed.with_extension("prev").exists());
+    assert!(!launchd.state.join("calls").exists());
+    fs::remove_dir_all(&launchd.root)?;
+    Ok(())
+}
+
+#[test]
+fn failed_registration_is_repaired_by_the_next_deploy() -> Outcome {
+    let launchd = Launchd::new("repair", true)?;
+    let (first, first_digest) = candidate(&launchd.root, "first", true)?;
+    fs::write(launchd.state.join("deny"), "")?;
+
+    let output = launchd.command(&first, &first_digest, "1").output()?;
+    assert!(!output.status.success());
+    let stderr = String::from_utf8(output.stderr)?;
+    assert!(
+        stderr.contains("Service could not be registered again within 1s."),
+        "{stderr}"
+    );
+    assert!(
+        stderr.contains("Service is left unregistered; run deploy again to register it."),
+        "{stderr}"
+    );
+    assert_eq!(fs::read(&launchd.installed)?, fs::read(&first)?);
+    assert!(!launchd.loaded());
+    launchd.calls()?;
+
+    fs::remove_file(launchd.state.join("deny"))?;
+    let output = launchd.command(&first, &first_digest, "5").output()?;
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert_eq!(
+        String::from_utf8(output.stdout)?,
+        format!("unchanged (service registered again); sha256={first_digest}; ready\n")
+    );
+    assert_eq!(
+        launchd.calls()?,
+        ["print", "enable", "bootout", "bootstrap", "kickstart"]
+    );
+    assert!(launchd.loaded());
+    fs::remove_dir_all(&launchd.root)?;
+    Ok(())
+}
+
+#[test]
+fn interrupted_registration_is_restored_on_exit() -> Outcome {
+    let launchd = Launchd::new("interrupt", true)?;
+    let (first, first_digest) = candidate(&launchd.root, "first", true)?;
+    fs::write(launchd.state.join("hold"), "")?;
+
+    let child = launchd.command(&first, &first_digest, "30").spawn()?;
+    let waited = Instant::now();
+    while !launchd.state.join("held").exists() {
+        assert!(waited.elapsed() < Duration::from_secs(10));
+        thread::sleep(Duration::from_millis(20));
+    }
+    assert!(!launchd.loaded());
+    let signalled = Command::new("kill")
+        .args(["-TERM", &child.id().to_string()])
+        .stdin(Stdio::null())
+        .status()?;
+    assert!(signalled.success());
+    fs::remove_file(launchd.state.join("hold"))?;
+
+    let output = child.wait_with_output()?;
+    assert!(!output.status.success());
+    assert_eq!(
+        launchd.calls()?,
+        ["enable", "bootout", "bootstrap", "bootstrap"]
+    );
+    assert!(launchd.loaded());
+    assert_eq!(String::from_utf8(output.stderr)?, "");
+    fs::remove_dir_all(&launchd.root)?;
     Ok(())
 }
