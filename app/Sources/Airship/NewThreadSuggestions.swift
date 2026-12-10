@@ -27,8 +27,8 @@ enum NewThreadSuggestions {
         }
         let open = Set(units.compactMap { host, unit in unit.session_id.map { host + "|" + $0 } })
         let closed = history.compactMap { host, entry -> SessionSuggestion? in
-            guard entry.isResumable, entry.moved_to == nil, let id = entry.id, !id.isEmpty else { return nil }
-            if let session = entry.session_id, open.contains(host + "|" + session) { return nil }
+            guard entry.isResumable, entry.moved_to == nil, entry.role != "lane", let id = entry.id, !id.isEmpty,
+                  let session = entry.session_id, !session.isEmpty, !open.contains(host + "|" + session) else { return nil }
             return SessionSuggestion(host: host, name: entry.name ?? id, title: entry.visibleTitle, folder: entry.cwd ?? "",
                                      time: max(seconds(entry.closed), seconds(entry.started)), historyID: id)
         }

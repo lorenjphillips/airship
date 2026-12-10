@@ -100,13 +100,18 @@ import Foundation
         ]
         let history: [(String, HistoryEntry)] = [
             ("studio", HistoryEntry(id: "h-1", name: "release", session_id: "s-1", closed: now - 30)),
-            ("box-a", HistoryEntry(title: "Fix the importer", id: "h-2", name: "importer", cwd: "/home/alice/work/service", closed: (now - 600) * 1000)),
-            ("box-a", HistoryEntry(id: "h-3", name: "older", closed: now - 86400)),
-            ("box-a", HistoryEntry(id: "h-4", name: "moved", closed: now - 20, moved_to: "studio")),
-            ("box-b", HistoryEntry(id: "h-5", name: "lost", closed: now - 10, resumable: false)),
+            ("box-a", HistoryEntry(title: "Fix the importer", id: "h-2", name: "importer", role: "agent", cwd: "/home/alice/work/service", session_id: "s-2", closed: (now - 600) * 1000)),
+            ("box-a", HistoryEntry(id: "h-3", name: "older", role: "orchestrator", session_id: "s-3", closed: now - 86400)),
+            ("box-a", HistoryEntry(id: "h-4", name: "moved", session_id: "s-4", closed: now - 20, moved_to: "studio")),
+            ("box-b", HistoryEntry(id: "h-5", name: "lost", session_id: "s-5", closed: now - 10, resumable: false)),
+            ("studio", HistoryEntry(id: "h-6", name: "build-7", role: "lane", session_id: "s-6", closed: now - 15)),
+            ("studio", HistoryEntry(id: "h-7", name: "command", role: "agent", closed: now - 12)),
+            ("studio", HistoryEntry(id: "h-8", name: "blank", role: "agent", session_id: "", closed: now - 11)),
         ]
         let sessions = NewThreadSuggestions.sessions(units: units, history: history)
         check(sessions.map(\.id) == ["unit:studio:release", "history:box-a:h-2", "history:box-a:h-3"], "Continue lists open threads and resumable sessions, newest first")
+        let reaped = (0..<8).map { ("studio", HistoryEntry(id: "h-lane-\($0)", name: "lane-\($0)", role: "lane", session_id: "s-lane-\($0)", closed: now - Double($0))) }
+        check(NewThreadSuggestions.sessions(units: units, history: reaped + history).map(\.id) == sessions.map(\.id), "Closed lanes and rows without a native session never reach Continue")
         check(sessions.first?.title == "Plan the release" && sessions.first?.isLive == true && sessions[1].title == "Fix the importer" && sessions[1].folder == "/home/alice/work/service", "Suggestions carry titles and folders")
         check(NewThreadSuggestions.sessions(units: units, history: history, limit: 1).count == 1 && NewThreadSuggestions.sessions(units: [], history: []).isEmpty, "Continue is capped and may be empty")
         func step(_ current: Int?, _ key: SuggestionMove) -> Int? { NewThreadSuggestions.move(current, key, sessions: 2, folders: 3) }
