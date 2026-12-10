@@ -35,6 +35,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Copyright (c) 2026 airship contributors. MIT License.</string>
+	<string>MIT License. Built by Marker.</string>
 </dict>
 </plist>
