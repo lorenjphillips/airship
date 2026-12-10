@@ -3,7 +3,7 @@ import Observation
 
 @main struct RenderStateHarness {
     @MainActor static func main() async throws {
-        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"], feedsEnabled: false)
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1"], feedsEnabled: false)
         defer { store.shutdown() }
         var units = (0..<12).map { Unit(name: "cached-\($0)", runtime: "codex", activity: "idle", session_id: "session-\($0)", unit_id: "unit-\($0)", launch_id: "launch-0", conversation_revision: 0) }
         store.frames["box-a"] = HostStatus(id: "box-a", units: units)

@@ -112,7 +112,7 @@ extension RenderingHarness {
         let previous = store
         previous?.chat.close()
         guard let path = ProcessInfo.processInfo.environment["AIRSHIP_SWITCH_FIXTURE"] else { preconditionFailure("missing fixture") }
-        store = AirshipStore(env: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"], runner: SwitchRunner(path), feedsEnabled: false)
+        store = AirshipStore(env: ["AIRSHIP_PREVIEW": "1"], runner: SwitchRunner(path), feedsEnabled: false)
         store.inventory = [InventoryHost(id: "local", local: true)]
         let names = ["seed", "cold", "tools", "remote"]
         store.frames["local"] = HostStatus(id: "local", units: names.map { Unit(name: $0, runtime: "synthetic", activity: "idle", session_id: $0) })

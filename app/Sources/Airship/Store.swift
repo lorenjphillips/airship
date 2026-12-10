@@ -123,13 +123,10 @@ enum ConnectionPhase: String {
     }
     static let terminalModesKey = "threadTerminalModes"
     private let durableModes: Bool
-    private let terminalFirst: Bool
     func showsTerminal(_ target: TermTarget) -> Bool {
         if target.isPane { return true }
         if let hit = historyHit, hit.host == target.host, hit.unit == target.target { return false }
-        if let chosen = terminalModes[target.id] { return chosen }
-        guard terminalFirst, let unit = unitForDisplay(target) else { return terminalFirst }
-        return !(unit.isCommand || unit.isFinished && unit.isProgrammatic)
+        return terminalModes[target.id] ?? false
     }
     private func persistTerminalModes() {
         guard durableModes else { return }
@@ -218,7 +215,6 @@ enum ConnectionPhase: String {
     init(env: [String: String] = ProcessInfo.processInfo.environment, runner: (any CLIRunner)? = nil, preferences: UserDefaults = .standard, feedsEnabled: Bool? = nil, snapshotDirectory: URL? = nil) {
         viewer = ViewerStore(preferences: env["AIRSHIP_MOCK"] == "1" || env["AIRSHIP_PREVIEW"] == "1" || runner != nil ? nil : preferences)
         sessionPreferences = preferences
-        terminalFirst = (env["AIRSHIP_THREAD_MODE"] ?? ProcessInfo.processInfo.environment["AIRSHIP_THREAD_MODE"]) != "chat"
         durableModes = env["AIRSHIP_MOCK"] != "1" && (env["AIRSHIP_PREVIEW"] ?? ProcessInfo.processInfo.environment["AIRSHIP_PREVIEW"]) != "1"
             && (runner == nil || preferences !== UserDefaults.standard)
         if durableModes, let saved = preferences.dictionary(forKey: Self.terminalModesKey) as? [String: Bool] { terminalModes = saved }
