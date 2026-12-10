@@ -162,6 +162,9 @@ pub async fn dispatch(
         }
         _ => return Err(error("bad_args", "unknown configuration mutation")),
     };
+    if let Some(proposed) = settings::intercept(service, caller, invocation, &key, &action).await? {
+        return Ok(proposed);
+    }
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(storage_error)?
         .at_policy(framework::policy(service).await?);
@@ -565,6 +568,12 @@ async fn push_pending_detailed(
     ),
     ErrorRecord,
 > {
+    let mut own = None;
+    let caller = if settings::delegated(caller) {
+        own.insert(settings::service_caller(service).await?)
+    } else {
+        caller
+    };
     let rows = control(
         service,
         if retry {
@@ -798,21 +807,7 @@ pub(super) async fn retry(service: &Service) -> Result<(), ErrorRecord> {
     {
         return Ok(());
     }
-    let own = NativeProcessInspector
-        .inspect(std::process::id())
-        .map_err(|e| error("caller_unverified", e.to_string()))?;
-    let roots = service.current_roots().await?;
-    let mut caller = identity::verify_local(
-        identity::PeerCredentials {
-            uid: own.identity.uid,
-            gid: own.gid,
-            pid: Some(own.identity.pid),
-        },
-        &NativeProcessInspector,
-        &scope(&service.host, service.uid, &roots),
-    )
-    .map_err(|e| error(e.code(), e.to_string()))?;
-    external(&caller)?;
+    let mut caller = settings::service_caller(service).await?;
     push_pending(service, &mut caller, true).await?;
     Ok(())
 }

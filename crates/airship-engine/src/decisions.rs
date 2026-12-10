@@ -47,8 +47,12 @@ pub struct DecisionInput {
 
 impl DecisionInput {
     pub(crate) fn validate(&self) -> Result<()> {
-        if let Some(action) = &self.action {
-            crate::doctor::proposals::validate(action)?;
+        match &self.action {
+            Some(action) if action["kind"] == crate::config::proposals::KIND => {
+                crate::config::proposals::validate(action)?;
+            }
+            Some(action) => crate::doctor::proposals::validate(action)?,
+            None => {}
         }
         for (field, text, limit) in [
             ("question", &self.question, 200),

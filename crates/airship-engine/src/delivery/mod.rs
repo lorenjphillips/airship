@@ -203,6 +203,13 @@ pub enum Action {
         inventory_key: String,
         check: Value,
     },
+    SettingsApproved {
+        id: String,
+        revision: u64,
+        key: String,
+        pushed: Vec<String>,
+        pending: Vec<String>,
+    },
     Answer {
         id: String,
         text: Option<String>,

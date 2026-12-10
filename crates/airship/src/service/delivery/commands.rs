@@ -616,6 +616,16 @@ pub async fn dispatch(
         _ => return Err(error("bad_args", "unsupported delivery command")),
     };
     let key = key.ok_or_else(|| error("invalid_value", "request key required"))?;
+    if let Action::Answer { id, accept, .. } = &action
+        && *accept
+        && !dry_run
+        && let Some(proposal) = decisions(service)
+            .await?
+            .into_iter()
+            .find(|saved| saved.id == *id && settings::approvable(saved))
+    {
+        return settings::approve(service, caller, &proposal, key, invocation).await;
+    }
     let (result, mut receipt) = admit(
         service,
         caller,

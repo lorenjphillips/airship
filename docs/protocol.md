@@ -443,6 +443,23 @@ boundary: it adds/deploys with Asks first, checks health and answers with the re
 It returns `{decision,delivery,reason,host_id,check}`. Failed attempts retain `action.error`
 and leave the decision open for explicit retry. Generic acceptance never executes actions.
 
+Setting changes follow the same pattern. `host set`, `config set`, `config unset` and a
+`framework settings` write made by a unit, on a non-controller host or through a delegated
+call are never applied directly: the controller validates the change, records a decision with
+`action:{kind:"settings.change",summary}` (the exact command) and returns
+`{proposed:true,change,decision,hint}`; with `--dry-run` it returns
+`{proposed:false,would_propose:true,change}`. The command is shell-quoted with control and
+bidi characters escaped, and `action.runs` names the host whose launched programs change
+(`extra_path`, `python`, `framework_overrides`). Each proposer has its own open-proposal cap.
+Only `answer ID --accept --operator` on the controller, or a delegated operator answer
+forwarded to it, applies the change. The decision is marked applying before the write, so a
+crash mid-apply never leaves a rejectable decision; accepting again resumes it. The approval
+pushes `host.json` and answers `Applied: <command>`, or names the hosts whose push is
+pending, and returns `{pushed,pending}`; retrying with the same request key returns the same
+result. Any other answer changes nothing, and a change that fails validation leaves the
+decision open. Permission modes and provider settings cannot be proposed.
+Configuration pushes requested through a delegated call are sent by the controller service itself.
+
 
 ### Usage (`usage`, optional `status.hosts[].usage`)
 

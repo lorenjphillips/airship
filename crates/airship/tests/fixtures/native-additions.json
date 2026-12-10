@@ -27,6 +27,16 @@
     "checkpoint"
   ],
   "schema_fields": {
+    "decision": {
+      "/$defs/decision/properties/action/properties/summary": {
+        "type": "string",
+        "description": "settings.change: the exact command applied when the operator accepts."
+      },
+      "/$defs/decision/properties/action/properties/runs": {
+        "type": "string",
+        "description": "settings.change: host (or every host) whose launched programs the change affects."
+      }
+    },
     "whoami": {
       "/$defs/caller/properties/verified": {
         "type": "boolean"
@@ -408,6 +418,20 @@
     }
   },
   "schema_replacements": {
+    "decision": {
+      "/$defs/decision/properties/action/properties/kind": {
+        "before": {"const": "host.add"},
+        "after": {"enum": ["host.add", "settings.change"]}
+      },
+      "/$defs/decision/properties/action/required": {
+        "before": ["kind", "host_id", "ssh", "check"],
+        "after": ["kind"]
+      },
+      "/$defs/decision/properties/action/description": {
+        "before": "Typed operator action, created by host propose.",
+        "after": "Typed operator action: host.add from host propose, settings.change from a proposed setting change."
+      }
+    },
     "search": {
       "/$defs/hit/properties/ts/type": {
         "before": "number",

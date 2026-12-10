@@ -394,7 +394,7 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: none.
 
 ## host set
 
-Change host options or its permission mode
+Change host options or its permission mode; a unit or another host files a proposal instead
 
 Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 
@@ -450,7 +450,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: config.
 
 ## config set
 
-Set a config key and push host.json
+Set a config key and push host.json; a unit or another host files a proposal instead
 
 Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 
@@ -461,7 +461,7 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 
 ## config unset
 
-Remove a config key
+Remove a config key; a unit or another host files a proposal instead
 
 Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 
@@ -1490,7 +1490,7 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: decision
 |---|---|---|
 | `id` | false | decision id |
 | `--text` | false | the answer text |
-| `--accept` | false | accept the recommendation verbatim |
+| `--accept` | false | accept the recommendation verbatim; applies a settings proposal |
 | `--choose` | false | choose option N verbatim |
 | `--accept-all` | false | accept every open recommendation (or --ids / --asker) |
 | `--ids` | false | with --accept-all: only these ids |
