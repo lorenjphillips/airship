@@ -190,6 +190,99 @@ fn move_wait_timeout_retains_durable_state() -> Result<(), Box<dyn std::error::E
     Ok(())
 }
 
+async fn quiet_reply(
+    home: &Path,
+    command: CommandId,
+    dry_run: bool,
+    quiet: Duration,
+) -> Result<(Result<Value, ErrorRecord>, Duration), Box<dyn std::error::Error>> {
+    let listener = tokio::net::UnixListener::bind(home.join("run/service.sock"))?;
+    let server: tokio::task::JoinHandle<io::Result<()>> = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await?;
+        let _ = wire::receive(&mut stream).await?;
+        wire::send(
+            &mut stream,
+            Message::Hello {
+                supported_minor: vec![0],
+                host_id: "host-fixture".into(),
+                generation: "generation-fixture".into(),
+                capabilities: vec![],
+                limits: json!({}),
+            },
+        )
+        .await?;
+        let Message::Request { id, .. } = wire::receive(&mut stream).await? else {
+            return Err(io::Error::other("expected runner request"));
+        };
+        tokio::time::sleep(quiet).await;
+        let envelope = airship_protocol::public::Envelope::success(
+            command.wire(),
+            "host-fixture",
+            json!({"key":"agent","exit":0,"last_message":"Synthetic completion"}),
+        );
+        wire::send(
+            &mut stream,
+            Message::Reply {
+                id,
+                exit: envelope.exit_code(),
+                envelope,
+                operation_id: None,
+            },
+        )
+        .await
+    });
+    let started = tokio::time::Instant::now();
+    let result = request(
+        home,
+        Invocation {
+            command,
+            arguments: Default::default(),
+            options: serde_json::from_value(json!({"dry_run":dry_run}))?,
+        },
+    )
+    .await;
+    let waited = started.elapsed();
+    server.abort();
+    let _ = server.await;
+    Ok((result, waited))
+}
+
+#[test]
+fn runner_step_replies_outlive_the_ordinary_response_deadline()
+-> Result<(), Box<dyn std::error::Error>> {
+    let quiet = Duration::from_secs(3 * 60 * 60);
+    for (command, dry_run) in [
+        (CommandId::Exec, false),
+        (CommandId::InternalRehydrate, false),
+        (CommandId::Exec, true),
+    ] {
+        let home = std::env::temp_dir().join(format!(
+            "as-step-{}",
+            airship_engine::operations::random_hex(8)?
+        ));
+        std::fs::create_dir_all(home.join("run"))?;
+        let outcome = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .start_paused(true)
+            .build()?
+            .block_on(quiet_reply(&home, command, dry_run, quiet));
+        std::fs::remove_dir_all(home)?;
+        let (result, waited) = outcome?;
+        if dry_run {
+            assert_eq!(
+                result.err().map(|failure| failure.code),
+                Some("operation_outcome_unknown".into())
+            );
+            assert_eq!(waited, Duration::from_secs(30));
+        } else {
+            let data = result.map_err(|failure| io::Error::other(failure.message))?;
+            assert_eq!(data["last_message"], "Synthetic completion");
+            assert_eq!(waited, quiet);
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn resync_stops_after_three_consecutive_attempts_and_resets_after_snapshot() {
     let mut budget = ResyncBudget::default();

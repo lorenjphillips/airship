@@ -234,9 +234,16 @@ struct ProcessHost {
     bounded: bool,
     warnings: Vec<String>,
 }
-impl Host for ProcessHost {
-    fn run(&mut self, argv: &[String], cwd: Option<&Path>) -> native::Result<Output> {
-        let program = argv.first().ok_or("empty framework command")?;
+impl ProcessHost {
+    fn command(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+        limit: Option<Duration>,
+    ) -> native::Result<Output> {
+        if argv.is_empty() {
+            return Err("empty framework command".into());
+        }
         if self
             .deadline
             .is_some_and(|deadline| Instant::now() >= deadline)
@@ -258,11 +265,11 @@ impl Host for ProcessHost {
             .process_group(0);
         command.current_dir(cwd.unwrap_or(&self.directory));
         let mut child = command.spawn().map_err(|e| e.to_string())?;
-        let command_deadline =
-            Instant::now() + Duration::from_secs(if program == "gh" { 60 } else { 900 });
-        let deadline = self
-            .deadline
-            .map_or(command_deadline, |deadline| deadline.min(command_deadline));
+        let started = Instant::now();
+        let deadline = match (self.deadline, limit.map(|limit| started + limit)) {
+            (Some(hook), Some(command)) => Some(hook.min(command)),
+            (hook, command) => hook.or(command),
+        };
         let group = i32::try_from(child.id())
             .map(Pid::from_raw)
             .map_err(|e| e.to_string())?;
@@ -270,11 +277,12 @@ impl Host for ProcessHost {
             let _ = killpg(group, signal);
         };
         let outcome = loop {
-            let oversized = ["stdout", "stderr"]
-                .iter()
-                .any(|name| fs::metadata(capture.0.join(name)).is_ok_and(|m| m.len() > LIMIT));
-            if self.bounded && oversized || Instant::now() >= deadline {
-                break Err(if self.bounded && oversized {
+            let oversized = self.bounded
+                && ["stdout", "stderr"]
+                    .iter()
+                    .any(|name| fs::metadata(capture.0.join(name)).is_ok_and(|m| m.len() > LIMIT));
+            if oversized || deadline.is_some_and(|deadline| Instant::now() >= deadline) {
+                break Err(if oversized {
                     "framework subprocess output exceeds 1 MiB"
                 } else {
                     "framework subprocess timed out"
@@ -286,7 +294,19 @@ impl Host for ProcessHost {
             {
                 break Ok(code);
             }
-            std::thread::sleep(Duration::from_millis(5));
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                break fs::read_to_string(&status_file)
+                    .ok()
+                    .and_then(|code| code.parse().ok())
+                    .ok_or_else(|| "framework subprocess ended without a status".to_owned());
+            }
+            std::thread::sleep(Duration::from_millis(
+                if started.elapsed() < Duration::from_secs(1) {
+                    5
+                } else {
+                    100
+                },
+            ));
         };
         stop_group(Signal::SIGTERM);
         std::thread::sleep(Duration::from_millis(25));
@@ -299,7 +319,19 @@ impl Host for ProcessHost {
             stderr: capture.read("stderr", self.bounded)?,
         })
     }
-
+}
+impl Host for ProcessHost {
+    fn run(&mut self, argv: &[String], cwd: Option<&Path>) -> native::Result<Output> {
+        let limit = if argv.first().is_some_and(|program| program == "gh") {
+            60
+        } else {
+            900
+        };
+        self.command(argv, cwd, Some(Duration::from_secs(limit)))
+    }
+    fn turn(&mut self, argv: &[String], cwd: Option<&Path>) -> native::Result<Output> {
+        self.command(argv, cwd, None)
+    }
     fn airship_bin(&self) -> &Path {
         &self.bin
     }
@@ -393,5 +425,31 @@ fn failure(code: &str, message: impl Into<String>) -> Failure {
         code: code.into(),
         message: message.into(),
         hint: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn turn_returns_the_exit_and_notices_a_lost_helper() -> Result<(), String> {
+        let mut host = ProcessHost {
+            bin: PathBuf::from("/fixture/airship"),
+            directory: std::env::temp_dir(),
+            environment: BTreeMap::new(),
+            deadline: None,
+            bounded: false,
+            warnings: vec![],
+        };
+        let argv = |script: &str| ["/bin/sh", "-c", script].map(String::from);
+        let output = host.turn(&argv("printf done; exit 3"), None)?;
+        assert_eq!((output.code, output.stdout.as_str()), (3, "done"));
+        let lost = host.turn(&argv("kill -KILL $PPID"), None);
+        assert_eq!(
+            lost.err().as_deref(),
+            Some("framework subprocess ended without a status")
+        );
+        Ok(())
     }
 }

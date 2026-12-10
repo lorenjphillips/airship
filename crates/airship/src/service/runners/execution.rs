@@ -1,5 +1,8 @@
 use super::*;
 
+const DENIED_BYTES: usize = 256 * 1024;
+const POLL_CEILING: Duration = Duration::from_secs(1);
+
 pub(super) fn active_framework(service: &Service, unit: &Unit) -> Result<Framework, ErrorRecord> {
     let context = service
         .units
@@ -556,6 +559,12 @@ pub(super) async fn exec(
         stage(service, unit, &step, plan).await?;
     }
     let mut shutdown = service.stop.subscribe();
+    let mut tail = step_exec::Tail::default();
+    let mut last = String::new();
+    let mut denied = Vec::new();
+    let mut denied_budget = DENIED_BYTES;
+    let mut bound = unit.session_id.is_some();
+    let mut pause = Duration::from_millis(50);
     loop {
         let saved = read(service, unit, key)
             .await?
@@ -579,11 +588,13 @@ pub(super) async fn exec(
                 "runner step was stopped; restart the runner to resume its session",
             ));
         }
-        let (stdout, exit) = step_exec::output(&step).map_err(step_error)?;
-        let mut last = String::new();
-        let mut denied = Vec::new();
-        for line in stdout.lines() {
-            if let Some(event) = runtime.parse_exec_line(line) {
+        let exit = step_exec::exit(&step).map_err(step_error)?;
+        loop {
+            let (lines, more) = tail.lines(&step, exit.is_some()).map_err(step_error)?;
+            for event in lines
+                .iter()
+                .filter_map(|line| runtime.parse_exec_line(line))
+            {
                 if let Some(session) = event.session_id {
                     if !step.session_id.is_empty() && step.session_id != session {
                         return Err(error(
@@ -591,11 +602,13 @@ pub(super) async fn exec(
                             "runtime reported a different native session",
                         ));
                     }
-                    if step.session_id.is_empty() || unit.session_id.is_none() {
+                    if step.session_id.is_empty() || !bound {
                         step = bind(service, caller, unit, &step, session).await?;
+                        bound = true;
                     }
                 }
-                if event.kind == "denied" {
+                if event.kind == "denied" && event.text.len() <= denied_budget {
+                    denied_budget -= event.text.len();
                     denied.push(event.text.clone());
                 }
                 if matches!(event.kind.as_str(), "message" | "done" | "error")
@@ -604,6 +617,10 @@ pub(super) async fn exec(
                     last = event.text;
                 }
             }
+            if !more {
+                break;
+            }
+            tokio::task::yield_now().await;
         }
         if let Some(exit) = exit {
             if step.session_id.is_empty() {
@@ -623,6 +640,7 @@ pub(super) async fn exec(
             )?;
             return Ok(result);
         }
-        tokio::select! {_=tokio::time::sleep(Duration::from_millis(50))=>{},_=shutdown.changed()=>return Err(error("service_unavailable","service stopped; retry the same runner key to reconcile its native session"))}
+        tokio::select! {_=tokio::time::sleep(pause)=>{},_=shutdown.changed()=>return Err(error("service_unavailable","service stopped; retry the same runner key to reconcile its native session"))}
+        pause = (pause + pause / 4).min(POLL_CEILING);
     }
 }

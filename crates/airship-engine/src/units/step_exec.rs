@@ -14,7 +14,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{
     fs::{self, OpenOptions},
-    io::{self, Read, Write},
+    io::{self, Read, Seek, SeekFrom, Write},
     os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt},
     path::{Path, PathBuf},
 };
@@ -255,7 +255,7 @@ pub fn stage(
 pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
     let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
     if execution.dispatching || execution.client.is_some() || execution.root.is_some() {
-        return reconcile(launcher, unit, step);
+        return settle(launcher, unit, step);
     }
     let parent = launcher
         .verification_roots()?
@@ -279,7 +279,7 @@ pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<S
     claimed.dispatching = true;
     let step = save(launcher, step, claimed)?;
     let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
-    let outcome =
+    let _ =
         launcher
             .server
             .new_step_window_recorded(&owned, &execution.window, &argv, |identity| {
@@ -293,19 +293,25 @@ pub fn spawn(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<S
                     .map(|_| ())
                     .map_err(|_| tmux::Error::Invalid("step client persistence failed"))
             });
-    let saved = call(
-        launcher,
-        steps::Request::Read {
-            unit: unit.id.clone(),
-            key: step.key.clone(),
-        },
-    )?
-    .ok_or(storage::Error::NotFound)?;
-    match reconcile(launcher, unit, &saved) {
-        Ok(step) => Ok(step),
-        Err(error) => {
-            let _ = outcome;
-            Err(error)
+    settle(launcher, unit, &step)
+}
+fn settle(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Result<Step> {
+    let mut attempts = 0;
+    loop {
+        let saved = call(
+            launcher,
+            steps::Request::Read {
+                unit: unit.id.clone(),
+                key: step.key.clone(),
+            },
+        )?
+        .ok_or(storage::Error::NotFound)?;
+        match reconcile(launcher, unit, &saved) {
+            Err(storage::Error::RevisionChanged) if attempts < 5 => {
+                attempts += 1;
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            settled => return settled,
         }
     }
 }
@@ -369,6 +375,18 @@ pub fn reconcile(launcher: &Launcher, unit: &Unit, step: &Step) -> storage::Resu
     }
     Ok(step.clone())
 }
+pub fn exit(step: &Step) -> storage::Result<Option<i32>> {
+    let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
+    match fs::read_to_string(execution.directory.join("exit")) {
+        Ok(value) => {
+            Ok(Some(value.trim().parse().map_err(|_| {
+                storage::Error::InvalidRequest("step_exit")
+            })?))
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error.into()),
+    }
+}
 pub fn output(step: &Step) -> storage::Result<(String, Option<i32>)> {
     let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
     let mut bytes = Vec::new();
@@ -382,17 +400,65 @@ pub fn output(step: &Step) -> storage::Result<(String, Option<i32>)> {
     if bytes.len() > 8 * 1024 * 1024 {
         return Err(storage::Error::StoreBusy);
     }
-    let exit = match fs::read_to_string(execution.directory.join("exit")) {
-        Ok(value) => Some(
-            value
-                .trim()
-                .parse()
-                .map_err(|_| storage::Error::InvalidRequest("step_exit"))?,
-        ),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(error.into()),
-    };
-    Ok((String::from_utf8_lossy(&bytes).into_owned(), exit))
+    Ok((String::from_utf8_lossy(&bytes).into_owned(), exit(step)?))
+}
+#[derive(Default)]
+pub struct Tail {
+    execution: String,
+    offset: u64,
+    partial: Vec<u8>,
+    oversized: bool,
+}
+impl Tail {
+    pub const CHUNK: u64 = 1024 * 1024;
+    pub const LINE: usize = 8 * 1024 * 1024;
+
+    pub fn lines(&mut self, step: &Step, finished: bool) -> storage::Result<(Vec<String>, bool)> {
+        let execution = step.execution.as_ref().ok_or(storage::Error::NotFound)?;
+        if self.execution != execution.id {
+            *self = Self {
+                execution: execution.id.clone(),
+                ..Self::default()
+            };
+        }
+        self.advance(&execution.directory.join("stdout"), finished)
+    }
+    fn advance(&mut self, path: &Path, finished: bool) -> storage::Result<(Vec<String>, bool)> {
+        let mut bytes = Vec::new();
+        match fs::File::open(path) {
+            Ok(mut file) => {
+                file.seek(SeekFrom::Start(self.offset))?;
+                file.take(Self::CHUNK).read_to_end(&mut bytes)?;
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error.into()),
+        }
+        self.offset += bytes.len() as u64;
+        let more = bytes.len() as u64 == Self::CHUNK;
+        let mut lines = Vec::new();
+        for part in bytes.split_inclusive(|byte| *byte == b'\n') {
+            if !self.oversized {
+                self.partial.extend_from_slice(part);
+            }
+            if part.ends_with(b"\n") {
+                if !std::mem::take(&mut self.oversized) {
+                    lines.push(Self::line(&self.partial));
+                }
+                self.partial.clear();
+            } else if self.partial.len() > Self::LINE {
+                self.oversized = true;
+                self.partial = Vec::new();
+            }
+        }
+        if finished && !more && !self.partial.is_empty() {
+            lines.push(Self::line(&std::mem::take(&mut self.partial)));
+        }
+        Ok((lines, more))
+    }
+    fn line(bytes: &[u8]) -> String {
+        let bytes = bytes.strip_suffix(b"\n").unwrap_or(bytes);
+        String::from_utf8_lossy(bytes.strip_suffix(b"\r").unwrap_or(bytes)).into_owned()
+    }
 }
 pub fn stop(launcher: &Launcher, unit: &Unit) -> storage::Result<()> {
     let Some(mut step) = current(launcher, &unit.id)? else {
@@ -484,4 +550,51 @@ fn close_window(launcher: &Launcher, unit: &Unit, execution: &Execution) -> stor
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tail_reads_each_line_once_with_bounded_memory() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(format!("as-tail-{}", crate::units::new_launch_id()?));
+        fs::create_dir(&root)?;
+        let path = root.join("stdout");
+        let result = (|| {
+            let mut tail = Tail::default();
+            assert_eq!(tail.advance(&path, false)?, (vec![], false));
+            let mut file = fs::File::create(&path)?;
+            file.write_all(b"first\r\nsec")?;
+            assert_eq!(tail.advance(&path, false)?, (vec!["first".into()], false));
+            file.write_all(b"ond\n")?;
+            assert_eq!(tail.advance(&path, false)?, (vec!["second".into()], false));
+            assert_eq!(tail.advance(&path, false)?, (vec![], false));
+            let row = format!("{}\n", "r".repeat(1023));
+            for _ in 0..9 * 1024 {
+                file.write_all(row.as_bytes())?;
+            }
+            file.write_all(&vec![b'x'; Tail::LINE + 2 * Tail::CHUNK as usize])?;
+            file.write_all(b"\nlast")?;
+            let (mut rows, mut reads) = (0, 0);
+            loop {
+                let (lines, more) = tail.advance(&path, false)?;
+                assert!(lines.iter().all(|line| line.len() == 1023));
+                assert!(tail.partial.len() <= Tail::LINE + Tail::CHUNK as usize);
+                rows += lines.len();
+                reads += 1;
+                if !more {
+                    break;
+                }
+            }
+            assert_eq!(rows, 9 * 1024);
+            assert!(reads > 9);
+            assert_eq!(tail.advance(&path, false)?, (vec![], false));
+            assert_eq!(tail.advance(&path, true)?, (vec!["last".into()], false));
+            assert_eq!(tail.offset, fs::metadata(&path)?.len());
+            Ok(())
+        })();
+        fs::remove_dir_all(root)?;
+        result
+    }
 }
