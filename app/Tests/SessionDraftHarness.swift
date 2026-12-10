@@ -113,6 +113,9 @@ import Foundation
         check(restored.requestID != draft.requestID, "A new draft has its own request id")
         store.beginNew(host: "studio", folder: "/workspace/other")
         check(store.pendingSession === restored && restored.target.host == "studio" && restored.target.cwd == "/workspace/other" && restored.text == "Review the project", "New in a folder retargets the open draft and keeps its text")
+        HostMenu.items("build-box", store).first { $0.title == "New Thread Here" }?.action()
+        check(store.pendingSession === restored && restored.target.host == "build-box" && restored.text == "Review the project", "New on a machine preselects it without a remote call and keeps the draft")
+        store.beginNew(host: "studio", folder: "/workspace/other")
         check(!store.folderAllowed("/workspace/.airship/worktrees/project/worker", host: "build-box") && store.folderAllowed("/workspace/project", host: "studio"), "Managed worktrees are never offered as project folders")
         check(store.launchRole("studio") == "orchestrator" && store.launchRole("build-box") == "agent", "The role follows what the machine accepts")
         store.editDraft(restored) { $0.runtime = "codex" }
