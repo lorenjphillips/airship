@@ -30,10 +30,30 @@ impl Fixture {
             .map(|path| path.join("git"))
             .find(|path| path.is_file())
             .ok_or("missing git")?;
-        git(&git_path, &remote, &["init", "-b", "main"])?;
-        git(
-            &git_path,
-            &remote,
+        let mut fixture = Self {
+            root,
+            source,
+            remote,
+            paths,
+            git: git_path,
+            commit: String::new(),
+        };
+        fixture.run(&fixture.remote, &["init", "-b", "main"])?;
+        fixture.commit = fixture.commit_in(&fixture.remote, "initial")?;
+        fixture.pull(&fixture.commit)?;
+        fixture.run(&fixture.source, &["init", "-b", "main"])?;
+        let remote = fixture.remote.to_str().ok_or("remote path")?.to_owned();
+        fixture.run(&fixture.source, &["remote", "add", "origin", &remote])?;
+        fixture.run(&fixture.source, &["fetch", "origin", "main"])?;
+        fixture.run(&fixture.source, &["checkout", "-B", "main", "FETCH_HEAD"])?;
+        Ok(fixture)
+    }
+    fn run(&self, cwd: &Path, args: &[&str]) -> Result<String> {
+        Ok(git(&self.git, cwd, args)?)
+    }
+    fn commit_in(&self, cwd: &Path, message: &str) -> Result<String> {
+        self.run(
+            cwd,
             &[
                 "-c",
                 "user.name=Fixture",
@@ -42,40 +62,14 @@ impl Fixture {
                 "commit",
                 "--allow-empty",
                 "-m",
-                "initial",
+                message,
             ],
         )?;
-        let commit = git(&git_path, &remote, &["rev-parse", "HEAD"])?;
-        git(
-            &git_path,
-            &remote,
-            &["update-ref", "refs/pull/27/head", &commit],
-        )?;
-        git(&git_path, &source, &["init", "-b", "main"])?;
-        git(
-            &git_path,
-            &source,
-            &[
-                "remote",
-                "add",
-                "origin",
-                remote.to_str().ok_or("remote path")?,
-            ],
-        )?;
-        git(&git_path, &source, &["fetch", "origin", "main"])?;
-        git(
-            &git_path,
-            &source,
-            &["checkout", "-B", "main", "FETCH_HEAD"],
-        )?;
-        Ok(Self {
-            root,
-            source,
-            remote,
-            paths,
-            git: git_path,
-            commit,
-        })
+        self.run(cwd, &["rev-parse", "HEAD"])
+    }
+    fn pull(&self, commit: &str) -> Result {
+        self.run(&self.remote, &["update-ref", "refs/pull/27/head", commit])?;
+        Ok(())
     }
     fn request(&self, detach: bool) -> Request {
         Request {
@@ -83,16 +77,14 @@ impl Fixture {
             branch: (!detach).then(|| "topic".into()),
             detach,
             fetch: vec!["refs/pull/27/head".into()],
+            compare: Some("main".into()),
+            pinned: None,
         }
     }
-    fn plan(&self, name: &str, request: &Request) -> Result<Intent> {
-        Ok(resolve_request(
-            &self.paths,
-            name,
-            &self.source,
-            request,
-            &self.git,
-        )?)
+    fn plan(&self, name: &str, request: &Request) -> storage::Result<Intent> {
+        let mut request = request.clone();
+        fetch(&self.paths, name, &self.source, &mut request, &self.git)?;
+        resolve_request(&self.paths, name, &self.source, &request, &self.git)
     }
     fn spec(&self, intent: Intent) -> Result<Spec> {
         Ok(serde_json::from_value(json!({
@@ -102,6 +94,9 @@ impl Fixture {
                 "permission":"ask","allow":[],"extra_dirs":[],"env":{}}
         }))?)
     }
+    fn private_refs(&self) -> Result<String> {
+        self.run(&self.source, &["for-each-ref", "refs/airship"])
+    }
 }
 impl Drop for Fixture {
     fn drop(&mut self) {
@@ -109,131 +104,132 @@ impl Drop for Fixture {
     }
 }
 
+fn refused(result: storage::Result<Intent>, reason: &str) -> bool {
+    matches!(result, Err(storage::Error::InvalidRequest(code)) if code == reason)
+}
+
 #[test]
-fn review_fetch_is_pinned_detached_and_restartable() -> Result {
+fn review_is_pinned_detached_compared_to_pr_base_and_restartable() -> Result {
     let fixture = Fixture::new()?;
     let fetch_head = fs::read(fixture.source.join(".git/FETCH_HEAD"))?;
-    git(
-        &fixture.git,
+    let head = fixture.commit_in(&fixture.remote, "review")?;
+    fixture.pull(&head)?;
+    fixture.run(
         &fixture.remote,
-        &[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "review",
-        ],
-    )?;
-    let head = git(&fixture.git, &fixture.remote, &["rev-parse", "HEAD"])?;
-    git(
-        &fixture.git,
-        &fixture.remote,
-        &["update-ref", "refs/pull/27/head", &head],
+        &["update-ref", "refs/heads/main", &fixture.commit],
     )?;
     let intent = fixture.plan("review-27", &fixture.request(true))?;
     assert_eq!(intent.base, head);
+    assert_eq!(intent.compare.as_deref(), Some(fixture.commit.as_str()));
     assert!(!intent.path.exists());
+    assert!(fixture.private_refs()?.is_empty());
     assert_eq!(
         fs::read(fixture.source.join(".git/FETCH_HEAD"))?,
         fetch_head
     );
     let spec = fixture.spec(intent)?;
+    let cwd = Path::new(&spec.cwd);
     prepare(&fixture.paths, &spec)?;
+    assert_eq!(fixture.run(cwd, &["rev-parse", "HEAD"])?, head);
     assert_eq!(
-        git(&fixture.git, Path::new(&spec.cwd), &["rev-parse", "HEAD"])?,
-        head
-    );
-    assert_eq!(
-        git(
-            &fixture.git,
-            Path::new(&spec.cwd),
-            &["rev-parse", "--symbolic-full-name", "HEAD"]
-        )?,
+        fixture.run(cwd, &["rev-parse", "--symbolic-full-name", "HEAD"])?,
         "HEAD"
     );
     prepare(&fixture.paths, &spec)?;
+    fs::remove_dir_all(cwd)?;
+    prepare(&fixture.paths, &spec)?;
+    assert_eq!(fixture.run(cwd, &["rev-parse", "HEAD"])?, head);
     assert_eq!(
-        git(&fixture.git, &fixture.source, &["rev-parse", "HEAD"])?,
+        fixture.run(&fixture.source, &["rev-parse", "HEAD"])?,
         fixture.commit
     );
     Ok(())
 }
 
 #[test]
-fn resolve_creates_branch_and_refuses_concurrent_checkout() -> Result {
+fn resolve_refuses_checked_out_and_diverged_branches_during_planning() -> Result {
     let fixture = Fixture::new()?;
     let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
     prepare(&fixture.paths, &spec)?;
     assert_eq!(
-        git(
-            &fixture.git,
-            Path::new(&spec.cwd),
-            &["branch", "--show-current"]
-        )?,
+        fixture.run(Path::new(&spec.cwd), &["branch", "--show-current"])?,
         "topic"
     );
     prepare(&fixture.paths, &spec)?;
-    let second = fixture.spec(fixture.plan("resolve-other", &fixture.request(false))?)?;
-    assert!(prepare(&fixture.paths, &second).is_err());
-    Ok(())
-}
-
-#[test]
-fn resolve_reuses_matching_branch_but_never_resets_diverged_branch() -> Result {
-    let fixture = Fixture::new()?;
-    git(&fixture.git, &fixture.source, &["branch", "topic"])?;
+    assert!(refused(
+        fixture.plan("resolve-other", &fixture.request(false)),
+        "worktree_branch_checked_out"
+    ));
+    fixture.run(&fixture.source, &["worktree", "remove", "--", &spec.cwd])?;
+    fixture.run(&fixture.source, &["checkout", "topic"])?;
+    assert!(refused(
+        fixture.plan("resolve-27", &fixture.request(false)),
+        "worktree_branch_checked_out"
+    ));
+    fixture.run(&fixture.source, &["checkout", "main"])?;
     let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
     prepare(&fixture.paths, &spec)?;
-    git(
-        &fixture.git,
-        Path::new(&spec.cwd),
-        &[
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=fixture@example.invalid",
-            "commit",
-            "--allow-empty",
-            "-m",
-            "local work",
-        ],
-    )?;
-    let local = git(&fixture.git, Path::new(&spec.cwd), &["rev-parse", "HEAD"])?;
-    assert!(
-        fixture
-            .plan("resolve-other", &fixture.request(false))
-            .is_err()
-    );
     assert_eq!(
-        git(&fixture.git, &fixture.source, &["rev-parse", "topic"])?,
-        local
+        fixture.run(Path::new(&spec.cwd), &["branch", "--show-current"])?,
+        "topic"
     );
-    prepare(&fixture.paths, &spec)?;
+    fixture.run(&fixture.source, &["worktree", "remove", "--", &spec.cwd])?;
+    let pushed = fixture.commit_in(&fixture.remote, "pushed")?;
+    fixture.pull(&pushed)?;
+    assert!(refused(
+        fixture.plan("resolve-27", &fixture.request(false)),
+        "worktree_branch_diverged"
+    ));
+    assert_eq!(
+        fixture.run(&fixture.source, &["rev-parse", "topic"])?,
+        fixture.commit
+    );
     Ok(())
 }
 
 #[test]
-fn invalid_or_failed_fetch_never_creates_workspace() -> Result {
+fn invalid_or_failed_fetch_never_creates_workspace_or_leaks_refs() -> Result {
     let fixture = Fixture::new()?;
+    let tree = fixture.run(&fixture.remote, &["rev-parse", "HEAD^{tree}"])?;
+    fixture.run(&fixture.remote, &["update-ref", "refs/pull/28/head", &tree])?;
     for reference in [
         "--upload-pack=bad",
         "refs/pull/27/head:refs/heads/main",
         "refs/pull/*/head",
         "refs/pull/999/head",
+        "refs/pull/28/head",
     ] {
         let mut request = fixture.request(true);
         request.fetch = vec![reference.into()];
         assert!(fixture.plan("review-failed", &request).is_err());
     }
     let mut request = fixture.request(true);
+    request.compare = Some("missing".into());
+    assert!(fixture.plan("review-failed", &request).is_err());
+    assert!(fixture.private_refs()?.is_empty());
+    let mut request = fixture.request(true);
     request.branch = Some("topic".into());
     assert!(fixture.plan("review-failed", &request).is_err());
+    let mut request = fixture.request(true);
+    request.fetch.clear();
+    request.compare = None;
+    assert!(refused(
+        fixture.plan("review-failed", &request),
+        "worktree_fetch"
+    ));
+    assert!(refused(
+        resolve_request(
+            &fixture.paths,
+            "review-failed",
+            &fixture.source,
+            &fixture.request(true),
+            &fixture.git
+        ),
+        "worktree_fetch"
+    ));
     assert!(!fixture.paths.worktrees().exists());
     assert_eq!(
-        git(&fixture.git, &fixture.source, &["rev-parse", "HEAD"])?,
+        fixture.run(&fixture.source, &["rev-parse", "HEAD"])?,
         fixture.commit
     );
     Ok(())

@@ -34,6 +34,34 @@ pub(super) fn resolver_request(
     Ok(Some(request))
 }
 
+pub(super) async fn fetch(
+    service: &Service,
+    name: &str,
+    spec: &Spec,
+    mut request: worktree::Request,
+) -> Result<worktree::Request, ErrorRecord> {
+    let context = service
+        .units
+        .as_ref()
+        .ok_or_else(|| error("internal", "unit context unavailable"))?;
+    let paths = context.launcher.paths.clone();
+    let source = PathBuf::from(&spec.cwd);
+    let name = name.to_owned();
+    tokio::task::spawn_blocking(move || {
+        worktree::fetch(
+            &paths,
+            &name,
+            &source,
+            &mut request,
+            &super::units::executable("git"),
+        )
+        .map(|()| request)
+    })
+    .await
+    .map_err(|failure| error("internal", failure.to_string()))?
+    .map_err(failure)
+}
+
 pub(super) async fn resolve(
     service: &Service,
     invocation: &Invocation,
@@ -49,27 +77,27 @@ pub(super) async fn resolve(
         let paths = context.launcher.paths.clone();
         let source = PathBuf::from(&spec.cwd);
         let name = name.to_owned();
-        let request = workspace.unwrap_or_else(|| worktree::Request {
-            base: invocation
+        let argument = |key: &str| {
+            invocation
                 .arguments
-                .get("base")
+                .get(key)
                 .and_then(Value::as_str)
-                .map(String::from),
-            branch: invocation
-                .arguments
-                .get("branch")
-                .and_then(Value::as_str)
-                .map(String::from),
-            ..worktree::Request::default()
-        });
+                .map(String::from)
+        };
+        let (base, branch) = (argument("base"), argument("branch"));
         let intent = tokio::task::spawn_blocking(move || {
-            worktree::resolve_request(
-                &paths,
-                &name,
-                &source,
-                &request,
-                &super::units::executable("git"),
-            )
+            let git = super::units::executable("git");
+            match workspace {
+                Some(request) => worktree::resolve_request(&paths, &name, &source, &request, &git),
+                None => worktree::resolve(
+                    &paths,
+                    &name,
+                    &source,
+                    base.as_deref(),
+                    branch.as_deref(),
+                    &git,
+                ),
+            }
         })
         .await
         .map_err(|failure| error("internal", failure.to_string()))?
@@ -77,9 +105,18 @@ pub(super) async fn resolve(
         spec.cwd = intent.path.display().to_string();
         spec.launch.cwd = spec.cwd.clone();
         if let Some(runner) = &mut spec.runner {
-            runner.specification["worktree"] = json!({"path":intent.path,"branch":intent.branch,"base":intent.base,"detach":intent.detach});
+            runner.specification["worktree"] = json!({
+                "path": intent.path,
+                "branch": intent.branch,
+                "head": intent.base,
+                "detach": intent.detach,
+            });
             runner.specification["branch"] = json!(intent.branch);
-            runner.specification["base"] = json!(intent.base);
+            runner.specification["base"] = if intent.detach {
+                json!(intent.compare)
+            } else {
+                json!(intent.base)
+            };
         }
         spec.worktree = Some(intent);
         return Ok(());
@@ -147,13 +184,14 @@ mod tests {
     #[test]
     fn resolver_workspace_merges_detach_without_losing_pr_fields() -> Result<(), ErrorRecord> {
         let review = resolver_request(
-            &json!({"base":"FETCH_HEAD","fetch":["refs/pull/27/head"]}),
+            &json!({"base":"FETCH_HEAD","fetch":["refs/pull/27/head"],"compare":"main"}),
             Some(&json!({"strategy":"worktree","detach":true})),
         )?
         .ok_or_else(|| error("internal", "missing workspace"))?;
         assert!(review.detach);
         assert_eq!(review.base.as_deref(), Some("FETCH_HEAD"));
         assert_eq!(review.fetch, ["refs/pull/27/head"]);
+        assert_eq!(review.compare.as_deref(), Some("main"));
         let resolve = resolver_request(&json!({"base":"FETCH_HEAD","branch":"topic","detach":false,"fetch":["refs/pull/27/head"]}), Some(&json!({"detach":true})))?.ok_or_else(|| error("internal", "missing workspace"))?;
         assert!(!resolve.detach);
         assert_eq!(resolve.branch.as_deref(), Some("topic"));

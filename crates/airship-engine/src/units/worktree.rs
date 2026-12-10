@@ -1,4 +1,7 @@
-use super::{Spec, Unit, plain::git};
+use super::{
+    Spec, Unit,
+    plain::{git, remote_git},
+};
 use crate::{paths::Paths, storage};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,6 +20,8 @@ pub struct Intent {
     pub detach: bool,
     #[serde(default)]
     existing_branch: bool,
+    #[serde(default)]
+    pub compare: Option<String>,
     git: PathBuf,
     common: PathBuf,
     common_identity: (u64, u64),
@@ -31,6 +36,32 @@ pub struct Request {
     pub detach: bool,
     #[serde(default)]
     pub fetch: Vec<String>,
+    #[serde(default)]
+    pub compare: Option<String>,
+    #[serde(skip)]
+    pinned: Option<(String, Option<String>)>,
+}
+
+impl Request {
+    fn validate(&self) -> storage::Result<()> {
+        if self.detach && self.branch.is_some() {
+            return Err(invalid("worktree_branch"));
+        }
+        if self.fetch.len() > 1
+            || self
+                .fetch
+                .iter()
+                .any(|reference| !reference.starts_with("refs/") || reference.contains([':', '*']))
+            || (self.base.as_deref() == Some("FETCH_HEAD") && self.fetch.is_empty())
+            || self
+                .compare
+                .as_ref()
+                .is_some_and(|compare| self.fetch.is_empty() || compare.starts_with('-'))
+        {
+            return Err(invalid("worktree_fetch"));
+        }
+        Ok(())
+    }
 }
 
 impl Intent {
@@ -52,47 +83,19 @@ fn common(executable: &Path, source: &Path) -> storage::Result<PathBuf> {
     .canonicalize()?)
 }
 
-pub fn resolve(
-    paths: &Paths,
-    name: &str,
-    source: &Path,
-    base: Option<&str>,
-    branch: Option<&str>,
-    executable: &Path,
-) -> storage::Result<Intent> {
-    resolve_request(
-        paths,
-        name,
-        source,
-        &Request {
-            base: base.map(String::from),
-            branch: branch.map(String::from),
-            ..Request::default()
-        },
-        executable,
-    )
+struct Location {
+    source: PathBuf,
+    common: PathBuf,
+    identity: (u64, u64),
+    path: PathBuf,
 }
 
-pub fn resolve_request(
+fn locate(
     paths: &Paths,
     name: &str,
     source: &Path,
-    request: &Request,
     executable: &Path,
-) -> storage::Result<Intent> {
-    let base = request.base.as_deref();
-    let branch = request.branch.as_deref();
-    if request.detach && branch.is_some() {
-        return Err(invalid("worktree_branch"));
-    }
-    if request.fetch.len() > 1
-        || request
-            .fetch
-            .iter()
-            .any(|reference| !reference.starts_with("refs/") || reference.contains([':', '*']))
-    {
-        return Err(invalid("worktree_fetch"));
-    }
+) -> storage::Result<Location> {
     paths.validate()?;
     if !super::valid_name(name) || !executable.is_absolute() {
         return Err(invalid("worktree_identity"));
@@ -131,64 +134,168 @@ pub fn resolve_request(
     if fs::symlink_metadata(&path).is_ok() {
         return Err(invalid("worktree_exists"));
     }
-    let branch = branch
-        .map(String::from)
+    Ok(Location {
+        source,
+        common,
+        identity: (metadata.dev(), metadata.ino()),
+        path,
+    })
+}
+
+fn private_refs(path: &Path) -> [String; 2] {
+    let hash = crate::operations::hash(path.as_os_str().as_encoded_bytes());
+    [
+        format!("refs/airship/workspaces/{hash}"),
+        format!("refs/airship/workspaces/{hash}-base"),
+    ]
+}
+
+struct PrivateRefs<'a> {
+    git: &'a Path,
+    source: &'a Path,
+    names: [String; 2],
+}
+
+impl Drop for PrivateRefs<'_> {
+    fn drop(&mut self) {
+        for name in &self.names {
+            let _ = git(self.git, self.source, &["update-ref", "-d", name]);
+        }
+    }
+}
+
+pub fn fetch(
+    paths: &Paths,
+    name: &str,
+    source: &Path,
+    request: &mut Request,
+    executable: &Path,
+) -> storage::Result<()> {
+    request.validate()?;
+    let Some(reference) = request.fetch.first() else {
+        return Ok(());
+    };
+    let location = locate(paths, name, source, executable)?;
+    git(
+        executable,
+        &location.source,
+        &["check-ref-format", reference],
+    )?;
+    let refs = PrivateRefs {
+        git: executable,
+        source: &location.source,
+        names: private_refs(&location.path),
+    };
+    let mut refspecs = vec![format!("+{reference}:{}", refs.names[0])];
+    if let Some(compare) = &request.compare {
+        let compare = format!("refs/heads/{compare}");
+        git(
+            executable,
+            &location.source,
+            &["check-ref-format", &compare],
+        )?;
+        refspecs.push(format!("+{compare}:{}", refs.names[1]));
+    }
+    let mut args = vec![
+        "fetch",
+        "--no-tags",
+        "--no-recurse-submodules",
+        "--no-write-fetch-head",
+        "--",
+        "origin",
+    ];
+    args.extend(refspecs.iter().map(String::as_str));
+    remote_git(executable, &location.source, &args)?;
+    let head = git(
+        executable,
+        &location.source,
+        &[
+            "rev-parse",
+            "--verify",
+            &format!("{}^{{commit}}", refs.names[0]),
+        ],
+    )?;
+    let compare = match request.compare {
+        Some(_) => Some(git(
+            executable,
+            &location.source,
+            &["merge-base", &refs.names[1], &head],
+        )?),
+        None => None,
+    };
+    request.pinned = Some((head, compare));
+    Ok(())
+}
+
+pub fn resolve(
+    paths: &Paths,
+    name: &str,
+    source: &Path,
+    base: Option<&str>,
+    branch: Option<&str>,
+    executable: &Path,
+) -> storage::Result<Intent> {
+    resolve_request(
+        paths,
+        name,
+        source,
+        &Request {
+            base: base.map(String::from),
+            branch: branch.map(String::from),
+            ..Request::default()
+        },
+        executable,
+    )
+}
+
+pub fn resolve_request(
+    paths: &Paths,
+    name: &str,
+    source: &Path,
+    request: &Request,
+    executable: &Path,
+) -> storage::Result<Intent> {
+    request.validate()?;
+    if !request.fetch.is_empty() && request.pinned.is_none() {
+        return Err(invalid("worktree_fetch"));
+    }
+    let Location {
+        source,
+        common,
+        identity,
+        path,
+    } = locate(paths, name, source, executable)?;
+    let branch = request
+        .branch
+        .clone()
         .unwrap_or_else(|| format!("airship/{name}"));
     if branch.starts_with('-') || branch.is_empty() {
         return Err(invalid("worktree_branch"));
     }
-    git(
-        executable,
-        &source,
-        &["check-ref-format", &format!("refs/heads/{branch}")],
-    )?;
+    let reference = format!("refs/heads/{branch}");
+    git(executable, &source, &["check-ref-format", &reference])?;
     let existing_branch = !request.detach
         && !git(
             executable,
             &source,
-            &[
-                "for-each-ref",
-                "--format=%(refname)",
-                &format!("refs/heads/{branch}"),
-            ],
+            &["for-each-ref", "--format=%(refname)", &reference],
         )?
         .is_empty();
     if existing_branch && request.fetch.is_empty() {
         return Err(invalid("worktree_exists"));
     }
-    let fetched = if let Some(reference) = request.fetch.first() {
-        git(executable, &source, &["check-ref-format", reference])?;
-        let target = format!(
-            "refs/airship/workspaces/{}",
-            crate::operations::hash(path.as_os_str().as_encoded_bytes())
-        );
-        git(
-            executable,
-            &source,
-            &[
-                "fetch",
-                "--no-tags",
-                "--no-recurse-submodules",
-                "--no-write-fetch-head",
-                "--",
-                "origin",
-                &format!("+{reference}:{target}"),
-            ],
-        )?;
-        let commit = git(
-            executable,
-            &source,
-            &["rev-parse", "--verify", &format!("{target}^{{commit}}")],
-        )?;
-        git(executable, &source, &["update-ref", "-d", &target, &commit])?;
-        Some(commit)
-    } else {
-        None
-    };
-    let base = match base {
-        Some("FETCH_HEAD") if fetched.is_some() => fetched.unwrap_or_default(),
-        Some(base) => base.to_owned(),
-        None => {
+    if existing_branch
+        && git(executable, &source, &["worktree", "list", "--porcelain"])?
+            .lines()
+            .any(|line| line.strip_prefix("branch ") == Some(reference.as_str()))
+    {
+        return Err(invalid("worktree_branch_checked_out"));
+    }
+    let base = match (request.base.as_deref(), &request.pinned) {
+        (Some("FETCH_HEAD"), Some((head, _))) => head.clone(),
+        (Some("FETCH_HEAD"), None) => return Err(invalid("worktree_fetch")),
+        (Some(base), _) => base.to_owned(),
+        (None, _) => {
             let remotes = git(executable, &source, &["remote"])?;
             let remotes = remotes.lines().collect::<Vec<_>>();
             let remote = if remotes.contains(&"origin") {
@@ -223,15 +330,9 @@ pub fn resolve_request(
     if ![40, 64].contains(&base.len()) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid("worktree_base"));
     }
-    if existing_branch {
-        let head = git(
-            executable,
-            &source,
-            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
-        )?;
-        if head != base {
-            return Err(invalid("worktree_branch_diverged"));
-        }
+    if existing_branch && git(executable, &source, &["rev-parse", "--verify", &reference])? != base
+    {
+        return Err(invalid("worktree_branch_diverged"));
     }
     Ok(Intent {
         source,
@@ -244,9 +345,13 @@ pub fn resolve_request(
         base,
         detach: request.detach,
         existing_branch,
+        compare: request
+            .pinned
+            .as_ref()
+            .and_then(|(_, compare)| compare.clone()),
         git: executable.to_owned(),
         common,
-        common_identity: (metadata.dev(), metadata.ino()),
+        common_identity: identity,
     })
 }
 
@@ -355,21 +460,28 @@ pub fn prepare(paths: &Paths, spec: &Spec) -> storage::Result<()> {
         }
         Err(failure) if failure.kind() == io::ErrorKind::NotFound => {
             let path = intent.path.to_str().ok_or(invalid("worktree_path"))?;
-            let args = if intent.detach {
-                vec!["worktree", "add", "--detach", "--", path, &intent.base]
-            } else if intent.existing_branch {
-                let head = git(
+            let _ = git(
+                &intent.git,
+                &intent.source,
+                &["worktree", "remove", "--", path],
+            );
+            let reference = format!("refs/heads/{}", intent.branch);
+            let existing = !intent.detach
+                && !git(
                     &intent.git,
                     &intent.source,
-                    &[
-                        "rev-parse",
-                        "--verify",
-                        &format!("refs/heads/{}", intent.branch),
-                    ],
-                )?;
-                if head != intent.base {
-                    return Err(invalid("worktree_branch_diverged"));
-                }
+                    &["for-each-ref", "--format=%(refname)", &reference],
+                )?
+                .is_empty();
+            let args = if intent.detach {
+                vec!["worktree", "add", "--detach", "--", path, &intent.base]
+            } else if existing {
+                git(
+                    &intent.git,
+                    &intent.source,
+                    &["merge-base", "--is-ancestor", &intent.base, &reference],
+                )
+                .map_err(|_| invalid("worktree_branch_diverged"))?;
                 vec!["worktree", "add", "--", path, &intent.branch]
             } else {
                 vec![

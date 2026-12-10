@@ -240,6 +240,34 @@ pub async fn dispatch(
     } else {
         None
     };
+    let start_name = (command == "start").then(|| {
+        option(invocation, "name")
+            .or(resolved_name)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}-{}",
+                    spec.as_ref()
+                        .map(|spec| spec.role.as_str())
+                        .unwrap_or("unit"),
+                    key.random.get(..8).unwrap_or("invalid")
+                )
+            })
+    });
+    if let (Some(name), Some(spec), Some(request)) = (&start_name, &spec, workspace.take()) {
+        if !units::valid_name(name) {
+            return Err(error("invalid_value", "invalid unit name"));
+        }
+        if snapshot(service)
+            .await?
+            .units
+            .iter()
+            .any(|unit| &unit.name == name && unit.closed.is_none())
+        {
+            return Err(unit_error(storage::Error::InvalidRequest("unit_exists")));
+        }
+        super::super::placement::admit(service, &spec.role, spec.weight.as_deref()).await?;
+        workspace = Some(super::super::worktrees::fetch(service, name, spec, request).await?);
+    }
     let _guard = context.gate.lock().await;
     caller
         .revalidate_with_helpers(
@@ -254,18 +282,8 @@ pub async fn dispatch(
             "authorization policy changed during resolution",
         ));
     }
-    let name = if command == "start" {
-        option(invocation, "name")
-            .or(resolved_name)
-            .unwrap_or_else(|| {
-                format!(
-                    "{}-{}",
-                    spec.as_ref()
-                        .map(|spec| spec.role.as_str())
-                        .unwrap_or("unit"),
-                    key.random.get(..8).unwrap_or("invalid")
-                )
-            })
+    let name = if let Some(name) = start_name {
+        name
     } else {
         let requested = target(service, text(invocation, "target"))?;
         units::resolve_target(&snapshot(service).await?.units, requested)

@@ -1,6 +1,6 @@
 use super::*;
 
-const METADATA: &str = "number,title,body,url,headRefName,baseRefName,labels,createdAt,isDraft,reviewDecision,statusCheckRollup";
+const METADATA: &str = "number,title,body,url,headRefName,baseRefName,isCrossRepository,labels,createdAt,isDraft,reviewDecision,statusCheckRollup";
 
 pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) -> Result<Value> {
     let reference = string(&data["ref"]);

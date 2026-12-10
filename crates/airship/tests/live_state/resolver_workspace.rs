@@ -52,6 +52,10 @@ fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
                 ),
             ),
             ("HOME".into(), root.join("user").display().to_string()),
+            (
+                "GIT_CONFIG_GLOBAL".into(),
+                root.join("user/gitconfig").display().to_string(),
+            ),
         ])
     })?;
     let work = fixture.root.join("work");
@@ -59,8 +63,18 @@ fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
     std::fs::create_dir(&remote)?;
     git(&remote, &["init", "-b", "main"])?;
     git(&remote, &["commit", "--allow-empty", "-m", "base"])?;
-    git(&remote, &["update-ref", "refs/pull/27/head", "HEAD"])?;
+    let base = git(&remote, &["rev-parse", "HEAD"])?;
+    git(&remote, &["commit", "--allow-empty", "-m", "change"])?;
     let head = git(&remote, &["rev-parse", "HEAD"])?;
+    git(&remote, &["update-ref", "refs/pull/27/head", &head])?;
+    git(&remote, &["update-ref", "refs/heads/main", &base])?;
+    std::fs::write(
+        fixture.root.join("user/gitconfig"),
+        format!(
+            "[url \"{}\"]\n\tinsteadOf = airship-fixture:\n",
+            remote.display()
+        ),
+    )?;
     git(&work, &["init", "-b", "main"])?;
     git(
         &work,
@@ -73,6 +87,7 @@ fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
     )?;
     git(&work, &["fetch", "origin", "main"])?;
     git(&work, &["checkout", "-B", "main", "FETCH_HEAD"])?;
+    git(&work, &["remote", "set-url", "origin", "airship-fixture:"])?;
     for role in ["review", "resolve"] {
         let output = fixture
             .command()
@@ -105,6 +120,11 @@ fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
         assert_eq!(runner["cwd"], shown["data"]["spec"]["cwd"]);
         assert_eq!(runner["vars"]["branch"], "topic");
         assert_eq!(runner["vars"]["base"], "main");
+        assert_eq!(runner["worktree"]["head"], head.as_str());
+        assert_eq!(
+            runner["base"],
+            if role == "review" { &base } else { &head }.as_str()
+        );
     }
     assert_eq!(git(&work, &["branch", "--show-current"])?, "main");
     Ok(())
