@@ -1,0 +1,111 @@
+use super::support::Fixture;
+use serde_json::Value;
+use std::{
+    os::unix::fs::PermissionsExt,
+    path::Path,
+    process::{Command, Stdio},
+};
+
+type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+
+fn git(cwd: &Path, args: &[&str]) -> Result<String> {
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "user.name=Fixture",
+            "-c",
+            "user.email=fixture@example.invalid",
+        ])
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .output()?;
+    if !output.status.success() {
+        return Err(String::from_utf8_lossy(&output.stderr).into_owned().into());
+    }
+    Ok(String::from_utf8(output.stdout)?.trim().into())
+}
+
+#[test]
+fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
+    let fixture = Fixture::start_with("res-ws", "250", |root| {
+        let root = root.canonicalize()?;
+        std::fs::create_dir_all(root.join("bin"))?;
+        std::fs::create_dir_all(root.join("user"))?;
+        for (name, script) in [
+            ("codex", format!("#!/bin/sh\nexec '{}' _stub-tui --emulate codex \"$@\"\n", env!("CARGO_BIN_EXE_airship"))),
+            ("gh", "#!/bin/sh\nprintf '%s\\n' '{\"number\":27,\"title\":\"Synthetic PR\",\"headRefName\":\"topic\",\"baseRefName\":\"main\",\"body\":\"\",\"labels\":[]}'\n".into()),
+        ] {
+            let path = root.join("bin").join(name);
+            std::fs::write(&path, script)?;
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
+        }
+        Ok(vec![
+            (
+                "PATH".into(),
+                format!(
+                    "{}:{}",
+                    root.join("bin").display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ),
+            ("HOME".into(), root.join("user").display().to_string()),
+        ])
+    })?;
+    let work = fixture.root.join("work");
+    let remote = fixture.root.join("remote");
+    std::fs::create_dir(&remote)?;
+    git(&remote, &["init", "-b", "main"])?;
+    git(&remote, &["commit", "--allow-empty", "-m", "base"])?;
+    git(&remote, &["update-ref", "refs/pull/27/head", "HEAD"])?;
+    let head = git(&remote, &["rev-parse", "HEAD"])?;
+    git(&work, &["init", "-b", "main"])?;
+    git(
+        &work,
+        &[
+            "remote",
+            "add",
+            "origin",
+            remote.to_str().ok_or("remote path")?,
+        ],
+    )?;
+    git(&work, &["fetch", "origin", "main"])?;
+    git(&work, &["checkout", "-B", "main", "FETCH_HEAD"])?;
+    for role in ["review", "resolve"] {
+        let output = fixture
+            .command()
+            .args([
+                "lane",
+                role,
+                "27",
+                "--runtime",
+                "codex",
+                "--name",
+                role,
+                "--json",
+            ])
+            .current_dir(&work)
+            .output()?;
+        let started: Value = serde_json::from_slice(&output.stdout)?;
+        assert_eq!(started["ok"], true, "{started}");
+        let shown = fixture.run(&["show", role]).ok_or("show")?;
+        assert_eq!(shown["data"]["spec"]["owns_worktree"], true, "{shown}");
+        let cwd = Path::new(shown["data"]["spec"]["cwd"].as_str().ok_or("cwd")?);
+        assert_ne!(cwd, work.canonicalize()?);
+        assert_eq!(git(cwd, &["rev-parse", "HEAD"])?, head);
+        assert_eq!(
+            git(cwd, &["branch", "--show-current"])?,
+            if role == "review" { "" } else { "topic" }
+        );
+        let runner: Value = serde_json::from_slice(&std::fs::read(
+            fixture.root.join("home/units").join(role).join("spec.json"),
+        )?)?;
+        assert_eq!(runner["cwd"], shown["data"]["spec"]["cwd"]);
+        assert_eq!(runner["vars"]["branch"], "topic");
+        assert_eq!(runner["vars"]["base"], "main");
+    }
+    assert_eq!(git(&work, &["branch", "--show-current"])?, "main");
+    Ok(())
+}

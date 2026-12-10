@@ -13,9 +13,24 @@ pub struct Intent {
     pub path: PathBuf,
     pub branch: String,
     pub base: String,
+    #[serde(default)]
+    pub detach: bool,
+    #[serde(default)]
+    existing_branch: bool,
     git: PathBuf,
     common: PathBuf,
     common_identity: (u64, u64),
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub base: Option<String>,
+    pub branch: Option<String>,
+    #[serde(default)]
+    pub detach: bool,
+    #[serde(default)]
+    pub fetch: Vec<String>,
 }
 
 impl Intent {
@@ -45,6 +60,39 @@ pub fn resolve(
     branch: Option<&str>,
     executable: &Path,
 ) -> storage::Result<Intent> {
+    resolve_request(
+        paths,
+        name,
+        source,
+        &Request {
+            base: base.map(String::from),
+            branch: branch.map(String::from),
+            ..Request::default()
+        },
+        executable,
+    )
+}
+
+pub fn resolve_request(
+    paths: &Paths,
+    name: &str,
+    source: &Path,
+    request: &Request,
+    executable: &Path,
+) -> storage::Result<Intent> {
+    let base = request.base.as_deref();
+    let branch = request.branch.as_deref();
+    if request.detach && branch.is_some() {
+        return Err(invalid("worktree_branch"));
+    }
+    if request.fetch.len() > 1
+        || request
+            .fetch
+            .iter()
+            .any(|reference| !reference.starts_with("refs/") || reference.contains([':', '*']))
+    {
+        return Err(invalid("worktree_fetch"));
+    }
     paths.validate()?;
     if !super::valid_name(name) || !executable.is_absolute() {
         return Err(invalid("worktree_identity"));
@@ -94,20 +142,51 @@ pub fn resolve(
         &source,
         &["check-ref-format", &format!("refs/heads/{branch}")],
     )?;
-    if !git(
-        executable,
-        &source,
-        &[
-            "for-each-ref",
-            "--format=%(refname)",
-            &format!("refs/heads/{branch}"),
-        ],
-    )?
-    .is_empty()
-    {
+    let existing_branch = !request.detach
+        && !git(
+            executable,
+            &source,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("refs/heads/{branch}"),
+            ],
+        )?
+        .is_empty();
+    if existing_branch && request.fetch.is_empty() {
         return Err(invalid("worktree_exists"));
     }
+    let fetched = if let Some(reference) = request.fetch.first() {
+        git(executable, &source, &["check-ref-format", reference])?;
+        let target = format!(
+            "refs/airship/workspaces/{}",
+            crate::operations::hash(path.as_os_str().as_encoded_bytes())
+        );
+        git(
+            executable,
+            &source,
+            &[
+                "fetch",
+                "--no-tags",
+                "--no-recurse-submodules",
+                "--no-write-fetch-head",
+                "--",
+                "origin",
+                &format!("+{reference}:{target}"),
+            ],
+        )?;
+        let commit = git(
+            executable,
+            &source,
+            &["rev-parse", "--verify", &format!("{target}^{{commit}}")],
+        )?;
+        git(executable, &source, &["update-ref", "-d", &target, &commit])?;
+        Some(commit)
+    } else {
+        None
+    };
     let base = match base {
+        Some("FETCH_HEAD") if fetched.is_some() => fetched.unwrap_or_default(),
         Some(base) => base.to_owned(),
         None => {
             let remotes = git(executable, &source, &["remote"])?;
@@ -144,11 +223,27 @@ pub fn resolve(
     if ![40, 64].contains(&base.len()) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid("worktree_base"));
     }
+    if existing_branch {
+        let head = git(
+            executable,
+            &source,
+            &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+        )?;
+        if head != base {
+            return Err(invalid("worktree_branch_diverged"));
+        }
+    }
     Ok(Intent {
         source,
         path,
-        branch,
+        branch: if request.detach {
+            String::new()
+        } else {
+            branch
+        },
         base,
+        detach: request.detach,
+        existing_branch,
         git: executable.to_owned(),
         common,
         common_identity: (metadata.dev(), metadata.ino()),
@@ -211,11 +306,28 @@ pub fn prepare(paths: &Paths, spec: &Spec) -> storage::Result<()> {
             if !metadata.is_dir() || metadata.file_type().is_symlink() || metadata.uid() != uid {
                 return Err(invalid("worktree_directory"));
             }
-            let branch = git(
-                &intent.git,
-                &intent.path,
-                &["symbolic-ref", "--quiet", "--short", "HEAD"],
-            )?;
+            let branch = if intent.detach {
+                let head = git(
+                    &intent.git,
+                    &intent.path,
+                    &["rev-parse", "--verify", "HEAD"],
+                )?;
+                let symbolic = git(
+                    &intent.git,
+                    &intent.path,
+                    &["rev-parse", "--symbolic-full-name", "HEAD"],
+                )?;
+                if head != intent.base || symbolic != "HEAD" {
+                    return Err(invalid("worktree_identity"));
+                }
+                intent.branch.clone()
+            } else {
+                git(
+                    &intent.git,
+                    &intent.path,
+                    &["symbolic-ref", "--quiet", "--short", "HEAD"],
+                )?
+            };
             let top = PathBuf::from(git(
                 &intent.git,
                 &intent.path,
@@ -242,19 +354,35 @@ pub fn prepare(paths: &Paths, spec: &Spec) -> storage::Result<()> {
             }
         }
         Err(failure) if failure.kind() == io::ErrorKind::NotFound => {
-            git(
-                &intent.git,
-                &intent.source,
-                &[
+            let path = intent.path.to_str().ok_or(invalid("worktree_path"))?;
+            let args = if intent.detach {
+                vec!["worktree", "add", "--detach", "--", path, &intent.base]
+            } else if intent.existing_branch {
+                let head = git(
+                    &intent.git,
+                    &intent.source,
+                    &[
+                        "rev-parse",
+                        "--verify",
+                        &format!("refs/heads/{}", intent.branch),
+                    ],
+                )?;
+                if head != intent.base {
+                    return Err(invalid("worktree_branch_diverged"));
+                }
+                vec!["worktree", "add", "--", path, &intent.branch]
+            } else {
+                vec![
                     "worktree",
                     "add",
                     "-b",
                     &intent.branch,
                     "--",
-                    intent.path.to_str().ok_or(invalid("worktree_path"))?,
+                    path,
                     &intent.base,
-                ],
-            )?;
+                ]
+            };
+            git(&intent.git, &intent.source, &args)?;
         }
         Err(failure) => return Err(failure.into()),
     }
@@ -293,3 +421,6 @@ pub fn sharing_owner<'a>(
     }
     Ok(None)
 }
+
+#[cfg(test)]
+mod tests;

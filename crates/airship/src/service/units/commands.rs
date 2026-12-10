@@ -194,6 +194,7 @@ pub async fn dispatch(
     )
     .await
     .map_err(unit_error)?;
+    let mut workspace = None;
     let mut resolved_name = None;
     let mut brief = None;
     let mut spec = if invocation.command == CommandId::LaneRun {
@@ -232,6 +233,7 @@ pub async fn dispatch(
         })
         .await
         .map_err(|failure| error("internal", failure.to_string()))??;
+        workspace = resolved.workspace;
         resolved_name = resolved.name;
         brief = Some((resolved.framework, resolved.brief_context, resolved.role));
         Some(resolved.spec)
@@ -274,10 +276,11 @@ pub async fn dispatch(
     if !units::valid_name(&name) {
         return Err(error("invalid_value", "invalid unit name"));
     }
-    if invocation.command == CommandId::Start
+    if (invocation.command == CommandId::Start
+        || (invocation.command == CommandId::Lane && workspace.is_some()))
         && let Some(spec) = &mut spec
     {
-        super::super::worktrees::resolve(service, invocation, &name, spec).await?;
+        super::super::worktrees::resolve(service, invocation, &name, spec, workspace).await?;
     }
     if let Some(spec) = &mut spec {
         spec.socket = match context.launcher.server.socket() {
@@ -288,8 +291,11 @@ pub async fn dispatch(
         if let Some((framework, mut inputs, role)) = brief.take() {
             inputs["unit"]["dir"] = json!(spec.cwd);
             if let Some(intent) = &spec.worktree {
-                inputs["vars"]["branch"] = json!(intent.branch);
-                inputs["vars"]["base"] = json!(intent.base);
+                for (key, value) in [("branch", &intent.branch), ("base", &intent.base)] {
+                    if inputs["vars"][key].as_str().is_none_or(str::is_empty) {
+                        inputs["vars"][key] = json!(value);
+                    }
+                }
             }
             let unit_dir = context.launcher.paths.home().join("units").join(&name);
             inputs["unit"]["name"] = json!(name);
