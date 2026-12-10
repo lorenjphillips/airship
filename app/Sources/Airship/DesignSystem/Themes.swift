@@ -24,6 +24,7 @@ struct AppTheme: Identifiable {
                  "border": Self.mix(surface, text, 0.11), "borderStrong": Self.mix(surface, text, 0.22),
                  "pill": Self.mix(inset, text, dark ? 0.13 : 0), "pillBorder": Self.mix(inset, text, 0.22),
                  "text": text, "text2": secondary, "text3": muted,
+                 "codeChip": text, "codeBlock": Self.mix(canvas, text, dark ? 0.055 : 0.035),
                  "text4": Self.mix(sidebar, text, 0.35), "accent": accent,
                  "accentHover": Self.mix(accent, dark ? 0xFFFFFF : 0x000000, 0.10),
                  "accentActive": Self.mix(accent, dark ? 0xFFFFFF : 0x000000, 0.18),
