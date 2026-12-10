@@ -206,4 +206,4 @@ Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make releas
 
 ## 라이선스
 
-[MIT](../../LICENSE). 터미널 의존성의 라이선스는 [타사 고지](../../THIRD_PARTY_NOTICES.md)를 참고하세요. Marker 제작.
+[MIT](../../LICENSE). 터미널 의존성의 라이선스는 [타사 고지](../../THIRD_PARTY_NOTICES.md)를 참고하세요.

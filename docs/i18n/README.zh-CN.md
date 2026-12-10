@@ -206,4 +206,4 @@ Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make releas
 
 ## 许可证
 
-[MIT](../../LICENSE)。终端依赖的许可证见[第三方声明](../../THIRD_PARTY_NOTICES.md)。由 Marker 构建。
+[MIT](../../LICENSE)。终端依赖的许可证见[第三方声明](../../THIRD_PARTY_NOTICES.md)。

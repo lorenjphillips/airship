@@ -206,4 +206,4 @@ Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make releas
 
 ## 授權條款
 
-[MIT](../../LICENSE)。終端機相依套件的授權條款見[第三方聲明](../../THIRD_PARTY_NOTICES.md)。由 Marker 打造。
+[MIT](../../LICENSE)。終端機相依套件的授權條款見[第三方聲明](../../THIRD_PARTY_NOTICES.md)。

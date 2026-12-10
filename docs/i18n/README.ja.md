@@ -206,4 +206,4 @@ Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make releas
 
 ## ライセンス
 
-[MIT](../../LICENSE)。ターミナル依存関係のライセンスは[サードパーティーの通知](../../THIRD_PARTY_NOTICES.md)を参照してください。開発：Marker。
+[MIT](../../LICENSE)。ターミナル依存関係のライセンスは[サードパーティーの通知](../../THIRD_PARTY_NOTICES.md)を参照してください。

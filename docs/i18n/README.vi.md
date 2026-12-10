@@ -206,4 +206,4 @@ Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make releas
 
 ## Giấy phép
 
-[MIT](../../LICENSE). Xem [thông báo bên thứ ba](../../THIRD_PARTY_NOTICES.md) để biết giấy phép các phụ thuộc của terminal. Được xây dựng bởi Marker.
+[MIT](../../LICENSE). Xem [thông báo bên thứ ba](../../THIRD_PARTY_NOTICES.md) để biết giấy phép các phụ thuộc của terminal.

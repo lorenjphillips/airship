@@ -206,4 +206,4 @@ Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make releas
 
 ## Lizenz
 
-[MIT](../../LICENSE). Die Lizenzen der Terminal-Abhängigkeiten stehen in den [Drittanbieterhinweisen](../../THIRD_PARTY_NOTICES.md). Entwickelt von Marker.
+[MIT](../../LICENSE). Die Lizenzen der Terminal-Abhängigkeiten stehen in den [Drittanbieterhinweisen](../../THIRD_PARTY_NOTICES.md).

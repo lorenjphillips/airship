@@ -212,4 +212,4 @@ Run `make check` for local validation. Tests use synthetic runtimes, disposable 
 
 ## License
 
-[MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for terminal dependency licenses. Built by Marker.
+[MIT](LICENSE). See [third-party notices](THIRD_PARTY_NOTICES.md) for terminal dependency licenses.

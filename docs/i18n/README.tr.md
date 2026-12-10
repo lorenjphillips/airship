@@ -206,4 +206,4 @@ Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make releas
 
 ## Lisans
 
-[MIT](../../LICENSE). Terminal bağımlılıklarının lisansları için [üçüncü taraf bildirimlerine](../../THIRD_PARTY_NOTICES.md) bakın. Marker tarafından geliştirilmiştir.
+[MIT](../../LICENSE). Terminal bağımlılıklarının lisansları için [üçüncü taraf bildirimlerine](../../THIRD_PARTY_NOTICES.md) bakın.

@@ -206,4 +206,4 @@ Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make releas
 
 ## Licença
 
-[MIT](../../LICENSE). Veja os [avisos de terceiros](../../THIRD_PARTY_NOTICES.md) para as licenças das dependências do terminal. Criado pela Marker.
+[MIT](../../LICENSE). Veja os [avisos de terceiros](../../THIRD_PARTY_NOTICES.md) para as licenças das dependências do terminal.

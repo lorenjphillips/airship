@@ -206,4 +206,4 @@ Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make releas
 
 ## Лицензия
 
-[MIT](../../LICENSE). Лицензии зависимостей терминала приведены в [уведомлениях о сторонних компонентах](../../THIRD_PARTY_NOTICES.md). Разработано Marker.
+[MIT](../../LICENSE). Лицензии зависимостей терминала приведены в [уведомлениях о сторонних компонентах](../../THIRD_PARTY_NOTICES.md).
