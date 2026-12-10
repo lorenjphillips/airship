@@ -4,8 +4,138 @@
  "allow": [
   {
    "path": "README.md",
-   "line": "Built by Marker.",
-   "reason": "the one permitted attribution line"
+   "line": "Requires **macOS 15+**. Download `Airship-<version>.dmg` from [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), drag Airship to Applications, open the installed copy and choose **Install and set up**. It bundles the matching CLI, checks the native CLI and tmux, and explains missing dependencies. Choose System, Light or Dark in Settings → Appearance.",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "README.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "SECURITY.md",
+   "line": "Report vulnerabilities privately through [GitHub's security advisory form](https://github.com/lorenjphillips/airship/security/advisories/new).",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "install.sh",
+   "line": "release=${AIRSHIP_RELEASE_URL:-https://github.com/lorenjphillips/airship/releases/latest/download}",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "packaging/install.sh",
+   "line": "release=${AIRSHIP_RELEASE_URL:-https://github.com/lorenjphillips/airship/releases/latest/download}",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.de.md",
+   "line": "Erfordert **macOS 15+**. Lade `Airship-<version>.dmg` von [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), ziehe Airship nach Applications, öffne die installierte App und wähle **Install and set up**. Die passende CLI ist enthalten; die App prüft Airship CLI und tmux und erklärt fehlende Abhängigkeiten. Wähle System, Light oder Dark unter Settings → Appearance.",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.de.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.es.md",
+   "line": "Requiere **macOS 15+**. Descarga `Airship-<version>.dmg` desde [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), arrastra Airship a Applications, abre la copia instalada y elige **Install and set up**. Incluye la CLI correspondiente, comprueba Airship CLI y tmux e indica las dependencias que faltan. Elige System, Light o Dark en Settings → Appearance.",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.es.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.fr.md",
+   "line": "Nécessite **macOS 15+**. Téléchargez `Airship-<version>.dmg` depuis [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), glissez Airship dans Applications, ouvrez la copie installée et choisissez **Install and set up**. L’app inclut la CLI correspondante, vérifie Airship CLI et tmux et explique les dépendances manquantes. Choisissez System, Light ou Dark dans Settings → Appearance.",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.fr.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.ja.md",
+   "line": "**macOS 15+** が必要です。[GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest) から `Airship-<version>.dmg` をダウンロードし、Airship を Applications にドラッグします。インストールしたアプリを開き、**Install and set up** を選びます。対応する CLI が同梱され、Airship CLI と tmux の確認と不足する依存関係の案内を行います。Settings → Appearance で System、Light、Dark を選べます。",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.ja.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.ko.md",
+   "line": "**macOS 15+**가 필요합니다. [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest)에서 `Airship-<version>.dmg`를 내려받아 Airship을 Applications로 드래그하세요. 설치한 앱을 열고 **Install and set up**을 선택합니다. 호환되는 CLI가 포함되어 있으며 Airship CLI과 tmux를 점검하고 누락된 의존성을 안내합니다. Settings → Appearance에서 System, Light, Dark를 선택할 수 있습니다.",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.ko.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.pt-BR.md",
+   "line": "Requer **macOS 15+**. Baixe `Airship-<version>.dmg` em [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), arraste o Airship para Applications, abra a cópia instalada e escolha **Install and set up**. O app inclui a CLI correspondente, verifica Airship CLI e tmux e orienta sobre dependências ausentes. Escolha System, Light ou Dark em Settings → Appearance.",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.pt-BR.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.ru.md",
+   "line": "Требуется **macOS 15+**. Скачайте `Airship-<version>.dmg` из [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), перетащите Airship в Applications, откройте установленную копию и выберите **Install and set up**. Приложение содержит соответствующий CLI, проверяет Airship CLI и tmux и объясняет, каких зависимостей не хватает. Выберите System, Light или Dark в Settings → Appearance.",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.ru.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.tr.md",
+   "line": "**macOS 15+** gerekir. [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest) üzerinden `Airship-<version>.dmg` dosyasını indirin, Airship'i Applications klasörüne sürükleyin, kurulu kopyayı açıp **Install and set up** seçeneğini seçin. Uyumlu CLI birlikte gelir; Airship CLI ve tmux kontrol edilir ve eksik bağımlılıklar açıklanır. Settings → Appearance altında System, Light veya Dark seçebilirsiniz.",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.tr.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.vi.md",
+   "line": "Yêu cầu **macOS 15+**. Tải `Airship-<version>.dmg` từ [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), kéo Airship vào Applications, mở bản đã cài và chọn **Install and set up**. Ứng dụng kèm CLI tương ứng, kiểm tra Airship CLI và tmux, đồng thời hướng dẫn về các phụ thuộc còn thiếu. Chọn System, Light hoặc Dark trong Settings → Appearance.",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.vi.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.zh-CN.md",
+   "line": "需要 **macOS 15+**。从 [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest) 下载 `Airship-<version>.dmg`，将 Airship 拖入 Applications，打开已安装的副本并选择 **Install and set up**。应用内附匹配版本的 CLI，会检查 Airship CLI 和 tmux，并说明缺少哪些依赖。可在 Settings → Appearance 中选择 System、Light 或 Dark。",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.zh-CN.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.zh-TW.md",
+   "line": "需要 **macOS 15+**。從 [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest) 下載 `Airship-<version>.dmg`，將 Airship 拖入 Applications，開啟已安裝的副本並選擇 **Install and set up**。應用程式內附匹配版本的 CLI，會檢查 Airship CLI 和 tmux，並說明缺少哪些相依套件。可在 Settings → Appearance 中選擇 System、Light 或 Dark。",
+   "reason": "link to the repository's home on GitHub"
+  },
+  {
+   "path": "docs/i18n/README.zh-TW.md",
+   "line": "curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb",
+   "reason": "link to the repository's home on GitHub"
   }
  ]
 }
