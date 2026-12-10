@@ -88,7 +88,7 @@ fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
     git(&work, &["fetch", "origin", "main"])?;
     git(&work, &["checkout", "-B", "main", "FETCH_HEAD"])?;
     git(&work, &["remote", "set-url", "origin", "airship-fixture:"])?;
-    for role in ["review", "resolve"] {
+    for role in ["review", "resolve", "review"] {
         let output = fixture
             .command()
             .args([
@@ -125,6 +125,15 @@ fn review_and_resolve_lanes_launch_in_owned_pr_workspaces() -> Result {
             runner["base"],
             if role == "review" { &base } else { &head }.as_str()
         );
+        if role == "review" {
+            let closed = fixture.run(&["close", role]).ok_or("close")?;
+            assert_eq!(closed["ok"], true, "{closed}");
+            let started = std::time::Instant::now();
+            while cwd.exists() && started.elapsed() < std::time::Duration::from_secs(10) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!cwd.exists());
+        }
     }
     assert_eq!(git(&work, &["branch", "--show-current"])?, "main");
     Ok(())

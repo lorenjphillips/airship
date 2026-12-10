@@ -284,6 +284,11 @@ impl Launcher {
         }
         outcome
     }
+    fn closed(&self, unit: &Unit) -> storage::Result<()> {
+        let kept = super::super::worktree::cleanup(&self.paths, &unit.spec)
+            .unwrap_or_else(|failure| Some(format!("Workspace was kept: {failure}")));
+        self.mark(unit, "closed", kept)
+    }
     pub fn close(&self, unit: &Unit) -> storage::Result<()> {
         if let Some(adoption) = self.adoption(unit)? {
             if unit.phase != "stopped" {
@@ -294,11 +299,11 @@ impl Launcher {
                 .map_err(failure)?
                 .release_adoption(&unit.name, &unit.launch_id)
                 .map_err(failure)?;
-            return self.mark(unit, "closed", None);
+            return self.closed(unit);
         }
         super::super::step_exec::stop(self, unit)?;
         if self.unattempted(unit)? {
-            return self.mark(unit, "closed", None);
+            return self.closed(unit);
         }
         let panes = self.server.read().panes().map_err(failure)?;
         let sessions = self.server.read().sessions().map_err(failure)?;
@@ -317,7 +322,7 @@ impl Launcher {
                 .ok_or(storage::Error::RevisionChanged)?;
             let Some(root) = launch.root.as_ref() else {
                 if launch.phase == "not_attempted" {
-                    return self.mark(unit, "closed", None);
+                    return self.closed(unit);
                 }
                 self.stop(unit)?;
                 let Reply::Snapshot(current) = self.request(Request::Read)? else {
@@ -350,7 +355,7 @@ impl Launcher {
                 )?;
                 return Err(storage::Error::InvalidRequest("stop_unconfirmed"));
             }
-            return self.mark(unit, "closed", None);
+            return self.closed(unit);
         }
         self.stop(unit)?;
         self.server
@@ -363,6 +368,6 @@ impl Launcher {
             )
             .map_err(failure)?;
         super::super::plain::cleanup(&self.paths, &unit.spec)?;
-        self.mark(unit, "closed", None)
+        self.closed(unit)
     }
 }

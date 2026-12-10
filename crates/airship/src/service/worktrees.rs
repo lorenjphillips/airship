@@ -73,7 +73,8 @@ pub(super) async fn resolve(
         .units
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
-    if flag(invocation, "worktree") || workspace.is_some() {
+    let disposable = workspace.is_some();
+    if flag(invocation, "worktree") || disposable {
         let paths = context.launcher.paths.clone();
         let source = PathBuf::from(&spec.cwd);
         let name = name.to_owned();
@@ -85,7 +86,7 @@ pub(super) async fn resolve(
                 .map(String::from)
         };
         let (base, branch) = (argument("base"), argument("branch"));
-        let intent = tokio::task::spawn_blocking(move || {
+        let mut intent = tokio::task::spawn_blocking(move || {
             let git = super::units::executable("git");
             match workspace {
                 Some(request) => worktree::resolve_request(&paths, &name, &source, &request, &git),
@@ -102,6 +103,7 @@ pub(super) async fn resolve(
         .await
         .map_err(|failure| error("internal", failure.to_string()))?
         .map_err(failure)?;
+        intent.disposable = disposable;
         spec.cwd = intent.path.display().to_string();
         spec.launch.cwd = spec.cwd.clone();
         if let Some(runner) = &mut spec.runner {
