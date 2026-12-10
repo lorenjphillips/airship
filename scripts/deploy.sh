@@ -33,6 +33,21 @@ if [ "${1:-}" = --digest ]; then
   exit 0
 fi
 
+restart_launchd() {
+  domain=gui/$(id -u)
+  plist=$HOME/Library/LaunchAgents/party.airship.service.plist
+  [ -f "$plist" ] || fail "Service is not registered: $plist is missing."
+  /bin/launchctl bootout "$domain/party.airship.service" 2>/dev/null || :
+  until /bin/launchctl bootstrap "$domain" "$plist" 2>"$stage/launchctl"; do
+    if [ "$(date +%s)" -ge "$deadline" ]; then
+      cat "$stage/launchctl" >&2
+      fail "Service could not be registered again within ${timeout}s."
+    fi
+    sleep 1
+  done
+  /bin/launchctl kickstart "$domain/party.airship.service"
+}
+
 if [ "${1:-}" = --install ]; then
   PATH=/usr/bin:/bin:/usr/sbin:/sbin
   export PATH
@@ -50,9 +65,16 @@ if [ "${1:-}" = --install ]; then
   trap 'exit 1' HUP INT TERM
   binary=$AIRSHIP_HOME/bin/airship
   result=unchanged
+  deadline=$(($(date +%s) + timeout))
   if [ -f "$source" ] && ! cmp -s "$source" "$binary"; then
     cp "$source" "$stage/airship"
     chmod 755 "$stage/airship"
+    if [ "$(uname -sm)" = 'Darwin arm64' ]; then
+      /usr/bin/codesign --verify --strict "$stage/airship" 2>"$stage/codesign" || {
+        cat "$stage/codesign" >&2
+        fail 'Staged binary has no valid code signature; installed binary left in place.'
+      }
+    fi
     if [ -f "$binary" ]; then
       cp -p "$binary" "$stage/airship.prev"
       mv -f "$stage/airship.prev" "$binary.prev"
@@ -61,7 +83,7 @@ if [ "${1:-}" = --install ]; then
     result=installed
     if [ "$skip_restart" != 1 ]; then
       case "$(uname -s)" in
-        Darwin) /bin/launchctl kickstart -k "gui/$(id -u)/party.airship.service" ;;
+        Darwin) restart_launchd ;;
         Linux) /usr/bin/systemctl --user restart airship.service ;;
         *) fail 'Unsupported service manager.' ;;
       esac
@@ -70,7 +92,6 @@ if [ "${1:-}" = --install ]; then
     fi
   fi
   [ "$(sha256 "$binary")" = "$expected" ] || fail 'Installed SHA256 mismatch.'
-  deadline=$(($(date +%s) + timeout))
   while [ "$(date +%s)" -lt "$deadline" ]; do
     "$binary" service status --json >"$stage/status" 2>&1 </dev/null &
     probe=$!
@@ -104,7 +125,7 @@ binary=${CARGO_TARGET_DIR:-target}/fast/airship
 if [ "${DEPLOY_DRY_RUN:-0}" = 1 ]; then
   printf '%s build --locked --profile fast -p airship --bin airship\n' "${CARGO:-cargo}"
   for host in local ${DEPLOY_HOSTS:-}; do
-    printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): /bin/launchctl kickstart -k gui/<uid>/party.airship.service (macOS) or /usr/bin/systemctl --user restart airship.service (Linux); verify SHA256 and service status --json ready within %ss\n' \
+    printf '%s: dry run; copy %s (SSH/SCP for remotes) beside %s/bin/airship; if changed, /usr/bin/codesign --verify --strict the staged copy (macOS arm64), save airship.prev and atomic mv; restart unless disabled (skip=%s, no-services=%s): /bin/launchctl bootout gui/<uid>/party.airship.service then bootstrap gui/<uid> ~/Library/LaunchAgents/party.airship.service.plist and kickstart (macOS; a fresh registration drops the launch constraint pinned to the previous binary) or /usr/bin/systemctl --user restart airship.service (Linux); verify SHA256 and service status --json ready within %ss\n' \
       "$host" "$binary" "${AIRSHIP_HOME:-~/.airship}" "$skip_restart" "$no_services" "$timeout"
   done
   exit 0
