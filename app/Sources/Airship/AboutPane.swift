@@ -10,7 +10,7 @@ struct AboutPane: View {
             VStack(alignment: .leading, spacing: Space.x4) {
                 BrandLockup(unit: 48 / 26, stacked: true).padding(.bottom, Space.x12)
                 Text("Airship \(version) · CLI \(cliVersion)").textStyle(.small).foregroundStyle(P.text2)
-                Text("Built by Marker.").textStyle(.caption).foregroundStyle(P.text3)
+                Text("Built by Airship contributors.").textStyle(.caption).foregroundStyle(P.text3)
             }
             HStack(spacing: Space.x16) {
                 ForEach(AboutDocument.allCases) { doc in AButton(doc.title, kind: .link, help: "Read \(doc.title.lowercased())") { document = doc } }
