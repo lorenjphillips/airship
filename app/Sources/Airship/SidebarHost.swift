@@ -74,6 +74,8 @@ struct SidebarHostHeader: View {
     @Environment(AirshipStore.self) private var store
     let host: String
     var trouble: HostTrouble? = nil
+    @State private var hover = false
+    @FocusState private var newFocused: Bool
 
     var body: some View {
         let label = store.label(host)
@@ -87,6 +89,10 @@ struct SidebarHostHeader: View {
                 HostModeIndicator(mode: store.permissions(host)?.mode, note: staleNote).layoutPriority(2)
             }
             Spacer(minLength: 0)
+            AIconButton(.plus, size: .sm, tint: P.text3, help: "New thread on " + label) { store.beginNew(host: host) }
+                .focused($newFocused)
+                .opacity(hover || newFocused ? 1 : 0)
+                .animation(Motion.hover, value: hover || newFocused)
             if !empty {
                 SidebarDisclosure(open: !ShellState.shared.collapsedHosts.contains(host), label: label) {
                     if !ShellState.shared.collapsedHosts.insert(host).inserted { ShellState.shared.collapsedHosts.remove(host) }
@@ -96,6 +102,7 @@ struct SidebarHostHeader: View {
         .textCase(nil).frame(minHeight: Space.scaled(28))
         .help(tooltip)
         .contentShape(Rectangle())
+        .onHover { hover = $0 }
         .contextMenu { PanelMenuItems(items: HostMenu.items(host, store)) }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(label), \(trouble?.title ?? PermissionMark.label(store.permissions(host)?.mode))")
@@ -143,7 +150,8 @@ struct HostModeIndicator: View {
 
 @MainActor enum HostMenu {
     static func items(_ host: String, _ store: AirshipStore) -> [AMenuItem] {
-        [AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(host) },
+        [AMenuItem("New Thread Here") { store.beginNew(host: host) },
+         AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(host) },
          AMenuItem("Defaults…", key: Shortcuts.key(.hostModels)) { store.settingsModelHost = host; store.settingsTab = "Defaults"; store.settingsOpen = true },
          AMenuItem("Doctor", key: Shortcuts.key(.doctor)) { Task { let e = await store.action(["doctor"], host: host); store.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) } },
          AMenuItem("Reap Finished Lanes", key: Shortcuts.key(.reap)) { store.perform(["reap"], host: host) },
