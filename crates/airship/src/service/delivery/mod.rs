@@ -69,13 +69,22 @@ enum RenderProbe {
 
 fn wait_for_paste_render(
     limit: std::time::Duration,
+    check: impl FnMut() -> Result<RenderProbe, ErrorRecord>,
+) -> Result<(), ErrorRecord> {
+    wait_for_paste_render_paced(limit, std::time::Instant::now, std::thread::sleep, check)
+}
+
+fn wait_for_paste_render_paced(
+    limit: std::time::Duration,
+    mut clock: impl FnMut() -> std::time::Instant,
+    mut pause: impl FnMut(std::time::Duration),
     mut check: impl FnMut() -> Result<RenderProbe, ErrorRecord>,
 ) -> Result<(), ErrorRecord> {
-    let until = std::time::Instant::now() + limit;
+    let until = clock() + limit;
     let mut mismatch: Option<(String, std::time::Instant)> = None;
     loop {
         let probe = check()?;
-        let now = std::time::Instant::now();
+        let now = clock();
         let reason = match probe {
             RenderProbe::Ready if now < until => return Ok(()),
             RenderProbe::Ready => "render completed after deadline".into(),
@@ -110,7 +119,7 @@ fn wait_for_paste_render(
                 format!("Input render deadline expired: {reason}"),
             ));
         }
-        std::thread::sleep(remaining.min(std::time::Duration::from_millis(100)));
+        pause(remaining.min(std::time::Duration::from_millis(100)));
     }
 }
 
