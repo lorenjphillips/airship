@@ -1,5 +1,8 @@
 mod support;
 
+#[path = "live_state/resolver_workspace.rs"]
+mod resolver_workspace;
+
 use serde_json::Value;
 use std::{
     io::{BufRead, BufReader},

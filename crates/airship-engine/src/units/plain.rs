@@ -62,8 +62,9 @@ fn executable(path: &Path) -> bool {
         .is_ok_and(|metadata| metadata.is_file() && metadata.permissions().mode() & 0o111 != 0)
 }
 
-pub fn git(executable: &Path, cwd: &Path, args: &[&str]) -> storage::Result<String> {
-    let mut child = Command::new(executable)
+fn command(executable: &Path, cwd: &Path) -> Command {
+    let mut command = Command::new(executable);
+    command
         .args([
             "--no-optional-locks",
             "-c",
@@ -71,16 +72,92 @@ pub fn git(executable: &Path, cwd: &Path, args: &[&str]) -> storage::Result<Stri
             "-C",
         ])
         .arg(cwd)
-        .args(args)
         .env_remove("GIT_DIR")
         .env_remove("GIT_WORK_TREE")
         .env_remove("GIT_COMMON_DIR")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()?;
+        .stderr(Stdio::null());
+    command
+}
+
+fn isolated(mut command: Command) -> Command {
+    command
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null");
+    command
+}
+
+pub fn git(executable: &Path, cwd: &Path, args: &[&str]) -> storage::Result<String> {
+    let mut command = isolated(command(executable, cwd));
+    command.args(args);
+    text(run(command)?)
+}
+
+pub fn remote_git(executable: &Path, cwd: &Path, args: &[&str]) -> storage::Result<String> {
+    let mut reader = command(executable, cwd);
+    reader.args([
+        "config",
+        "--show-scope",
+        "--includes",
+        "-z",
+        "--get-regexp",
+        r"^(credential\..+|url\..+\.insteadof)$",
+    ]);
+    let settings = run(reader)
+        .map(|bytes| remote_settings(&bytes))
+        .unwrap_or_default();
+    text(run(remote_command(executable, cwd, args, &settings))?)
+}
+
+fn remote_settings(bytes: &[u8]) -> Vec<(String, String)> {
+    let fields = bytes.split(|byte| *byte == 0).collect::<Vec<_>>();
+    fields
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .filter(|[scope, _]| matches!(*scope, b"system" | b"global"))
+        .filter_map(|[_, entry]| {
+            let entry = std::str::from_utf8(entry).ok()?;
+            let (key, value) = entry.split_once('\n')?;
+            Some((key.to_owned(), value.to_owned()))
+        })
+        .take(64)
+        .collect()
+}
+
+fn remote_command(
+    executable: &Path,
+    cwd: &Path,
+    args: &[&str],
+    settings: &[(String, String)],
+) -> Command {
+    let mut command = isolated(command(executable, cwd));
+    command
+        .args(["-c", "core.askPass="])
+        .args(args)
+        .env_remove("GIT_ASKPASS")
+        .env_remove("SSH_ASKPASS")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_SSH_COMMAND", "ssh -o BatchMode=yes")
+        .env("GIT_CONFIG_COUNT", settings.len().to_string());
+    for (index, (key, value)) in settings.iter().enumerate() {
+        command
+            .env(format!("GIT_CONFIG_KEY_{index}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{index}"), value);
+    }
+    command
+}
+
+fn text(bytes: Vec<u8>) -> storage::Result<String> {
+    String::from_utf8(bytes)
+        .map(|text| text.trim().to_owned())
+        .map_err(|_| invalid("git_output"))
+}
+
+fn run(mut command: Command) -> storage::Result<Vec<u8>> {
+    let mut child = command.spawn()?;
     let mut output = child.stdout.take().ok_or(invalid("git_output"))?;
     let reader = std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -121,9 +198,7 @@ pub fn git(executable: &Path, cwd: &Path, args: &[&str]) -> storage::Result<Stri
     if !status?.success() {
         return Err(invalid("git_operation_failed"));
     }
-    String::from_utf8(bytes)
-        .map(|text| text.trim().to_owned())
-        .map_err(|_| invalid("git_output"))
+    Ok(bytes)
 }
 
 pub fn workspace(
@@ -405,6 +480,66 @@ mod tests {
         })();
         fs::remove_dir_all(root)?;
         result
+    }
+
+    #[test]
+    fn remote_git_forwards_user_credentials_and_never_prompts() {
+        let settings = remote_settings(
+            b"system\0credential.helper\nosxkeychain\0global\0credential.https://forge.invalid.helper\n\0global\0credential.https://forge.invalid.helper\n!synthetic-helper\0global\0url.https://forge.invalid/.insteadof\nsynthetic:\0local\0credential.helper\nlocal-only\0command\0credential.helper\ninjected\0",
+        );
+        assert_eq!(
+            settings,
+            [
+                ("credential.helper", "osxkeychain"),
+                ("credential.https://forge.invalid.helper", ""),
+                (
+                    "credential.https://forge.invalid.helper",
+                    "!synthetic-helper"
+                ),
+                ("url.https://forge.invalid/.insteadof", "synthetic:"),
+            ]
+            .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        );
+        let command = remote_command(
+            Path::new("/fixture/bin/git"),
+            Path::new("/fixture/project"),
+            &["ls-remote", "origin"],
+            &settings,
+        );
+        let environment = command
+            .get_envs()
+            .map(|(key, value)| {
+                (
+                    key.to_string_lossy().into_owned(),
+                    value.map(|value| value.to_string_lossy().into_owned()),
+                )
+            })
+            .collect::<std::collections::BTreeMap<_, _>>();
+        let value = |key: &str| environment.get(key).cloned().flatten();
+        assert_eq!(value("GIT_TERMINAL_PROMPT").as_deref(), Some("0"));
+        assert_eq!(
+            value("GIT_SSH_COMMAND").as_deref(),
+            Some("ssh -o BatchMode=yes")
+        );
+        assert_eq!(value("GIT_CONFIG_COUNT").as_deref(), Some("4"));
+        assert_eq!(
+            value("GIT_CONFIG_KEY_0").as_deref(),
+            Some("credential.helper")
+        );
+        assert_eq!(
+            value("GIT_CONFIG_VALUE_2").as_deref(),
+            Some("!synthetic-helper")
+        );
+        for removed in ["GIT_ASKPASS", "SSH_ASKPASS", "GIT_CONFIG_PARAMETERS"] {
+            assert_eq!(environment.get(removed), Some(&None));
+        }
+        let args = command
+            .get_args()
+            .map(|arg| arg.to_string_lossy().into_owned())
+            .collect::<Vec<_>>();
+        assert!(args.contains(&"core.hooksPath=/dev/null".to_owned()));
+        assert!(args.contains(&"core.askPass=".to_owned()));
+        assert_eq!(args[args.len() - 2..], ["ls-remote", "origin"]);
     }
 
     #[test]

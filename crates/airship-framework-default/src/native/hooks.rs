@@ -60,8 +60,13 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
         let branch = pr["headRefName"].as_str().ok_or("headRefName")?;
         result["vars"] = json!({"title":text(&pr,"title",&reference),"branch":branch,"base":text(&pr,"baseRefName","main")});
         let fetch = forge::call(host, "pr-fetch-refspec", &spec, json!({"ref":reference}))?;
-        result["cwd"] = json!({"base":"FETCH_HEAD","fetch":[fetch["refspec"]]});
+        result["cwd"] = json!({"base":"FETCH_HEAD","fetch":[fetch["refspec"]],"compare":result["vars"]["base"]});
         if role == "resolve" {
+            let branch = if pr["isCrossRepository"] == true {
+                format!("airship/pr-{}", string(&pr["number"]))
+            } else {
+                branch.to_owned()
+            };
             result["cwd"]["branch"] = json!(branch);
             result["cwd"]["detach"] = json!(false);
             result["affinity"] = json!({"worktree_branch":branch});

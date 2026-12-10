@@ -243,12 +243,10 @@ pub(super) fn resolve(
             invocation.arguments.insert(key.into(), value.clone());
         }
     }
-    if resolved.get("cwd").is_some_and(|value| !value.is_null()) {
-        return Err(error(
-            "invalid_value",
-            "resolver workspace provisioning is unavailable",
-        ));
-    }
+    let workspace = super::super::worktrees::resolver_request(
+        &resolved["cwd"],
+        role.and_then(|role| role.fields.get("cwd")),
+    )?;
     let invocation = &invocation;
     let resolved_name = resolved
         .get("name")
@@ -568,6 +566,7 @@ pub(super) fn resolve(
         brief_context["repo"] = repo.clone();
     }
     Ok(ResolvedStart {
+        workspace,
         spec: Spec {
             worktree: None,
             runner,

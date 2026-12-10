@@ -194,6 +194,7 @@ pub async fn dispatch(
     )
     .await
     .map_err(unit_error)?;
+    let mut workspace = None;
     let mut resolved_name = None;
     let mut brief = None;
     let mut spec = if invocation.command == CommandId::LaneRun {
@@ -232,12 +233,41 @@ pub async fn dispatch(
         })
         .await
         .map_err(|failure| error("internal", failure.to_string()))??;
+        workspace = resolved.workspace;
         resolved_name = resolved.name;
         brief = Some((resolved.framework, resolved.brief_context, resolved.role));
         Some(resolved.spec)
     } else {
         None
     };
+    let start_name = (command == "start").then(|| {
+        option(invocation, "name")
+            .or(resolved_name)
+            .unwrap_or_else(|| {
+                format!(
+                    "{}-{}",
+                    spec.as_ref()
+                        .map(|spec| spec.role.as_str())
+                        .unwrap_or("unit"),
+                    key.random.get(..8).unwrap_or("invalid")
+                )
+            })
+    });
+    if let (Some(name), Some(spec), Some(request)) = (&start_name, &spec, workspace.take()) {
+        if !units::valid_name(name) {
+            return Err(error("invalid_value", "invalid unit name"));
+        }
+        if snapshot(service)
+            .await?
+            .units
+            .iter()
+            .any(|unit| &unit.name == name && unit.closed.is_none())
+        {
+            return Err(unit_error(storage::Error::InvalidRequest("unit_exists")));
+        }
+        super::super::placement::admit(service, &spec.role, spec.weight.as_deref()).await?;
+        workspace = Some(super::super::worktrees::fetch(service, name, spec, request).await?);
+    }
     let _guard = context.gate.lock().await;
     caller
         .revalidate_with_helpers(
@@ -252,18 +282,8 @@ pub async fn dispatch(
             "authorization policy changed during resolution",
         ));
     }
-    let name = if command == "start" {
-        option(invocation, "name")
-            .or(resolved_name)
-            .unwrap_or_else(|| {
-                format!(
-                    "{}-{}",
-                    spec.as_ref()
-                        .map(|spec| spec.role.as_str())
-                        .unwrap_or("unit"),
-                    key.random.get(..8).unwrap_or("invalid")
-                )
-            })
+    let name = if let Some(name) = start_name {
+        name
     } else {
         let requested = target(service, text(invocation, "target"))?;
         units::resolve_target(&snapshot(service).await?.units, requested)
@@ -274,10 +294,11 @@ pub async fn dispatch(
     if !units::valid_name(&name) {
         return Err(error("invalid_value", "invalid unit name"));
     }
-    if invocation.command == CommandId::Start
+    if (invocation.command == CommandId::Start
+        || (invocation.command == CommandId::Lane && workspace.is_some()))
         && let Some(spec) = &mut spec
     {
-        super::super::worktrees::resolve(service, invocation, &name, spec).await?;
+        super::super::worktrees::resolve(service, invocation, &name, spec, workspace).await?;
     }
     if let Some(spec) = &mut spec {
         spec.socket = match context.launcher.server.socket() {
@@ -288,8 +309,11 @@ pub async fn dispatch(
         if let Some((framework, mut inputs, role)) = brief.take() {
             inputs["unit"]["dir"] = json!(spec.cwd);
             if let Some(intent) = &spec.worktree {
-                inputs["vars"]["branch"] = json!(intent.branch);
-                inputs["vars"]["base"] = json!(intent.base);
+                for (key, value) in [("branch", &intent.branch), ("base", &intent.base)] {
+                    if inputs["vars"][key].as_str().is_none_or(str::is_empty) {
+                        inputs["vars"][key] = json!(value);
+                    }
+                }
             }
             let unit_dir = context.launcher.paths.home().join("units").join(&name);
             inputs["unit"]["name"] = json!(name);

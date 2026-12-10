@@ -402,6 +402,7 @@ struct ResolverAuthority {
     cancelled: watch::Receiver<bool>,
 }
 struct ResolvedStart {
+    workspace: Option<units::worktree::Request>,
     spec: Spec,
     name: Option<String>,
     framework: airship_engine::framework::Framework,
