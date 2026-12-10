@@ -166,7 +166,7 @@ struct SidebarHostSection: View {
                         StatusGlyph(info: ActivityInfo(activity: .moving))
                     }
                     .foregroundStyle(P.text2)
-                    .help("Arriving from \(move.from ?? "another host") · \(MovePhase.label(move.phase))")
+                    .help("Arriving from \(move.from.map { store.label($0) } ?? "another host") · \(MovePhase.label(move.phase))")
                 }
                 if trouble == nil, (status?.units ?? []).isEmpty, (status?.other ?? []).isEmpty, !store.allHostsEmpty, !store.filterActive {
                     Text("No threads").font(.appSystem(size: 12)).foregroundStyle(P.text3)
@@ -311,7 +311,7 @@ struct UnitSidebarRow: View, Equatable {
         var lines = [ActivityInfo(activity, reason: unit.reason, since: activitySince, runtime: nil).tooltip.components(separatedBy: "\n").first ?? ""]
         if let message = unit.last_message, unit.reason == nil { lines.append(message) }
         if !specs.isEmpty { lines.append(specs.joined(separator: " · ")) }
-        lines.append(contentsOf: UnitChips.items(unit).map(\.text))
+        lines.append(contentsOf: UnitChips.items(unit, store).map(\.text))
         lines.append(KeyCap.help("Details", Shortcuts.find(.details).menuEquivalent?.description))
         return lines.joined(separator: "\n")
     }
@@ -398,7 +398,7 @@ struct AttentionBadge: View {
 }
 
 @MainActor enum UnitChips {
-    static func items(_ unit: Unit) -> [AChipRow.Item] {
+    static func items(_ unit: Unit, _ store: AirshipStore) -> [AChipRow.Item] {
         var items = (unit.framework?.chips ?? []).compactMap { c in c.text.map { AChipRow.Item($0, tone: Tone(c.tone), hint: c.hint, url: c.url.flatMap(URL.init(string:))) } }
         if unit.permissions?.matches_host == false {
             let text = unit.permissions?.exceeds_host == true ? "exceeds host" : unit.permissions?.degraded != nil ? "degraded" : "\(PermissionMark.label(unit.permissions?.mode).lowercased()) · restarts at idle"
@@ -407,7 +407,7 @@ struct AttentionBadge: View {
         if unit.hasPending { items.append(.init("model change at idle", tone: .info, hint: "A model or context change applies at the next idle point")) }
         if let warning = unit.model_warning { items.append(.init(warning, tone: .warn)) }
         if let move = unit.move {
-            let text = "\(move.role == "dest" ? "from" : "→") \(move.peer ?? "") · \(MovePhase.label(move.phase))"
+            let text = "\(move.role == "dest" ? "from" : "→") \(move.peer.map { store.label($0) } ?? "") · \(MovePhase.label(move.phase))"
             items.append(.init(text, tone: move.state == "frozen" ? .bad : .warn, hint: move.error ?? move.hint ?? "Move \(move.id ?? "") · \(MovePhase.label(move.phase))"))
         }
         if let from = unit.moved_from, Date().timeIntervalSince1970 - (unit.moved_at ?? 0) < 600 { items.append(.init("from \(from)", hint: "Arrived here \(Fmt.elapsed(since: unit.moved_at)) ago")) }
@@ -441,7 +441,7 @@ struct PanelUnitDetails: View {
             }
             if let started = unit.started { Text("Started \(Fmt.elapsed(since: started)) ago").font(AType.caption.font).foregroundStyle(P.text2) }
             if let dir = unit.dir { Text(dir).font(AType.caption.font.monospaced()).foregroundStyle(P.text2).lineLimit(1).truncationMode(.middle) }
-            let chips = UnitChips.items(unit)
+            let chips = UnitChips.items(unit, store)
             if !chips.isEmpty { AChipRow(items: chips, limit: 8) }
         }
         .padding(14)

@@ -68,8 +68,8 @@ private struct HostTableRow: View {
         let status: (String, Color) = frame?.reachable == false ? ("unreachable", P.badFg) : frame == nil ? ("not reporting", P.text3) : store.isStale(id) ? ("stale", P.warnFg) : ("reporting", P.okFg)
         HStack(spacing: Space.x8) {
             HStack(spacing: Space.x6) {
-                Text(host.label ?? id).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
-                    .help(host.label == nil || host.label == id ? id : "\(host.label ?? "") · \(id)")
+                Text(store.label(id)).textStyle(.bodyMedium).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                    .help(HostNames.qualified(id, label: store.label(id)))
                 if host.isLocal { AChip("this Mac") }
             }.frame(maxWidth: .infinity, alignment: .leading)
             Text(host.ssh ?? "—").textStyle(host.ssh == nil ? .caption : .mono).foregroundStyle(host.ssh == nil ? P.text3 : P.text2).lineLimit(1).truncationMode(.middle).frame(width: HostColumns.ssh, alignment: .leading)
@@ -97,6 +97,7 @@ private struct HostTableRow: View {
     private var items: [AMenuItem] {
         let id = host.id ?? ""
         return [
+            AMenuItem("Rename…") { store.sheet = .renameHost(id) },
             AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(id) },
             AMenuItem("Update", disabledReason: host.isLocal ? "This Mac runs the app's own CLI" : nil) { store.perform(["host", "deploy", id]) },
             AMenuItem("Doctor", key: Shortcuts.key(.doctor), disabledReason: doctorBusy ? "Running…" : nil, action: onDoctor),
@@ -147,12 +148,61 @@ struct RemoveHostSheet: View {
     let host: InventoryHost
     var body: some View {
         let id = host.id ?? ""
-        ASheet("Remove \(host.label ?? id)?", width: .narrow, onCancel: { dismiss() }) {
+        ASheet("Remove \(store.label(id))?", width: .narrow, onCancel: { dismiss() }) {
             Text("Stops showing \(id) · units keep running").textStyle(.small).foregroundStyle(P.text)
         } footer: {
             ASheetActions(primary: "Remove", primaryKind: .destructiveFilled, disabled: host.isLocal, disabledReason: "This Mac cannot be removed", onCancel: { dismiss() }) {
                 store.perform(["host", "rm", id, "--force"]); dismiss()
             }
         }
+    }
+}
+
+struct RenameHostSheet: View {
+    @Environment(AirshipStore.self) var store
+    @Environment(\.dismiss) var dismiss
+    let host: String
+    @State private var text = ""
+    @State private var busy = false
+    @State private var failure: HostRenameFailure?
+    var body: some View {
+        let current = store.label(host)
+        ASheet("Rename \(current)", subtitle: host, width: .narrow, busy: busy, onCancel: { dismiss() }) {
+            AField("Name", text: $text, placeholder: host, error: HostNames.problem(text), selectAllOnFocus: true, autofocus: true, onSubmit: { submit(text) })
+            Text("Shown wherever this machine appears. Commands keep using \(host).").textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
+            if let failure { ErrorBlock(message: failure.message, hint: failure.hint, command: failure.command) }
+        } footer: {
+            AButton("Use host id", kind: .quiet, help: "Show \(host) again") { submit("") }.disabled(busy || current == host)
+            ASheetActions(primary: "Rename", disabled: blocked(text, current: current) != nil || busy, loading: busy, disabledReason: blocked(text, current: current), onCancel: { dismiss() }) { submit(text) }
+        }
+        .onAppear { text = current }
+    }
+    private func blocked(_ typed: String, current: String) -> String? {
+        let name = typed.trimmingCharacters(in: .whitespacesAndNewlines)
+        if name.isEmpty { return "Type the new name" }
+        if name == current { return "Same name" }
+        return HostNames.problem(typed)
+    }
+    private func submit(_ typed: String) {
+        guard !busy, typed.isEmpty || blocked(typed, current: store.label(host)) == nil else { return }
+        busy = true
+        Task {
+            let e = await store.renameHost(host, to: typed)
+            busy = false
+            if e.succeeded { dismiss() } else { failure = HostNames.failure(e, id: host, typed: typed) }
+        }
+    }
+}
+
+extension AirshipStore {
+    func renameHost(_ id: String, to typed: String) async -> Envelope {
+        let args = HostNames.arguments(id, typed: typed)
+        if mock {
+            if let index = inventory.firstIndex(where: { $0.id == id }) { inventory[index].label = args.last?.isEmpty == false ? args.last : id }
+            return .success()
+        }
+        let e = await cli.run(args)
+        if e.succeeded { await reloadInventory(); refresh() }
+        return e
     }
 }

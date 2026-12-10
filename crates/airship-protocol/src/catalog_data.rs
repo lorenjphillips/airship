@@ -597,7 +597,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Change host options or its permission mode";
         args: &[
             arg!("id", [], Host, "host id", required: true, dynamic_choices: Some("hosts")),
-            arg!("label", ["--label"], String, "display name (≤32 chars)", metavar: Some("L")),
+            arg!("label", ["--label"], String, "display name (≤32 chars; empty resets to the id)", metavar: Some("L")),
             arg!(
                 "slots", ["--slots"], Int,
                 "max live units of all roles, including in-place adoptees; reservations also occupy slots",

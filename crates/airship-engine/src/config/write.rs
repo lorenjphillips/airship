@@ -410,9 +410,6 @@ fn prepare(
                     }
                 }
                 HostAction::Add | HostAction::Set => {
-                    if document.raw["hosts"].is_null() {
-                        document.raw["hosts"] = json!({});
-                    }
                     if !exists {
                         document.raw["hosts"][id] = json!({});
                     }
@@ -420,6 +417,7 @@ fn prepare(
                         document::error("config_invalid", "host entry must be an object")
                     })?;
                     entry.extend(fields.clone());
+                    entry.retain(|key, value| key != "label" || value != "");
                 }
             }
             document::validate(&document.raw)?;

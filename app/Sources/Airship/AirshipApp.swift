@@ -453,6 +453,7 @@ struct ShellToolbar: ToolbarContent {
     case .savedDrafts: SavedDraftsSheet()
     case .send(let h, let u): UnitTextSheet(host: h, unit: u, rename: false)
     case .rename(let h, let u): UnitTextSheet(host: h, unit: u, rename: true)
+    case .renameHost(let h): RenameHostSheet(host: h)
     case .adopt(let h, let p): AdoptSheet(host: h, pane: p)
     }
 }
