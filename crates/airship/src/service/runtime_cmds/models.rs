@@ -108,7 +108,15 @@ pub async fn model_write(
         .get(runtime)
         .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
     let edits = model_edits(invocation, adapter)?;
+    let key = key.ok_or_else(|| error("bad_args", "model settings require a request key"))?;
+    let batch = write::Action::Batch(edits.clone());
     let document = document::Document::load(&service.home)?;
+    if !document.controller
+        && let Some(proposed) =
+            super::super::settings::intercept(service, caller, invocation, &key, &batch).await?
+    {
+        return Ok(proposed);
+    }
     if let Some(provider) = invocation
         .arguments
         .get("provider")
@@ -182,7 +190,11 @@ pub async fn model_write(
         failure.details = json!({"valid":model.efforts});
         return Err(failure);
     }
-    let key = key.ok_or_else(|| error("bad_args", "model settings require a request key"))?;
+    if let Some(proposed) =
+        super::super::settings::intercept(service, caller, invocation, &key, &batch).await?
+    {
+        return Ok(proposed);
+    }
     let authorization = Authorization::for_caller(caller, false, None)
         .map_err(storage_error)?
         .at_policy(framework::policy(service).await?);
@@ -195,7 +207,7 @@ pub async fn model_write(
                 random: key.random,
                 issued_at: key.issued_at,
             },
-            action: write::Action::Batch(edits),
+            action: batch,
             dry_run: flag(invocation, "dry_run"),
         }))
         .await

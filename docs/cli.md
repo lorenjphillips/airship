@@ -729,7 +729,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: models-d
 
 ## models use
 
-Set the default model for a runtime (role, tier or host)
+Set the default model for a runtime (role, tier or host); a unit or another host files a proposal instead
 
 Agent safe: false. Operator only: false. Internal: false. Output schema: models-defaults.
 
@@ -744,7 +744,7 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: models-
 
 ## models ctx
 
-Set the context limit for a runtime
+Set the context limit for a runtime; a unit or another host files a proposal instead
 
 Agent safe: false. Operator only: false. Internal: false. Output schema: models-defaults.
 

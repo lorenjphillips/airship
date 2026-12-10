@@ -941,7 +941,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         ModelsUse, ["models", "use"], "models", Write, Local,
-        "Set the default model for a runtime (role, tier or host)";
+        "Set the default model for a runtime (role, tier or host); a unit or another host files a proposal instead";
         args: &[
             arg!("runtime", [], String, "runtime", required: true, choices: Some(&["claude", "codex"])),
             arg!(
@@ -968,7 +968,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         ModelsCtx, ["models", "ctx"], "models", Write, Local,
-        "Set the context limit for a runtime";
+        "Set the context limit for a runtime; a unit or another host files a proposal instead";
         args: &[
             arg!("runtime", [], String, "runtime", required: true, choices: Some(&["claude", "codex"])),
             arg!("limit", [], Tokens, "tokens (350k), a share (70%), or auto", required: true, metavar: Some("N|PCT|auto")),
