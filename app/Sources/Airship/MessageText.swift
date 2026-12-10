@@ -223,8 +223,9 @@ import AppKit
         frame.minimumLineHeight = CodeStyle.top(language) + CodeStyle.edge
         frame.maximumLineHeight = frame.minimumLineHeight
         frame.textBlocks = containers
-        output.append(NSAttributedString(string: "\n", attributes: [.font: CodeStyle.font, .foregroundColor: NSColor.clear, .paragraphStyle: frame, .airshipCode: info]))
-        var attributes = CodeStyle.attributes(color: .clear, indent: indent + CodeStyle.side, containers: containers)
+        let ink = P.nsColor("text")
+        output.append(NSAttributedString(string: "\n", attributes: [.font: CodeStyle.font, .foregroundColor: ink, .paragraphStyle: frame, .airshipCode: info]))
+        var attributes = CodeStyle.attributes(color: ink, indent: indent + CodeStyle.side, containers: containers)
         attributes[.airshipCode] = info
         output.append(NSAttributedString(string: text + "\n", attributes: attributes))
         spacer()
@@ -267,27 +268,7 @@ struct MessageText: NSViewRepresentable {
     var active: Int?
     var hugs = false
 
-    func makeNSView(context: Context) -> MessageTextView {
-        let storage = NSTextStorage(), layout = ChipLayoutManager()
-        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
-        container.widthTracksTextView = true
-        container.lineFragmentPadding = 0
-        layout.addTextContainer(container)
-        storage.addLayoutManager(layout)
-        let view = MessageTextView(frame: .zero, textContainer: container)
-        view.isEditable = false
-        view.isSelectable = true
-        view.drawsBackground = false
-        view.textContainerInset = NSSize(width: 1, height: 0)
-        view.isVerticallyResizable = false
-        view.isHorizontallyResizable = false
-        view.isAutomaticLinkDetectionEnabled = false
-        view.allowsUndo = false
-        view.delegate = view
-        view.linkTextAttributes = [.foregroundColor: P.nsColor("accentText"), .cursor: NSCursor.pointingHand]
-        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        return view
-    }
+    func makeNSView(context: Context) -> MessageTextView { MessageTextView.make() }
 
     func updateNSView(_ view: MessageTextView, context: Context) {
         view.show(text)
@@ -309,6 +290,28 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
     private var codeViews: [CodeBlockView] = []
     private var codeRanges: [NSRange] = []
 
+    static func make() -> MessageTextView {
+        let storage = NSTextStorage(), layout = ChipLayoutManager()
+        let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        container.lineFragmentPadding = 0
+        layout.addTextContainer(container)
+        storage.addLayoutManager(layout)
+        let view = MessageTextView(frame: .zero, textContainer: container)
+        view.isEditable = false
+        view.isSelectable = true
+        view.drawsBackground = false
+        view.textContainerInset = NSSize(width: 1, height: 0)
+        view.isVerticallyResizable = false
+        view.isHorizontallyResizable = false
+        view.isAutomaticLinkDetectionEnabled = false
+        view.allowsUndo = false
+        view.delegate = view
+        view.linkTextAttributes = [.foregroundColor: P.nsColor("accentText"), .cursor: NSCursor.pointingHand]
+        view.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        return view
+    }
+
     func show(_ text: NSAttributedString) {
         guard shown !== text else { return }
         shown = text
@@ -320,6 +323,8 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
             if let info = value as? CodeBlockInfo { found.append((range, info)) }
         }
         codeRanges = found.map(\.range)
+        layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: text.length))
+        for range in codeRanges { layoutManager?.addTemporaryAttribute(.foregroundColor, value: NSColor.clear, forCharacterRange: range) }
         while codeViews.count > found.count { codeViews.removeLast().removeFromSuperview() }
         while codeViews.count < found.count {
             let view = CodeBlockView(frame: .zero)
