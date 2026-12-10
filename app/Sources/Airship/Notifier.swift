@@ -67,8 +67,9 @@ enum NotificationState: String {
     func openSystemSettings() {
         if let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension?id=" + AppIdentity.bundleID) { NSWorkspace.shared.open(url) }
     }
-    func consume(host: String, frame: HostStatus, focus handler: @escaping (String?) -> Void, decisionFocus: @escaping (String) -> Void = { _ in }) {
+    func consume(host: String, label: String? = nil, frame: HostStatus, focus handler: @escaping (String?) -> Void, decisionFocus: @escaping (String) -> Void = { _ in }) {
         live.insert(host)
+        let name = label ?? host
         for event in (frame.events ?? []).sorted(by: { ($0.seq ?? 0) < ($1.seq ?? 0) }) {
             guard let seq = event.seq else { continue }
             let id = "\(host):\(seq)"
@@ -76,21 +77,21 @@ enum NotificationState: String {
                 focus[id] = { decisionFocus(String(key.dropFirst("decision:".count))) }
             } else { focus[id] = { handler(event.unit) } }
             guard ledger.take(host: host, seq: seq) else { continue }
-            post(id: id, title: event.unit.map { "\($0) · \(host)" } ?? event.title ?? host, body: event.body ?? event.title ?? event.type ?? "Needs you", urgent: event.level == "urgent", quiet: event.level == "quiet")
+            post(id: id, title: event.unit.map { "\($0) · \(name)" } ?? event.title ?? name, body: event.body ?? event.title ?? event.type ?? "Needs you", urgent: event.level == "urgent", quiet: event.level == "quiet")
         }
-        if let pct = frame.metrics?.memoryFreePercent, pct < 15 { appEvent(key: "memory:\(host)", title: "Memory low · \(host)", body: "\(String(format: "%.0f", pct))% free") }
+        if let pct = frame.metrics?.memoryFreePercent, pct < 15 { appEvent(key: "memory:\(host)", title: "Memory low · \(name)", body: "\(String(format: "%.0f", pct))% free") }
         else { ledger.keys.remove("memory:\(host)") }
         for unit in frame.units ?? [] where unit.role == "lane" && ["done", "failed"].contains(unit.activity ?? "") {
             let key = NotificationLedger.laneKey(host: host, unit: unit.displayName, started: unit.started)
             if ledger.take(key: key) {
                 focus[key] = { handler(unit.displayName) }
-                post(id: key, title: Self.conversationTitle(unit, host: host), body: unit.last_message ?? (unit.activity == "failed" ? "Lane failed" : "Lane finished"), urgent: false, quiet: true)
+                post(id: key, title: Self.conversationTitle(unit, host: name), body: unit.last_message ?? (unit.activity == "failed" ? "Lane failed" : "Lane finished"), urgent: false, quiet: true)
             }
         }
         save()
     }
     func settle(now: Date = Date()) { epoch = now; checked = now }
-    func unreachable(_ host: String, stale: Bool, seen: Date?, now: Date = Date()) {
+    func unreachable(_ host: String, label: String? = nil, stale: Bool, seen: Date?, now: Date = Date()) {
         if now.timeIntervalSince(checked) > Self.gap { epoch = now }
         checked = now
         guard stale else {
@@ -99,7 +100,7 @@ enum NotificationState: String {
         }
         guard live.contains(host), let seen else { return }
         let duration = now.timeIntervalSince(max(seen, epoch))
-        if duration > Self.silence { appEvent(key: "unreachable:\(host)", title: "Not reporting · \(host)", body: "No status for \(Int(duration)) s") }
+        if duration > Self.silence { appEvent(key: "unreachable:\(host)", title: "Not reporting · \(label ?? host)", body: "No status for \(Int(duration)) s") }
     }
     func appEvent(key: String, title: String, body: String) {
         guard ledger.take(key: key) else { return }

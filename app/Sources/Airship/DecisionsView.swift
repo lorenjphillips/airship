@@ -73,7 +73,7 @@ struct DecisionCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(question).textStyle(.heading).lineLimit(more ? nil : 4).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     if question.count > 200 { Button(more ? "Show Less" : "Show More") { more.toggle() }.buttonStyle(.airship(.link, size: .sm)).controlSize(.small) }
-                    Text(Self.meta(decision, host: host, store: store) + (decision.isMoving ? " · moving to \(decision.moving_to ?? "another host")" : ""))
+                    Text(Self.meta(decision, host: host, store: store) + (decision.isMoving ? " · moving to \(decision.moving_to.map { store.label($0) } ?? "another host")" : ""))
                         .textStyle(.caption).foregroundStyle(P.text3).lineLimit(1)
                         .help(decision.isMoving ? "Answers are queued until the move finishes" : "")
                 }

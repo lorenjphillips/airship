@@ -253,14 +253,14 @@ struct BringBackSheet: View {
     @Environment(\.dismiss) var dismiss
     let move: MoveRecord
     var body: some View {
-        let from = move.from ?? "source", to = move.to ?? "destination"
-        ASheet("Bring back on \(from)?", width: .narrow, onCancel: { dismiss() }) {
+        let to = move.to ?? "destination", name = move.to.map { store.label($0) } ?? "destination"
+        ASheet("Bring back on \(move.from.map { store.label($0) } ?? "source")?", width: .narrow, onCancel: { dismiss() }) {
             HStack(spacing: Space.x4) {
-                Text("Only if \(to) is off or gone").textStyle(.small).foregroundStyle(P.text)
-                Info("If \(to) returns with a running copy you will be asked which to keep.", size: .sm)
+                Text("Only if \(name) is off or gone").textStyle(.small).foregroundStyle(P.text)
+                Info("If \(name) returns with a running copy you will be asked which to keep.", size: .sm)
             }
         } footer: {
-            ASheetActions(primary: "\(to) is down — bring back", primaryKind: .destructiveFilled, onCancel: { dismiss() }) {
+            ASheetActions(primary: "\(name) is down — bring back", primaryKind: .destructiveFilled, onCancel: { dismiss() }) {
                 if let id = move.id { store.perform(["move", "rollback", id, "--dest-down=\(to)", "--operator"]) }
                 dismiss()
             }

@@ -338,7 +338,7 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: none.
 |---|---|---|
 | `id` | true | host id |
 | `--ssh` | true | ssh alias from ~/.ssh/config |
-| `--label` | false | display name (≤32 chars) |
+| `--label` | false | display name (≤32 chars; empty means none) |
 | `--slots` | false | max live units of all roles, including in-place adoptees; reservations also occupy slots |
 | `--heavy-slots` | false | how many slots may be heavy |
 | `--min-free-pct` | false | skip placement below this free memory % |
@@ -401,7 +401,7 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: none.
 | Argument | Required | Meaning |
 |---|---|---|
 | `id` | true | host id |
-| `--label` | false | display name (≤32 chars) |
+| `--label` | false | display name (≤32 chars; empty resets to the id) |
 | `--slots` | false | max live units of all roles, including in-place adoptees; reservations also occupy slots |
 | `--heavy-slots` | false | how many slots may be heavy |
 | `--min-free-pct` | false | skip placement below this free memory % |

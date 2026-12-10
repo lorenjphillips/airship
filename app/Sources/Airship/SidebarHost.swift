@@ -122,7 +122,7 @@ struct SidebarHostHeader: View {
 
     private var staleNote: String? {
         let p = store.permissions(host)
-        if p?.policy_stale == true { return "\(host) hasn't received the change yet (unreachable)" }
+        if p?.policy_stale == true { return "\(store.label(host)) hasn't received the change yet (unreachable)" }
         if let d = p?.degraded, !d.isEmpty { return d.map { "\($0.key): \($0.value)" }.sorted().joined(separator: "\n") }
         return nil
     }
@@ -151,6 +151,7 @@ struct HostModeIndicator: View {
 @MainActor enum HostMenu {
     static func items(_ host: String, _ store: AirshipStore) -> [AMenuItem] {
         [AMenuItem("New Thread Here") { store.beginNew(host: host) },
+         AMenuItem("Rename…") { store.sheet = .renameHost(host) },
          AMenuItem("Permissions…", key: Shortcuts.key(.permissions)) { store.sheet = .permissions(host) },
          AMenuItem("Defaults…", key: Shortcuts.key(.hostModels)) { store.settingsModelHost = host; store.settingsTab = "Defaults"; store.settingsOpen = true },
          AMenuItem("Doctor", key: Shortcuts.key(.doctor)) { Task { let e = await store.action(["doctor"], host: host); store.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) } },

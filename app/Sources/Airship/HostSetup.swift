@@ -44,7 +44,7 @@ struct HostHealthSheet: View {
     @State private var busy = false
     @State private var failure: Envelope?
     var body: some View {
-        ASheet("Machine health · \(host)", busy: busy, onCancel: { dismiss() }) {
+        ASheet("Machine health · \(store.label(host))", busy: busy, onCancel: { dismiss() }) {
             Text("Connected. Keep this machine ready for your agents.").textStyle(.small).foregroundStyle(P.text2)
             if busy && checks.isEmpty { LoadingBlock() }
             ForEach(Array(checks.enumerated()), id: \.offset) { _, check in CheckRow(check: check) }

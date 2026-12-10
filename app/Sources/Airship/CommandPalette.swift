@@ -117,6 +117,7 @@ enum PaletteLayout {
         for host in s.hosts {
             let label = s.label(host)
             c.append(PaletteCommand(id: "permissions-\(host)", group: "Hosts", title: "Permissions — \(label)", subtitle: PermissionMark.label(s.permissions(host)?.mode), keywords: "full access unattended auto ask", key: Shortcuts.key(.permissions), mark: .permission(s.permissions(host)?.mode)) { s.sheet = .permissions(host) })
+            c.append(PaletteCommand(id: "rename-host-\(host)", group: "Hosts", title: "Rename machine — \(label)", keywords: "label display name host \(host)", searchOnly: true) { s.sheet = .renameHost(host) })
             c.append(PaletteCommand(id: "doctor-\(host)", group: "Hosts", title: "Doctor — \(label)", keywords: "checks health", searchOnly: true, key: Shortcuts.key(.doctor)) {
                 Task { let e = await s.action(["doctor"], host: host); s.sheet = .checks(e.data(as: CheckReport.self)?.checks ?? []) }
             })

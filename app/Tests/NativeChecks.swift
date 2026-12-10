@@ -83,6 +83,7 @@ final class NativeChecks {
         try compile("protocol", sources: protocolSources + sources(["ModelDisplay"]) + [labels, harness("ProtocolHarness")])
         try compile("title-compatibility", sources: protocolSources + [labels, harness("TitleCompatibilityHarness")])
         try compile("installer", sources: protocolSources + [labels, harness("CLIInstallHarness")])
+        try compile("host-names", sources: protocolSources + sources(["HostNames"]) + [labels, harness("HostNamesHarness")])
         try transcript()
         try drafts()
         try compile("queue", sources: sources(["Model", "QueueChange"]) + [labels, harness("QueueHarness")])
