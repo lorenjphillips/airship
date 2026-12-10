@@ -246,6 +246,15 @@ pub(super) fn resolve(
     let workspace = super::super::worktrees::resolver_request(
         &resolved["cwd"],
         role.and_then(|role| role.fields.get("cwd")),
+        (kind == "lane")
+            .then(|| {
+                super::super::worktrees::role_context(
+                    requested,
+                    text(&invocation, "ref"),
+                    &resolved["vars"],
+                )
+            })
+            .as_ref(),
     )?;
     let invocation = &invocation;
     let resolved_name = resolved

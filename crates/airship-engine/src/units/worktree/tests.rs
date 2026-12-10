@@ -78,6 +78,7 @@ impl Fixture {
             detach,
             fetch: vec!["refs/pull/27/head".into()],
             compare: Some("main".into()),
+            reuse: false,
             pinned: None,
         }
     }
@@ -284,5 +285,76 @@ fn invalid_or_failed_fetch_never_creates_workspace_or_leaks_refs() -> Result {
         fixture.run(&fixture.source, &["rev-parse", "HEAD"])?,
         fixture.commit
     );
+    Ok(())
+}
+
+#[test]
+fn role_workspaces_start_on_fresh_default_and_reuse_only_free_branches() -> Result {
+    let fixture = Fixture::new()?;
+    let fresh = fixture.commit_in(&fixture.remote, "fresh default")?;
+    let build = |branch: &str, reuse| Request::role(None, Some(branch.into()), false, reuse);
+    let first = fixture.spec(fixture.plan("build-a", &build("airship/build-a", true))?)?;
+    let second = fixture.spec(fixture.plan("build-b", &build("airship/build-b", true))?)?;
+    for (spec, branch) in [(&first, "airship/build-a"), (&second, "airship/build-b")] {
+        let intent = spec.worktree.as_ref().ok_or("intent")?;
+        assert_eq!(intent.base, fresh);
+        assert_eq!(intent.runner_base(), Some(fresh.as_str()));
+        prepare(&fixture.paths, spec)?;
+        let cwd = Path::new(&spec.cwd);
+        assert_eq!(fixture.run(cwd, &["rev-parse", "HEAD"])?, fresh);
+        assert_eq!(fixture.run(cwd, &["branch", "--show-current"])?, branch);
+    }
+    assert_ne!(first.cwd, second.cwd);
+    assert_eq!(
+        fixture.run(&fixture.source, &["rev-parse", "HEAD"])?,
+        fixture.commit
+    );
+    assert_eq!(
+        fixture.run(&fixture.source, &["branch", "--show-current"])?,
+        "main"
+    );
+    assert!(
+        fixture
+            .run(&fixture.source, &["status", "--porcelain"])?
+            .is_empty()
+    );
+    assert!(fixture.private_refs()?.is_empty());
+    assert!(refused(
+        fixture.plan("build-c", &build("airship/build-a", true)),
+        "worktree_branch_checked_out"
+    ));
+    let local = fixture.commit_in(Path::new(&first.cwd), "local work")?;
+    assert!(cleanup(&fixture.paths, &first)?.is_some());
+    assert_eq!(cleanup(&fixture.paths, &second)?, None);
+    assert!(!Path::new(&first.cwd).exists() && !Path::new(&second.cwd).exists());
+    assert!(
+        fixture
+            .run(&fixture.source, &["branch", "--list", "airship/build-b"])?
+            .is_empty()
+    );
+    assert!(refused(
+        fixture.plan("build-a", &build("airship/build-a", false)),
+        "worktree_branch_diverged"
+    ));
+    let reused = fixture.spec(fixture.plan("build-a", &build("airship/build-a", true))?)?;
+    let intent = reused.worktree.as_ref().ok_or("intent")?;
+    assert_eq!(intent.base, local);
+    assert_eq!(intent.runner_base(), Some(fresh.as_str()));
+    prepare(&fixture.paths, &reused)?;
+    assert_eq!(
+        fixture.run(Path::new(&reused.cwd), &["rev-parse", "HEAD"])?,
+        local
+    );
+    assert_eq!(cleanup(&fixture.paths, &reused)?, None);
+    assert_eq!(
+        fixture.run(&fixture.source, &["rev-parse", "airship/build-a"])?,
+        local
+    );
+    let detached = fixture.plan(
+        "gate-1",
+        &Request::role(None, Some("ignored".into()), true, false),
+    )?;
+    assert_eq!(detached.branch, "");
+    assert_eq!(detached.runner_base(), Some(fresh.as_str()));
     Ok(())
 }
