@@ -410,7 +410,7 @@ struct AttentionBadge: View {
             let text = "\(move.role == "dest" ? "from" : "→") \(move.peer.map { store.label($0) } ?? "") · \(MovePhase.label(move.phase))"
             items.append(.init(text, tone: move.state == "frozen" ? .bad : .warn, hint: move.error ?? move.hint ?? "Move \(move.id ?? "") · \(MovePhase.label(move.phase))"))
         }
-        if let from = unit.moved_from, Date().timeIntervalSince1970 - (unit.moved_at ?? 0) < 600 { items.append(.init("from \(from)", hint: "Arrived here \(Fmt.elapsed(since: unit.moved_at)) ago")) }
+        if let from = unit.moved_from, Date().timeIntervalSince1970 - (unit.moved_at ?? 0) < 600 { items.append(.init("from \(store.label(from))", hint: "Arrived here \(Fmt.elapsed(since: unit.moved_at)) ago")) }
         for note in unit.move_notes ?? [] { items.append(.init(note, tone: .info)) }
         return items
     }

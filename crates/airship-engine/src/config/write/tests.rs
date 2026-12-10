@@ -358,14 +358,19 @@ fn host_capacity_updates_publish_and_protect_inventory_ownership() -> TestResult
 }
 
 #[test]
-fn host_set_empty_label_resets_the_display_name() -> TestResult {
+fn host_empty_label_is_never_stored() -> TestResult {
     let fixture = Fixture::new()?;
     fs::write(
         fixture.paths.home().join("config.json"),
         "{\"hosts\":{\"local\":{\"slots\":7}}}",
     )?;
     let writer = fixture.writer()?;
-    for (label, expected) in [("Studio", json!("Studio")), ("", Value::Null)] {
+    for (label, expected) in [
+        ("Studio", json!("Studio")),
+        ("", Value::Null),
+        ("Again", json!("Again")),
+        ("  ", Value::Null),
+    ] {
         let mut request = fixture.request(&writer, None)?;
         request.action = Action::Host {
             action: HostAction::Set,
@@ -377,6 +382,21 @@ fn host_set_empty_label_resets_the_display_name() -> TestResult {
         assert_eq!(document.raw["hosts"]["local"]["label"], expected);
         assert_eq!(document.raw["hosts"]["local"]["slots"], 7);
     }
+    let mut request = fixture.request(&writer, None)?;
+    request.action = Action::Host {
+        action: HostAction::Add,
+        id: "box-b".into(),
+        fields: serde_json::from_value(json!({"ssh":"fixture","label":""}))?,
+    };
+    let DbReply::ConfigWritten(Err(failure)) =
+        writer.submit_blocking(DbRequest::ConfigWrite(request))?
+    else {
+        return Err("expected pending worker publication".into());
+    };
+    assert_eq!(failure.code, "partial");
+    let document = Document::load(fixture.paths.home()).map_err(|e| e.message)?;
+    assert_eq!(document.raw["hosts"]["box-b"]["ssh"], "fixture");
+    assert!(document.raw["hosts"]["box-b"].get("label").is_none());
     Ok(())
 }
 

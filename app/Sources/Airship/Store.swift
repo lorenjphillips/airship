@@ -85,6 +85,7 @@ enum ConnectionPhase: String {
     private var supportingLoaded = false
     private var supportingLoading = false
     private var inventoryLive = false
+    @ObservationIgnored private var labelWatch = HostLabelWatch()
     private var ensuredService = false
     @ObservationIgnored var lastSeen: [String: Date] = [:] { didSet { refreshStale() } }
     private var frameTimes: [String: Double] = [:]
@@ -268,7 +269,7 @@ enum ConnectionPhase: String {
         let ordered = inventory.filter(\.isLocal) + inventory.filter { !$0.isLocal }
         return ordered.compactMap(\.id) + frames.keys.filter { id in !ordered.contains { $0.id == id } }.sorted()
     }
-    func label(_ host: String) -> String { HostNames.display(host, inventory: inventory.first { $0.id == host }?.label, frame: frames[host]?.label) }
+    func label(_ host: String) -> String { HostNames.display(host, inventory: inventory.first { $0.id == host }?.label, frame: frames[host]?.label, fresh: !isStale(host)) }
     func permissions(_ host: String) -> HostPermissions? { frames[host]?.permissions ?? inventory.first { $0.id == host }?.permissions }
     func isStale(_ host: String, now: Date? = nil) -> Bool {
         guard let now else { return frames[host] == nil || staleHosts.contains(host) }
@@ -436,7 +437,7 @@ enum ConnectionPhase: String {
         guard launchID == id, readGenerations["inventory"] == reading, !Task.isCancelled else { return e }
         if e.succeeded, let hosts = e.data(as: HostList.self)?.hosts {
             let removed = Set(inventory.compactMap(\.id)).subtracting(hosts.compactMap(\.id))
-            for id in removed { frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); snapshots.remove(host: id) }
+            for id in removed { labelWatch.forget(id); frames.removeValue(forKey: id); lastSeen.removeValue(forKey: id); historyUnits.removeValue(forKey: id); snapshots.remove(host: id) }
             let changed = inventoryLive && Set(inventory.compactMap(\.id)) != Set(hosts.compactMap(\.id))
             if inventory != hosts { inventory = hosts; snapshots.save(inventory: hosts) }
             inventoryLive = true
@@ -555,6 +556,7 @@ enum ConnectionPhase: String {
                visible.units?.first(where: { $0.displayName == target.target })?.blocked == nil, chat.showsDialog {
                 chat.clearDialog()
             }
+            if inventoryLive, !mock, labelWatch.stale(id, frame: status.label, inventory: inventory.first(where: { $0.id == id })?.label) { Task { await reloadInventory(report: false) } }
             notifier.consume(host: id, label: label(id), frame: status, focus: { [weak self] unit in self?.focus(host: id, unit: unit) }, decisionFocus: { [weak self] in self?.revealDecision($0) })
             if let identity = status.framework?.identity, identity != frameworkIdentity[id] {
                 frameworkIdentity[id] = identity

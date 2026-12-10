@@ -417,7 +417,9 @@ fn prepare(
                         document::error("config_invalid", "host entry must be an object")
                     })?;
                     entry.extend(fields.clone());
-                    entry.retain(|key, value| key != "label" || value != "");
+                    entry.retain(|k, v| {
+                        k != "label" || v.as_str().is_none_or(|v| !v.trim().is_empty())
+                    });
                 }
             }
             document::validate(&document.raw)?;

@@ -168,12 +168,12 @@ struct RenameHostSheet: View {
     var body: some View {
         let current = store.label(host)
         ASheet("Rename \(current)", subtitle: host, width: .narrow, busy: busy, onCancel: { dismiss() }) {
-            AField("Name", text: $text, placeholder: host, error: HostNames.problem(text), selectAllOnFocus: true, autofocus: true, onSubmit: { submit(text) })
+            AField("Name", text: $text, placeholder: host, error: HostNames.problem(text), selectAllOnFocus: true, autofocus: true, onSubmit: submit)
             Text("Shown wherever this machine appears. Commands keep using \(host).").textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
             if let failure { ErrorBlock(message: failure.message, hint: failure.hint, command: failure.command) }
         } footer: {
-            AButton("Use host id", kind: .quiet, help: "Show \(host) again") { submit("") }.disabled(busy || current == host)
-            ASheetActions(primary: "Rename", disabled: blocked(text, current: current) != nil || busy, loading: busy, disabledReason: blocked(text, current: current), onCancel: { dismiss() }) { submit(text) }
+            AButton("Use host id", kind: .quiet, help: "Show \(host) again") { run("") }.disabled(busy || current == host)
+            ASheetActions(primary: "Rename", disabled: blocked(text, current: current) != nil || busy, loading: busy, disabledReason: blocked(text, current: current), onCancel: { dismiss() }, onPrimary: submit)
         }
         .onAppear { text = current }
     }
@@ -183,9 +183,12 @@ struct RenameHostSheet: View {
         if name == current { return "Same name" }
         return HostNames.problem(typed)
     }
-    private func submit(_ typed: String) {
-        guard !busy, typed.isEmpty || blocked(typed, current: store.label(host)) == nil else { return }
-        busy = true
+    private func submit() {
+        if blocked(text, current: store.label(host)) == nil { run(text) }
+    }
+    private func run(_ typed: String) {
+        guard !busy else { return }
+        busy = true; failure = nil
         Task {
             let e = await store.renameHost(host, to: typed)
             busy = false
@@ -198,7 +201,9 @@ extension AirshipStore {
     func renameHost(_ id: String, to typed: String) async -> Envelope {
         let args = HostNames.arguments(id, typed: typed)
         if mock {
-            if let index = inventory.firstIndex(where: { $0.id == id }) { inventory[index].label = args.last?.isEmpty == false ? args.last : id }
+            let name = args.last?.isEmpty == false ? args.last : id
+            if let index = inventory.firstIndex(where: { $0.id == id }) { inventory[index].label = name }
+            frames[id]?.label = name
             return .success()
         }
         let e = await cli.run(args)

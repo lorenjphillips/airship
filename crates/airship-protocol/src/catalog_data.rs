@@ -528,7 +528,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         args: &[
             arg!("id", [], Host, "host id", required: true, dynamic_choices: Some("hosts")),
             arg!("ssh", ["--ssh"], String, "ssh alias from ~/.ssh/config", required: true, metavar: Some("ALIAS")),
-            arg!("label", ["--label"], String, "display name (≤32 chars)", metavar: Some("L")),
+            arg!("label", ["--label"], String, "display name (≤32 chars; empty means none)", metavar: Some("L")),
             arg!(
                 "slots", ["--slots"], Int,
                 "max live units of all roles, including in-place adoptees; reservations also occupy slots",

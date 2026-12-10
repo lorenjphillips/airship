@@ -119,7 +119,7 @@ struct PermissionsSheet: View {
         .task(id: "\(change.mode.rawValue):\(change.apply)") { await dryRun() }
     }
 
-    private var subtitle: String { let l = store.label(host); return l == host ? host : "\(l) · \(host)" }
+    private var subtitle: String { HostNames.qualified(host, label: store.label(host)) }
     private var current: String? { change.previous ?? store.permissions(host)?.mode }
     private var unchanged: Bool { current != nil && change.mode.rawValue == current }
     private var canSave: Bool { current != nil && change.canConfirm && change.samePolicy(as: reviewed) && !unchanged }
