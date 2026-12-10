@@ -202,3 +202,59 @@ fn native_status_checks_and_move_matrix() -> Result<(), Box<dyn std::error::Erro
     }
     Ok(())
 }
+
+#[test]
+fn native_agent_turn_outlives_the_bounded_command_path() -> Result<(), Box<dyn std::error::Error>> {
+    use airship_framework_default::native::{Host, Output, runner};
+    use serde_json::json;
+    struct Fixture {
+        turns: usize,
+    }
+    impl Host for Fixture {
+        fn run(&mut self, argv: &[String], _cwd: Option<&Path>) -> Result<Output, String> {
+            let stdout = match argv.iter().map(String::as_str).collect::<Vec<_>>()[..] {
+                ["git", "rev-parse", ..] => "0123456789abcdef",
+                ["git", "rev-list", ..] => "0",
+                ["git", ..] => "",
+                _ => return Err("framework subprocess timed out".into()),
+            };
+            Ok(Output {
+                code: 0,
+                stdout: stdout.into(),
+                stderr: String::new(),
+            })
+        }
+        fn turn(&mut self, argv: &[String], _cwd: Option<&Path>) -> Result<Output, String> {
+            assert_eq!(argv[..4], ["/fixture/airship", "exec", "--key", "agent"]);
+            self.turns += 1;
+            Ok(Output {
+                code: 0,
+                stdout: json!({"ok":true,"data":{"last_message":"SUMMARY: synthetic"}}).to_string(),
+                stderr: String::new(),
+            })
+        }
+        fn airship_bin(&self) -> &Path {
+            Path::new("/fixture/airship")
+        }
+        fn framework_dir(&self) -> &Path {
+            Path::new("/fixture/default")
+        }
+        fn warning(&mut self, _message: &str) {}
+    }
+    let root = std::env::temp_dir().join(format!("as-turn-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root)?;
+    std::fs::write(root.join("prompt.md"), "Synthetic task\n")?;
+    let mut host = Fixture { turns: 0 };
+    let result = runner(
+        "default.build",
+        json!({"unit":"lane","base":"main","ref":"synthetic task","cwd":root,"prompt_file":root.join("prompt.md")}),
+        &root,
+        &mut host,
+    );
+    std::fs::remove_dir_all(&root)?;
+    let result = result?;
+    assert_eq!(host.turns, 1);
+    assert_eq!(result["summary"], "no changes", "{result}");
+    Ok(())
+}

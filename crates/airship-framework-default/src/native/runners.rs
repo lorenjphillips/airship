@@ -337,22 +337,21 @@ impl<H: Host> Runner<'_, H> {
         let bin = self.host.airship_bin().display().to_string();
         let prompt = string(&self.spec["prompt_file"]);
         let last = self.dir.join("last-message.md");
-        let output = self.execute(
-            &[
-                &bin,
-                "exec",
-                "--key",
-                "agent",
-                "--access",
-                access,
-                "--prompt-file",
-                &prompt,
-                "--last-message",
-                &last.display().to_string(),
-                "--json",
-            ],
-            false,
-        )?;
+        let argv = [
+            bin.as_str(),
+            "exec",
+            "--key",
+            "agent",
+            "--access",
+            access,
+            "--prompt-file",
+            &prompt,
+            "--last-message",
+            &last.display().to_string(),
+            "--json",
+        ]
+        .map(String::from);
+        let output = self.host.turn(&argv, cwd(&self.spec))?;
         let env: Value = serde_json::from_str(&output.stdout)
             .map_err(|_| "airship exec did not return JSON".to_owned())?;
         if output.code != 0 || !truth(&env["ok"]) {

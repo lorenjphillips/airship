@@ -155,6 +155,13 @@ pub(crate) async fn request_envelope(
     }
 }
 
+pub(super) fn runner_step(invocation: &Invocation) -> bool {
+    matches!(
+        invocation.command,
+        CommandId::Exec | CommandId::InternalRehydrate
+    ) && invocation.options.get("dry_run") != Some(&Value::Bool(true))
+}
+
 pub(super) fn safe_read(invocation: &Invocation) -> bool {
     airship_protocol::catalog::find(invocation.command.wire()).is_some_and(|spec| {
         spec.effect_for(&invocation.arguments) == airship_protocol::catalog::Effect::Read
@@ -287,6 +294,7 @@ pub(super) async fn request_envelope_key(
     let move_timeout =
         airship_engine::moves::response_timeout(invocation.command, &invocation.arguments)
             .map_err(service::storage_error)?;
+    let runner_step = runner_step(&invocation);
     let response_timeout = if waited_decision {
         airship_engine::delivery::wait_duration(invocation.arguments.get("wait"))
             .map_err(service::storage_error)?
@@ -358,14 +366,18 @@ pub(super) async fn request_envelope_key(
     })?;
     let mut accepted = None;
     loop {
-        let message = tokio::time::timeout(response_timeout, async {
-            if move_timeout.is_some() {
-                wire::receive_waiting(&mut stream).await
-            } else {
-                wire::receive(&mut stream).await
-            }
-        })
-        .await;
+        let message = if runner_step {
+            Ok(wire::receive_waiting(&mut stream).await)
+        } else {
+            tokio::time::timeout(response_timeout, async {
+                if move_timeout.is_some() {
+                    wire::receive_waiting(&mut stream).await
+                } else {
+                    wire::receive(&mut stream).await
+                }
+            })
+            .await
+        };
         match message {
             Ok(Ok(Message::Accepted {
                 id, operation_id, ..
