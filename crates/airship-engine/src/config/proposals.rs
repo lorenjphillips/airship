@@ -1,4 +1,4 @@
-use super::write::{self, Action, HostAction};
+use super::write::{self, Action, Edit, HostAction};
 use crate::{
     operations::{Authorization, InspectionScope, RequestKey, hash, random_hex},
     paths::{OwnerLock, Paths},
@@ -19,6 +19,9 @@ pub fn invisible(c: char) -> bool {
 pub fn runs(action: &Value) -> Option<String> {
     let flagged = |text: &str| RUNS.iter().any(|key| text.contains(key));
     match change(action).ok().filter(|_| action["kind"] == KIND)? {
+        Action::Batch(edits) => edits
+            .into_iter()
+            .find_map(|edit| runs(&json!({"kind":KIND,"change":Action::Edit(edit)}))),
         Action::Edit(edit) => {
             let key = edit.host.map_or(edit.key.clone(), |host| {
                 format!("hosts.{host}.{}", edit.key)
@@ -56,13 +59,17 @@ pub fn validate(action: &Value) -> storage::Result<()> {
 }
 
 fn change(action: &Value) -> storage::Result<Action> {
+    let plain = |edit: &Edit| {
+        edit.key != "providers"
+            && !edit.key.starts_with("providers.")
+            && !edit.key.contains(".providers.")
+    };
     match serde_json::from_value(action["change"].clone()) {
-        Ok(Action::Edit(edit))
-            if edit.key != "providers"
-                && !edit.key.starts_with("providers.")
-                && !edit.key.contains(".providers.") =>
+        Ok(Action::Edit(edit)) if plain(&edit) => Ok(Action::Edit(edit)),
+        Ok(Action::Batch(edits))
+            if !edits.is_empty() && edits.len() <= 16 && edits.iter().all(plain) =>
         {
-            Ok(Action::Edit(edit))
+            Ok(Action::Batch(edits))
         }
         Ok(Action::Host {
             action: HostAction::Set,

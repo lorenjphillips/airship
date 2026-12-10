@@ -91,7 +91,11 @@ pub(super) async fn intercept(
     let remote = delegated(caller);
     if !matches!(
         invocation.command,
-        CommandId::ConfigSet | CommandId::ConfigUnset | CommandId::HostSet
+        CommandId::ConfigSet
+            | CommandId::ConfigUnset
+            | CommandId::HostSet
+            | CommandId::ModelsUse
+            | CommandId::ModelsCtx
     ) || (controller && !remote && !matches!(caller.principal(), Principal::Unit { .. }))
     {
         return Ok(None);
