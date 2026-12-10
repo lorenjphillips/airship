@@ -1,24 +1,46 @@
 <!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
   <img src="../../brand/lockup.svg" alt="airship" width="280">
 </picture>
 
 Chạy các tác tử Claude Code và Codex trên máy của bạn, từ một CLI và ứng dụng Mac thuần native.
 
-[English](https://github.com/marker-ai/airship/blob/main/README.md) · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · [繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md) · [日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md) · [한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md) · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · [Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md) · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · [Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md) · **[Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md)** · [Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
+[![Platforms: macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#cài-đặt)
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](../../rust-toolchain.toml)
+[![Swift 6](https://img.shields.io/badge/swift-6-F05138?logo=swift&logoColor=white)](../../app/AGENTS.md)
+[![Runtimes: Claude Code and Codex](https://img.shields.io/badge/runtimes-Claude%20Code%20%7C%20Codex-D97757)](#bắt-đầu-trong-năm-phút)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](../../CONTRIBUTING.md)
 
-![Chat giao diện tối với diff của công cụ và các tác tử trên nhiều host](../../docs/images/readme-chat-dark.png)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Русский](README.ru.md) · **[Tiếng Việt](README.vi.md)** · [Türkçe](README.tr.md)
 
-![Chat giao diện sáng với Explorer và tham chiếu tệp trong ô soạn tin](../../docs/images/readme-explorer-light.png)
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-chat-dark.png">
+  <img src="../../docs/images/readme-chat-light.png" alt="Chat với diff của công cụ và các tác tử trên nhiều host">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-explorer-dark.png">
+  <img src="../../docs/images/readme-explorer-light.png" alt="Chat với Explorer và tham chiếu tệp trong ô soạn tin">
+</picture>
 
 <details>
 <summary>Phê duyệt ngay trong chat và hộp thư của cụm máy</summary>
 
-![Chat tạm dừng tại thẻ phê duyệt với các lựa chọn đánh số](../../docs/images/readme-approval-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-approval-dark.png">
+  <img src="../../docs/images/readme-approval-light.png" alt="Chat tạm dừng tại thẻ phê duyệt với các lựa chọn đánh số">
+</picture>
 
-![Cửa sổ chính với nhiều host, unit và quyết định chờ con người](../../docs/images/readme-hosts-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-hosts-dark.png">
+  <img src="../../docs/images/readme-hosts-light.png" alt="Cửa sổ chính với nhiều host, unit và quyết định chờ con người">
+</picture>
 
 </details>
 
@@ -65,12 +87,12 @@ Build the CLI directly with `cargo build --release -p airship`; the executable i
 
 ### Ứng dụng Mac
 
-Yêu cầu **macOS 15+**. Tải `Airship-<version>.dmg` từ [GitHub Releases](https://github.com/marker-ai/airship/releases/latest), kéo Airship vào Applications, mở bản đã cài và chọn **Install and set up**. Ứng dụng kèm CLI tương ứng, kiểm tra Airship CLI và tmux, đồng thời hướng dẫn về các phụ thuộc còn thiếu. Chọn System, Light hoặc Dark trong Settings → Appearance.
+Yêu cầu **macOS 15+**. Tải `Airship-<version>.dmg` từ [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), kéo Airship vào Applications, mở bản đã cài và chọn **Install and set up**. Ứng dụng kèm CLI tương ứng, kiểm tra Airship CLI và tmux, đồng thời hướng dẫn về các phụ thuộc còn thiếu. Chọn System, Light hoặc Dark trong Settings → Appearance.
 
 Với Homebrew, tải cask của bản phát hành và cài tệp cục bộ:
 
 ```sh
-curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb
 brew install --cask ./airship.rb
 ```
 

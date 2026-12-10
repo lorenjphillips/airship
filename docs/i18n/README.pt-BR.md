@@ -1,24 +1,46 @@
 <!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
   <img src="../../brand/lockup.svg" alt="airship" width="280">
 </picture>
 
 Execute agentes do Claude Code e do Codex nas suas próprias máquinas, com uma CLI e um app nativo para Mac.
 
-[English](https://github.com/marker-ai/airship/blob/main/README.md) · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · [繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md) · [日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md) · [한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md) · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · **[Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md)** · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · [Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md) · [Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md) · [Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
+[![Platforms: macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#instalação)
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](../../rust-toolchain.toml)
+[![Swift 6](https://img.shields.io/badge/swift-6-F05138?logo=swift&logoColor=white)](../../app/AGENTS.md)
+[![Runtimes: Claude Code and Codex](https://img.shields.io/badge/runtimes-Claude%20Code%20%7C%20Codex-D97757)](#primeiros-passos-em-cinco-minutos)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](../../CONTRIBUTING.md)
 
-![Chat escuro com diff de ferramenta e agentes em vários hosts](../../docs/images/readme-chat-dark.png)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · **[Português](README.pt-BR.md)** · [Deutsch](README.de.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Tiếng Việt](README.vi.md) · [Türkçe](README.tr.md)
 
-![Chat claro com Explorer e referências a arquivos no campo de mensagem](../../docs/images/readme-explorer-light.png)
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-chat-dark.png">
+  <img src="../../docs/images/readme-chat-light.png" alt="Chat com diff de ferramenta e agentes em vários hosts">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-explorer-dark.png">
+  <img src="../../docs/images/readme-explorer-light.png" alt="Chat com Explorer e referências a arquivos no campo de mensagem">
+</picture>
 
 <details>
 <summary>Aprovações no chat e caixa de entrada da frota</summary>
 
-![Chat pausado em um cartão de aprovação com opções numeradas](../../docs/images/readme-approval-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-approval-dark.png">
+  <img src="../../docs/images/readme-approval-light.png" alt="Chat pausado em um cartão de aprovação com opções numeradas">
+</picture>
 
-![Janela principal com vários hosts, unidades e decisões humanas](../../docs/images/readme-hosts-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-hosts-dark.png">
+  <img src="../../docs/images/readme-hosts-light.png" alt="Janela principal com vários hosts, unidades e decisões humanas">
+</picture>
 
 </details>
 
@@ -65,12 +87,12 @@ Build the CLI directly with `cargo build --release -p airship`; the executable i
 
 ### App para Mac
 
-Requer **macOS 15+**. Baixe `Airship-<version>.dmg` em [GitHub Releases](https://github.com/marker-ai/airship/releases/latest), arraste o Airship para Applications, abra a cópia instalada e escolha **Install and set up**. O app inclui a CLI correspondente, verifica Airship CLI e tmux e orienta sobre dependências ausentes. Escolha System, Light ou Dark em Settings → Appearance.
+Requer **macOS 15+**. Baixe `Airship-<version>.dmg` em [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), arraste o Airship para Applications, abra a cópia instalada e escolha **Install and set up**. O app inclui a CLI correspondente, verifica Airship CLI e tmux e orienta sobre dependências ausentes. Escolha System, Light ou Dark em Settings → Appearance.
 
 Para Homebrew, baixe o cask do release e instale o arquivo local:
 
 ```sh
-curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb
 brew install --cask ./airship.rb
 ```
 

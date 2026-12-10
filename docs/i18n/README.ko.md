@@ -1,24 +1,46 @@
 <!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
   <img src="../../brand/lockup.svg" alt="airship" width="280">
 </picture>
 
 하나의 CLI와 네이티브 Mac 앱으로 내 여러 머신에서 Claude Code와 Codex 에이전트를 실행하세요.
 
-[English](https://github.com/marker-ai/airship/blob/main/README.md) · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · [繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md) · [日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md) · **[한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md)** · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · [Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md) · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · [Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md) · [Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md) · [Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
+[![Platforms: macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#설치)
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](../../rust-toolchain.toml)
+[![Swift 6](https://img.shields.io/badge/swift-6-F05138?logo=swift&logoColor=white)](../../app/AGENTS.md)
+[![Runtimes: Claude Code and Codex](https://img.shields.io/badge/runtimes-Claude%20Code%20%7C%20Codex-D97757)](#5분-빠른-시작)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](../../CONTRIBUTING.md)
 
-![도구 변경 사항과 여러 호스트의 에이전트를 보여 주는 다크 모드 채팅](../../docs/images/readme-chat-dark.png)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · **[한국어](README.ko.md)** · [Español](README.es.md) · [Português](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Tiếng Việt](README.vi.md) · [Türkçe](README.tr.md)
 
-![Explorer와 입력창의 파일 참조를 보여 주는 라이트 모드 채팅](../../docs/images/readme-explorer-light.png)
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-chat-dark.png">
+  <img src="../../docs/images/readme-chat-light.png" alt="도구 변경 사항과 여러 호스트의 에이전트를 보여 주는 채팅">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-explorer-dark.png">
+  <img src="../../docs/images/readme-explorer-light.png" alt="Explorer와 입력창의 파일 참조를 보여 주는 채팅">
+</picture>
 
 <details>
 <summary>채팅 내 승인과 머신 전체의 수신함</summary>
 
-![번호가 있는 선택지를 제공하는 인라인 승인 카드에서 멈춘 채팅](../../docs/images/readme-approval-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-approval-dark.png">
+  <img src="../../docs/images/readme-approval-light.png" alt="번호가 있는 선택지를 제공하는 인라인 승인 카드에서 멈춘 채팅">
+</picture>
 
-![여러 호스트, 유닛, 사람의 판단을 기다리는 질문이 표시된 메인 창](../../docs/images/readme-hosts-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-hosts-dark.png">
+  <img src="../../docs/images/readme-hosts-light.png" alt="여러 호스트, 유닛, 사람의 판단을 기다리는 질문이 표시된 메인 창">
+</picture>
 
 </details>
 
@@ -65,12 +87,12 @@ Build the CLI directly with `cargo build --release -p airship`; the executable i
 
 ### Mac 앱
 
-**macOS 15+**가 필요합니다. [GitHub Releases](https://github.com/marker-ai/airship/releases/latest)에서 `Airship-<version>.dmg`를 내려받아 Airship을 Applications로 드래그하세요. 설치한 앱을 열고 **Install and set up**을 선택합니다. 호환되는 CLI가 포함되어 있으며 Airship CLI과 tmux를 점검하고 누락된 의존성을 안내합니다. Settings → Appearance에서 System, Light, Dark를 선택할 수 있습니다.
+**macOS 15+**가 필요합니다. [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest)에서 `Airship-<version>.dmg`를 내려받아 Airship을 Applications로 드래그하세요. 설치한 앱을 열고 **Install and set up**을 선택합니다. 호환되는 CLI가 포함되어 있으며 Airship CLI과 tmux를 점검하고 누락된 의존성을 안내합니다. Settings → Appearance에서 System, Light, Dark를 선택할 수 있습니다.
 
 Homebrew를 사용하려면 릴리스의 cask를 내려받고 로컬 파일을 설치하세요:
 
 ```sh
-curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb
 brew install --cask ./airship.rb
 ```
 

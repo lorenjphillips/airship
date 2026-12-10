@@ -1,24 +1,46 @@
 <!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
   <img src="../../brand/lockup.svg" alt="airship" width="280">
 </picture>
 
 Claude Code ve Codex ajanlarını kendi makinelerinizde, tek bir CLI ve yerel Mac uygulamasıyla çalıştırın.
 
-[English](https://github.com/marker-ai/airship/blob/main/README.md) · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · [繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md) · [日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md) · [한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md) · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · [Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md) · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · [Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md) · [Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md) · **[Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)**
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
+[![Platforms: macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#kurulum)
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](../../rust-toolchain.toml)
+[![Swift 6](https://img.shields.io/badge/swift-6-F05138?logo=swift&logoColor=white)](../../app/AGENTS.md)
+[![Runtimes: Claude Code and Codex](https://img.shields.io/badge/runtimes-Claude%20Code%20%7C%20Codex-D97757)](#beş-dakikada-başlangıç)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](../../CONTRIBUTING.md)
 
-![Araç farkını ve birden çok sunucudaki ajanları gösteren koyu sohbet görünümü](../../docs/images/readme-chat-dark.png)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Tiếng Việt](README.vi.md) · **[Türkçe](README.tr.md)**
 
-![Explorer ve ileti alanında dosya başvuruları bulunan açık sohbet görünümü](../../docs/images/readme-explorer-light.png)
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-chat-dark.png">
+  <img src="../../docs/images/readme-chat-light.png" alt="Araç farkını ve birden çok sunucudaki ajanları gösteren sohbet görünümü">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-explorer-dark.png">
+  <img src="../../docs/images/readme-explorer-light.png" alt="Explorer ve ileti alanında dosya başvuruları bulunan sohbet görünümü">
+</picture>
 
 <details>
 <summary>Sohbet içi onaylar ve makine grubunun gelen kutusu</summary>
 
-![Numaralı seçenekleri olan sohbet içi onay kartında duraklatılmış sohbet](../../docs/images/readme-approval-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-approval-dark.png">
+  <img src="../../docs/images/readme-approval-light.png" alt="Numaralı seçenekleri olan sohbet içi onay kartında duraklatılmış sohbet">
+</picture>
 
-![Birden çok sunucu, birim ve insan kararı gösteren ana pencere](../../docs/images/readme-hosts-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-hosts-dark.png">
+  <img src="../../docs/images/readme-hosts-light.png" alt="Birden çok sunucu, birim ve insan kararı gösteren ana pencere">
+</picture>
 
 </details>
 
@@ -65,12 +87,12 @@ Build the CLI directly with `cargo build --release -p airship`; the executable i
 
 ### Mac uygulaması
 
-**macOS 15+** gerekir. [GitHub Releases](https://github.com/marker-ai/airship/releases/latest) üzerinden `Airship-<version>.dmg` dosyasını indirin, Airship'i Applications klasörüne sürükleyin, kurulu kopyayı açıp **Install and set up** seçeneğini seçin. Uyumlu CLI birlikte gelir; Airship CLI ve tmux kontrol edilir ve eksik bağımlılıklar açıklanır. Settings → Appearance altında System, Light veya Dark seçebilirsiniz.
+**macOS 15+** gerekir. [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest) üzerinden `Airship-<version>.dmg` dosyasını indirin, Airship'i Applications klasörüne sürükleyin, kurulu kopyayı açıp **Install and set up** seçeneğini seçin. Uyumlu CLI birlikte gelir; Airship CLI ve tmux kontrol edilir ve eksik bağımlılıklar açıklanır. Settings → Appearance altında System, Light veya Dark seçebilirsiniz.
 
 Homebrew için sürümün cask dosyasını indirip yerel dosyayı kurun:
 
 ```sh
-curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb
 brew install --cask ./airship.rb
 ```
 

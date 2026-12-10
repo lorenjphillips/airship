@@ -1,6 +1,6 @@
 # Security
 
-Report vulnerabilities privately through [GitHub's security advisory form](https://github.com/marker-ai/airship/security/advisories/new).
+Report vulnerabilities privately through [GitHub's security advisory form](https://github.com/lorenjphillips/airship/security/advisories/new).
 Include the affected version, platform, a minimal reproduction using synthetic data,
 the impact and any proposed fix. Never include API keys, credentials, private transcripts
 or personal host paths. If private reporting is unavailable, open an issue requesting a

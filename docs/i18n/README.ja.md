@@ -1,24 +1,46 @@
 <!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
   <img src="../../brand/lockup.svg" alt="airship" width="280">
 </picture>
 
 ひとつの CLI とネイティブ Mac アプリで、自分のマシン上の Claude Code と Codex エージェントをまとめて動かせます。
 
-[English](https://github.com/marker-ai/airship/blob/main/README.md) · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · [繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md) · **[日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md)** · [한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md) · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · [Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md) · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · [Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md) · [Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md) · [Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
+[![Platforms: macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#インストール)
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](../../rust-toolchain.toml)
+[![Swift 6](https://img.shields.io/badge/swift-6-F05138?logo=swift&logoColor=white)](../../app/AGENTS.md)
+[![Runtimes: Claude Code and Codex](https://img.shields.io/badge/runtimes-Claude%20Code%20%7C%20Codex-D97757)](#5-分で始める)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](../../CONTRIBUTING.md)
 
-![ツールの差分と複数ホストのエージェントを表示するダークモードのチャット](../../docs/images/readme-chat-dark.png)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · [繁體中文](README.zh-TW.md) · **[日本語](README.ja.md)** · [한국어](README.ko.md) · [Español](README.es.md) · [Português](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Tiếng Việt](README.vi.md) · [Türkçe](README.tr.md)
 
-![Explorer と入力欄のファイル参照を表示するライトモードのチャット](../../docs/images/readme-explorer-light.png)
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-chat-dark.png">
+  <img src="../../docs/images/readme-chat-light.png" alt="ツールの差分と複数ホストのエージェントを表示するチャット">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-explorer-dark.png">
+  <img src="../../docs/images/readme-explorer-light.png" alt="Explorer と入力欄のファイル参照を表示するチャット">
+</picture>
 
 <details>
 <summary>チャット内の承認とマシン群の受信トレイ</summary>
 
-![番号付きの選択肢がある承認カードで一時停止したチャット](../../docs/images/readme-approval-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-approval-dark.png">
+  <img src="../../docs/images/readme-approval-light.png" alt="番号付きの選択肢がある承認カードで一時停止したチャット">
+</picture>
 
-![複数のホスト、ユニット、人の判断を待つ質問が並ぶメインウィンドウ](../../docs/images/readme-hosts-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-hosts-dark.png">
+  <img src="../../docs/images/readme-hosts-light.png" alt="複数のホスト、ユニット、人の判断を待つ質問が並ぶメインウィンドウ">
+</picture>
 
 </details>
 
@@ -65,12 +87,12 @@ Build the CLI directly with `cargo build --release -p airship`; the executable i
 
 ### Mac アプリ
 
-**macOS 15+** が必要です。[GitHub Releases](https://github.com/marker-ai/airship/releases/latest) から `Airship-<version>.dmg` をダウンロードし、Airship を Applications にドラッグします。インストールしたアプリを開き、**Install and set up** を選びます。対応する CLI が同梱され、Airship CLI と tmux の確認と不足する依存関係の案内を行います。Settings → Appearance で System、Light、Dark を選べます。
+**macOS 15+** が必要です。[GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest) から `Airship-<version>.dmg` をダウンロードし、Airship を Applications にドラッグします。インストールしたアプリを開き、**Install and set up** を選びます。対応する CLI が同梱され、Airship CLI と tmux の確認と不足する依存関係の案内を行います。Settings → Appearance で System、Light、Dark を選べます。
 
 Homebrew を使う場合は、リリースの cask をダウンロードしてローカルファイルをインストールします：
 
 ```sh
-curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb
 brew install --cask ./airship.rb
 ```
 

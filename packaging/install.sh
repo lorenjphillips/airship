@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 umask 077
-release=${AIRSHIP_RELEASE_URL:-https://github.com/marker-ai/airship/releases/latest/download}
+release=${AIRSHIP_RELEASE_URL:-https://github.com/lorenjphillips/airship/releases/latest/download}
 initialize=1
 schedule=1
 while [ "$#" -gt 0 ]; do

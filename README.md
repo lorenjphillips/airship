@@ -1,23 +1,45 @@
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="brand/lockup-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="brand/lockup.svg">
   <img src="brand/lockup.svg" alt="airship" width="280">
 </picture>
 
 Run Claude Code and Codex agents across your own machines, from one CLI and a native Mac app.
 
-**[English](https://github.com/marker-ai/airship/blob/main/README.md)** · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · [繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md) · [日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md) · [한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md) · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · [Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md) · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · [Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md) · [Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md) · [Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
+[![Platforms: macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#install)
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](rust-toolchain.toml)
+[![Swift 6](https://img.shields.io/badge/swift-6-F05138?logo=swift&logoColor=white)](app/AGENTS.md)
+[![Runtimes: Claude Code and Codex](https://img.shields.io/badge/runtimes-Claude%20Code%20%7C%20Codex-D97757)](#five-minute-quickstart)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](CONTRIBUTING.md)
 
-![Dark chat view with a tool diff and agents across several hosts](docs/images/readme-chat-dark.png)
+**[English](README.md)** · [简体中文](docs/i18n/README.zh-CN.md) · [繁體中文](docs/i18n/README.zh-TW.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [Español](docs/i18n/README.es.md) · [Português](docs/i18n/README.pt-BR.md) · [Deutsch](docs/i18n/README.de.md) · [Français](docs/i18n/README.fr.md) · [Русский](docs/i18n/README.ru.md) · [Tiếng Việt](docs/i18n/README.vi.md) · [Türkçe](docs/i18n/README.tr.md)
 
-![Light chat view with Explorer and file mentions in the composer](docs/images/readme-explorer-light.png)
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-chat-dark.png">
+  <img src="docs/images/readme-chat-light.png" alt="Chat view with a tool diff and agents across several hosts">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-explorer-dark.png">
+  <img src="docs/images/readme-explorer-light.png" alt="Chat view with Explorer and an attached file in the composer">
+</picture>
 
 <details>
 <summary>Inline approvals and the multi-host inbox</summary>
 
-![Chat paused at an inline approval card with numbered choices](docs/images/readme-approval-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-approval-dark.png">
+  <img src="docs/images/readme-approval-light.png" alt="Chat paused at an inline approval card with numbered choices">
+</picture>
 
-![Main window with several hosts, units and human decisions](docs/images/readme-hosts-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/readme-hosts-dark.png">
+  <img src="docs/images/readme-hosts-light.png" alt="Main window with several hosts, units and human decisions">
+</picture>
 
 </details>
 
@@ -29,13 +51,6 @@ Run Claude Code and Codex agents across your own machines, from one CLI and a na
 - **Spread work across machines.** Place units by capacity, use Git worktrees and move workspaces, sessions and decisions between hosts with preflight checks, destination verification and rollback when safe.
 - **Keep context and workflow under control.** Refresh Claude with a saved handoff; compact Codex at a configured threshold. Use the shipped framework or bring your own.
 - **Stay on the keyboard.** Menus, tooltips and the command palette surface shortcuts throughout the Mac app. Press ⌘/ for the searchable reference.
-
-**Always-on Mac hosts:** `airship doctor` and `airship host check` check system sleep,
-restart after power loss, wake for network access, FileVault and automatic login.
-For a dedicated host, `sudo pmset -a sleep 0 autorestart 1 womp 1` configures the power
-settings; a user must also log in after each restart for airship's services to run.
-FileVault requires an unlock and prevents automatic login. These checks only advise;
-laptops receive info instead of warnings.
 
 ## Install
 
@@ -71,12 +86,12 @@ Build the CLI directly with `cargo build --release -p airship`; the executable i
 
 ### Mac app
 
-Requires **macOS 15+**. Download `Airship-<version>.dmg` from [GitHub Releases](https://github.com/marker-ai/airship/releases/latest), drag Airship to Applications, open the installed copy and choose **Install and set up**. It bundles the matching CLI, checks the native CLI and tmux, and explains missing dependencies. Choose System, Light or Dark in Settings → Appearance.
+Requires **macOS 15+**. Download `Airship-<version>.dmg` from [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest), drag Airship to Applications, open the installed copy and choose **Install and set up**. It bundles the matching CLI, checks the native CLI and tmux, and explains missing dependencies. Choose System, Light or Dark in Settings → Appearance.
 
 For Homebrew, download the release cask and install the local file:
 
 ```sh
-curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb
 brew install --cask ./airship.rb
 ```
 
@@ -90,6 +105,10 @@ open "$app_dest/Airship.app"
 ```
 
 Source builds are ad-hoc signed by default. See the [app guide](app/AGENTS.md) and [synthetic preview harness](app/Preview/README.md). All screenshots above use synthetic data.
+
+### Always-on hosts
+
+`airship doctor` and `airship host check` check system sleep, restart after power loss, wake for network access, FileVault and automatic login. For a dedicated Mac host, `sudo pmset -a sleep 0 autorestart 1 womp 1` configures the power settings; a user must also log in after each restart for Airship's services to run. FileVault requires an unlock and prevents automatic login. These checks only advise; laptops receive info instead of warnings.
 
 ## Five-minute quickstart
 
@@ -178,11 +197,9 @@ airship config set models.claude.windows '{"<model>": 200000}'
 
 Replace `<model>` with your choice. Use `--host box-a` for host defaults, or `start --model` / `--effort` / `--ctx-limit` for one unit. `models ctx` controls the refresh/compaction threshold, not the maximum window. If discovery cannot find a window, set `models.<runtime>.windows` to a JSON map of ids to token counts. Defaults affect future launches; `airship set` changes an existing unit. See [model and context resolution](docs/cli.md#models-ls).
 
-**iOS companion preview.** A native companion is available in source under `ios/`: sessions, recent output, messages,
-and individual decision answers, with an offline demo. It connects through the optional
-[mobile bridge](docs/mobile.md) and a private HTTPS proxy, such as Tailscale Serve.
-The [iOS guide](docs/mobile-ios.md) covers connection setup, iPhone Duo layouts, and checks.
-This development preview needs device and private HTTPS validation before distribution.
+## iOS companion (preview)
+
+A native companion is available in source under `ios/`: sessions, recent output, messages and individual decision answers, with an offline demo. It connects through the optional [mobile bridge](docs/mobile.md) and a private HTTPS proxy, such as Tailscale Serve. The [iOS guide](docs/mobile-ios.md) covers connection setup, iPhone Duo layouts and checks. This development preview needs device and private HTTPS validation before distribution.
 
 ## Docs and contributing
 

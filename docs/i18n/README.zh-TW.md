@@ -1,24 +1,46 @@
 <!-- Translated from README.md; source-blob: cddcd73091015bb3be4bf84184792da26ced79ad -->
+<div align="center">
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="../../brand/lockup-dark.svg">
-  <source media="(prefers-color-scheme: light)" srcset="../../brand/lockup.svg">
   <img src="../../brand/lockup.svg" alt="airship" width="280">
 </picture>
 
 透過一個 CLI 和原生 Mac 應用程式，在你自己的多台機器上執行 Claude Code 和 Codex 代理程式。
 
-[English](https://github.com/marker-ai/airship/blob/main/README.md) · [简体中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-CN.md) · **[繁體中文](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.zh-TW.md)** · [日本語](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ja.md) · [한국어](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ko.md) · [Español](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.es.md) · [Português](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.pt-BR.md) · [Deutsch](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.de.md) · [Français](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.fr.md) · [Русский](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.ru.md) · [Tiếng Việt](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.vi.md) · [Türkçe](https://github.com/marker-ai/airship/blob/main/docs/i18n/README.tr.md)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](../../LICENSE)
+[![Platforms: macOS and Linux](https://img.shields.io/badge/platform-macOS%20%7C%20Linux-lightgrey)](#安裝)
+[![Rust 1.99](https://img.shields.io/badge/rust-1.99-orange?logo=rust)](../../rust-toolchain.toml)
+[![Swift 6](https://img.shields.io/badge/swift-6-F05138?logo=swift&logoColor=white)](../../app/AGENTS.md)
+[![Runtimes: Claude Code and Codex](https://img.shields.io/badge/runtimes-Claude%20Code%20%7C%20Codex-D97757)](#五分鐘上手)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-brightgreen)](../../CONTRIBUTING.md)
 
-![深色聊天視圖，顯示工具差異和分布在多台主機上的代理程式](../../docs/images/readme-chat-dark.png)
+[English](../../README.md) · [简体中文](README.zh-CN.md) · **[繁體中文](README.zh-TW.md)** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Português](README.pt-BR.md) · [Deutsch](README.de.md) · [Français](README.fr.md) · [Русский](README.ru.md) · [Tiếng Việt](README.vi.md) · [Türkçe](README.tr.md)
 
-![淺色聊天視圖，旁邊是 Explorer，輸入框中包含檔案引用](../../docs/images/readme-explorer-light.png)
+</div>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-chat-dark.png">
+  <img src="../../docs/images/readme-chat-light.png" alt="聊天視圖，顯示工具差異和分布在多台主機上的代理程式">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-explorer-dark.png">
+  <img src="../../docs/images/readme-explorer-light.png" alt="聊天視圖，旁邊是 Explorer，輸入框中包含檔案引用">
+</picture>
 
 <details>
 <summary>行內核准與叢集收件箱</summary>
 
-![聊天在行內核准卡片處暫停，卡片提供編號選項](../../docs/images/readme-approval-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-approval-dark.png">
+  <img src="../../docs/images/readme-approval-light.png" alt="聊天在行內核准卡片處暫停，卡片提供編號選項">
+</picture>
 
-![主視窗顯示多台主機、多個單元和等待人工決定的問題](../../docs/images/readme-hosts-dark.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="../../docs/images/readme-hosts-dark.png">
+  <img src="../../docs/images/readme-hosts-light.png" alt="主視窗顯示多台主機、多個單元和等待人工決定的問題">
+</picture>
 
 </details>
 
@@ -65,12 +87,12 @@ Build the CLI directly with `cargo build --release -p airship`; the executable i
 
 ### Mac 應用程式
 
-需要 **macOS 15+**。從 [GitHub Releases](https://github.com/marker-ai/airship/releases/latest) 下載 `Airship-<version>.dmg`，將 Airship 拖入 Applications，開啟已安裝的副本並選擇 **Install and set up**。應用程式內附匹配版本的 CLI，會檢查 Airship CLI 和 tmux，並說明缺少哪些相依套件。可在 Settings → Appearance 中選擇 System、Light 或 Dark。
+需要 **macOS 15+**。從 [GitHub Releases](https://github.com/lorenjphillips/airship/releases/latest) 下載 `Airship-<version>.dmg`，將 Airship 拖入 Applications，開啟已安裝的副本並選擇 **Install and set up**。應用程式內附匹配版本的 CLI，會檢查 Airship CLI 和 tmux，並說明缺少哪些相依套件。可在 Settings → Appearance 中選擇 System、Light 或 Dark。
 
 使用 Homebrew 時，下載發布版 cask 並安裝本機檔案：
 
 ```sh
-curl -fsSL https://github.com/marker-ai/airship/releases/latest/download/airship.rb -o airship.rb
+curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/airship.rb -o airship.rb
 brew install --cask ./airship.rb
 ```
 
