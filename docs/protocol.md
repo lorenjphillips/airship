@@ -19,7 +19,7 @@ Schema id: `airship/v1`. Discover command arguments in the generated [CLI refere
 
 ## 1. Calling the CLI
 
-- One native executable `airship` (`~/.airship/bin/airship`), with local host service and authenticated SSH delegation. Legacy Python packaging is a frozen temporary reference, removed at final cutover.
+- One native executable `airship` (`~/.airship/bin/airship`), with local host service and authenticated SSH delegation.
 - `--json`, or `AIRSHIP_JSON=1` in the environment, selects JSON mode.
 - **Nothing prompts.** No command reads stdin unless a flag says so (`send --stdin`,
   `send --file -`, `transcript --follow`). `attach` is the only interactive command.

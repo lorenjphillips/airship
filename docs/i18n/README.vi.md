@@ -46,7 +46,7 @@ Chạy các tác tử Claude Code và Codex trên máy của bạn, từ một C
 
 ## Chức năng
 
-- **Giữ tác tử chạy liên tục.** Quản lý phiên (unit) trong tmux trên macOS và Linux, tại máy hoặc qua ssh. Không cần dịch vụ chuyển tiếp, tài khoản Airship hay daemon Airship.
+- **Giữ tác tử chạy liên tục.** Quản lý phiên (unit) trong tmux trên macOS và Linux, tại máy hoặc qua ssh. Mỗi máy chạy một dịch vụ Airship cục bộ; không cần dịch vụ chuyển tiếp hay tài khoản Airship.
 - **Làm việc trong chat native.** Đọc hội thoại, xem diff của công cụ và trả lời yêu cầu phê duyệt ngay tại chỗ. Terminal chỉ cách một cú nhấp. Duyệt tệp cục bộ và kéo vào chat; tải lên máy từ xa thông qua CLI.
 - **Thấy ngay việc cần bạn.** Một hộp thư cho quyết định của con người, hộp thoại quyền hạn và lỗi. Tác tử đề xuất, con người trả lời, câu trả lời được chuyển nguyên văn.
 - **Phân chia công việc giữa các máy.** Bố trí unit theo tài nguyên, dùng Git worktree và chuyển không gian làm việc, phiên và quyết định giữa các host, có kiểm tra trước, xác minh đích và hoàn tác khi an toàn.
@@ -74,7 +74,7 @@ airship init --dry-run
 airship init
 ```
 
-Dùng `init --no-scheduler` để tự quản lý tick. Những lần `init` sau giữ nguyên lựa chọn này; `init --scheduler` bật lại lịch chạy. Thiết lập ghi các tích hợp vào `~/.airship/install.json`. `uninstall --keep-data` gỡ các tích hợp đã ghi nhận và chưa bị sửa, đồng thời từ chối xóa unit đang chạy nếu không có yêu cầu rõ ràng. Xem [thiết lập và gỡ cài đặt](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
+Dùng `init --no-scheduler` để tự quản lý tick. Những lần `init` sau giữ nguyên lựa chọn này; `init --scheduler` bật lại lịch chạy. Thiết lập ghi các tích hợp vào `~/.airship/install.json`. `uninstall --keep-data` gỡ các tích hợp đã ghi nhận và chưa bị sửa, đồng thời từ chối xóa unit đang chạy nếu không có yêu cầu rõ ràng. Xem [thiết lập và gỡ cài đặt](../../docs/cli.md#uninstall).
 
 For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
@@ -96,16 +96,17 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-Xem [cách dùng cask cục bộ](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG và cask cần bản phát hành đã ký được công bố; các sản phẩm CI chưa ký dành cho phát triển. Biên dịch từ mã nguồn cần Swift 6 và macOS SDK; kiểm thử ứng dụng và phát hành universal cần Xcode đầy đủ:
+Xem [cách dùng cask cục bộ](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG và cask cần bản phát hành đã ký được công bố; các sản phẩm chưa ký dành cho phát triển. Biên dịch từ mã nguồn cần Swift 6.2+ và macOS SDK 26+; kiểm thử ứng dụng và phát hành universal cần Xcode đầy đủ:
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
+cargo xtask release stage macos-universal dist dist/app-cli
 app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 
-Bản biên dịch từ mã nguồn mặc định được ký ad-hoc. Xem [hướng dẫn ứng dụng](../../app/AGENTS.md), [hệ thống thiết kế](../../docs/design/system.md) và [bộ dựng ảnh xem trước bằng dữ liệu giả lập](../../app/Preview/README.md). Tất cả ảnh chụp trên dùng dữ liệu giả lập.
+Bản biên dịch từ mã nguồn mặc định được ký ad-hoc. Xem [hướng dẫn ứng dụng](../../app/AGENTS.md), [hệ thống thiết kế](../../app/Sources/Airship/DesignSystem) và [bộ dựng ảnh xem trước bằng dữ liệu giả lập](../../app/Preview/README.md). Tất cả ảnh chụp trên dùng dữ liệu giả lập.
 
 ## Bắt đầu trong năm phút
 
@@ -134,7 +135,7 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add` triển khai Airship; bạn vẫn tự cài và đăng nhập runtime. Kiểm tra bằng `airship move check helper --to box-a`, rồi chuyển bằng `airship move helper --to box-a`. `airship evacuate box-a --dry-run` xem trước kế hoạch chuyển khỏi host, không gồm orchestrator trừ khi được yêu cầu. Xem [di chuyển và khôi phục](../../docs/spec/moves.md).
+`host add` triển khai Airship; bạn vẫn tự cài và đăng nhập runtime. Kiểm tra bằng `airship move check helper --to box-a`, rồi chuyển bằng `airship move helper --to box-a`. `airship evacuate box-a --dry-run` xem trước kế hoạch chuyển khỏi host, không gồm orchestrator trừ khi được yêu cầu. Xem [di chuyển và khôi phục](../../docs/cli.md#move).
 
 ## Quyền hạn
 
@@ -150,7 +151,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Thay đổi có hiệu lực khi khởi động lại: `--apply idle` chờ lần sẵn sàng kế tiếp trong cùng hội thoại; `--apply now` ngắt lượt hiện tại. Không có `--apply`, việc nới quyền chờ lần khởi động lại tiếp theo. Hãy kiểm tra huy hiệu unit cho đến lúc đó. Phiên được tiếp quản tại chỗ bị bỏ qua; host không liên lạc được giữ chính sách cuối cùng và được đánh dấu cũ. Khi chuyển, dùng chính sách của đích. **Auto-review (tự xét duyệt)** (`auto`) dùng cơ chế xét duyệt phê duyệt của runtime nếu hỗ trợ, nếu không trở về `ask`. Bảng Permissions của host trong ứng dụng hiển thị cùng thiết lập và tác động. Xem [các chế độ quyền hạn](../../docs/spec/config.md#6-permission-modes-and-full-access).
+Thay đổi có hiệu lực khi khởi động lại: `--apply idle` chờ lần sẵn sàng kế tiếp trong cùng hội thoại; `--apply now` ngắt lượt hiện tại. Không có `--apply`, việc nới quyền chờ lần khởi động lại tiếp theo. Hãy kiểm tra huy hiệu unit cho đến lúc đó. Phiên được tiếp quản tại chỗ bị bỏ qua; host không liên lạc được giữ chính sách cuối cùng và được đánh dấu cũ. Khi chuyển, dùng chính sách của đích. **Auto-review (tự xét duyệt)** (`auto`) dùng cơ chế xét duyệt phê duyệt của runtime nếu hỗ trợ, nếu không trở về `ask`. Bảng Permissions của host trong ứng dụng hiển thị cùng thiết lập và tác động. Xem [các chế độ quyền hạn](../../docs/cli.md#host-permissions).
 
 ## Framework
 
@@ -192,17 +193,16 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-Thay `<model>` bằng lựa chọn của bạn. Dùng `--host box-a` cho mặc định của host, hoặc `start --model` / `--effort` / `--ctx-limit` cho một unit. `models ctx` điều khiển ngưỡng làm mới/nén, không phải cửa sổ tối đa. Nếu không phát hiện được cửa sổ, đặt `models.<runtime>.windows` thành ánh xạ JSON từ id đến số token. Mặc định áp dụng cho lần khởi chạy sau; `airship set` thay đổi unit hiện có. Xem [cách xác định mô hình và ngữ cảnh](../../docs/spec/config.md#7-models-and-context).
+Thay `<model>` bằng lựa chọn của bạn. Dùng `--host box-a` cho mặc định của host, hoặc `start --model` / `--effort` / `--ctx-limit` cho một unit. `models ctx` điều khiển ngưỡng làm mới/nén, không phải cửa sổ tối đa. Nếu không phát hiện được cửa sổ, đặt `models.<runtime>.windows` thành ánh xạ JSON từ id đến số token. Mặc định áp dụng cho lần khởi chạy sau; `airship set` thay đổi unit hiện có. Xem [cách xác định mô hình và ngữ cảnh](../../docs/cli.md#models-ls).
 
 ## Tài liệu và đóng góp
 
 - [Tham chiếu CLI](../../docs/cli.md) · [Giao thức JSON](../../docs/protocol.md)
-- [Kiến trúc](../../docs/spec/00-architecture.md) · [cấu hình](../../docs/spec/config.md) · [runtime](../../docs/spec/runtimes.md)
-- [Ví dụ framework](../../docs/framework-example.md) · [di chuyển](../../docs/spec/moves.md) · [ứng dụng Mac](../../docs/spec/app.md) · [kiểm thử](../../docs/spec/testing.md)
+- [Ví dụ framework](../../docs/framework-example.md) · [di chuyển](../../docs/cli.md#move) · [ứng dụng Mac](../../app/AGENTS.md) · [kiểm thử](../../CONTRIBUTING.md)
 - [Đóng góp](../../CONTRIBUTING.md) · [chỉ dẫn cho tác tử](../../AGENTS.md) · [bản dịch](../../docs/i18n/CONTRIBUTING.md)
 - [Phát hành](../../docs/releasing.md) · [báo cáo lỗ hổng riêng tư](../../SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
+Run `make check` for local validation. Tests use synthetic runtimes, disposable homes and private sockets; they never touch live services.
 
 ## Giấy phép
 

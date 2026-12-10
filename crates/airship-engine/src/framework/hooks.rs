@@ -52,7 +52,9 @@ pub struct Invocation {
 }
 pub fn invocation(entry: &EntryPoint, python: Option<&Path>, path: &OsStr) -> Result<Invocation> {
     if entry.builtin.is_some() {
-        return Err(failed("native framework mode is not implemented"));
+        return Err(failed(
+            "native framework entrypoints require the CLI adapter",
+        ));
     }
     if executable(&entry.path) {
         return Ok(Invocation {

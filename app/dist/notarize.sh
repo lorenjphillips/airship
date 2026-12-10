@@ -1,7 +1,4 @@
 #!/bin/zsh
-# Notarize a signed Airship.app or .dmg with notarytool (App Store Connect API key) and staple the ticket.
-#   dist/notarize.sh <Airship.app|file.dmg>
-# Needs NOTARY_KEY_ID, NOTARY_ISSUER_ID and NOTARY_KEY_P8_BASE64 (the .p8 contents, base64). Never prompts.
 set -euo pipefail
 source "${0:A:h}/common.sh"
 [[ $# -eq 1 && -e "$1" ]] || die 'usage: notarize.sh <Airship.app|file.dmg>'

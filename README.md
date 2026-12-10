@@ -45,7 +45,7 @@ Run Claude Code and Codex agents across your own machines, from one CLI and a na
 
 ## What it does
 
-- **Keep agents running.** Manage sessions (units) in tmux on macOS and Linux, locally or over ssh. No relay or Airship account; no Airship daemon.
+- **Keep agents running.** Manage sessions (units) in tmux on macOS and Linux, locally or over ssh. Each host runs a local Airship service; no relay or Airship account is required.
 - **Work in native chat.** Read conversations, inspect tool diffs and answer approvals inline. The terminal is one click away. Explore local files and drag them into chat; remote uploads go through the CLI.
 - **See what needs you.** One inbox for human decisions, permission dialogs and failures. Agents recommend; humans answer; answers arrive verbatim.
 - **Spread work across machines.** Place units by capacity, use Git worktrees and move workspaces, sessions and decisions between hosts with preflight checks, destination verification and rollback when safe.
@@ -95,12 +95,13 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-See [local cask usage](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). The DMG and cask require a published signed release; unsigned artifacts are for development. Source builds require Swift 6 and the macOS SDK; full Xcode is needed for app tests and universal releases:
+See [local cask usage](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). The DMG and cask require a published signed release; unsigned artifacts are for development. Packaged source builds require Swift 6.2+ and macOS SDK 26+; full Xcode is needed for app tests and universal releases:
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
+cargo xtask release stage macos-universal dist dist/app-cli
 app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 

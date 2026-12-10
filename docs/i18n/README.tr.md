@@ -46,7 +46,7 @@ Claude Code ve Codex ajanlarını kendi makinelerinizde, tek bir CLI ve yerel Ma
 
 ## Neler yapar?
 
-- **Ajanları çalışır tutar.** macOS ve Linux üzerinde tmux oturumlarını (birimleri) yerel olarak veya ssh üzerinden yönetin. Aracı hizmet, Airship hesabı veya Airship arka plan süreci gerekmez.
+- **Ajanları çalışır tutar.** macOS ve Linux üzerinde tmux oturumlarını (birimleri) yerel olarak veya ssh üzerinden yönetin. Her makine yerel bir Airship hizmeti çalıştırır; aracı hizmet veya Airship hesabı gerekmez.
 - **Yerel sohbet arayüzü sunar.** Konuşmaları okuyun, araç farklarını inceleyin ve onay isteklerini sohbet içinde yanıtlayın. Terminal bir tık uzaktadır. Yerel dosyaları gezip sohbete sürükleyin; uzak yüklemeler CLI üzerinden yapılır.
 - **İlginizi bekleyenleri toplar.** İnsan kararları, izin iletişim kutuları ve hatalar tek gelen kutusundadır. Ajanlar önerir, insanlar yanıtlar, yanıtlar aynen iletilir.
 - **İşi makineler arasında dağıtır.** Birimleri kapasiteye göre yerleştirin, Git worktree kullanın ve çalışma alanlarını, oturumları ve kararları sunucular arasında taşıyın. Ön kontroller, hedef doğrulaması ve güvenli olduğunda geri alma uygulanır.
@@ -74,7 +74,7 @@ airship init --dry-run
 airship init
 ```
 
-Tick işlemlerini kendiniz yönetmek için `init --no-scheduler` kullanın. Sonraki `init` bu tercihi korur; `init --scheduler` zamanlamayı yeniden açar. Kurulum, entegrasyonları `~/.airship/install.json` dosyasına kaydeder. `uninstall --keep-data`, kayıtlı ve değiştirilmemiş entegrasyonları kaldırır; açık bir istek olmadan çalışan birimleri kaldırmayı reddeder. Bkz. [kurulum ve kaldırma](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
+Tick işlemlerini kendiniz yönetmek için `init --no-scheduler` kullanın. Sonraki `init` bu tercihi korur; `init --scheduler` zamanlamayı yeniden açar. Kurulum, entegrasyonları `~/.airship/install.json` dosyasına kaydeder. `uninstall --keep-data`, kayıtlı ve değiştirilmemiş entegrasyonları kaldırır; açık bir istek olmadan çalışan birimleri kaldırmayı reddeder. Bkz. [kurulum ve kaldırma](../../docs/cli.md#uninstall).
 
 For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
@@ -96,16 +96,17 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-Bkz. [yerel cask kullanımı](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG ve cask için yayımlanmış imzalı bir sürüm gerekir; imzasız CI çıktıları geliştirme içindir. Kaynaktan derleme Swift 6 ve macOS SDK gerektirir; uygulama testleri ve universal sürümler için tam Xcode kurulumu gerekir:
+Bkz. [yerel cask kullanımı](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG ve cask için yayımlanmış imzalı bir sürüm gerekir; imzasız çıktıları geliştirme içindir. Kaynaktan derleme Swift 6.2+ ve macOS SDK 26+ gerektirir; uygulama testleri ve universal sürümler için tam Xcode kurulumu gerekir:
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
+cargo xtask release stage macos-universal dist dist/app-cli
 app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 
-Kaynak derlemeleri varsayılan olarak ad-hoc imzalanır. Bkz. [uygulama kılavuzu](../../app/AGENTS.md), [tasarım sistemi](../../docs/design/system.md) ve [sentetik önizleme düzeneği](../../app/Preview/README.md). Yukarıdaki tüm ekran görüntüleri sentetik veri kullanır.
+Kaynak derlemeleri varsayılan olarak ad-hoc imzalanır. Bkz. [uygulama kılavuzu](../../app/AGENTS.md), [tasarım sistemi](../../app/Sources/Airship/DesignSystem) ve [sentetik önizleme düzeneği](../../app/Preview/README.md). Yukarıdaki tüm ekran görüntüleri sentetik veri kullanır.
 
 ## Beş dakikada başlangıç
 
@@ -134,7 +135,7 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add`, Airship'i dağıtır; çalışma ortamının kurulumu ve oturum açma işlemi size aittir. Önce `airship move check helper --to box-a`, sonra `airship move helper --to box-a` çalıştırın. `airship evacuate box-a --dry-run` tahliye planını gösterir; özellikle istenmedikçe orkestratörler dahil edilmez. Bkz. [taşıma ve kurtarma](../../docs/spec/moves.md).
+`host add`, Airship'i dağıtır; çalışma ortamının kurulumu ve oturum açma işlemi size aittir. Önce `airship move check helper --to box-a`, sonra `airship move helper --to box-a` çalıştırın. `airship evacuate box-a --dry-run` tahliye planını gösterir; özellikle istenmedikçe orkestratörler dahil edilmez. Bkz. [taşıma ve kurtarma](../../docs/cli.md#move).
 
 ## İzinler
 
@@ -150,7 +151,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Değişiklikler yeniden başlatmada uygulanır: `--apply idle` aynı konuşmanın sonraki hazır noktasını bekler; `--apply now` mevcut turu keser. `--apply` olmadan izinlerin gevşetilmesi sonraki yeniden başlatmayı bekler. O zamana kadar birimin rozetini kontrol edin. Yerinde devralınmış oturumlar atlanır; erişilemeyen sunucular son politikalarını korur ve güncelliğini yitirmiş olarak görünür. Taşımalar hedefin politikasını kullanır. **Auto-review (otomatik inceleme)** (`auto`), destekleniyorsa çalışma ortamının onay incelemesini kullanır; yoksa `ask` moduna döner. Uygulamadaki sunucu Permissions paneli aynı kontrolleri ve etkilerini gösterir. Bkz. [izin modları](../../docs/spec/config.md#6-permission-modes-and-full-access).
+Değişiklikler yeniden başlatmada uygulanır: `--apply idle` aynı konuşmanın sonraki hazır noktasını bekler; `--apply now` mevcut turu keser. `--apply` olmadan izinlerin gevşetilmesi sonraki yeniden başlatmayı bekler. O zamana kadar birimin rozetini kontrol edin. Yerinde devralınmış oturumlar atlanır; erişilemeyen sunucular son politikalarını korur ve güncelliğini yitirmiş olarak görünür. Taşımalar hedefin politikasını kullanır. **Auto-review (otomatik inceleme)** (`auto`), destekleniyorsa çalışma ortamının onay incelemesini kullanır; yoksa `ask` moduna döner. Uygulamadaki sunucu Permissions paneli aynı kontrolleri ve etkilerini gösterir. Bkz. [izin modları](../../docs/cli.md#host-permissions).
 
 ## Framework'ler
 
@@ -192,17 +193,16 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-`<model>` yerine seçiminizi yazın. Sunucu varsayılanları için `--host box-a`, tek bir birim için `start --model` / `--effort` / `--ctx-limit` kullanın. `models ctx`, en büyük pencereyi değil yenileme/sıkıştırma eşiğini ayarlar. Pencere belirlenemezse `models.<runtime>.windows` değerini id'leri token sayılarına eşleyen bir JSON haritasına ayarlayın. Varsayılanlar sonraki başlatmaları etkiler; `airship set` mevcut birimi değiştirir. Bkz. [model ve bağlam çözümlemesi](../../docs/spec/config.md#7-models-and-context).
+`<model>` yerine seçiminizi yazın. Sunucu varsayılanları için `--host box-a`, tek bir birim için `start --model` / `--effort` / `--ctx-limit` kullanın. `models ctx`, en büyük pencereyi değil yenileme/sıkıştırma eşiğini ayarlar. Pencere belirlenemezse `models.<runtime>.windows` değerini id'leri token sayılarına eşleyen bir JSON haritasına ayarlayın. Varsayılanlar sonraki başlatmaları etkiler; `airship set` mevcut birimi değiştirir. Bkz. [model ve bağlam çözümlemesi](../../docs/cli.md#models-ls).
 
 ## Belgeler ve katkı
 
 - [CLI başvurusu](../../docs/cli.md) · [JSON protokolü](../../docs/protocol.md)
-- [Mimari](../../docs/spec/00-architecture.md) · [yapılandırma](../../docs/spec/config.md) · [çalışma ortamları](../../docs/spec/runtimes.md)
-- [Framework örneği](../../docs/framework-example.md) · [taşıma](../../docs/spec/moves.md) · [Mac uygulaması](../../docs/spec/app.md) · [testler](../../docs/spec/testing.md)
+- [Framework örneği](../../docs/framework-example.md) · [taşıma](../../docs/cli.md#move) · [Mac uygulaması](../../app/AGENTS.md) · [testler](../../CONTRIBUTING.md)
 - [Katkıda bulunma](../../CONTRIBUTING.md) · [ajan yönergeleri](../../AGENTS.md) · [çeviriler](../../docs/i18n/CONTRIBUTING.md)
 - [Sürüm yayımlama](../../docs/releasing.md) · [gizli güvenlik açığı bildirimleri](../../SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
+Run `make check` for local validation. Tests use synthetic runtimes, disposable homes and private sockets; they never touch live services.
 
 ## Lisans
 

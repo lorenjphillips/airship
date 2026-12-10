@@ -46,7 +46,7 @@
 
 ## できること
 
-- **エージェントを動かし続ける。** macOS と Linux の tmux でセッション（ユニット）を管理します。ローカルでも ssh 経由でも利用でき、中継サービス、Airship アカウント、Airship デーモンは不要です。
+- **エージェントを動かし続ける。** macOS と Linux の tmux でセッション（ユニット）を管理します。ローカルでも ssh 経由でも利用でき、各ホストで Airship のローカルサービスが動作します。中継サービスや Airship アカウントは不要です。
 - **ネイティブチャットで作業する。** 会話を読み、ツールの差分を確認し、その場で承認できます。ターミナルへはワンクリック。ローカルファイルを参照してチャットにドラッグでき、リモートへのアップロードは CLI を経由します。
 - **対応が必要なことを見逃さない。** 人への判断依頼、権限ダイアログ、障害をひとつの受信トレイに集約します。エージェントが提案し、人が答え、回答はそのまま届けられます。
 - **マシン間で作業を分担する。** 空き容量に応じたユニット配置、Git worktree、ホスト間でのワークスペース・セッション・判断依頼の移動に対応。事前チェックと移動先の検証を行い、安全な場合はロールバックします。
@@ -74,7 +74,7 @@ airship init --dry-run
 airship init
 ```
 
-tick を自分で管理するには `init --no-scheduler` を使います。以後の `init` でもその選択は維持され、`init --scheduler` で再び有効にできます。連携設定は `~/.airship/install.json` に記録されます。`uninstall --keep-data` は記録済みで未変更の連携設定を削除し、明示的な指定なしに実行中のユニットを削除しません。[設定とアンインストール](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall)を参照してください。
+tick を自分で管理するには `init --no-scheduler` を使います。以後の `init` でもその選択は維持され、`init --scheduler` で再び有効にできます。連携設定は `~/.airship/install.json` に記録されます。`uninstall --keep-data` は記録済みで未変更の連携設定を削除し、明示的な指定なしに実行中のユニットを削除しません。[設定とアンインストール](../../docs/cli.md#uninstall)を参照してください。
 
 For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
@@ -96,16 +96,17 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-[ローカル cask の使い方](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)を参照してください。DMG と cask は署名済みリリースの公開後に利用できます。未署名の CI 成果物は開発用です。ソースビルドには Swift 6 と macOS SDK、アプリのテストとユニバーサル版のリリースには完全な Xcode が必要です：
+[ローカル cask の使い方](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)を参照してください。DMG と cask は署名済みリリースの公開後に利用できます。未署名の 成果物は開発用です。ソースビルドには Swift 6.2+ と macOS SDK 26+、アプリのテストとユニバーサル版のリリースには完全な Xcode が必要です：
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
+cargo xtask release stage macos-universal dist dist/app-cli
 app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 
-ソースビルドは標準で ad-hoc 署名されます。[アプリガイド](../../app/AGENTS.md)、[デザインシステム](../../docs/design/system.md)、[合成プレビュー環境](../../app/Preview/README.md)を参照してください。上のスクリーンショットはすべて合成データを使用しています。
+ソースビルドは標準で ad-hoc 署名されます。[アプリガイド](../../app/AGENTS.md)、[デザインシステム](../../app/Sources/Airship/DesignSystem)、[合成プレビュー環境](../../app/Preview/README.md)を参照してください。上のスクリーンショットはすべて合成データを使用しています。
 
 ## 5 分で始める
 
@@ -134,7 +135,7 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add` は Airship を配置します。ランタイムのインストールとログインは自分で行います。`airship move check helper --to box-a` で確認し、`airship move helper --to box-a` で移動します。`airship evacuate box-a --dry-run` は退避をプレビューし、明示しない限りオーケストレーターを除外します。[移動と復旧](../../docs/spec/moves.md)を参照してください。
+`host add` は Airship を配置します。ランタイムのインストールとログインは自分で行います。`airship move check helper --to box-a` で確認し、`airship move helper --to box-a` で移動します。`airship evacuate box-a --dry-run` は退避をプレビューし、明示しない限りオーケストレーターを除外します。[移動と復旧](../../docs/cli.md#move)を参照してください。
 
 ## 権限
 
@@ -150,7 +151,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-変更は再起動時に有効になります。`--apply idle` は同じ会話の次の準備完了時点まで待ち、`--apply now` は現在のターンを中断します。`--apply` なしの権限緩和は次の再起動を待ちます。それまではユニットのバッジを確認してください。その場で管理下に取り込んだセッションは対象外です。接続できないホストは直近のポリシーを保持し、古い状態と表示されます。移動時は移動先のポリシーを使用します。**Auto-review（自動審査）**（`auto`）は対応するランタイムの承認審査を使い、非対応なら `ask` に戻ります。アプリのホスト Permissions シートでも同じ設定と影響を確認できます。[権限モード](../../docs/spec/config.md#6-permission-modes-and-full-access)を参照してください。
+変更は再起動時に有効になります。`--apply idle` は同じ会話の次の準備完了時点まで待ち、`--apply now` は現在のターンを中断します。`--apply` なしの権限緩和は次の再起動を待ちます。それまではユニットのバッジを確認してください。その場で管理下に取り込んだセッションは対象外です。接続できないホストは直近のポリシーを保持し、古い状態と表示されます。移動時は移動先のポリシーを使用します。**Auto-review（自動審査）**（`auto`）は対応するランタイムの承認審査を使い、非対応なら `ask` に戻ります。アプリのホスト Permissions シートでも同じ設定と影響を確認できます。[権限モード](../../docs/cli.md#host-permissions)を参照してください。
 
 ## フレームワーク
 
@@ -192,17 +193,16 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-`<model>` を選んだモデルに置き換えます。ホストの既定値には `--host box-a`、ユニット単位では `start --model` / `--effort` / `--ctx-limit` を使います。`models ctx` は最大ウィンドウではなく、更新・圧縮のしきい値を設定します。ウィンドウを検出できない場合は `models.<runtime>.windows` に id とトークン数の JSON マップを設定します。既定値は今後の起動に適用され、既存ユニットは `airship set` で変更できます。[モデルとコンテキストの解決](../../docs/spec/config.md#7-models-and-context)を参照してください。
+`<model>` を選んだモデルに置き換えます。ホストの既定値には `--host box-a`、ユニット単位では `start --model` / `--effort` / `--ctx-limit` を使います。`models ctx` は最大ウィンドウではなく、更新・圧縮のしきい値を設定します。ウィンドウを検出できない場合は `models.<runtime>.windows` に id とトークン数の JSON マップを設定します。既定値は今後の起動に適用され、既存ユニットは `airship set` で変更できます。[モデルとコンテキストの解決](../../docs/cli.md#models-ls)を参照してください。
 
 ## ドキュメントと貢献
 
 - [CLI リファレンス](../../docs/cli.md) · [JSON プロトコル](../../docs/protocol.md)
-- [アーキテクチャ](../../docs/spec/00-architecture.md) · [設定](../../docs/spec/config.md) · [ランタイム](../../docs/spec/runtimes.md)
-- [フレームワークの例](../../docs/framework-example.md) · [移動](../../docs/spec/moves.md) · [Mac アプリ](../../docs/spec/app.md) · [テスト](../../docs/spec/testing.md)
+- [フレームワークの例](../../docs/framework-example.md) · [移動](../../docs/cli.md#move) · [Mac アプリ](../../app/AGENTS.md) · [テスト](../../CONTRIBUTING.md)
 - [貢献ガイド](../../CONTRIBUTING.md) · [エージェント向け指示](../../AGENTS.md) · [翻訳](../../docs/i18n/CONTRIBUTING.md)
 - [リリース](../../docs/releasing.md) · [非公開の脆弱性報告](../../SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
+Run `make check` for local validation. Tests use synthetic runtimes, disposable homes and private sockets; they never touch live services.
 
 ## ライセンス
 
