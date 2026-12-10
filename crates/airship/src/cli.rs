@@ -953,7 +953,7 @@ pub fn validate_invocation(
     for key in invocation.options.keys() {
         if !["dry_run", "host"].contains(&key.as_str())
             && !(key == "client" && matches!(invocation.options[key].as_str(), Some("app" | "cli")))
-            && !(invocation.command == CommandId::LaneRun
+            && !(matches!(invocation.command, CommandId::LaneRun | CommandId::Lane)
                 && key == "caller_cwd"
                 && invocation.options[key].as_str().is_some_and(|path| {
                     path.len() <= 4096
@@ -1040,7 +1040,7 @@ pub fn validate_invocation(
     if let Some(client) = invocation.options.get("client") {
         checked.options.insert("client".into(), client.clone());
     }
-    if invocation.command == CommandId::LaneRun
+    if matches!(invocation.command, CommandId::LaneRun | CommandId::Lane)
         && let Some(cwd) = invocation.options.get("caller_cwd")
     {
         checked.options.insert("caller_cwd".into(), cwd.clone());

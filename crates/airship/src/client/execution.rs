@@ -168,7 +168,7 @@ pub fn run(
 }
 
 pub(super) fn prepare_input(invocation: &mut Invocation) -> Result<(), ErrorRecord> {
-    if invocation.command == CommandId::LaneRun {
+    if matches!(invocation.command, CommandId::LaneRun | CommandId::Lane) {
         let cwd = std::env::current_dir()
             .map_err(|failure| error("invalid_value", failure.to_string()))?;
         invocation.options.insert("caller_cwd".into(), json!(cwd));
