@@ -341,7 +341,6 @@ enum ConnectionPhase: String {
         }
         if !supportingLoaded, attempt < Backoff.steps.count, [inventory, framework].contains(where: CLIArgs.connectionFailure) { Task { try? await Task.sleep(for: .seconds(Backoff.delay(attempt: attempt))); if launchID == id, !supportingLoaded, !supportingLoading { await loadSupporting(id, attempt: attempt + 1) } } }
     }
-
     private func stopFeed() { feed?.stop(); feed = nil; feedUp = false }
 
     private func startFeed(_ id: UUID) {
@@ -398,7 +397,6 @@ enum ConnectionPhase: String {
     }
 
     var localConnectionHost: String { localHost ?? inventory.first(where: \.isLocal)?.id ?? "local" }
-
     func recoverConnection(_ host: String? = nil) {
         guard !recovering else { return }
         recovering = true
