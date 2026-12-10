@@ -87,6 +87,22 @@ fn limited(fixture: &Fixture, runtime: &str) -> Result<(), Box<dyn std::error::E
         .and_then(|rows| rows.iter().find(|row| row["id"] == account))
         .ok_or_else(|| format!("account missing: {accounts}"))?;
     assert_eq!(listed["exhausted_until"], until, "{listed}");
+    assert_eq!(listed["windows"][0]["state"], "fresh", "{listed}");
+    assert!(listed["windows"][0]["observed_at"].is_i64(), "{listed}");
+    if runtime != "stub" {
+        return Ok(());
+    }
+    let closed = fixture.run(&["close", "probe"]).ok_or("close failed")?;
+    assert_eq!(closed["ok"], true, "{}", closed["error"]);
+    let retained = fixture
+        .run(&["accounts", "ls"])
+        .ok_or("accounts unavailable")?;
+    let kept = retained["data"]["accounts"]
+        .as_array()
+        .and_then(|rows| rows.iter().find(|row| row["id"] == account))
+        .ok_or_else(|| format!("account missing: {retained}"))?;
+    assert_eq!(kept["windows"][0]["used_percent"], 100.0, "{kept}");
+    assert_eq!(kept["exhausted_until"], until, "{kept}");
     Ok(())
 }
 

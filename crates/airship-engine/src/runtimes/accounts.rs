@@ -648,10 +648,23 @@ pub fn windows(usage: &Value, now: f64) -> Vec<Value> {
             };
             let reset = window["resets_at"].as_f64();
             let expired = reset.is_some_and(|reset| reset <= now);
+            let observed = window["observed_at"]
+                .as_f64()
+                .or_else(|| usage["observed_at"].as_f64())
+                .filter(|observed| observed.is_finite() && *observed > 0.0);
+            let state = match observed {
+                _ if expired => "reset_passed",
+                None => "unknown",
+                Some(observed) if observed > now + 60.0 || observed + 900.0 < now => "stale",
+                Some(_) => "fresh",
+            };
             Some(json!({
                 "id": label,
                 "used_percent": if expired { json!(0.0) } else { window["used_percent"].clone() },
                 "resets_at": reset.filter(|_| !expired).map(|reset| reset as i64),
+                "window_minutes": minutes,
+                "observed_at": observed.map(|observed| observed as i64),
+                "state": state,
             }))
         })
         .collect()

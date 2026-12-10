@@ -532,5 +532,12 @@ fn a_partial_statusline_preserves_each_older_window_timestamp() -> Result<()> {
     assert_eq!(windows[0]["observed_at"], 1000.0);
     assert_eq!(windows[0]["state"], "reset_passed");
     assert_eq!(windows[1]["state"], "fresh");
+    let retained = usage::accounts(&fixture.database)?;
+    assert_eq!(
+        retained["claude:default"][0]["windows"]
+            .as_array()
+            .map(Vec::len),
+        Some(2)
+    );
     Ok(())
 }

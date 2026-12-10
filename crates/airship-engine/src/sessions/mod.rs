@@ -70,6 +70,7 @@ pub enum Request {
     Search(Search),
     Transcript(Transcript),
     Usage { host: String },
+    AccountUsage,
 }
 
 impl Request {
@@ -166,6 +167,7 @@ pub(crate) fn apply(
             Request::Search(request) => search::run(connection, paths, request, now),
             Request::Transcript(request) => search::transcript(connection, paths, request, now),
             Request::Usage { host } => usage::run(connection, paths, &host, now),
+            Request::AccountUsage => usage::accounts(connection),
         }
     })();
     match result {

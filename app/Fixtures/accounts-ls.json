@@ -15,13 +15,19 @@
         "windows": [
           {
             "id": "5h",
+            "observed_at": -60,
             "resets_at": 5400,
-            "used_percent": 100.0
+            "state": "fresh",
+            "used_percent": 100.0,
+            "window_minutes": 300
           },
           {
             "id": "7d",
+            "observed_at": -60,
             "resets_at": 300000,
-            "used_percent": 61.0
+            "state": "fresh",
+            "used_percent": 61.0,
+            "window_minutes": 10080
           }
         ]
       },
@@ -38,8 +44,11 @@
         "windows": [
           {
             "id": "5h",
+            "observed_at": -7200,
             "resets_at": 9000,
-            "used_percent": 12.0
+            "state": "stale",
+            "used_percent": 12.0,
+            "window_minutes": 300
           }
         ]
       },
@@ -56,8 +65,11 @@
         "windows": [
           {
             "id": "5h",
+            "observed_at": -60,
             "resets_at": 7200,
-            "used_percent": 78.0
+            "state": "fresh",
+            "used_percent": 78.0,
+            "window_minutes": 300
           }
         ]
       },
@@ -74,8 +86,11 @@
         "windows": [
           {
             "id": "5h",
+            "observed_at": -60,
             "resets_at": 3600,
-            "used_percent": 34.0
+            "state": "fresh",
+            "used_percent": 34.0,
+            "window_minutes": 300
           }
         ]
       },

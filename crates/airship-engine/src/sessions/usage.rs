@@ -42,6 +42,29 @@ fn window(mut value: Value, now: u64) -> Value {
     value
 }
 
+pub(super) fn accounts(connection: &Connection) -> Result<Value> {
+    let mut statement = connection.prepare("SELECT u.runtime,u.data,(SELECT s.env FROM retained_sessions s WHERE s.unit=u.unit AND s.runtime=u.runtime ORDER BY s.observed DESC LIMIT 1) FROM retained_usage u ORDER BY u.observed DESC LIMIT 256")?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<String>>(2)?,
+        ))
+    })?;
+    let mut accounts: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for row in rows {
+        let (runtime, data, env) = row?;
+        let env = env
+            .and_then(|env| serde_json::from_str(&env).ok())
+            .unwrap_or_default();
+        accounts
+            .entry(crate::runtimes::accounts::of(&runtime, &env))
+            .or_default()
+            .push(serde_json::from_str(&data)?);
+    }
+    Ok(json!(accounts))
+}
+
 pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) -> Result<Value> {
     let references = index::references(connection, "")?;
     let mut index = index::open(paths, now)?;
