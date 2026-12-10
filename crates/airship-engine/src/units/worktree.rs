@@ -22,6 +22,8 @@ pub struct Intent {
     existing_branch: bool,
     #[serde(default)]
     pub compare: Option<String>,
+    #[serde(default)]
+    pub disposable: bool,
     git: PathBuf,
     common: PathBuf,
     common_identity: (u64, u64),
@@ -349,6 +351,7 @@ pub fn resolve_request(
             .pinned
             .as_ref()
             .and_then(|(_, compare)| compare.clone()),
+        disposable: false,
         git: executable.to_owned(),
         common,
         common_identity: identity,
@@ -499,6 +502,77 @@ pub fn prepare(paths: &Paths, spec: &Spec) -> storage::Result<()> {
         Err(failure) => return Err(failure.into()),
     }
     Ok(())
+}
+
+pub fn cleanup(paths: &Paths, spec: &Spec) -> storage::Result<Option<String>> {
+    let Some(intent) = spec.worktree.as_ref().filter(|intent| intent.disposable) else {
+        return Ok(None);
+    };
+    for name in private_refs(&intent.path) {
+        let _ = git(&intent.git, &intent.source, &["update-ref", "-d", &name]);
+    }
+    let path = intent.path.to_str().ok_or(invalid("worktree_path"))?;
+    if fs::symlink_metadata(&intent.path).is_ok() {
+        prepare(paths, spec)?;
+        if !git(
+            &intent.git,
+            &intent.path,
+            &["status", "--porcelain", "--untracked-files=all"],
+        )?
+        .is_empty()
+        {
+            return Ok(Some(format!(
+                "Workspace {path} was kept because it has uncommitted changes."
+            )));
+        }
+        git(
+            &intent.git,
+            &intent.source,
+            &["worktree", "remove", "--", path],
+        )?;
+    } else {
+        let _ = git(
+            &intent.git,
+            &intent.source,
+            &["worktree", "remove", "--", path],
+        );
+    }
+    if intent.detach || intent.existing_branch {
+        return Ok(None);
+    }
+    let reference = format!("refs/heads/{}", intent.branch);
+    let Ok(tip) = git(
+        &intent.git,
+        &intent.source,
+        &["rev-parse", "--verify", &reference],
+    ) else {
+        return Ok(None);
+    };
+    if tip != intent.base
+        && git(
+            &intent.git,
+            &intent.source,
+            &[
+                "for-each-ref",
+                "--count=1",
+                "--contains",
+                &tip,
+                "refs/remotes",
+            ],
+        )?
+        .is_empty()
+    {
+        return Ok(Some(format!(
+            "Branch {} was kept because it has unpushed commits.",
+            intent.branch
+        )));
+    }
+    git(
+        &intent.git,
+        &intent.source,
+        &["update-ref", "-d", &reference, &tip],
+    )?;
+    Ok(None)
 }
 
 pub fn owned_path(spec: &Spec) -> Option<&Path> {

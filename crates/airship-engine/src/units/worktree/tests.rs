@@ -86,7 +86,8 @@ impl Fixture {
         fetch(&self.paths, name, &self.source, &mut request, &self.git)?;
         resolve_request(&self.paths, name, &self.source, &request, &self.git)
     }
-    fn spec(&self, intent: Intent) -> Result<Spec> {
+    fn spec(&self, mut intent: Intent) -> Result<Spec> {
+        intent.disposable = true;
         Ok(serde_json::from_value(json!({
             "cwd":intent.path,"worktree":intent,"role":"lane","runtime":"synthetic",
             "permissions":"ask","framework":"default","tags":{},"capabilities":[],"oneshot":true,
@@ -147,6 +148,56 @@ fn review_is_pinned_detached_compared_to_pr_base_and_restartable() -> Result {
 }
 
 #[test]
+fn closed_review_is_removed_so_the_same_lane_can_run_again() -> Result {
+    let fixture = Fixture::new()?;
+    for _ in 0..2 {
+        let spec = fixture.spec(fixture.plan("review-27", &fixture.request(true))?)?;
+        prepare(&fixture.paths, &spec)?;
+        assert_eq!(cleanup(&fixture.paths, &spec)?, None);
+        assert!(!Path::new(&spec.cwd).exists());
+    }
+    let spec = fixture.spec(fixture.plan("review-27", &fixture.request(true))?)?;
+    prepare(&fixture.paths, &spec)?;
+    fs::write(Path::new(&spec.cwd).join("notes.txt"), b"draft")?;
+    assert!(cleanup(&fixture.paths, &spec)?.is_some());
+    assert!(Path::new(&spec.cwd).join("notes.txt").exists());
+    assert!(refused(
+        fixture.plan("review-27", &fixture.request(true)),
+        "worktree_exists"
+    ));
+    Ok(())
+}
+
+#[test]
+fn closed_resolve_keeps_only_branches_with_unpushed_commits() -> Result {
+    let fixture = Fixture::new()?;
+    let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
+    prepare(&fixture.paths, &spec)?;
+    assert_eq!(cleanup(&fixture.paths, &spec)?, None);
+    assert!(
+        fixture
+            .run(&fixture.source, &["branch", "--list", "topic"])?
+            .is_empty()
+    );
+    let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
+    prepare(&fixture.paths, &spec)?;
+    let local = fixture.commit_in(Path::new(&spec.cwd), "local work")?;
+    fs::remove_dir_all(&spec.cwd)?;
+    prepare(&fixture.paths, &spec)?;
+    assert_eq!(
+        fixture.run(Path::new(&spec.cwd), &["rev-parse", "HEAD"])?,
+        local
+    );
+    assert!(cleanup(&fixture.paths, &spec)?.is_some());
+    assert!(!Path::new(&spec.cwd).exists());
+    assert_eq!(
+        fixture.run(&fixture.source, &["rev-parse", "topic"])?,
+        local
+    );
+    Ok(())
+}
+
+#[test]
 fn resolve_refuses_checked_out_and_diverged_branches_during_planning() -> Result {
     let fixture = Fixture::new()?;
     let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
@@ -160,8 +211,8 @@ fn resolve_refuses_checked_out_and_diverged_branches_during_planning() -> Result
         fixture.plan("resolve-other", &fixture.request(false)),
         "worktree_branch_checked_out"
     ));
-    fixture.run(&fixture.source, &["worktree", "remove", "--", &spec.cwd])?;
-    fixture.run(&fixture.source, &["checkout", "topic"])?;
+    assert_eq!(cleanup(&fixture.paths, &spec)?, None);
+    fixture.run(&fixture.source, &["checkout", "-b", "topic"])?;
     assert!(refused(
         fixture.plan("resolve-27", &fixture.request(false)),
         "worktree_branch_checked_out"
@@ -169,11 +220,12 @@ fn resolve_refuses_checked_out_and_diverged_branches_during_planning() -> Result
     fixture.run(&fixture.source, &["checkout", "main"])?;
     let spec = fixture.spec(fixture.plan("resolve-27", &fixture.request(false))?)?;
     prepare(&fixture.paths, &spec)?;
-    assert_eq!(
-        fixture.run(Path::new(&spec.cwd), &["branch", "--show-current"])?,
-        "topic"
+    assert_eq!(cleanup(&fixture.paths, &spec)?, None);
+    assert!(
+        !fixture
+            .run(&fixture.source, &["branch", "--list", "topic"])?
+            .is_empty()
     );
-    fixture.run(&fixture.source, &["worktree", "remove", "--", &spec.cwd])?;
     let pushed = fixture.commit_in(&fixture.remote, "pushed")?;
     fixture.pull(&pushed)?;
     assert!(refused(
