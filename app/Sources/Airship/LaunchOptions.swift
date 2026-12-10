@@ -89,6 +89,9 @@ struct AccountWindow: Codable, Equatable, Sendable {
     var id: String?
     var used_percent: Double?
     var resets_at: Double?
+    var window_minutes: Double?
+    var observed_at: Double?
+    var state: String?
 }
 
 struct RuntimeAccount: Codable, Equatable, Identifiable, Sendable {

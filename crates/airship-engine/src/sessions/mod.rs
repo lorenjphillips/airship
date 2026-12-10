@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub const SCHEMA: &str = "
-CREATE TABLE IF NOT EXISTS retained_usage(unit TEXT NOT NULL,runtime TEXT NOT NULL,data TEXT NOT NULL,observed REAL NOT NULL,PRIMARY KEY(unit,runtime));
+CREATE TABLE IF NOT EXISTS retained_account_usage(unit TEXT NOT NULL,runtime TEXT NOT NULL,account TEXT NOT NULL,data TEXT NOT NULL,observed REAL NOT NULL,PRIMARY KEY(unit,runtime,account));
 CREATE TABLE IF NOT EXISTS retained_session_purges(unit TEXT NOT NULL,launch TEXT NOT NULL,PRIMARY KEY(unit,launch));
 CREATE TABLE IF NOT EXISTS retained_sessions(unit TEXT NOT NULL,launch TEXT NOT NULL,runtime TEXT NOT NULL,session TEXT NOT NULL,name TEXT NOT NULL,host TEXT NOT NULL,cwd TEXT NOT NULL,env TEXT NOT NULL,path TEXT,offset INTEGER NOT NULL DEFAULT 0,started INTEGER NOT NULL,observed INTEGER NOT NULL,ended INTEGER,PRIMARY KEY(unit,launch,runtime,session));
 CREATE TABLE IF NOT EXISTS title_backfill(unit TEXT NOT NULL,session TEXT NOT NULL,runtime TEXT NOT NULL,path TEXT NOT NULL,offset INTEGER NOT NULL DEFAULT 0,pending INTEGER NOT NULL DEFAULT 1,next_at INTEGER NOT NULL DEFAULT 0,custom_seen INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(unit,session));
@@ -28,6 +28,9 @@ END;
 CREATE TRIGGER IF NOT EXISTS forget_conversation_title AFTER DELETE ON retained_sessions WHEN NOT EXISTS(SELECT 1 FROM retained_sessions WHERE unit=OLD.unit AND session=OLD.session) AND NOT EXISTS(SELECT 1 FROM units WHERE id=OLD.unit AND session_id=OLD.session AND closed IS NULL) BEGIN
  DELETE FROM conversation_titles WHERE unit=OLD.unit AND key='session:'||OLD.session;
 END;
+CREATE TRIGGER IF NOT EXISTS retained_account_usage_forget AFTER DELETE ON retained_sessions WHEN NOT EXISTS(SELECT 1 FROM retained_sessions WHERE unit=OLD.unit AND runtime=OLD.runtime) BEGIN
+ DELETE FROM retained_account_usage WHERE unit=OLD.unit AND runtime=OLD.runtime;
+END;
 CREATE INDEX IF NOT EXISTS retained_session_lookup ON retained_sessions(name,runtime,session);
 CREATE TRIGGER IF NOT EXISTS retain_session_insert AFTER INSERT ON units WHEN NEW.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges WHERE unit=NEW.id AND launch=NEW.launch_id) BEGIN
  INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) VALUES(NEW.id,NEW.launch_id,json_extract(NEW.spec,'$.runtime'),NEW.session_id,NEW.name,NEW.host,json_extract(NEW.spec,'$.cwd'),coalesce(json_extract(NEW.spec,'$.launch.env'),'{}'),NEW.started,NEW.started,NEW.closed);
@@ -41,7 +44,6 @@ END;
 CREATE TRIGGER IF NOT EXISTS retain_session_forget BEFORE DELETE ON unit_history BEGIN
  INSERT OR IGNORE INTO retained_session_purges SELECT OLD.unit_id,OLD.launch_id WHERE NOT EXISTS(SELECT 1 FROM units WHERE id=OLD.unit_id AND launch_id=OLD.launch_id AND closed IS NULL);
  DELETE FROM retained_sessions WHERE unit=OLD.unit_id AND launch=OLD.launch_id AND EXISTS(SELECT 1 FROM retained_session_purges WHERE unit=OLD.unit_id AND launch=OLD.launch_id);
- DELETE FROM retained_usage WHERE unit=OLD.unit_id AND NOT EXISTS(SELECT 1 FROM retained_sessions WHERE unit=OLD.unit_id AND runtime=retained_usage.runtime);
 END;
 ";
 
@@ -70,6 +72,7 @@ pub enum Request {
     Search(Search),
     Transcript(Transcript),
     Usage { host: String },
+    AccountUsage,
 }
 
 impl Request {
@@ -99,17 +102,33 @@ pub(crate) fn observe(
     };
     connection.execute_batch(SCHEMA)?;
     connection.execute("INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) SELECT id,launch_id,json_extract(spec,'$.runtime'),session_id,name,host,json_extract(spec,'$.cwd'),coalesce(json_extract(spec,'$.launch.env'),'{}'),started,started,closed FROM units WHERE id=?1 AND session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges p WHERE p.unit=units.id AND p.launch=units.launch_id)",[&projection.fence.unit])?;
-    if let Some(observed) = projection.data["usage"]["observed_at"]
-        .as_f64()
-        .filter(|observed| observed.is_finite())
+    let env: Option<String> = connection
+        .query_row(
+            "SELECT env FROM retained_sessions WHERE unit=?1 AND launch=?2 AND runtime=?3 LIMIT 1",
+            params![
+                projection.fence.unit,
+                projection.fence.launch,
+                projection.runtime
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(env) = env
+        && let Some(observed) = projection.data["usage"]["observed_at"]
+            .as_f64()
+            .filter(|observed| observed.is_finite())
         && projection.data["usage"]["windows"]
             .as_array()
             .is_some_and(|windows| !windows.is_empty())
     {
+        let account = crate::runtimes::accounts::of(
+            &projection.runtime,
+            &serde_json::from_str(&env).unwrap_or_default(),
+        );
         let previous: Option<String> = connection
             .query_row(
-                "SELECT data FROM retained_usage WHERE unit=?1 AND runtime=?2",
-                params![projection.fence.unit, projection.runtime],
+                "SELECT data FROM retained_account_usage WHERE unit=?1 AND runtime=?2 AND account=?3",
+                params![projection.fence.unit, projection.runtime, account],
                 |row| row.get(0),
             )
             .optional()?;
@@ -138,7 +157,7 @@ pub(crate) fn observe(
         if usage["plan"].is_null() {
             usage["plan"] = previous["plan"].clone();
         }
-        connection.execute("INSERT INTO retained_usage VALUES(?1,?2,?3,?4) ON CONFLICT(unit,runtime) DO UPDATE SET data=excluded.data,observed=excluded.observed WHERE data<>excluded.data",params![projection.fence.unit,projection.runtime,serde_json::to_string(&usage)?,observed])?;
+        connection.execute("INSERT INTO retained_account_usage VALUES(?1,?2,?3,?4,?5) ON CONFLICT(unit,runtime,account) DO UPDATE SET data=excluded.data,observed=excluded.observed WHERE data<>excluded.data",params![projection.fence.unit,projection.runtime,account,serde_json::to_string(&usage)?,observed])?;
     }
     let path = projection.data["observation"]["transcript"]
         .as_str()
@@ -166,6 +185,7 @@ pub(crate) fn apply(
             Request::Search(request) => search::run(connection, paths, request, now),
             Request::Transcript(request) => search::transcript(connection, paths, request, now),
             Request::Usage { host } => usage::run(connection, paths, &host, now),
+            Request::AccountUsage => usage::accounts(connection),
         }
     })();
     match result {

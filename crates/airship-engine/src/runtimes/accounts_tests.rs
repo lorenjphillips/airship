@@ -329,10 +329,11 @@ fn codex_rollout_is_copied_to_the_same_relative_path_and_usage_is_read() -> Test
     assert_eq!(
         windows(&usage, 1_800_000_000.0),
         vec![
-            json!({"id":"5h","used_percent":100.0,"resets_at":4102444800u64}),
-            json!({"id":"7d","used_percent":40.0,"resets_at":4102448400u64}),
+            json!({"id":"5h","used_percent":100.0,"resets_at":4102444800u64,"window_minutes":300,"observed_at":1794736805u64,"state":"stale"}),
+            json!({"id":"7d","used_percent":40.0,"resets_at":4102448400u64,"window_minutes":10080,"observed_at":1794736805u64,"state":"stale"}),
         ]
     );
+    assert_eq!(windows(&usage, 1_794_736_900.0)[0]["state"], "fresh");
     assert_eq!(ReadAdapter::Codex.recent_usage(&home.0.join("empty")), None);
     Ok(())
 }
@@ -346,6 +347,8 @@ fn limit_block_needs_a_future_reset_or_a_flagged_failure() {
     assert_eq!(limit(&expired, "claude:work", now), None);
     assert_eq!(windows(&expired["usage"], now)[0]["used_percent"], 0.0);
     assert_eq!(windows(&expired["usage"], now)[0]["resets_at"], Value::Null);
+    assert_eq!(windows(&expired["usage"], now)[0]["state"], "reset_passed");
+    assert_eq!(windows(&quiet["usage"], now)[0]["state"], "unknown");
     let full = json!({"usage":{"windows":[{"id":"five_hour","used_percent":100,"window_minutes":300,"resets_at":now + 600.0}]}});
     let blocked = limit(&full, "claude:work", now).unwrap_or_default();
     assert_eq!(blocked["kind"], "limit");

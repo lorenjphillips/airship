@@ -79,15 +79,45 @@ fn limited(fixture: &Fixture, runtime: &str) -> Result<(), Box<dyn std::error::E
         .as_i64()
         .ok_or("limit reset missing")?;
     assert!((began + 3590..=began + 3660).contains(&until), "{until}");
+    let listed = listed_account(fixture, account)?;
+    assert_eq!(listed["exhausted_until"], until, "{listed}");
+    assert_eq!(listed["windows"][0]["state"], "fresh", "{listed}");
+    assert!(listed["windows"][0]["observed_at"].is_i64(), "{listed}");
+    if runtime != "stub" {
+        return Ok(());
+    }
+    for arguments in [
+        &["accounts", "add", "stub", "spare"][..],
+        &["restart", "probe", "--account", "stub:spare"],
+    ] {
+        let reply = fixture.run(arguments).ok_or("no envelope")?;
+        assert_eq!(reply["ok"], true, "{}", reply["error"]);
+    }
+    let spare = listed_account(fixture, "stub:spare")?;
+    assert_eq!(spare["windows"], serde_json::json!([]), "{spare}");
+    assert!(spare["exhausted_until"].is_null(), "{spare}");
+    let closed = fixture.run(&["close", "probe"]).ok_or("close failed")?;
+    assert_eq!(closed["ok"], true, "{}", closed["error"]);
+    for (id, used, until) in [
+        (account, serde_json::json!(100.0), serde_json::json!(until)),
+        ("stub:spare", Value::Null, Value::Null),
+    ] {
+        let kept = listed_account(fixture, id)?;
+        assert_eq!(kept["windows"][0]["used_percent"], used, "{kept}");
+        assert_eq!(kept["exhausted_until"], until, "{kept}");
+    }
+    Ok(())
+}
+
+fn listed_account(fixture: &Fixture, id: &str) -> Result<Value, Box<dyn std::error::Error>> {
     let accounts = fixture
         .run(&["accounts", "ls"])
         .ok_or("accounts unavailable")?;
-    let listed = accounts["data"]["accounts"]
+    accounts["data"]["accounts"]
         .as_array()
-        .and_then(|rows| rows.iter().find(|row| row["id"] == account))
-        .ok_or_else(|| format!("account missing: {accounts}"))?;
-    assert_eq!(listed["exhausted_until"], until, "{listed}");
-    Ok(())
+        .and_then(|rows| rows.iter().find(|row| row["id"] == id))
+        .cloned()
+        .ok_or_else(|| format!("account missing: {accounts}").into())
 }
 
 #[test]

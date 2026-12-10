@@ -233,6 +233,18 @@ async fn rows(service: &Service, refresh: bool) -> Result<Vec<Value>, ErrorRecor
                 .push(usage);
         }
     }
+    if let Ok(Value::Object(retained)) = airship_engine::sessions::request(
+        &service.writer,
+        airship_engine::sessions::Request::AccountUsage,
+    )
+    .await
+    {
+        for (account, rows) in retained {
+            if let Value::Array(rows) = rows {
+                observed.entry(account).or_default().extend(rows);
+            }
+        }
+    }
     let now = now() as f64;
     let identities = gather(
         registry

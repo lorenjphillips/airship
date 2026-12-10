@@ -9,6 +9,10 @@
 - Name every new thread automatically. A thread started with a prompt is titled in its launch
   transaction, Claude's own generated session title is read from the transcript, and the first
   usable input names a thread whose opening message was a greeting. A manual title always wins.
+- Rebuild the Mac usage popover around plan limits per signed-in Claude Code and Codex account,
+  read from the cached `accounts ls` snapshot, with token spend per machine as a collapsed section.
+  `accounts ls` windows add `window_minutes`, `observed_at` and `state`, and an account keeps its
+  last limit reading after its sessions close.
 - Adopt Formation, the three-chevron identity, across Mac and iOS icons, app lockups and
   GitHub branding. Export matching SVGs, favicons, social previews and a downloadable brand kit
   from the shared geometry source.

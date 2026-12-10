@@ -42,6 +42,24 @@ fn window(mut value: Value, now: u64) -> Value {
     value
 }
 
+pub(super) fn accounts(connection: &Connection) -> Result<Value> {
+    let mut statement = connection.prepare(
+        "SELECT account,data FROM retained_account_usage ORDER BY observed DESC LIMIT 256",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    })?;
+    let mut accounts: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for row in rows {
+        let (account, data) = row?;
+        accounts
+            .entry(account)
+            .or_default()
+            .push(serde_json::from_str(&data)?);
+    }
+    Ok(json!(accounts))
+}
+
 pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) -> Result<Value> {
     let references = index::references(connection, "")?;
     let mut index = index::open(paths, now)?;
@@ -119,10 +137,11 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
         let Some(adapter) = ReadAdapter::retained(&reference.runtime) else {
             continue;
         };
+        let id = crate::runtimes::accounts::of(&reference.runtime, &reference.env);
         let projection: Option<String> = connection
             .query_row(
-                "SELECT data FROM retained_usage WHERE unit=?1 AND runtime=?2",
-                params![reference.unit, reference.runtime],
+                "SELECT data FROM retained_account_usage WHERE unit=?1 AND runtime=?2 AND account=?3",
+                params![reference.unit, reference.runtime, id],
                 |row| row.get(0),
             )
             .optional()?;
@@ -135,7 +154,6 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
             &reference.session,
             &projection,
         );
-        let id = crate::runtimes::accounts::of(&reference.runtime, &reference.env);
         let account_key = (
             reference.runtime.clone(),
             account["account"].as_str().unwrap_or_default().to_owned(),
