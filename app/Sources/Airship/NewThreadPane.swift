@@ -7,80 +7,98 @@ struct NewThreadPane: View {
     @State private var focused = false
     @State private var overflow = false
     @State private var roles = false
+    @State private var highlight: Int?
+    @State private var resuming: String?
 
     private var snapshot: LaunchSnapshot { store.launchCatalog.snapshot }
     private var canSend: Bool { draft.hasText && !draft.busy && store.canMutate(draft.target.host) }
+    private var starts: Bool { draft.busy || !draft.pendingText.isEmpty }
 
     var body: some View {
-        VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: Space.x12) {
-                    if draft.busy || !draft.pendingText.isEmpty { starting } else { recents }
+        GeometryReader { geometry in
+            let wide = geometry.size.width >= Space.scaled(640)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: Space.x24) {
+                        Text("What should we work on?")
+                            .font(.appSystem(size: wide ? 28 : 22, weight: .semibold)).tracking(Space.scaled(-0.4))
+                            .foregroundStyle(P.text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                            .accessibilityAddTraits(.isHeader)
+                        dock
+                        if starts { starting } else {
+                            NewThreadSuggestionList(target: draft.target, wide: wide, highlight: highlight, resuming: resuming, open: open, use: use)
+                        }
+                    }
+                    .frame(maxWidth: Space.scaled(720))
+                    .padding(.horizontal, wide ? Space.x24 : Space.x12).padding(.vertical, Space.x24)
+                    .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .center)
                 }
-                .frame(maxWidth: 720, alignment: .leading)
-                .padding(.horizontal, 24).padding(.top, Space.x24).padding(.bottom, Space.x4)
-                .frame(maxWidth: .infinity)
+                .onChange(of: highlight) { _, index in
+                    guard let index else { return }
+                    withAnimation(Motion.reduced ? nil : Motion.fast) { proxy.scrollTo(NewThreadSuggestionList.anchor(index)) }
+                }
             }
-            .defaultScrollAnchor(.bottom)
-            dock
         }
         .background(P.canvas)
-        .onChange(of: draft.text) { _, _ in store.saveNewDraft(draft) }
-
-    }
-
-    @ViewBuilder private var starting: some View {
-        if !draft.pendingText.isEmpty {
-            Text(draft.pendingText).textStyle(.body).foregroundStyle(P.text).textSelection(.enabled)
-                .padding(.horizontal, Space.x12).padding(.vertical, Space.x8)
-                .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r4, style: .continuous))
-                .frame(maxWidth: .infinity, alignment: .trailing)
-        }
-        HStack(spacing: Space.x6) {
-            ASpinner(size: 10, color: P.text3)
-            Text(draft.message.isEmpty ? "Starting…" : draft.message).textStyle(.caption).foregroundStyle(P.text3)
+        .onChange(of: draft.text) { _, text in
+            store.saveNewDraft(draft)
+            if !text.isEmpty { highlight = nil }
         }
     }
 
-    @ViewBuilder private var recents: some View {
-        let rows = store.projectIndex.recents(limit: 6)
-        VStack(alignment: .leading, spacing: Space.x4) {
-            Text("New thread").font(.appSystem(size: 20, weight: .semibold)).foregroundStyle(P.text)
-            Text(rows.isEmpty ? "Type a message to start. Change the folder, agent or model first if you need to."
-                              : "Continue in a recent folder, or pick another under the message.")
-                .textStyle(.body).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.horizontal, Space.x12)
-        VStack(spacing: 0) {
-            if rows.isEmpty {
-                ForEach(ComposerChipKey.allCases, id: \.self) { key in NewThreadHintRow(key: key, enabled: !draft.busy) }
-            } else {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, entry in
-                    RecentProjectRow(entry: entry, machine: store.label(entry.host ?? ""), agent: agentLabel(entry),
-                                     selected: entry.host == draft.target.host && entry.path == draft.target.cwd,
-                                     disabled: snapshot.host(entry.host ?? "")?.isReachable == false) { use(entry) }
-                }
+    private var starting: some View {
+        VStack(spacing: Space.x12) {
+            if !draft.pendingText.isEmpty {
+                Text(draft.pendingText).textStyle(.body).foregroundStyle(P.text).textSelection(.enabled)
+                    .padding(.horizontal, Space.x12).padding(.vertical, Space.x8)
+                    .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r4, style: .continuous))
+                    .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            HStack(spacing: Space.x6) {
+                ASpinner(size: 10, color: P.text3)
+                Text(draft.message.isEmpty ? "Starting…" : draft.message).textStyle(.caption).foregroundStyle(P.text3)
+            }
+            .accessibilityElement(children: .combine)
         }
-        .padding(Space.x4)
-        .background(P.surface, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-        .stroked(P.border, radius: 12)
     }
 
-    private func agentLabel(_ entry: ProjectEntry) -> String {
-        guard let runtime = entry.runtime, !runtime.isEmpty else { return "" }
-        let agent = snapshot.host(entry.host ?? "")?.agent(runtime: runtime, account: entry.account ?? "")
-        let model = entry.model.flatMap { $0.isEmpty ? nil : agent?.model($0)?.name ?? ModelDisplay.readable($0) }
-        return [RuntimeName.label(runtime), model].compactMap { $0 }.joined(separator: " · ")
+    private func suggestionKey(_ event: NSEvent) -> Bool {
+        guard !starts else { return false }
+        let sessions = store.sessionSuggestions, folders = store.folderSuggestions
+        let moves: [UInt16: SuggestionMove] = [125: .down, 126: .up, 123: .left, 124: .right]
+        if let move = moves[event.keyCode] {
+            guard highlight != nil || (move == .down && draft.text.isEmpty && !(sessions.isEmpty && folders.isEmpty)) else { return false }
+            highlight = NewThreadSuggestions.move(highlight, move, sessions: sessions.count, folders: folders.count)
+            return true
+        }
+        guard let index = highlight else { return false }
+        if event.keyCode == 53 { highlight = nil; return true }
+        guard event.keyCode == 36 || event.keyCode == 76 else { return false }
+        if index < sessions.count { open(sessions[index]) }
+        else if index - sessions.count < folders.count { use(folders[index - sessions.count]) }
+        return true
+    }
+
+    private func open(_ row: SessionSuggestion) {
+        highlight = nil
+        guard let id = row.historyID else {
+            ShellState.shared.activate(RowID.unit(host: row.host, name: row.name).key, store, focusTerminal: true)
+            return
+        }
+        guard resuming == nil, store.canMutate(row.host) else { return }
+        resuming = row.id
+        Task {
+            let result = await store.action(["history", "resume", id], host: row.host)
+            resuming = nil
+            guard result.succeeded, store.pendingSession === draft, !draft.busy else { return }
+            ShellState.shared.activate(RowID.unit(host: row.host, name: result.data?["unit"]?["name"]?.string ?? row.name).key, store, focusTerminal: true)
+        }
     }
 
     private func use(_ entry: ProjectEntry) {
+        highlight = nil
         store.editDraft(draft) { target in
             target.host = entry.host ?? target.host; target.cwd = entry.path ?? target.cwd; target.worktree = false
-            if let runtime = entry.runtime, !runtime.isEmpty {
-                target.runtime = runtime; target.account = entry.account ?? ""
-                target.model = entry.model ?? ""; target.effort = entry.effort ?? ""; target.provider = ""
-            }
         }
         NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
     }
@@ -91,7 +109,7 @@ struct NewThreadPane: View {
             if draft.lane != nil { laneRow }
             VStack(spacing: 0) {
                 if !draft.attachments.isEmpty { attachments }
-                ChatPrompt(text: $draft.text, autofocus: ShellState.shared.terminalAutofocus, enabled: !draft.busy, onSend: send, drops: store.fileDrops, onFocusChange: { focused = $0 })
+                ChatPrompt(text: $draft.text, autofocus: ShellState.shared.terminalAutofocus, enabled: !draft.busy, onSend: send, drops: store.fileDrops, onFocusChange: { focused = $0 }, onCommandKey: suggestionKey)
                     .frame(height: promptHeight)
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
@@ -125,8 +143,6 @@ struct NewThreadPane: View {
             .focusRing(focused, radius: 16)
             footnote
         }
-        .frame(maxWidth: 720).padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 12)
-        .frame(maxWidth: .infinity).background(P.canvas)
     }
 
     private var promptHeight: CGFloat {
@@ -226,7 +242,6 @@ struct NewThreadPane: View {
         Task { await store.launchDraft(draft) }
     }
 
-
     private func chooseFiles() {
         guard !store.mock else { return }
         let panel = NSOpenPanel()
@@ -237,68 +252,134 @@ struct NewThreadPane: View {
     }
 }
 
-private struct RecentProjectRow: View {
-    let entry: ProjectEntry
-    let machine: String
-    let agent: String
-    let selected: Bool
-    let disabled: Bool
+extension AirshipStore {
+    var sessionSuggestions: [SessionSuggestion] {
+        NewThreadSuggestions.sessions(units: units, history: hosts.flatMap { host in (frames[host]?.history ?? []).map { (host, $0) } })
+    }
+    var folderSuggestions: [ProjectEntry] { NewThreadSuggestions.folders(index: projectIndex, snapshot: launchCatalog.snapshot) }
+}
+
+struct NewThreadSuggestionList: View {
+    @Environment(AirshipStore.self) private var store
+    let target: LaunchTarget
+    let wide: Bool
+    let highlight: Int?
+    let resuming: String?
+    let open: (SessionSuggestion) -> Void
+    let use: (ProjectEntry) -> Void
+
+    static func anchor(_ index: Int) -> String { "suggestion-\(index)" }
+
+    var body: some View {
+        let sessions = store.sessionSuggestions, folders = store.folderSuggestions
+        let waiting = !store.hosts.isEmpty && !store.hosts.contains { store.frames[$0] != nil }
+        let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: Space.x24)) : AnyLayout(VStackLayout(alignment: .leading, spacing: Space.x16))
+        VStack(spacing: Space.x12) {
+            layout {
+                group("Continue", loading: waiting, isEmpty: sessions.isEmpty, empty: "Threads you start appear here to pick up again.") {
+                    ForEach(Array(sessions.enumerated()), id: \.element.id) { index, row in session(row, index) }
+                }
+                group("Folders", loading: store.launchCatalog.refreshing, isEmpty: folders.isEmpty, empty: "Folders you work in appear here. Choose one with the folder selector.") {
+                    ForEach(Array(folders.enumerated()), id: \.offset) { index, entry in folder(entry, sessions.count + index) }
+                }
+            }
+            if !sessions.isEmpty || !folders.isEmpty {
+                HStack(spacing: Space.x4) {
+                    KeyCap("↓", dim: true, compact: true); KeyCap("↑", dim: true, compact: true)
+                    Text("to browse").textStyle(.caption).foregroundStyle(P.text3)
+                    KeyCap("↩", dim: true, compact: true).padding(.leading, Space.x6)
+                    Text("to choose").textStyle(.caption).foregroundStyle(P.text3)
+                }
+                .accessibilityHidden(true)
+            }
+        }
+    }
+
+    private func group<Rows: View>(_ title: String, loading: Bool, isEmpty: Bool, empty: String, @ViewBuilder rows: () -> Rows) -> some View {
+        VStack(alignment: .leading, spacing: Space.x4) {
+            HStack(spacing: Space.x6) {
+                Text(title).textStyle(.micro).foregroundStyle(P.text3).accessibilityAddTraits(.isHeader)
+                if loading && !isEmpty { ASpinner(size: 8, color: P.text3).accessibilityLabel("Refreshing " + title) }
+            }
+            .padding(.horizontal, Space.x8).frame(height: Space.groupH)
+            if !isEmpty { rows() }
+            else if loading { LoadingBlock(rows: [0.7, 0.5], delay: 0.15, inset: false).padding(.horizontal, Space.x8) }
+            else {
+                Text(empty).textStyle(.small).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Space.x8).padding(.vertical, Space.x6)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .accessibilityElement(children: .contain).accessibilityLabel(title)
+    }
+
+    private func session(_ row: SessionSuggestion, _ index: Int) -> some View {
+        let stale = store.isStale(row.host)
+        let blocked = !row.isLive && !store.canMutate(row.host)
+        let age = row.time > 0 ? Fmt.elapsed(since: row.time) : ""
+        let folder = row.folder.isEmpty ? nil : ProjectPath.name(row.folder)
+        return SuggestionRow(symbol: row.isLive ? "bubble.left" : "clock.arrow.circlepath", title: row.title,
+                             detail: NewThreadSuggestions.detail([store.label(row.host), folder, stale ? "not reporting" : nil]),
+                             trailing: row.isLive ? "open" : age, busy: resuming == row.id, highlighted: highlight == index,
+                             disabledReason: blocked ? "Not connected to " + store.label(row.host) : nil,
+                             help: row.isLive ? "Open this thread" : "Resume this thread" + (age.isEmpty ? "" : ", closed " + age + " ago")) { open(row) }
+            .id(Self.anchor(index))
+    }
+
+    private func folder(_ entry: ProjectEntry, _ index: Int) -> some View {
+        let host = entry.host ?? "", path = entry.path ?? ""
+        let offline = store.launchCatalog.snapshot.host(host)?.isReachable == false
+        return SuggestionRow(symbol: entry.repository == true ? "folder.badge.gearshape" : "folder", title: entry.name ?? ProjectPath.name(path),
+                             detail: NewThreadSuggestions.detail([store.label(host), ProjectPath.abbreviated(path)]),
+                             trailing: ProjectPath.age(entry.last_used) ?? "", checked: host == target.host && path == target.cwd, highlighted: highlight == index,
+                             disabledReason: offline ? store.label(host) + " is not reachable" : nil,
+                             help: "Start in this folder on " + store.label(host)) { use(entry) }
+            .id(Self.anchor(index))
+    }
+}
+
+private struct SuggestionRow: View {
+    let symbol: String
+    let title: String
+    let detail: String
+    var trailing = ""
+    var checked = false
+    var busy = false
+    var highlighted = false
+    var disabledReason: String? = nil
+    let help: String
     let action: () -> Void
     @State private var hover = false
+    @State private var focus = AFocus.shared
+    @FocusState private var focused: Bool
 
     var body: some View {
         Button(action: action) {
             HStack(spacing: Space.x8) {
-                Image(systemName: entry.repository == true ? "folder.badge.gearshape" : "folder").font(.system(size: Space.scaled(12))).foregroundStyle(P.text3).frame(width: Space.scaled(18))
-                Text(entry.name ?? ProjectPath.name(entry.path ?? "")).textStyle(.body).foregroundStyle(disabled ? P.text3 : P.text).lineLimit(1).layoutPriority(2)
-                Text(machine).textStyle(.caption).foregroundStyle(P.text2).lineLimit(1).fixedSize()
-                    .padding(.horizontal, Space.x6).frame(height: Space.scaled(18)).background(selected ? P.pill : P.inset, in: Capsule())
-                Text(ProjectPath.abbreviated(entry.path ?? "")).textStyle(.monoCaption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.head)
-                Spacer(minLength: Space.x8)
-                if !agent.isEmpty { Text(agent).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).layoutPriority(1) }
-                Text(ProjectPath.age(entry.last_used) ?? "").font(.appSystem(size: 11, design: .monospaced)).foregroundStyle(P.text3)
-                    .frame(width: Space.scaled(28), alignment: .trailing)
-            }
-            .padding(.horizontal, Space.x8).frame(height: Space.scaled(32))
-            .background(selected ? P.active : hover && !disabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
-            .contentShape(Rectangle())
-            .opacity(disabled ? 0.6 : 1)
-        }
-        .buttonStyle(.plain).disabled(disabled)
-        .onHover { hover = $0 }
-        .help(disabled ? machine + " is not reachable" : "Use this folder, agent and model")
-        .accessibilityLabel((entry.name ?? "") + ", " + machine)
-        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
-    }
-}
-
-private struct NewThreadHintRow: View {
-    let key: ComposerChipKey
-    let enabled: Bool
-    @State private var hover = false
-
-    private var symbol: String { key == .place ? "folder" : key == .agent ? "person.crop.circle" : "cpu" }
-    private var title: String { key == .place ? "Folder and machine" : key == .agent ? "Agent and account" : "Model and effort" }
-    private var detail: String {
-        key == .place ? "Search projects on every machine, or type a path" : key == .agent ? "Codex or Claude Code, under any signed-in account" : "Defaults to the agent's own choice"
-    }
-
-    var body: some View {
-        Button { NotificationCenter.default.post(name: .airshipSessionChip, object: key.rawValue) } label: {
-            HStack(spacing: Space.x8) {
                 Image(systemName: symbol).font(.system(size: Space.scaled(12))).foregroundStyle(P.text3).frame(width: Space.scaled(18))
-                Text(title).textStyle(.body).foregroundStyle(P.text).lineLimit(1).layoutPriority(1)
-                Text(detail).textStyle(.small).foregroundStyle(P.text3).lineLimit(1)
-                Spacer(minLength: Space.x8)
-                if let chord = Shortcuts.key(key.shortcut) { KeyCap(chord, dim: true) }
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(title).textStyle(.body).foregroundStyle(P.text).lineLimit(1)
+                    Text(detail).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.middle)
+                }
+                .layoutPriority(1)
+                Spacer(minLength: Space.x4)
+                if busy { ASpinner(size: 10, color: P.text3) }
+                else if checked { Image(systemName: "checkmark").font(.system(size: Space.scaled(10), weight: .semibold)).foregroundStyle(P.text2) }
+                else if !trailing.isEmpty { Text(trailing).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).fixedSize() }
             }
-            .padding(.horizontal, Space.x8).frame(height: Space.scaled(32))
-            .background(hover && enabled ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
+            .padding(.horizontal, Space.x8).frame(height: Space.scaled(44))
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(highlighted ? P.active : hover && disabledReason == nil ? P.hover : .clear, in: RoundedRectangle(cornerRadius: Radius.r3, style: .continuous))
             .contentShape(Rectangle())
+            .opacity(disabledReason == nil ? 1 : 0.55)
         }
-        .buttonStyle(.plain).disabled(!enabled)
+        .buttonStyle(.plain).disabled(disabledReason != nil || busy)
+        .focused($focused).focusEffectDisabled().focusRing(focused && focus.viaKeyboard, radius: Radius.r3)
         .onHover { hover = $0 }
-        .help(title)
+        .help(disabledReason ?? help)
+        .accessibilityLabel(NewThreadSuggestions.detail([title, detail, checked ? "current folder" : trailing]))
+        .accessibilityHint(disabledReason ?? help)
+        .accessibilityAddTraits(checked || highlighted ? [.isButton, .isSelected] : .isButton)
     }
 }
 
