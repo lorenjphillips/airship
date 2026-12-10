@@ -69,6 +69,13 @@ import Foundation
         precondition(failed.queueState(current: true) == .attention && reason("idle", message: failed) == "Waits for a missing attachment")
         failed.error = CLIError(code: "busy")
         precondition(reason("idle", message: failed) == "Waits for you to check it")
+        failed.error = CLIError(code: "busy", message: "Input belongs to the previous conversation; it will not be sent")
+        precondition(failed.queueState(current: true) == .attention && failed.queueState(current: false) == .kept, "A replaced conversation's row is kept, not flagged, even though the engine stamps it with an error")
+        precondition(reason("working", message: failed, current: false) == "Kept from the previous conversation; not sent" && failed.error?.sentence("Fallback") == "Input belongs to the previous conversation; it will not be sent")
+        var stranded = row("first", "delivering"); stranded.error = failed.error
+        precondition(stranded.queueState(current: false) == .kept && reason("idle", message: stranded, current: false) == "From the previous conversation")
+        var unknown = row("first", "delivery_unknown"); unknown.error = failed.error
+        precondition(unknown.queueState(current: false) == .uncertain && reason("idle", message: unknown, current: false) == "Delivery was not confirmed; it is not sent again")
         var placed = row("first", "delivered"); placed.draft = true
         precondition(placed.queueState(current: true) == .placed && pending.queueState(current: true) == .queued)
     }

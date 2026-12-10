@@ -51,14 +51,16 @@ struct ChatQueue: View {
             Text(message.text.replacingOccurrences(of: "\n", with: " ")).textStyle(.small).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).help(message.text)
             if let attachments = message.attachments, !attachments.isEmpty { QueueAttachments(items: attachments) }
             Spacer(minLength: Space.x4)
-            if state == .attention, let failure = message.error {
-                AButton(reason, kind: .quiet, size: .sm, help: failure.sentence("Queued input needs attention")) {
+            let failure = state == .attention || state == .kept ? message.error : nil
+            if failure == nil || state == .kept {
+                Text(reason).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
+                    .help(message.error?.sentence(reason) ?? reason)
+            }
+            if let failure {
+                AButton(state == .kept ? "Details" : reason, kind: .quiet, size: .sm, help: failure.sentence("Queued input needs attention")) {
                     chat.queueFailure = Envelope(ok: false, error: failure)
                     chat.queueCommand = ["queue", "ls", chat.requestTarget(target, store: store)]
                 }
-            } else {
-                Text(reason).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
-                    .help(state == .uncertain ? message.error?.sentence(reason) ?? reason : reason)
             }
             HStack(spacing: Space.x2) {
                 if message.status == "pending" {

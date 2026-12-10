@@ -88,8 +88,8 @@ extension QueuedMessage {
 
     func queueState(current: Bool) -> QueueState {
         if status == "delivery_unknown" { return .uncertain }
-        if error != nil { return .attention }
         if !current { return .kept }
+        if error != nil { return .attention }
         return switch status {
         case "pending": .queued
         case "delivering": .sending
