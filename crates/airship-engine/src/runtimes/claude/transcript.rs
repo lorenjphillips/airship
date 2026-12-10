@@ -286,19 +286,9 @@ impl Parser {
             self.session_mismatch = true;
             return Vec::new();
         }
-        match record["type"].as_str() {
-            Some("custom-title") => {
-                self.custom_title_seen = true;
-                self.title = record["customTitle"]
-                    .as_str()
-                    .and_then(crate::titles::candidate);
-            }
-            Some("summary") if !self.custom_title_seen => {
-                self.title = record["summary"]
-                    .as_str()
-                    .and_then(crate::titles::candidate);
-            }
-            _ => {}
+        let named = crate::runtimes::ReadAdapter::Claude;
+        if let Some(title) = named.record_title(record, &mut self.custom_title_seen) {
+            self.title = title;
         }
         let bytes = record.to_string().len();
         let content = record["message"]["content"].as_array();

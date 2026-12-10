@@ -71,11 +71,10 @@ impl ReadAdapter {
                             .and_then(crate::titles::candidate),
                     )
                 }
-                Some("summary") if !*custom_seen => Some(
-                    record["summary"]
-                        .as_str()
-                        .and_then(crate::titles::candidate),
-                ),
+                Some(kind @ ("summary" | "ai-title")) if !*custom_seen => {
+                    let field = if kind == "summary" { kind } else { "aiTitle" };
+                    Some(record[field].as_str().and_then(crate::titles::candidate))
+                }
                 _ => None,
             },
             Self::Codex => None,
@@ -116,7 +115,15 @@ mod tests {
     #[test]
     fn native_titles_are_session_scoped_and_sanitized() {
         let mut parser = crate::runtimes::claude::transcript::Parser::new("synthetic-session");
+        parser.feed(&json!({"type":"ai-title","sessionId":"synthetic-session","aiTitle":"Rank search results"}), 0);
+        assert_eq!(parser.title.as_deref(), Some("Rank search results"));
+        assert!(!parser.custom_title_seen);
         parser.feed(&json!({"type":"custom-title","sessionId":"synthetic-session","customTitle":"Improve search result ranking"}), 0);
+        assert_eq!(
+            parser.title.as_deref(),
+            Some("Improve search result ranking")
+        );
+        parser.feed(&json!({"type":"ai-title","sessionId":"synthetic-session","aiTitle":"Generated after a native rename"}), 0);
         assert_eq!(
             parser.title.as_deref(),
             Some("Improve search result ranking")

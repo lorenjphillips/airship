@@ -331,12 +331,7 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             "INSERT INTO unit_launches(id,unit_id,phase,created_at,operation_id) VALUES(?1,?2,'intent',?3,?4)",
             params![unit.launch_id, unit.id, db(now)?,operation_id],
         )?;
-        super::conversation::initialize(
-            &transaction,
-            &unit.launch_id,
-            unit.conversation_revision,
-            None,
-        )?;
+        super::conversation::begin(&transaction, &unit)?;
         if thread {
             let spec = &unit.spec;
             let cwd = spec

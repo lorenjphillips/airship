@@ -85,35 +85,34 @@ pub(in crate::service) async fn dispatch(
     let mut renamed = saved.clone();
     let action = match invocation.command {
         CommandId::Title => {
-            let unit = saved
-                .as_ref()
-                .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
-            if invocation
-                .arguments
-                .get("launch_id")
-                .is_some_and(|launch| launch.as_str() != Some(unit.launch_id.as_str()))
-                || invocation
+            let seen = |name: &str| {
+                invocation
                     .arguments
-                    .get("conversation_revision")
-                    .is_some_and(|revision| revision.as_u64() != Some(unit.conversation_revision))
-                || invocation
-                    .arguments
-                    .get("expected_session")
-                    .is_some_and(|session| {
-                        session.as_str() != Some(unit.session_id.as_deref().unwrap_or_default())
-                    })
-            {
-                return Err(error(
-                    "busy",
-                    "The conversation changed; reopen the title editor",
-                ));
-            }
+                    .get(name)
+                    .filter(|seen| !seen.is_null())
+            };
+            let conversation = seen("conversation_revision")
+                .map(|seen| {
+                    seen.as_u64()
+                        .or_else(|| seen.as_str().and_then(|text| text.parse().ok()))
+                        .ok_or_else(|| {
+                            error("invalid_value", "conversation revision must be nonnegative")
+                        })
+                })
+                .transpose()?;
+            let fence = airship_engine::titles::Fence {
+                launch: seen("launch_id").and_then(Value::as_str).map(String::from),
+                conversation,
+                session: seen("expected_session")
+                    .and_then(Value::as_str)
+                    .map(String::from),
+            };
             let title = text(invocation, "text").trim();
             if flag(invocation, "clear") {
                 if !title.is_empty() {
                     return Err(error("bad_args", "use a title or --clear"));
                 }
-                Action::Title(None)
+                Action::Title { title: None, fence }
             } else {
                 if title.is_empty()
                     || title.chars().count() > 120
@@ -124,7 +123,10 @@ pub(in crate::service) async fn dispatch(
                         "title must contain 1 to 120 characters on one line",
                     ));
                 }
-                Action::Title(Some(title.into()))
+                Action::Title {
+                    title: Some(title.into()),
+                    fence,
+                }
             }
         }
         CommandId::Auto => Action::Auto(text(invocation, "state") == "on"),

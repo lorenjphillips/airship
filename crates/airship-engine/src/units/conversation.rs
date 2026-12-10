@@ -127,6 +127,15 @@ pub(crate) fn initialize(
     Ok(())
 }
 
+pub(crate) fn begin(db: &Connection, unit: &super::Unit) -> Result<()> {
+    initialize(db, &unit.launch_id, unit.conversation_revision, None)?;
+    let usable = |prompt: &&String| crate::titles::phrase(prompt) != "New conversation";
+    if let Some(prompt) = unit.spec.launch.prompt.as_ref().filter(usable) {
+        crate::titles::input(db, &unit.id, prompt)?;
+    }
+    Ok(())
+}
+
 pub(crate) fn clear(db: &Connection, unit: &str, launch: &str, revision: u64) -> Result<()> {
     db.execute(
         "DELETE FROM conversation_titles WHERE unit=?1 AND key LIKE 'launch:%'",

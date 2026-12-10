@@ -64,6 +64,9 @@ fn failure(failure: storage::Error) -> ErrorRecord {
         storage::Error::RevisionChanged => {
             error("busy", "unit changed; inspect it before retrying")
         }
+        storage::Error::InvalidRequest("conversation_changed") => {
+            error("busy", "The conversation changed; reopen the title editor")
+        }
         storage::Error::InvalidRequest("unit_exists") => {
             error("already_exists", "unit name is already in use")
         }

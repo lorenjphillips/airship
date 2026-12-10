@@ -6,7 +6,27 @@ pub use work::{Request, request};
 
 use crate::storage::{self, Result};
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Fence {
+    pub launch: Option<String>,
+    pub conversation: Option<u64>,
+    pub session: Option<String>,
+}
+
+impl Fence {
+    pub fn admits(&self, launch: &str, conversation: u64, session: Option<&str>) -> bool {
+        self.launch.as_deref().is_none_or(|seen| seen == launch)
+            && self.conversation.is_none_or(|seen| seen == conversation)
+            && match self.session.as_deref() {
+                None => true,
+                Some("") => session.is_none() || self.launch.is_some(),
+                Some(seen) => session == Some(seen),
+            }
+    }
+}
 
 pub(crate) fn key(db: &Connection, unit: &str) -> Result<String> {
     let (launch, session): (String, Option<String>) = db.query_row(
@@ -85,6 +105,16 @@ pub(crate) fn manual(db: &Connection, unit: &str, title: Option<String>) -> Resu
     Ok(())
 }
 
+pub(crate) fn rename(db: &Connection, unit: &str, title: Option<String>, now: u64) -> Result<()> {
+    manual(db, unit, title)?;
+    changed(db, unit, now)
+}
+
+pub(crate) fn changed(db: &Connection, unit: &str, now: u64) -> Result<()> {
+    db.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'unit.title_changed',?2,1,'public','{}',?3)", params![crate::operations::random_hex(16)?,unit,storage::db(now)?])?;
+    Ok(())
+}
+
 pub(crate) fn export(db: &Connection, unit: &str) -> Result<Value> {
     let key = key(db, unit)?;
     Ok(db.query_row("SELECT manual,runtime,generated,local,epoch,attempts FROM conversation_titles WHERE unit=?1 AND key=?2", params![unit,key], |row| Ok(json!({"manual":row.get::<_,Option<String>>(0)?,"runtime":row.get::<_,Option<String>>(1)?,"generated":row.get::<_,Option<String>>(2)?,"local":row.get::<_,Option<String>>(3)?,"epoch":storage::unsigned(row,4)?,"attempts":storage::unsigned(row,5)?}))).optional()?.unwrap_or(Value::Null))
@@ -138,7 +168,11 @@ pub(crate) fn observe(
     }
     let key = bind(db, unit)?;
     let mut changed = false;
-    if let Some(user) = events.iter().find(|event| event.kind == "user") {
+    let spoken = || events.iter().filter(|event| event.kind == "user").take(8);
+    if let Some(user) = spoken()
+        .find(|event| phrase(&event.text) != "New conversation")
+        .or_else(|| spoken().next())
+    {
         changed |= input(db, unit, &user.text)?;
     }
     if let Some(native) = native {

@@ -42,8 +42,14 @@ pub struct State {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Action {
-    Title(Option<String>),
-    Rename { name: String, spec: Box<Spec> },
+    Title {
+        title: Option<String>,
+        fence: crate::titles::Fence,
+    },
+    Rename {
+        name: String,
+        spec: Box<Spec>,
+    },
     Auto(bool),
     Refresh(Cycle),
     Work(Value),

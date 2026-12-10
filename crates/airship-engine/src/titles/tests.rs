@@ -157,6 +157,31 @@ fn greeting_refines_without_retaining_raw_text() -> Result<()> {
 }
 
 #[test]
+fn first_usable_input_in_a_batch_names_the_conversation() -> Result<()> {
+    let db = database()?;
+    let said = |id: &str, text: &str| crate::runtimes::TranscriptEvent {
+        id: id.into(),
+        ts: 1.0,
+        kind: "user".into(),
+        text: text.into(),
+        truncated: false,
+        model: None,
+        tool: None,
+        attachments: None,
+    };
+    let batch = [
+        said("first", "hi"),
+        said("second", "Fix search results"),
+        said("third", "Add keyboard shortcuts"),
+    ];
+    assert!(observe(&db, "unit", &batch, None, 1)?);
+    assert_eq!(current(&db)?["title"], "Fix search results");
+    assert!(!observe(&db, "unit", &batch[2..], None, 2)?);
+    assert_eq!(current(&db)?["title_source"], "local");
+    Ok(())
+}
+
+#[test]
 fn moved_title_and_old_transcript_backfill_preserve_conversation_identity() -> Result<()> {
     let db = database()?;
     import(

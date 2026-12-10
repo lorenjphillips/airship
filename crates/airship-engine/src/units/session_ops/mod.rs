@@ -54,7 +54,9 @@ fn apply_action(
         action => {
             let unit = unit.ok_or(Error::InvalidRequest("unit"))?;
             match action {
-                Action::Title(title) => crate::titles::manual(transaction, unit, title)?,
+                Action::Title { title, .. } => {
+                    return crate::titles::rename(transaction, unit, title, now);
+                }
                 Action::Refresh(cycle) => {
                     let mut saved = state(transaction, unit)?;
                     saved.refresh = Some(cycle);
@@ -423,15 +425,22 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     .find(|unit| &unit.id == id && unit.closed.is_none())
                     .ok_or(Error::NotFound)?;
                 super::move_hooks::require_available(&transaction, id)?;
-                if unit.revision != mutation.revision
-                    || !matches!(unit.phase.as_str(), "live" | "stopped")
-                {
-                    return Err(Error::RevisionChanged);
-                }
-                prior_phase = Some(unit.phase.clone());
-                let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_session_intents i JOIN operations o ON o.id=i.operation WHERE i.unit=?1 AND o.phase<>'succeeded')", [id], |row| row.get(0))?;
-                if pending {
-                    return Err(Error::InvalidRequest("session_outcome_unknown"));
+                if let Action::Title { fence, .. } = &mutation.action {
+                    let session = unit.session_id.as_deref();
+                    if !fence.admits(&unit.launch_id, unit.conversation_revision, session) {
+                        return Err(Error::InvalidRequest("conversation_changed"));
+                    }
+                } else {
+                    if unit.revision != mutation.revision
+                        || !matches!(unit.phase.as_str(), "live" | "stopped")
+                    {
+                        return Err(Error::RevisionChanged);
+                    }
+                    prior_phase = Some(unit.phase.clone());
+                    let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_session_intents i JOIN operations o ON o.id=i.operation WHERE i.unit=?1 AND o.phase<>'succeeded')", [id], |row| row.get(0))?;
+                    if pending {
+                        return Err(Error::InvalidRequest("session_outcome_unknown"));
+                    }
                 }
             }
             match &mutation.action {
@@ -479,7 +488,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                         return Err(Error::InvalidRequest("refresh"));
                     }
                 }
-                Action::Auto(_) | Action::Title(_) | Action::Work(_) => {}
+                Action::Auto(_) | Action::Title { .. } | Action::Work(_) => {}
             }
             if mutation.dry_run {
                 return Ok(Reply::Validated);
@@ -515,10 +524,10 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                 Reply::Intent(operation)
             } else if matches!(
                 mutation.action,
-                Action::Auto(_) | Action::Title(_) | Action::Forget(_)
+                Action::Auto(_) | Action::Title { .. } | Action::Forget(_)
             ) {
                 let mut result = match &mutation.action {
-                    Action::Title(_) => serde_json::json!({"unit":{}}),
+                    Action::Title { .. } => serde_json::json!({"unit":{}}),
                     Action::Auto(enabled) => {
                         let target: String = transaction.query_row(
                             "SELECT host||':'||name FROM units WHERE id=?1",
