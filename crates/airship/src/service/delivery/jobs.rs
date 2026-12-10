@@ -12,6 +12,7 @@ pub(in crate::service) async fn admit(
         action,
         Action::Answer { .. }
             | Action::HostApproved { .. }
+            | Action::SettingsApproved { .. }
             | Action::Resolve { .. }
             | Action::AnswerBatch { .. }
     ) || matches!(&action,Action::Control{kind,..} if kind=="dialog");
@@ -127,7 +128,9 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                 }
             }
         }
-        Action::Answer { id, .. } | Action::HostApproved { id, .. } => {
+        Action::Answer { id, .. }
+        | Action::HostApproved { id, .. }
+        | Action::SettingsApproved { id, .. } => {
             let started = tokio::time::Instant::now();
             let saved = decisions(service)
                 .await?

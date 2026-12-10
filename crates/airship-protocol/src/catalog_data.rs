@@ -594,7 +594,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         HostSet, ["host", "set"], "setup", Write, Local,
-        "Change host options or its permission mode";
+        "Change host options or its permission mode; a unit or another host files a proposal instead";
         args: &[
             arg!("id", [], Host, "host id", required: true, dynamic_choices: Some("hosts")),
             arg!("label", ["--label"], String, "display name (≤32 chars)", metavar: Some("L")),
@@ -663,7 +663,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         ConfigSet, ["config", "set"], "setup", Write, Local,
-        "Set a config key and push host.json";
+        "Set a config key and push host.json; a unit or another host files a proposal instead";
         args: &[
             arg!("key", [], String, "dotted key", required: true),
             arg!("value", [], String, "JSON when it parses, else a string", required: true),
@@ -676,7 +676,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         ConfigUnset, ["config", "unset"], "setup", Write, Local,
-        "Remove a config key";
+        "Remove a config key; a unit or another host files a proposal instead";
         args: &[
             arg!("key", [], String, "dotted key", required: true),
         ],
@@ -1815,7 +1815,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         args: &[
             arg!("id", [], String, "decision id", dynamic_choices: Some("decisions"), nargs: Some("?")),
             arg!("text", ["--text"], String, "the answer text", metavar: Some("T"), group: Some("answer")),
-            arg!("accept", ["--accept"], Bool, "accept the recommendation verbatim", group: Some("answer")),
+            arg!("accept", ["--accept"], Bool, "accept the recommendation verbatim; applies a settings proposal", group: Some("answer")),
             arg!("choose", ["--choose"], Int, "choose option N verbatim", metavar: Some("N"), group: Some("answer")),
             arg!(
                 "accept_all", ["--accept-all"], Bool, "accept every open recommendation (or --ids / --asker)",

@@ -7,6 +7,9 @@ use std::os::unix::fs::DirBuilderExt;
 
 pub(super) type TestResult<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
+#[path = "settings_tests.rs"]
+mod settings_tests;
+
 pub(super) struct Fixture(pub(super) PathBuf);
 impl Fixture {
     pub(super) fn new() -> TestResult<Self> {

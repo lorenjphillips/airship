@@ -10,6 +10,7 @@ pub mod document;
 pub mod models;
 mod notification_settings;
 pub mod permissions;
+pub mod proposals;
 pub mod write;
 
 #[cfg(test)]

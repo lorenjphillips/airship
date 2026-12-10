@@ -203,6 +203,11 @@ pub enum Action {
         inventory_key: String,
         check: Value,
     },
+    SettingsApproved {
+        id: String,
+        revision: u64,
+        key: String,
+    },
     Answer {
         id: String,
         text: Option<String>,

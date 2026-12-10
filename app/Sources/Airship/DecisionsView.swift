@@ -85,6 +85,12 @@ struct DecisionCard: View {
                     Text("Installs Airship · Asks first").textStyle(.caption).foregroundStyle(P.text3)
                         .help("Your agent receives the deployment and health result.")
                 }
+                if decision.action?.kind == "settings.change", let change = decision.action?.summary {
+                    Text(change).textStyle(.mono).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                    Text("Requested by \(decision.asker?.via_unit ?? decision.asker?.unit ?? "a shell") on \(store.label(decision.asker?.caller_host ?? host)) · Applies on the controller and pushes to every host")
+                        .textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
+                        .help("Nothing changes unless you apply it. Any other answer leaves settings as they are.")
+                }
                 if decision.isDeliveryUnknown, let failure = failure?.error {
                     ErrorBlock(message: failure.message ?? "Could not resolve delivery", hint: failure.hint ?? "Check Terminal, then try again.", command: "airship " + Shell.join(CLIArgs.full(["decisions", "resolve", decision.id ?? "", "--operator"], host: host)))
                 } else if let failure = (failure ?? decision.id.flatMap({ store.machineApprovalFailures[$0] }))?.error ?? decision.action?.error { ErrorBlock(message: failure.message ?? "Could not add machine", hint: failure.hint ?? "Fix the connection, then retry.", command: "airship " + Shell.join(["host", "approve", decision.id ?? "", "--operator"])) }

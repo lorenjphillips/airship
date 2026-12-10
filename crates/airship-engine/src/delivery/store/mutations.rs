@@ -214,6 +214,26 @@ pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Res
             event(&tx, "decision.answered", id, saved.revision + 1, now)?;
             json!({"decision":decision_public(&decision(&tx,id)?,now,None),"delivery":if saved.delivery=="poll" {"poll"} else {"queued"},"reason":"approved","host_id":action["host_id"],"check":check})
         }
+        Action::SettingsApproved { id, revision, key } => {
+            kind = "answer";
+            operator(&authorization)?;
+            let saved = decision(&tx, id)?;
+            let action = saved.input.action.clone().unwrap_or_default();
+            crate::config::proposals::validate(&action)?;
+            if saved.status != "open" || saved.revision != *revision {
+                return Err(Error::RevisionChanged);
+            }
+            if action["applied"]["key"] != *key {
+                return Err(Error::Refused);
+            }
+            let answer = format!(
+                "Applied: {}",
+                action["summary"].as_str().unwrap_or_default()
+            );
+            tx.execute("UPDATE decisions SET status='answered',answer=?1,answered_at=?2,answered_by=?4,updated_at=?2,revision=revision+1 WHERE id=?3",params![answer,integer(now)?,id,answered_by.as_ref().map(Value::to_string).unwrap_or_else(||json!({"kind":"operator","client":"cli","host":saved.host}).to_string())])?;
+            event(&tx, "decision.answered", id, saved.revision + 1, now)?;
+            json!({"decision":decision_public(&decision(&tx,id)?,now,None),"delivery":if saved.delivery=="poll" {"poll"} else {"queued"},"reason":"approved"})
+        }
         Action::Answer {
             id,
             text,
@@ -234,7 +254,11 @@ pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Res
             {
                 return Err(Error::InvalidRequest("answer selection"));
             }
-            if saved.input.action.is_some() && (*accept || choose.is_some()) {
+            let verbatim =
+                text.as_deref().map(str::trim) == Some(saved.input.recommendation.trim());
+            if saved.input.action.as_ref().is_some_and(|action| {
+                *accept || choose.is_some() || verbatim || !action["applied"].is_null()
+            }) {
                 return Err(code("operator_only"));
             }
             let answer = if let Some(text) = text {

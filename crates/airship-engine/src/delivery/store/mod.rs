@@ -162,7 +162,7 @@ fn pending(db: &Connection, unit: &str) -> Result<Vec<Decision>> {
         {
             continue;
         }
-        let armed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE ((json_extract(j.action,'$.action') IN ('answer','host_approved') AND json_extract(j.action,'$.id')=?1) OR EXISTS(SELECT 1 FROM json_each(o.result,'$.answered') a WHERE CASE a.type WHEN 'text' THEN a.value WHEN 'object' THEN json_extract(a.value,'$.decision.id') END=?1)) AND armed=1 AND o.policy_revision=m.policy_revision)",[&decision.id],|row|row.get(0))?;
+        let armed: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM delivery_jobs j JOIN operations o ON o.id=j.operation JOIN meta m ON m.singleton=1 WHERE ((json_extract(j.action,'$.action') IN ('answer','host_approved','settings_approved') AND json_extract(j.action,'$.id')=?1) OR EXISTS(SELECT 1 FROM json_each(o.result,'$.answered') a WHERE CASE a.type WHEN 'text' THEN a.value WHEN 'object' THEN json_extract(a.value,'$.decision.id') END=?1)) AND armed=1 AND o.policy_revision=m.policy_revision)",[&decision.id],|row|row.get(0))?;
         if armed {
             result.push(decision);
         }
@@ -213,6 +213,11 @@ pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>)
     }
     if decision.status == "resolved" {
         value["resolved_at"] = json!(decision.updated_at);
+    }
+    if let Some(Value::Object(action)) = &decision.input.action {
+        let mut action = action.clone();
+        action.retain(|key, _| !["deployment", "applied", "change"].contains(&key.as_str()));
+        value["action"] = Value::Object(action);
     }
     value
 }

@@ -425,7 +425,7 @@ struct Asker: Codable, Equatable {
 }
 
 struct HostAction: Codable, Equatable {
-    var kind: String?
+    var kind: String?, summary: String?
     var host_id: String?
     var ssh: String?
     var check: CheckReport?

@@ -655,6 +655,25 @@ impl Database {
                 }
                 reply.send(result);
             }
+            DbRequest::SettingsProposalApply(request) => {
+                let result = (|| {
+                    self._owner.validate()?;
+                    self.reconcile_commit()?;
+                    self.checkpoint_if_due(4 * 1024 * 1024)?;
+                    crate::config::proposals::apply(
+                        &mut self.connection,
+                        &self.paths,
+                        &self._owner,
+                        request,
+                        self.clock.now(),
+                    )
+                    .map(DbReply::ConfigControlled)
+                })();
+                for subscriber in self.subscribers.iter().filter_map(Weak::upgrade) {
+                    subscriber.invalidate();
+                }
+                reply.send(result);
+            }
             DbRequest::HostProposalFailure(request) => {
                 let result = (|| {
                     self._owner.validate()?;
