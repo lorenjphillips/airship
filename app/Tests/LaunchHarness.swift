@@ -87,6 +87,33 @@ import Foundation
         check(ProjectIndex.frecency(uses: 4, lastUsed: now - 14 * 86400, now: now) == 2, "Use counts halve every fourteen days")
         check(ProjectIndex.frecency(uses: 4, lastUsed: nil, now: now) == 0, "Never-used projects have no recency")
 
+        let suggested = NewThreadSuggestions.folders(index: index, snapshot: base, limit: 6)
+        check(suggested.map(\.name) == ["example-app", "airframe", "service", "app-server"], "Folder suggestions rank used projects and repeat none")
+        var sparse = base; sparse.projects = []
+        let fallback = NewThreadSuggestions.folders(index: ProjectIndex(projects: [], labels: labels, now: now), snapshot: sparse)
+        check(fallback.map(\.path) == ["/home/you/Projects/example-app", "/home/alice/work/service"] && fallback.map(\.host) == ["studio", "box-a"], "Without projects each machine's last folder is suggested")
+        check(NewThreadSuggestions.folders(index: index, snapshot: base, limit: 2).count == 2, "Folder suggestions are capped")
+        let units: [(String, Unit)] = [
+            ("studio", Unit(title: "Plan the release", name: "release", activity: "idle", since: now - 60, session_id: "s-1", dir: "/home/you/Projects/example-app", started: now - 9000)),
+            ("studio", Unit(name: "helper", activity: "working", since: now - 5, parent: "release")),
+            ("box-a", Unit(name: "finished", activity: "done", since: now - 10)),
+        ]
+        let history: [(String, HistoryEntry)] = [
+            ("studio", HistoryEntry(id: "h-1", name: "release", session_id: "s-1", closed: now - 30)),
+            ("box-a", HistoryEntry(title: "Fix the importer", id: "h-2", name: "importer", cwd: "/home/alice/work/service", closed: (now - 600) * 1000)),
+            ("box-a", HistoryEntry(id: "h-3", name: "older", closed: now - 86400)),
+            ("box-a", HistoryEntry(id: "h-4", name: "moved", closed: now - 20, moved_to: "studio")),
+            ("box-b", HistoryEntry(id: "h-5", name: "lost", closed: now - 10, resumable: false)),
+        ]
+        let sessions = NewThreadSuggestions.sessions(units: units, history: history)
+        check(sessions.map(\.id) == ["unit:studio:release", "history:box-a:h-2", "history:box-a:h-3"], "Continue lists open threads and resumable sessions, newest first")
+        check(sessions.first?.title == "Plan the release" && sessions.first?.isLive == true && sessions[1].title == "Fix the importer" && sessions[1].folder == "/home/alice/work/service", "Suggestions carry titles and folders")
+        check(NewThreadSuggestions.sessions(units: units, history: history, limit: 1).count == 1 && NewThreadSuggestions.sessions(units: [], history: []).isEmpty, "Continue is capped and may be empty")
+        func step(_ current: Int?, _ key: SuggestionMove) -> Int? { NewThreadSuggestions.move(current, key, sessions: 2, folders: 3) }
+        check(step(nil, .down) == 0 && step(nil, .up) == nil && step(0, .up) == nil && step(4, .down) == 4 && step(1, .down) == 2, "Arrows walk the suggestions and return to the message")
+        check(step(1, .right) == 3 && step(4, .left) == 1 && step(2, .right) == 2 && step(0, .left) == 0, "Left and right switch groups")
+        check(NewThreadSuggestions.move(nil, .down, sessions: 0, folders: 0) == nil && NewThreadSuggestions.move(0, .left, sessions: 0, folders: 2) == 0, "Empty groups are skipped")
+
         var large: [ProjectEntry] = []
         for number in 0..<6000 {
             large.append(ProjectEntry(host: number % 3 == 0 ? "studio" : number % 3 == 1 ? "box-a" : "box-b",
