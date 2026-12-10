@@ -85,6 +85,7 @@ final class NativeChecks {
         try compile("installer", sources: protocolSources + [labels, harness("CLIInstallHarness")])
         try transcript()
         try drafts()
+        try compile("queue", sources: sources(["Model", "QueueChange"]) + [labels, harness("QueueHarness")])
         try compile("programmatic", sources: sources(["Model", "ProgrammaticSessions"]) + [labels, harness("ProgrammaticHarness")])
         try compile("composer", sources: sources(["ComposerCommand"]) + [harness("ComposerCommandsHarness")])
         let completion = try write("FolderCompletion.swift", "import Foundation\nimport Observation\n" + slice(text("Sources/Airship/ProjectFinder.swift"), from: "@MainActor @Observable final class FolderCompletion", to: "struct ProjectFinder: View"))

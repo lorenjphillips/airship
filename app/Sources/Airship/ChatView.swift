@@ -242,13 +242,13 @@ struct ChatPane: View {
             ErrorBlock(message: failure.error?.message ?? "Could not read dialog", hint: failure.error?.hint ?? "Open Terminal to answer there.", command: "airship " + Shell.join(CLIArgs.full(["dialog", term.target], host: term.host)))
         }
         if let failure = chat.interruptFailure {
-            ErrorBlock(message: failure.error?.message ?? "Could not interrupt turn", hint: failure.error?.hint ?? "Open Terminal to check the current turn.", command: "airship " + Shell.join(CLIArgs.full(["interrupt", term.target], host: term.host)))
+            ErrorBlock(message: failure.sentence("Could not interrupt turn"), hint: failure.error?.hint ?? "Open Terminal to check the current turn.", command: "airship " + Shell.join(CLIArgs.full(["interrupt", term.target], host: term.host)))
         }
         if let failure = chat.queueFailure {
-            ErrorBlock(message: failure.error?.message ?? "Could not change queue", hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: term.host)))
+            ErrorBlock(message: failure.sentence("Could not change the queue"), hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: term.host)))
         }
         if let failure = chat.sendFailure {
-            ErrorBlock(message: failure.error?.message ?? "Message was not sent", hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))
+            ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))
             if chat.sendUncertain {
                 if let input = chat.inputs.last(where: { $0.fenced && $0.phase != .submitting }) {
                     AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) { Task { await chat.inspectInput(input, target: term, store: store) } }
@@ -258,7 +258,7 @@ struct ChatPane: View {
             }
         }
         if let failure = chat.attachmentFailure {
-            ErrorBlock(message: failure.error?.message ?? "Attachment failed", hint: failure.error?.hint,
+            ErrorBlock(message: failure.sentence("Attachment failed"), hint: failure.error?.hint,
                        command: "airship " + Shell.join(CLIArgs.full(chat.attachmentCommand, host: term.host)))
         }
         if chat.awaitingFirstTranscript {

@@ -27,6 +27,8 @@ import Foundation
     var cancelledMoves = 0
     var holdActions = false
     var holdQueue = false
+    var strictQueue = false
+    var staleQueueReplies = 0
     var queue = MessageQueue()
     var operation = JSONValue.object([:])
     var modelsCancelled = 0
@@ -81,6 +83,10 @@ import Foundation
         case "transcript": return await withCheckedContinuation { transcriptPending = $0 }
         case "queue":
             if holdQueue, args.count > 1, args[1] != "ls" { return await withCheckedContinuation { queuePending = $0 } }
+            if args.count > 1, args[1] != "ls", let flag = args.firstIndex(of: "--revision"), staleQueueReplies > 0 || (strictQueue && args[flag + 1] != String(queue.revision ?? 0)) {
+                staleQueueReplies = max(0, staleQueueReplies - 1)
+                return .local("queue_changed", "DeliveryCode(\"queue_changed\")")
+            }
             if args.count > 3, let index = queue.messages?.firstIndex(where: { $0.id == args[3] }) {
                 if args[1] == "edit", let flag = args.firstIndex(of: "--text") { queue.messages?[index].text = args[flag + 1] }
                 if args[1] == "cancel" { queue.messages?.remove(at: index) }
@@ -249,6 +255,37 @@ import Foundation
             store.chat.changeQueue("cancel", message: cancel, target: target, store: store)
             try await until("Queue cancellation completes", { !store.chat.queueBusy })
             check(store.chat.inputs.last?.phase == .cancelled && !store.chat.visibleInputs(unit).contains { $0.messageID == cancel.id }, "Confirmed cancellation retires queued progress without claiming delivery")
+            runner.strictQueue = true
+            func changes(_ action: String) -> [[String]] { runner.calls.filter { $0.prefix(2) == ["queue", action] } }
+            let racing = QueuedMessage(id: "message-race", text: "Racing queued edit", status: "pending", created: created + 9.5, operation: "operation-race")
+            runner.queue = MessageQueue(revision: 20, messages: [racing])
+            await store.chat.inspectQueue(target, store: store)
+            runner.queue.revision = 21
+            store.chat.queueEditText = "Edited after a queue change"
+            var before = changes("edit").count
+            store.chat.changeQueue("edit", message: racing, target: target, store: store)
+            try await until("Stale queue edit retries", { !store.chat.queueBusy })
+            check(store.chat.queueFailure == nil && runner.queue.messages?.first?.text == "Edited after a queue change" && changes("edit").count == before + 2 && changes("edit").last?.contains("21") == true, "A stale queue edit reloads and retries once against the fresh revision")
+            runner.queue.revision = 30
+            before = changes("cancel").count
+            store.chat.changeQueue("cancel", message: racing, target: target, store: store)
+            try await until("Stale queue cancellation retries", { !store.chat.queueBusy })
+            check(store.chat.queueFailure == nil && runner.queue.messages?.isEmpty == true && changes("cancel").count == before + 2, "A stale queue cancellation retries while the message is still queued")
+            runner.queue = MessageQueue(revision: 31, messages: [racing])
+            await store.chat.inspectQueue(target, store: store)
+            runner.queue = MessageQueue(revision: 32, messages: [])
+            before = changes("cancel").count
+            store.chat.changeQueue("cancel", message: racing, target: target, store: store)
+            try await until("Cancellation of a departed message settles", { !store.chat.queueBusy })
+            check(store.chat.queueFailure == nil && changes("cancel").count == before + 1 && store.chat.queue(unit).messages?.isEmpty == true, "Cancelling a message that already left the queue is done without an error or a second attempt")
+            runner.queue = MessageQueue(revision: 33, messages: [racing])
+            await store.chat.inspectQueue(target, store: store)
+            runner.staleQueueReplies = 2
+            before = changes("cancel").count
+            store.chat.changeQueue("cancel", message: racing, target: target, store: store)
+            try await until("Repeated queue change surfaces", { !store.chat.queueBusy })
+            check(store.chat.queueFailure?.sentence("Could not change the queue") == "The queue changed before this action applied." && changes("cancel").count == before + 2 && runner.queue.messages?.count == 1, "A queue action is retried once and a second failure shows a readable sentence")
+            runner.strictQueue = false; store.chat.queueFailure = nil
             store.chat.draft = "Acceptance needs inspection"
             store.chat.send(target, store: store)
             try await until("Acceptance-unknown send reaches reply gate", { runner.pending != nil })
