@@ -48,6 +48,8 @@ enum P {
         Token(name: "badSoft", light: 0xFCE9E9, dark: 0x30181A),
         Token(name: "onBad", light: 0xFFFFFF, dark: 0x0E0F12),
         Token(name: "selection", light: 0x4A58D8, dark: 0x7C88F4, lightAlpha: 0.22, darkAlpha: 0.30),
+        Token(name: "codeChip", light: 0x17171B, dark: 0xEDEEF1, lightAlpha: 0.07, darkAlpha: 0.11),
+        Token(name: "codeBlock", light: 0xF6F6F8, dark: 0x15161A),
         Token(name: "scrim", light: 0x17171B, dark: 0x000000, lightAlpha: 0.20, darkAlpha: 0.45),
         Token(name: "ansiMagenta", light: 0xA15BD8, dark: 0xC48BF0),
         Token(name: "ansiCyan", light: 0x1E8FA6, dark: 0x5BC4D8),

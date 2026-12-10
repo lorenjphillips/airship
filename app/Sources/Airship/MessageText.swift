@@ -1,10 +1,6 @@
 import SwiftUI
 import AppKit
 
-extension NSAttributedString.Key {
-    static let airshipCopy = NSAttributedString.Key("party.airship.copy")
-}
-
 @MainActor enum MessageRender {
     private static let cache: NSCache<NSString, NSAttributedString> = {
         let cache = NSCache<NSString, NSAttributedString>()
@@ -118,24 +114,34 @@ extension NSAttributedString.Key {
         for run in parsed.runs {
             let piece = String(parsed[run.range].characters).replacingOccurrences(of: "\n", with: "\u{2028}")
             var attributes: [NSAttributedString.Key: Any] = [.font: base, .foregroundColor: color]
+            var chip = false
             if let intent = run.inlinePresentationIntent {
                 if intent.contains(.code) {
-                    attributes[.font] = NSFont.monospacedSystemFont(ofSize: base.pointSize - 1, weight: .regular)
-                    attributes[.backgroundColor] = P.nsColor("inset")
+                    attributes[.font] = NSFont.monospacedSystemFont(ofSize: base.pointSize, weight: .regular)
+                    attributes[.airshipChip] = P.nsColor("codeChip")
+                    chip = !piece.isEmpty
                 } else {
                     attributes[.font] = font(base, bold: intent.contains(.stronglyEmphasized), italic: intent.contains(.emphasized))
                 }
                 if intent.contains(.strikethrough) { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
             }
             if let link = run.link { attributes[.link] = link }
+            if chip { space(result, CodeStyle.chipPad + CodeStyle.chipGap) }
             result.append(NSAttributedString(string: piece, attributes: attributes))
+            if chip { space(result, CodeStyle.chipPad + CodeStyle.chipGap) }
         }
         return result
+    }
+
+    private func space(_ text: NSMutableAttributedString, _ amount: CGFloat) {
+        guard text.length > 0 else { return }
+        text.addAttribute(.kern, value: amount, range: (text.string as NSString).rangeOfComposedCharacterSequence(at: text.length - 1))
     }
 
     private func paragraph(_ content: NSAttributedString, _ style: NSParagraphStyle) {
         let line = NSMutableAttributedString(attributedString: content)
         line.append(NSAttributedString(string: "\n", attributes: line.length > 0 ? line.attributes(at: line.length - 1, effectiveRange: nil) : [.font: body]))
+        line.removeAttribute(.airshipChip, range: NSRange(location: line.length - 1, length: 1))
         line.addAttribute(.paragraphStyle, value: style, range: NSRange(location: 0, length: line.length))
         output.append(line)
     }
@@ -212,28 +218,16 @@ extension NSAttributedString.Key {
     }
 
     private func code(language: String, text: String, indent: CGFloat, containers: [NSTextBlock]) {
-        let table = NSTextTable()
-        table.numberOfColumns = 1
-        table.layoutAlgorithm = .automaticLayoutAlgorithm
-        let block = RoundedTextBlock(table: table, startingRow: 0, rowSpan: 1, startingColumn: 0, columnSpan: 1)
-        if indent > 0 { block.setWidth(indent, type: .absoluteValueType, for: .margin, edge: .minX) }
-        block.backgroundColor = P.nsColor("surface")
-        block.setBorderColor(P.nsColor("border"))
-        block.setWidth(1, type: .absoluteValueType, for: .border)
-        block.setWidth(Space.scaled(12), type: .absoluteValueType, for: .padding)
-        let caption = NSFont.systemFont(ofSize: Space.scaled(11))
-        let header = NSMutableAttributedString(string: language.isEmpty ? "code" : language, attributes: [.font: caption, .foregroundColor: P.nsColor("text3")])
-        header.append(NSAttributedString(string: "    ", attributes: [.font: caption]))
-        header.append(NSAttributedString(string: "Copy", attributes: [.font: caption, .foregroundColor: P.nsColor("accentText"), .airshipCopy: text, .cursor: NSCursor.pointingHand]))
-        let headerStyle = style(indent: 0, spacing: Space.scaled(6), containers: containers + [block])
-        paragraph(header, headerStyle)
-        let mono = NSFont.monospacedSystemFont(ofSize: Space.scaled(12), weight: .regular)
-        let lines = text.components(separatedBy: "\n")
-        for (offset, line) in lines.enumerated() {
-            let lineStyle = style(indent: 0, spacing: 0, containers: containers + [block])
-            lineStyle.lineSpacing = Space.scaled(2)
-            paragraph(NSAttributedString(string: line.isEmpty && offset < lines.count - 1 ? " " : line, attributes: [.font: mono, .foregroundColor: P.nsColor("text")]), lineStyle)
-        }
+        let info = CodeBlockInfo(language: language, text: text, indent: indent)
+        let frame = NSMutableParagraphStyle()
+        frame.minimumLineHeight = CodeStyle.top(language) + CodeStyle.edge
+        frame.maximumLineHeight = frame.minimumLineHeight
+        frame.textBlocks = containers
+        let ink = P.nsColor("text")
+        output.append(NSAttributedString(string: "\n", attributes: [.font: CodeStyle.font, .foregroundColor: ink, .paragraphStyle: frame, .airshipCode: info]))
+        var attributes = CodeStyle.attributes(color: ink, indent: indent + CodeStyle.side, containers: containers)
+        attributes[.airshipCode] = info
+        output.append(NSAttributedString(string: text + "\n", attributes: attributes))
         spacer()
     }
 
@@ -268,32 +262,36 @@ extension NSAttributedString.Key {
     }
 }
 
-final class RoundedTextBlock: NSTextTableBlock {
-    #if compiler(>=6.2)
-    override func drawBackground(withFrame frame: NSRect, in controlView: NSView?, characterRange: NSRange, layoutManager: NSLayoutManager) {
-        drawRounded(frame)
-    }
-    #else
-    override func drawBackground(withFrame frame: NSRect, in controlView: NSView, characterRange: NSRange, layoutManager: NSLayoutManager) {
-        drawRounded(frame)
-    }
-    #endif
-
-    private func drawRounded(_ frame: NSRect) {
-        let path = NSBezierPath(roundedRect: frame.insetBy(dx: 0.5, dy: 0.5), xRadius: Radius.r3, yRadius: Radius.r3)
-        if let backgroundColor { backgroundColor.setFill(); path.fill() }
-        if let border = borderColor(for: .minX) { border.setStroke(); path.lineWidth = 1; path.stroke() }
-    }
-}
-
 struct MessageText: NSViewRepresentable {
     let text: NSAttributedString
     var query = ""
     var active: Int?
     var hugs = false
 
-    func makeNSView(context: Context) -> MessageTextView {
-        let storage = NSTextStorage(), layout = NSLayoutManager()
+    func makeNSView(context: Context) -> MessageTextView { MessageTextView.make() }
+
+    func updateNSView(_ view: MessageTextView, context: Context) {
+        view.show(text)
+        view.highlight(query, active: active)
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
+        let height = nsView.height(for: width)
+        return CGSize(width: hugs ? min(width, nsView.naturalWidth) : width, height: height)
+    }
+}
+
+final class MessageTextView: NSTextView, NSTextViewDelegate {
+    private var shown: NSAttributedString?
+    private var measured: (width: CGFloat, height: CGFloat)?
+    private(set) var naturalWidth: CGFloat = 0
+    private var marked: (query: String, active: Int?) = ("", nil)
+    private var codeViews: [CodeBlockView] = []
+    private var codeRanges: [NSRange] = []
+
+    static func make() -> MessageTextView {
+        let storage = NSTextStorage(), layout = ChipLayoutManager()
         let container = NSTextContainer(size: NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
         container.widthTracksTextView = true
         container.lineFragmentPadding = 0
@@ -314,30 +312,54 @@ struct MessageText: NSViewRepresentable {
         return view
     }
 
-    func updateNSView(_ view: MessageTextView, context: Context) {
-        view.show(text)
-        view.highlight(query, active: active)
-    }
-
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MessageTextView, context: Context) -> CGSize? {
-        guard let width = proposal.width, width.isFinite, width > 0 else { return nil }
-        let height = nsView.height(for: width)
-        return CGSize(width: hugs ? min(width, nsView.naturalWidth) : width, height: height)
-    }
-}
-
-final class MessageTextView: NSTextView, NSTextViewDelegate {
-    private var shown: NSAttributedString?
-    private var measured: (width: CGFloat, height: CGFloat)?
-    private(set) var naturalWidth: CGFloat = 0
-    private var marked: (query: String, active: Int?) = ("", nil)
-
     func show(_ text: NSAttributedString) {
         guard shown !== text else { return }
         shown = text
         measured = nil
         marked = ("", nil)
         textStorage?.setAttributedString(text)
+        var found: [(range: NSRange, info: CodeBlockInfo)] = []
+        text.enumerateAttribute(.airshipCode, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if let info = value as? CodeBlockInfo { found.append((range, info)) }
+        }
+        codeRanges = found.map(\.range)
+        layoutManager?.removeTemporaryAttribute(.foregroundColor, forCharacterRange: NSRange(location: 0, length: text.length))
+        for range in codeRanges { layoutManager?.addTemporaryAttribute(.foregroundColor, value: NSColor.clear, forCharacterRange: range) }
+        while codeViews.count > found.count { codeViews.removeLast().removeFromSuperview() }
+        while codeViews.count < found.count {
+            let view = CodeBlockView(frame: .zero)
+            addSubview(view)
+            codeViews.append(view)
+        }
+        for (view, entry) in zip(codeViews, found) {
+            view.configure(entry.info)
+            view.highlight([])
+        }
+        placeCode()
+    }
+
+    private func placeCode() {
+        guard !codeViews.isEmpty, bounds.width > 0, let layoutManager, let textContainer, let textStorage else { return }
+        let origin = textContainerOrigin
+        for (view, range) in zip(codeViews, codeRanges) where NSMaxRange(range) <= textStorage.length {
+            let glyphs = layoutManager.glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+            guard glyphs.length > 0, layoutManager.textContainer(forGlyphAt: glyphs.location, effectiveRange: nil) === textContainer else { continue }
+            let first = layoutManager.lineFragmentRect(forGlyphAt: glyphs.location, effectiveRange: nil)
+            let last = layoutManager.lineFragmentRect(forGlyphAt: NSMaxRange(glyphs) - 1, effectiveRange: nil)
+            let indent = view.info?.indent ?? 0
+            let frame = NSRect(x: first.minX + indent + origin.x, y: first.minY + origin.y, width: max(0, first.width - indent), height: last.maxY - first.minY)
+            if view.frame != frame { view.frame = frame }
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        placeCode()
+    }
+
+    override func layout() {
+        super.layout()
+        placeCode()
     }
 
     func height(for width: CGFloat) -> CGFloat {
@@ -359,9 +381,16 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
         let whole = NSRange(location: 0, length: textStorage.length)
         layoutManager.removeTemporaryAttribute(.backgroundColor, forCharacterRange: whole)
         layoutManager.removeTemporaryAttribute(.underlineStyle, forCharacterRange: whole)
-        for (ordinal, range) in FindText.ranges(textStorage.string, query).enumerated() {
+        let hits = FindText.ranges(textStorage.string, query)
+        for (ordinal, range) in hits.enumerated() {
             layoutManager.addTemporaryAttribute(.backgroundColor, value: P.nsColor("accentSoft"), forCharacterRange: range)
             layoutManager.addTemporaryAttribute(.underlineStyle, value: (ordinal == active ? NSUnderlineStyle.double : .single).rawValue, forCharacterRange: range)
+        }
+        for (view, block) in zip(codeViews, codeRanges) {
+            view.highlight(hits.enumerated().compactMap { ordinal, range in
+                range.location > block.location && NSMaxRange(range) <= NSMaxRange(block)
+                    ? (NSRange(location: range.location - block.location - 1, length: range.length), ordinal == active) : nil
+            })
         }
     }
 
@@ -369,18 +398,6 @@ final class MessageTextView: NSTextView, NSTextViewDelegate {
         let result = super.resignFirstResponder()
         if result, selectedRange().length > 0 { setSelectedRange(NSRange(location: selectedRange().location, length: 0)) }
         return result
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        if let textStorage, textStorage.length > 0 {
-            let index = characterIndexForInsertion(at: point)
-            if index < textStorage.length, let code = textStorage.attribute(.airshipCopy, at: index, effectiveRange: nil) as? String {
-                copyText(code)
-                return
-            }
-        }
-        super.mouseDown(with: event)
     }
 
     override func scrollWheel(with event: NSEvent) { nextResponder?.scrollWheel(with: event) }
