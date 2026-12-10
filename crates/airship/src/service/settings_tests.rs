@@ -37,6 +37,12 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
         let (mut unit, _origin, _destination) =
             delegated(&fixture.0, false, Default::default()).await?;
         let mut operator = settings::service_caller(&service).await.map_err(failure)?;
+        let mut dry = set(3)?;
+        dry.options.insert("dry_run".into(), json!(true));
+        let (preview, _) = config::dispatch(&service, &mut unit, &dry, Some(request_key()?))
+            .await
+            .map_err(failure)?;
+        assert_eq!(preview["would_propose"], true);
         let (proposed, _) = config::dispatch(&service, &mut unit, &set(3)?, Some(request_key()?))
             .await
             .map_err(failure)?;
@@ -44,22 +50,41 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
         assert_eq!(proposed["proposed"], true);
         assert_eq!(proposed["change"], change);
         assert_eq!(proposed["decision"]["action"]["summary"], change);
+        let asker = &proposed["decision"]["asker"];
         assert_eq!(
-            proposed["decision"]["asker"],
-            json!({"kind":"external","label":"settings","caller_host":"origin","via_unit":"parent-unit"})
+            (&asker["caller_host"], &asker["via_unit"]),
+            (&json!("origin"), &json!("parent-unit"))
+        );
+        assert!(
+            asker["label"]
+                .as_str()
+                .is_some_and(|label| label.starts_with("settings-"))
         );
         assert!(heavy()?.is_null());
         let id = &proposed["decision"]["id"];
         let accept = answer(id, ("accept", json!(true)))?;
         let refused = delivery::dispatch(&service, &mut unit, &accept, Some(request_key()?)).await;
         assert_eq!(refused.err().map(|e| e.code), Some("operator_only".into()));
+        for choice in [("choose", json!(1)), ("text", json!("Apply change"))] {
+            let copied = answer(id, choice)?;
+            let copied = delivery::dispatch(&service, &mut operator, &copied, Some(request_key()?));
+            assert_eq!(
+                copied.await.err().map(|e| e.code),
+                Some("operator_only".into())
+            );
+        }
         assert!(heavy()?.is_null());
+        let once = request_key()?;
         let (approved, _) =
-            delivery::dispatch(&service, &mut operator, &accept, Some(request_key()?))
+            delivery::dispatch(&service, &mut operator, &accept, Some(once.clone()))
                 .await
                 .map_err(failure)?;
         assert_eq!(approved["decision"]["answer"], format!("Applied: {change}"));
         assert_eq!(heavy()?, 3);
+        let (replayed, _) = delivery::dispatch(&service, &mut operator, &accept, Some(once))
+            .await
+            .map_err(failure)?;
+        assert_eq!(replayed["decision"], approved["decision"]);
         let (second, _) = config::dispatch(&service, &mut unit, &set(9)?, Some(request_key()?))
             .await
             .map_err(failure)?;
@@ -76,6 +101,12 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
         )?;
         let denied = config::dispatch(&service, &mut unit, &secret, Some(request_key()?)).await;
         assert_eq!(denied.err().map(|e| e.code), Some("operator_only".into()));
+        let odd = json!({"key":"notify.k","value":"a&&b \u{1b}[2K\u{202e}'"});
+        let odd = settings::summary(&request(CommandId::ConfigSet, odd)?);
+        assert_eq!(
+            odd,
+            "airship config set notify.k $'a&&b \\u001b[2K\\u202e\\''"
+        );
         let (direct, _) = config::dispatch(&service, &mut operator, &set(4)?, Some(request_key()?))
             .await
             .map_err(failure)?;

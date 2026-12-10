@@ -86,6 +86,11 @@ struct DecisionCard: View {
                         .help("Your agent receives the deployment and health result.")
                 }
                 if decision.action?.kind == "settings.change", let change = decision.action?.summary {
+                    if let runs = decision.action?.runs {
+                        Label("Changes what runs on \(runs == "every host" ? runs : store.label(runs))", systemImage: "exclamationmark.triangle.fill")
+                            .textStyle(.bodyMedium).foregroundStyle(P.warnFg)
+                            .help("This setting changes which programs launch or how they are found. Check the path before you apply it.")
+                    }
                     Text(change).textStyle(.mono).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                     Text("Requested by \(decision.asker?.via_unit ?? decision.asker?.unit ?? "a shell") on \(store.label(decision.asker?.caller_host ?? host)) · Applies on the controller and pushes to every host")
                         .textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)

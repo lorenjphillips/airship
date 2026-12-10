@@ -217,6 +217,14 @@ pub fn decision_public(decision: &Decision, now: u64, attempt: Option<&Attempt>)
     if let Some(Value::Object(action)) = &decision.input.action {
         let mut action = action.clone();
         action.retain(|key, _| !["deployment", "applied", "change"].contains(&key.as_str()));
+        if let Some(host) = decision
+            .input
+            .action
+            .as_ref()
+            .and_then(crate::config::proposals::runs)
+        {
+            action.insert("runs".into(), json!(host));
+        }
         value["action"] = Value::Object(action);
     }
     value

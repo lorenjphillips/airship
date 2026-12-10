@@ -1,11 +1,12 @@
 use super::*;
-use airship_engine::config::{
-    document::{self, Document},
-    proposals,
-    write::{Action, Request},
+use airship_engine::{
+    config::{
+        document::{self, Document},
+        proposals,
+        write::{Action, Request},
+    },
+    operations::hash,
 };
-
-const LABEL: &str = "settings";
 
 pub(super) fn delegated(caller: &VerifiedCaller) -> bool {
     matches!(
@@ -35,7 +36,18 @@ pub(super) async fn service_caller(service: &Service) -> Result<VerifiedCaller, 
 
 pub(super) fn summary(invocation: &Invocation) -> String {
     let quote = |text: String| {
-        if text.is_empty() || text.contains(|c: char| c.is_whitespace() || "'\"$`\\".contains(c)) {
+        if text.chars().any(proposals::invisible) {
+            let escape = |c: char| match c {
+                '\\' | '\'' => format!("\\{c}"),
+                c if proposals::invisible(c) => format!("\\u{:04x}", u32::from(c)),
+                c => c.into(),
+            };
+            format!("$'{}'", text.chars().map(escape).collect::<String>())
+        } else if text.is_empty()
+            || !text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c))
+        {
             format!("'{}'", text.replace('\'', "'\\''"))
         } else {
             text
@@ -63,7 +75,7 @@ pub(super) fn summary(invocation: &Invocation) -> String {
     if invocation.command != CommandId::HostSet
         && let Some(host) = invocation.options.get("host").and_then(Value::as_str)
     {
-        parts.extend(["--host".to_owned(), host.to_owned()]);
+        parts.extend(["--host".to_owned(), quote(host.to_owned())]);
     }
     parts.join(" ")
 }
@@ -80,10 +92,21 @@ pub(super) async fn intercept(
     if !matches!(
         invocation.command,
         CommandId::ConfigSet | CommandId::ConfigUnset | CommandId::HostSet
-    ) || invocation.options.get("dry_run") == Some(&json!(true))
-        || (controller && !remote && !matches!(caller.principal(), Principal::Unit { .. }))
+    ) || (controller && !remote && !matches!(caller.principal(), Principal::Unit { .. }))
     {
         return Ok(None);
+    }
+    let summary = summary(invocation);
+    let proposal = json!({"kind":proposals::KIND,"summary":summary,"change":action});
+    proposals::validate(&proposal).map_err(|_| {
+        error(
+            "operator_only",
+            "this change cannot be proposed; the operator makes it on the controller",
+        )
+    })?;
+    if invocation.options.get("dry_run") == Some(&json!(true)) {
+        let preview = json!({"proposed":false,"would_propose":true,"change":summary});
+        return Ok(Some((preview, None)));
     }
     if !controller {
         let enrolled = document::read(&service.home.join("host.json"))?;
@@ -105,8 +128,12 @@ pub(super) async fn intercept(
             "oneshot units cannot propose setting changes",
         ));
     }
+    let label = |host: &str, unit: Option<&String>| {
+        let proposer = format!("{host}\n{}", unit.map_or("", String::as_str));
+        format!("settings-{}", &hash(proposer.as_bytes())[..12])
+    };
     let external = |host: &str, unit: Option<&String>| Asker::External {
-        label: LABEL.into(),
+        label: label(host, unit),
         caller_host: host.into(),
         via_unit: unit.cloned(),
     };
@@ -133,16 +160,12 @@ pub(super) async fn intercept(
         Principal::External { origin_host, .. } => external(origin_host, None),
         _ => return Err(error("operator_only", "caller cannot propose settings")),
     };
-    let summary = summary(invocation);
-    let proposal = json!({"kind":proposals::KIND,"summary":summary,"change":action});
-    proposals::validate(&proposal).map_err(|_| {
-        error(
-            "operator_only",
-            "this change cannot be proposed; the operator makes it on the controller",
-        )
-    })?;
+    let proposer = match &asker {
+        Asker::External { label, .. } => label.clone(),
+        _ => "settings".into(),
+    };
     let policy = framework::policy(service).await?;
-    let authorization = Authorization::for_caller(caller, false, Some(LABEL))
+    let authorization = Authorization::for_caller(caller, false, Some(&proposer))
         .map_err(storage_error)?
         .at_policy(policy);
     let preview = service
@@ -160,7 +183,10 @@ pub(super) async fn intercept(
         return Err(error("internal", "unexpected settings preview reply"));
     };
     preview?;
-    let mut question = format!("Apply {summary}?");
+    let mut question = match proposals::runs(&proposal) {
+        Some(host) => format!("Changes what runs on {host}. Apply {summary}?"),
+        None => format!("Apply {summary}?"),
+    };
     if question.chars().count() > 200 {
         question = question.chars().take(199).chain(['…']).collect();
     }
@@ -209,8 +235,9 @@ pub(super) async fn intercept(
     )))
 }
 
-pub(super) fn is_proposal(decision: &Decision) -> bool {
-    matches!(&decision.input.action, Some(action) if action["kind"] == proposals::KIND)
+pub(super) fn approvable(decision: &Decision) -> bool {
+    matches!(&decision.input.action, Some(action) if action["kind"] == proposals::KIND
+        && (decision.status == "open" || action["applied"]["approved"].is_object()))
 }
 
 pub(super) async fn approve(
@@ -227,6 +254,44 @@ pub(super) async fn approve(
             "settings proposals are approved on the controller",
         ));
     }
+    let applied = decision
+        .input
+        .action
+        .as_ref()
+        .map(|action| &action["applied"]);
+    let prior = applied.map(|applied| &applied["approved"]);
+    let hosts = |value: &Value| serde_json::from_value::<Vec<String>>(value.clone()).ok();
+    let approved = if let Some(prior) = prior.filter(|_| decision.status != "open") {
+        airship_engine::delivery::Action::SettingsApproved {
+            id: decision.id.clone(),
+            revision: prior["revision"].as_u64().unwrap_or_default(),
+            key: applied
+                .and_then(|applied| applied["key"].as_str())
+                .unwrap_or_default()
+                .into(),
+            pushed: hosts(&prior["pushed"]).unwrap_or_default(),
+            pending: hosts(&prior["pending"]).unwrap_or_default(),
+        }
+    } else {
+        apply(service, caller, decision).await?
+    };
+    let client = invocation.options.get("client").and_then(Value::as_str);
+    super::delivery::admit(
+        service,
+        caller,
+        approved,
+        key,
+        false,
+        client.unwrap_or("cli"),
+    )
+    .await
+}
+
+async fn apply(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    decision: &Decision,
+) -> Result<airship_engine::delivery::Action, ErrorRecord> {
     let reply = service
         .writer
         .submit(DbRequest::SettingsProposalApply(proposals::Apply {
@@ -248,8 +313,19 @@ pub(super) async fn approve(
     }
     super::titles::refresh_path(service).await?;
     let push = super::config::push_pending(service, caller, false);
-    let _ = tokio::time::timeout(Duration::from_secs(5), push).await;
-    let approved = airship_engine::delivery::Action::SettingsApproved {
+    let reached = match tokio::time::timeout(Duration::from_secs(5), push).await {
+        Ok(Ok((pushed, _))) => pushed,
+        _ => Vec::new(),
+    };
+    let (pushed, pending) = applied["result"]["stale"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .take(64)
+        .map(String::from)
+        .partition(|host| reached.contains(host));
+    Ok(airship_engine::delivery::Action::SettingsApproved {
         id: decision.id.clone(),
         revision: applied["revision"]
             .as_u64()
@@ -258,15 +334,7 @@ pub(super) async fn approve(
             .as_str()
             .ok_or_else(|| error("internal", "approval binding is missing"))?
             .into(),
-    };
-    let client = invocation.options.get("client").and_then(Value::as_str);
-    super::delivery::admit(
-        service,
-        caller,
-        approved,
-        key,
-        false,
-        client.unwrap_or("cli"),
-    )
-    .await
+        pushed,
+        pending,
+    })
 }

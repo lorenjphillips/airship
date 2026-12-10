@@ -31,6 +31,10 @@
       "/$defs/decision/properties/action/properties/summary": {
         "type": "string",
         "description": "settings.change: the exact command applied when the operator accepts."
+      },
+      "/$defs/decision/properties/action/properties/runs": {
+        "type": "string",
+        "description": "settings.change: host (or every host) whose launched programs the change affects."
       }
     },
     "whoami": {

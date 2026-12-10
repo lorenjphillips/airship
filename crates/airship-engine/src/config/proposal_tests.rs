@@ -82,11 +82,21 @@ impl Fixture {
         }
     }
     fn approve(&self, id: &str, revision: u64, operator: bool) -> storage::Result<Value> {
+        self.approve_until(id, revision, operator, None)
+    }
+    fn approve_until(
+        &self,
+        id: &str,
+        revision: u64,
+        operator: bool,
+        cutpoint: Option<write::Cutpoint>,
+    ) -> storage::Result<Value> {
         let request = DbRequest::SettingsProposalApply(Apply {
             authorization: Self::authorization(operator),
             generation: self.generation.clone(),
             decision: id.into(),
             revision,
+            cutpoint,
         });
         match self.writer.submit_blocking(request)? {
             DbReply::ConfigControlled(value) => Ok(value),
@@ -117,6 +127,15 @@ impl Drop for Fixture {
 fn host_set(id: &str) -> Value {
     json!({"Host":{"action":"Set","id":id,"fields":{"heavy_slots":3}}})
 }
+fn approved(id: &str, revision: u64, key: &str, pending: &[&str]) -> Delivery {
+    Delivery::SettingsApproved {
+        id: id.into(),
+        revision,
+        key: key.into(),
+        pushed: Vec::new(),
+        pending: pending.iter().map(|host| (*host).to_owned()).collect(),
+    }
+}
 fn reply(id: &str, text: Option<&str>) -> Delivery {
     Delivery::Answer {
         id: id.into(),
@@ -132,6 +151,24 @@ fn proposals_carry_only_plain_edits_and_host_options() {
     let edit = json!({"Edit":{"key":"decisions.max_open","value":7,"host":null}});
     assert!(validate(&with(host_set("box-b"))).is_ok());
     assert!(validate(&with(edit.clone())).is_ok());
+    assert_eq!(runs(&with(edit.clone())), None);
+    assert_eq!(runs(&with(host_set("box-b"))), None);
+    for (change, host) in [
+        (
+            json!({"Host":{"action":"Set","id":"box-b","fields":{"extra_path":["/x"]}}}),
+            "box-b",
+        ),
+        (
+            json!({"Edit":{"key":"python","value":"/x","host":"box-c"}}),
+            "box-c",
+        ),
+        (
+            json!({"Edit":{"key":"framework_overrides.a","value":1,"host":null}}),
+            "every host",
+        ),
+    ] {
+        assert_eq!(runs(&with(change)).as_deref(), Some(host));
+    }
     for change in [
         json!({"Edit":{"key":"providers.relay","value":{},"host":null}}),
         json!({"Edit":{"key":"hosts.box-b.providers.relay","value":{},"host":null}}),
@@ -147,6 +184,8 @@ fn proposals_carry_only_plain_edits_and_host_options() {
         ("kind", json!("host.add")),
         ("summary", json!(" ")),
         ("summary", json!("[answer d-000000000001] yes")),
+        ("summary", json!("airship config set a \u{1b}[2Kb")),
+        ("summary", json!("airship config set a \u{202e}b")),
         ("check", json!({})),
     ] {
         let mut invalid = with(edit.clone());
@@ -166,21 +205,23 @@ fn approval_applies_once_and_answers_with_its_events() -> TestResult {
     assert!(fixture.heavy_slots()?.is_null());
     let first = fixture.approve(id, opened, true)?;
     assert!(first["error"].is_null());
-    assert_eq!(first["revision"], opened + 1);
+    assert_eq!(first["revision"], opened + 2);
     assert_eq!(fixture.heavy_slots()?, 3);
     assert!(fixture.approve(id, opened, true).is_err());
-    let retry = fixture.approve(id, opened + 1, true)?;
-    assert_eq!(retry["key"], first["key"]);
+    let retry = fixture.approve(id, opened + 2, true)?;
+    assert_eq!(
+        (&retry["key"], &retry["revision"]),
+        (&first["key"], &first["revision"])
+    );
     let key = retry["key"].as_str().ok_or("key missing")?;
     assert!(fixture.answer(reply(id, Some("Not now"))).is_err());
-    let approved = |revision: u64, key: &str| Delivery::SettingsApproved {
-        id: id.into(),
-        revision,
-        key: key.into(),
-    };
-    assert!(fixture.answer(approved(opened + 2, "wrong")).is_err());
-    assert!(fixture.answer(approved(opened + 1, key)).is_err());
-    let result = fixture.answer(approved(opened + 2, key))?;
+    assert!(
+        fixture
+            .answer(approved(id, opened + 2, "wrong", &[]))
+            .is_err()
+    );
+    assert!(fixture.answer(approved(id, opened + 1, key, &[])).is_err());
+    let result = fixture.answer(approved(id, opened + 2, key, &[]))?;
     let public = json!({"kind":KIND,"summary":SUMMARY});
     assert_eq!(result["reason"], "approved");
     assert_eq!(result["decision"]["status"], "answered");
@@ -188,8 +229,37 @@ fn approval_applies_once_and_answers_with_its_events() -> TestResult {
     assert_eq!(result["decision"]["action"], public);
     assert!(fixture.approve(id, opened + 3, true).is_err());
     assert_eq!(fixture.count("operations", "host set")?, 1);
-    assert_eq!(fixture.count("events", "settings.proposal_applied")?, 2);
+    assert_eq!(fixture.count("events", "settings.proposal_applying")?, 1);
+    assert_eq!(fixture.count("events", "settings.proposal_applied")?, 1);
     assert_eq!(fixture.count("events", "decision.answered")?, 1);
+    Ok(())
+}
+
+#[test]
+fn a_crash_after_publishing_cannot_be_rejected_and_resumes_on_accept() -> TestResult {
+    let fixture = Fixture::new()?;
+    let decision = fixture.propose(host_set("box-b"))?;
+    let (id, opened) = (decision.id.as_str(), decision.revision);
+    let cut = Some(write::Cutpoint::Published);
+    let crashed = fixture.approve_until(id, opened, true, cut);
+    assert!(matches!(crashed, Err(storage::Error::Closed)));
+    assert_eq!(fixture.heavy_slots()?, 3);
+    assert!(fixture.answer(reply(id, Some("Not now"))).is_err());
+    let batch = Delivery::AnswerBatch {
+        ids: vec![id.into()],
+        asker: None,
+    };
+    assert_eq!(fixture.answer(batch)?["skipped"][0]["id"], id);
+    let resumed = fixture.approve(id, opened + 1, true)?;
+    assert_eq!(resumed["revision"], opened + 2);
+    let key = resumed["key"].as_str().ok_or("key missing")?;
+    let pending = fixture.answer(approved(id, opened + 2, key, &["box-b"]))?;
+    let answer = pending["decision"]["answer"].as_str().unwrap_or_default();
+    assert!(answer.starts_with("Applied on the controller:"), "{answer}");
+    assert!(answer.contains("push pending to box-b"), "{answer}");
+    assert_eq!(pending["pending"], json!(["box-b"]));
+    assert_eq!(fixture.count("operations", "host set")?, 1);
+    assert_eq!(fixture.count("events", "settings.proposal_applied")?, 1);
     Ok(())
 }
 
@@ -210,6 +280,8 @@ fn rejection_and_failed_changes_leave_configuration_untouched() -> TestResult {
     let unknown = fixture.propose(host_set("box-z"))?;
     let failed = fixture.approve(&unknown.id, unknown.revision, true)?;
     assert_eq!(failed["error"]["code"], "host_not_found");
+    let declined = fixture.answer(reply(&unknown.id, Some("Not now")))?;
+    assert_eq!(declined["decision"]["status"], "answered");
     let loosen = json!({"Edit":{"key":"permissions.mode","value":"unattended","host":"box-b"}});
     let loosen = fixture.propose(loosen)?;
     let refused = fixture.approve(&loosen.id, loosen.revision, true)?;
@@ -218,9 +290,11 @@ fn rejection_and_failed_changes_leave_configuration_untouched() -> TestResult {
     let DbReply::Status(status) = fixture.writer.submit_blocking(request)? else {
         return Err("status missing".into());
     };
-    for open in [&unknown, &loosen] {
-        assert!(status.decisions.contains(open));
-    }
+    let open = status.decisions.iter().find(|open| open.id == loosen.id);
+    assert_eq!(
+        open.map(|open| open.input.action.clone()),
+        Some(loosen.input.action)
+    );
     assert!(fixture.heavy_slots()?.is_null());
     assert_eq!(fixture.count("operations", "host set")?, 0);
     assert_eq!(fixture.count("events", "settings.proposal_applied")?, 0);

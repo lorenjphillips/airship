@@ -622,7 +622,7 @@ pub async fn dispatch(
         && let Some(proposal) = decisions(service)
             .await?
             .into_iter()
-            .find(|saved| saved.id == *id && saved.status == "open" && settings::is_proposal(saved))
+            .find(|saved| saved.id == *id && settings::approvable(saved))
     {
         return settings::approve(service, caller, &proposal, key, invocation).await;
     }

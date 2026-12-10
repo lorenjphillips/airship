@@ -207,6 +207,8 @@ pub enum Action {
         id: String,
         revision: u64,
         key: String,
+        pushed: Vec<String>,
+        pending: Vec<String>,
     },
     Answer {
         id: String,

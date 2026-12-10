@@ -187,6 +187,10 @@
               "type": "string",
               "description": "settings.change: the exact command applied when the operator accepts."
             },
+            "runs": {
+              "type": "string",
+              "description": "settings.change: host (or every host) whose launched programs the change affects."
+            },
             "host_id": {
               "type": "string"
             },
