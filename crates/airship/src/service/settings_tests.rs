@@ -115,3 +115,40 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
         Ok(())
     })
 }
+
+#[test]
+fn unit_model_changes_become_proposals() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = service(&fixture.0).await?;
+        if let Some(context) = &mut service.units {
+            let codex = airship_engine::runtimes::ReadAdapter::Codex;
+            context.read_adapters.insert("codex".into(), codex);
+        }
+        let config = json!({"self":"destination","framework":"none","hosts":{"destination":{}}});
+        std::fs::write(service.home.join("config.json"), config.to_string())?;
+        let before = std::fs::read(service.home.join("config.json"))?;
+        let (mut unit, _origin, _destination) =
+            delegated(&fixture.0, false, Default::default()).await?;
+        for (command, arguments) in [
+            (
+                CommandId::ModelsUse,
+                json!({"runtime":"codex","model":"m-1","role":"default"}),
+            ),
+            (
+                CommandId::ModelsCtx,
+                json!({"runtime":"codex","limit":"350k"}),
+            ),
+        ] {
+            let invocation = request(command, arguments)?;
+            let key = Some(request_key()?);
+            let (proposed, _) =
+                crate::service::runtime_cmds::model_write(&service, &mut unit, &invocation, key)
+                    .await
+                    .map_err(failure)?;
+            assert_eq!(proposed["proposed"], true, "{proposed}");
+        }
+        assert_eq!(std::fs::read(service.home.join("config.json"))?, before);
+        Ok(())
+    })
+}

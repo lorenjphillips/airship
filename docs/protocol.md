@@ -443,8 +443,8 @@ boundary: it adds/deploys with Asks first, checks health and answers with the re
 It returns `{decision,delivery,reason,host_id,check}`. Failed attempts retain `action.error`
 and leave the decision open for explicit retry. Generic acceptance never executes actions.
 
-Setting changes follow the same pattern. `host set`, `config set`, `config unset` and a
-`framework settings` write made by a unit, on a non-controller host or through a delegated
+Setting changes follow the same pattern. `host set`, `config set`, `config unset`, `models use`,
+`models ctx` and a `framework settings` write made by a unit, on a non-controller host or through a delegated
 call are never applied directly: the controller validates the change, records a decision with
 `action:{kind:"settings.change",summary}` (the exact command) and returns
 `{proposed:true,change,decision,hint}`; with `--dry-run` it returns

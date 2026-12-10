@@ -152,6 +152,8 @@ fn proposals_carry_only_plain_edits_and_host_options() {
     assert!(validate(&with(host_set("box-b"))).is_ok());
     assert!(validate(&with(edit.clone())).is_ok());
     assert_eq!(runs(&with(edit.clone())), None);
+    let model = json!({"key":"models.claude.default.model","value":"m-1","host":null});
+    assert!(validate(&with(json!({"Batch":[model]}))).is_ok());
     assert_eq!(runs(&with(host_set("box-b"))), None);
     for (change, host) in [
         (
@@ -176,6 +178,8 @@ fn proposals_carry_only_plain_edits_and_host_options() {
         json!({"Host":{"action":"Add","id":"box-c","fields":{}}}),
         json!({"Host":{"action":{"Remove":{"force":true}},"id":"box-b","fields":{}}}),
         json!({"Push":{"host":null}}),
+        json!({"Batch":[]}),
+        json!({"Batch":[{"key":"providers.relay","value":{},"host":null}]}),
         Value::Null,
     ] {
         assert!(validate(&with(change.clone())).is_err(), "{change}");
