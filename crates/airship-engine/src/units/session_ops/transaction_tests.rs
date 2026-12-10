@@ -371,3 +371,164 @@ fn external_intent_fences_unit_and_never_replays_automatically() -> Result<()> {
     assert_eq!(state(&db, &unit.id)?.aliases, vec!["fixture"]);
     Ok(())
 }
+fn retitle(unit: &Unit, title: Option<&str>, fence: crate::titles::Fence) -> Result<Request> {
+    let title = title.map(String::from);
+    let mut change = mutation(unit, Action::Title { title, fence })?;
+    change.command = "title".into();
+    Ok(Request::Mutate(Box::new(change)))
+}
+fn shown(db: &Connection, unit: &str) -> Result<Value> {
+    crate::titles::read(db, unit, &crate::titles::key(db, unit)?)
+}
+fn count(db: &Connection, table: &str) -> Result<i64> {
+    let sql = format!("SELECT count(*) FROM {table}");
+    Ok(db.query_row(&sql, [], |row| row.get(0))?)
+}
+#[test]
+fn title_changes_mid_turn_without_moving_the_unit_revision() -> Result<()> {
+    use crate::titles::Fence;
+    let (mut db, unit) = database()?;
+    let mut spec = unit.spec.clone();
+    spec.launch.unit = "renamed".into();
+    let mut rename = mutation(
+        &unit,
+        Action::Rename {
+            name: "renamed".into(),
+            spec: Box::new(spec),
+        },
+    )?;
+    rename.command = "rename".into();
+    let Reply::Intent(intent) = apply(&mut db, Request::Mutate(Box::new(rename)), 1000)? else {
+        return Err(Error::Closed);
+    };
+    let busy = super::super::store::snapshot(&db)?.units[0].clone();
+    assert_eq!(busy.phase, "session_intent");
+    assert_ne!(busy.revision, unit.revision);
+    let events = count(&db, "events")?;
+    let request = retitle(&unit, Some("Chosen title"), Fence::default())?;
+    let Reply::Complete { result, .. } = apply(&mut db, request.clone(), 1000)? else {
+        return Err(Error::Closed);
+    };
+    assert_eq!(result["unit"]["title"], "Chosen title");
+    assert_eq!(result["unit"]["title_source"], "manual");
+    assert!(matches!(
+        apply(&mut db, request, 1001)?,
+        Reply::Complete { .. }
+    ));
+    assert_eq!(count(&db, "events")?, events + 1);
+    assert_eq!(
+        db.query_row(
+            "SELECT kind||':'||entity_id FROM events ORDER BY rowid DESC LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0)
+        )?,
+        format!("unit.title_changed:{}", unit.id)
+    );
+    assert_eq!(
+        super::super::store::snapshot(&db)?.units[0].revision,
+        busy.revision
+    );
+    let result = serde_json::json!({"unit":"local:renamed"});
+    apply(
+        &mut db,
+        Request::Finish {
+            operation: intent,
+            result,
+        },
+        1001,
+    )?;
+    assert_eq!(super::super::store::snapshot(&db)?.units[0].phase, "live");
+    crate::titles::input(&db, &unit.id, "Fix search results")?;
+    crate::titles::observe(&db, &unit.id, &[], Some("Native name"), 1002)?;
+    assert_eq!(shown(&db, &unit.id)?["title"], "Chosen title");
+    apply(&mut db, retitle(&unit, None, Fence::default())?, 1003)?;
+    assert_eq!(shown(&db, &unit.id)?["title"], "Native name");
+    Ok(())
+}
+#[test]
+fn title_fence_follows_the_conversation() -> Result<()> {
+    use crate::titles::Fence;
+    let (mut db, unit) = database()?;
+    let launch = Some(unit.launch_id.clone());
+    let fence = |launch: &Option<String>, conversation, session: Option<&str>| Fence {
+        launch: launch.clone(),
+        conversation,
+        session: session.map(String::from),
+    };
+    let operations = count(&db, "operations")?;
+    for stale in [
+        fence(&Some("earlier-launch".into()), Some(0), None),
+        fence(&launch, Some(1), None),
+        fence(&launch, Some(0), Some("replaced-session")),
+        fence(&None, None, Some("")),
+    ] {
+        assert!(matches!(
+            apply(&mut db, retitle(&unit, Some("Stale title"), stale)?, 1000),
+            Err(Error::InvalidRequest("conversation_changed"))
+        ));
+    }
+    let seen = fence(&launch, Some(0), Some("fixture-session"));
+    let Request::Mutate(mut dry) = retitle(&unit, Some("Planned title"), seen.clone())? else {
+        return Err(Error::Closed);
+    };
+    dry.dry_run = true;
+    assert!(matches!(
+        apply(&mut db, Request::Mutate(dry), 1000)?,
+        Reply::Validated
+    ));
+    assert!(shown(&db, &unit.id)?["title"].is_null());
+    assert_eq!(count(&db, "operations")?, operations);
+    apply(&mut db, retitle(&unit, Some("Bound title"), seen)?, 1000)?;
+    let unbound = fence(&launch, Some(0), Some(""));
+    apply(&mut db, retitle(&unit, Some("Named early"), unbound)?, 1001)?;
+    assert_eq!(shown(&db, &unit.id)?["title"], "Named early");
+    Ok(())
+}
+#[test]
+fn first_prompt_titles_a_thread_inside_its_launch_transaction() -> Result<()> {
+    let (mut db, fixture) = database()?;
+    let mut spec = fixture.spec.clone();
+    spec.launch.unit = "prompted".into();
+    spec.launch.session_id = None;
+    spec.launch.prompt = Some("Please add keyboard shortcuts for switching threads".into());
+    let mut begin = Begin {
+        authorization: authorization(),
+        generation: "generation".into(),
+        key: RequestKey::generate(1000)?,
+        command: "start".into(),
+        payload: serde_json::json!({}),
+        name: "prompted".into(),
+        spec: Some(Box::new(spec)),
+        launch_id: super::super::new_launch_id()?,
+        slots: 3,
+        heavy_slots: 1,
+        dry_run: true,
+    };
+    let start = |db: &mut Connection, begin: &Begin| {
+        let request = super::super::Request::Begin(Box::new(begin.clone()));
+        super::super::store::apply(db, request, 1000)
+    };
+    start(&mut db, &begin)?;
+    begin.dry_run = false;
+    let mut greeting = begin.clone();
+    greeting.key = RequestKey::generate(1000)?;
+    greeting.launch_id = super::super::new_launch_id()?;
+    greeting.name = "greeting".into();
+    if let Some(spec) = greeting.spec.as_mut() {
+        spec.launch.unit = "greeting".into();
+        spec.launch.prompt = Some("Fix this".into());
+    }
+    start(&mut db, &greeting)?;
+    assert_eq!(count(&db, "conversation_titles")?, 0);
+    let super::super::Reply::Accepted { unit, .. } = start(&mut db, &begin)? else {
+        return Err(Error::Closed);
+    };
+    let title = shown(&db, &unit.id)?;
+    assert_eq!(title["title"], "Keyboard shortcuts for switching threads");
+    assert_eq!(title["title_source"], "local");
+    let fence = crate::titles::Fence::default();
+    apply(&mut db, retitle(&unit, Some("Chosen title"), fence)?, 1001)?;
+    crate::titles::input(&db, &unit.id, "Explain the retry policy")?;
+    assert_eq!(shown(&db, &unit.id)?["title"], "Chosen title");
+    Ok(())
+}

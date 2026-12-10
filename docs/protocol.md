@@ -754,8 +754,10 @@ as transcript text.
 display title and offers Use automatic title. The older `rename` command still explicitly
 renames a unit and is separate from conversation naming.
 
-`airship config set titles.mode local` is the default. A local phrase appears on confirmed
-input; a greeting can refine when a useful topic arrives. Native titles override local titles,
+`airship config set titles.mode local` is the default. A thread started with a prompt is named
+from that prompt in its launch transaction; otherwise a local phrase appears on the first usable
+confirmed or observed input. A greeting can refine when a useful topic arrives. Native titles
+override local titles,
 and manual titles override every automatic candidate. Local text is a heuristic, not redaction:
 private topics can remain visible in the app. Notifications use unit identifiers.
 
@@ -764,8 +766,11 @@ Generated requests are disabled for every runtime because no verified hook-free 
 is available. A saved `generated` setting behaves as local naming. No title request sends
 user or assistant excerpts, credentials, or other data to a model, runtime process, account,
 or provider. No raw generation seeds are retained. There is no model charge for naming.
-Claude and Codex support native names and local derivation. Other runtimes support local
-names when Airship observes confirmed input. Unsupported or absent native metadata leaves
+Claude and Codex support native names and local derivation. Native names include the short
+title Claude generates for its own session (`ai-title`), a Claude rename (`custom-title`) and a
+Codex thread name; Airship reads them from the transcript it already follows and never requests
+one. Other runtimes support local names from the launch prompt or observed input. Unsupported
+or absent native metadata leaves
 the last known title in place; explicit native clears restore the next candidate.
 
 Historical backfill uses an indexed, durable progress queue with bounded reads, five-second
@@ -776,6 +781,10 @@ is pruned when its launch or conversation ends.
 
 Units advertise `title_edit_supported` when fenced title edits are available. Clients must
 check this before enabling editing and pass `--launch-id`, `--conversation-revision`, and
-`--expected-session` from the displayed unit. Empty expected-session means not yet bound.
-A stale edit fails instead of targeting a replacement conversation. Title-only search returns
+`--expected-session` from the displayed unit. Empty expected-session means not yet bound; sent
+with `--launch-id` it still matches after that launch binds its first native session.
+A stale edit fails instead of targeting a replacement conversation. A title is metadata
+independent of the turn: an edit is accepted while a launch, turn or session operation is in
+flight, never changes the unit revision that fences them, and is announced as
+`unit.title_changed`. Only a closed unit or an active move lease refuses it. Title-only search returns
 one conversation hit with an empty event ID, including while transcript indexing is pending.

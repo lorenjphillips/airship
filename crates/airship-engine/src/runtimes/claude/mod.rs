@@ -16,6 +16,7 @@ pub(crate) fn observer_metadata(record: &Value) -> bool {
         "file-history-snapshot",
         "pr-link",
         "custom-title",
+        "ai-title",
         "agent-name",
         "agent-color",
         "attachment",

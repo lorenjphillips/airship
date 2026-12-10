@@ -77,7 +77,8 @@ import AppKit
             return listLive && s.sheet == nil && (pane || currentUnit(s) != nil)
         case .stop: return !terminalDetail && (listLive || chatLive(s)) && s.sheet == nil && currentUnit(s) != nil
         case .closeToHistory: return !terminalDetail && (listLive || (chatLive(s) && !st.fieldFocused)) && s.sheet == nil && currentUnit(s) != nil
-        case .sendMessage, .restart, .rename, .copyName, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
+        case .rename: return s.sheet == nil && !s.settingsOpen && currentUnit(s) != nil
+        case .sendMessage, .restart, .copyName, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
         case .refreshContext, .autoNudges: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.refresh == true
         case .move: return s.movesEnabled && listLive && s.sheet == nil && currentUnit(s)?.1.isDraggable == true && s.hosts.count > 1
         case .removeHost: return listLive && s.sheet == nil && currentHost(s).map { h in s.inventory.first { $0.id == h }?.isLocal != true } == true

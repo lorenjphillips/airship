@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Rename a thread at any time. `airship title` and the app's Rename no longer fail while a launch
+  or turn is in flight: the edit is fenced on the conversation instead of the unit revision, an
+  integer `--conversation-revision` is accepted, and Rename stays enabled while the composer or
+  terminal has focus. A title change never disturbs in-flight delivery.
+- Name every new thread automatically. A thread started with a prompt is titled in its launch
+  transaction, Claude's own generated session title is read from the transcript, and the first
+  usable input names a thread whose opening message was a greeting. A manual title always wins.
 - Adopt Formation, the three-chevron identity, across Mac and iOS icons, app lockups and
   GitHub branding. Export matching SVGs, favicons, social previews and a downloadable brand kit
   from the shared geometry source.

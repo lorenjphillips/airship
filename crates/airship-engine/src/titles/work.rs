@@ -68,7 +68,7 @@ pub(super) fn apply(db: &mut Connection, request: Request, now: u64) -> Result<V
         Request::Valid { .. } => return Err(storage::Error::InvalidRequest("title validity")),
     };
     if let Some(unit) = changed {
-        tx.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'unit.title_changed',?2,1,'public','{}',?3)", params![crate::operations::random_hex(16)?,unit,storage::db(now)?])?;
+        super::changed(&tx, &unit, now)?;
     }
     tx.commit()?;
     Ok(value)
