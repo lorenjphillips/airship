@@ -204,18 +204,18 @@ final class TerminalCacheTests: XCTestCase {
         defer { first.shutdown() }
         first.openTerminal("studio", "worker")
         let worker = try XCTUnwrap(first.terminal)
-        XCTAssertTrue(first.showsTerminal(worker), "threads open in the terminal")
-        first.terminalModes[worker.id] = false
+        XCTAssertFalse(first.showsTerminal(worker), "threads open in chat")
+        first.terminalModes[worker.id] = true
         let generation = first.termGeneration
         first.visibility(false); first.visibility(true, locked: true); first.visibility(true)
-        first.terminalModes[worker.id] = true; first.terminalModes[worker.id] = false
+        first.terminalModes[worker.id] = false; first.terminalModes[worker.id] = true
         XCTAssertEqual(first.termGeneration, generation, "hide, lock and mode toggles never rebuild the terminal")
         let job = TermTarget(host: "studio", target: "job", title: "job")
         XCTAssertFalse(first.showsTerminal(job), "finished command lanes keep their result view")
         let second = store()
         defer { second.shutdown() }
-        XCTAssertFalse(second.showsTerminal(worker), "the choice is remembered per thread")
-        XCTAssertTrue(second.showsTerminal(TermTarget(host: "studio", target: "other", title: "other")))
+        XCTAssertTrue(second.showsTerminal(worker), "the choice is remembered per thread")
+        XCTAssertFalse(second.showsTerminal(TermTarget(host: "studio", target: "other", title: "other")))
         XCTAssertFalse(second.movesEnabled, "Move stays off until it is switched on")
         XCTAssertFalse(ShellActions.enabled(.move, second))
     }

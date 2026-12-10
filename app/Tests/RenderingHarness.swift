@@ -330,7 +330,7 @@ private final class RenderingListingGate: Sendable {
             return
         }
         let runner = RenderingRunner()
-        store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"], runner: runner, feedsEnabled: false)
+        store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1"], runner: runner, feedsEnabled: false)
         store.inventory = [InventoryHost(id: "box-a", local: true)]
         let home = NSHomeDirectory()
         var units = (0..<800).map { Unit(name: "thread-\($0)", runtime: "codex", activity: "idle", session_id: "synthetic-\($0)", dir: home) }

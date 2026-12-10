@@ -42,7 +42,7 @@ import ScreenCaptureKit
         let document = PDFDocument()
         document.insert(PDFPage(image: NSImage(cgImage: bitmap.cgImage!, size: .zero))!, at: 0)
         try document.dataRepresentation()!.write(to: pdf)
-        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"], runner: ViewerFixtureRunner(), feedsEnabled: false)
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1"], runner: ViewerFixtureRunner(), feedsEnabled: false)
         store.inventory = [InventoryHost(id: "fixture", local: true)]
         let unit = Unit(title: "Improve search results and navigation", title_source: "local", name: "viewer-session", runtime: "codex", activity: "working", session_id: "synthetic", dir: root.path)
         store.frames["fixture"] = HostStatus(id: "fixture", units: [unit,

@@ -5,7 +5,7 @@ struct ViewerIntegrationHarness {
     @MainActor static func main() async throws {
         var checks = 0
         func check(_ value: Bool, _ message: String) { checks += 1; precondition(value, message) }
-        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"], feedsEnabled: false)
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1"], feedsEnabled: false)
         store.inventory = [InventoryHost(id: "remote", ssh: "synthetic.invalid", local: false)]
         var unit = Unit(name: "reference", runtime: "codex", activity: "idle", session_id: "synthetic")
         unit.unit_id = "stable-unit"

@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor enum TitleRendering {
     static func run(_ window: NSWindow, output: URL) async throws {
-        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat"], runner: TitleRenderingRunner(), feedsEnabled: false)
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1"], runner: TitleRenderingRunner(), feedsEnabled: false)
         defer { store.shutdown() }
         let title = "Improve search results and keyboard navigation across every conversation in the workspace"
         let units = [

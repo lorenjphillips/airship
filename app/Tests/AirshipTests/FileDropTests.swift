@@ -449,7 +449,8 @@ final class FileDropTests: XCTestCase {
         defer { s.shutdown() }
         var pastes: [String] = []
         _ = observePaste { if let text = $0 { pastes.append(text) } }
-        XCTAssertTrue(s.showsTerminal(target), "Threads open terminal-first")
+        XCTAssertFalse(s.showsTerminal(target), "Threads open chat-first")
+        s.terminalModes[target.id] = true
         let pasteboard = board { $0.writeObjects([fixture.files[0]] as [NSURL]) }
         XCTAssertTrue(s.fileDrops.perform(pasteboard))
         XCTAssertEqual(pastes, [DropPaths.typed([fixture.files[0].path])])

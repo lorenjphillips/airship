@@ -294,7 +294,7 @@ final class NativeChecks {
                 ? [("small", ["AIRSHIP_RENDER_FILES": "4", "AIRSHIP_RENDER_QUICK": "1"]), ("large", [:])]
                 : [("rendering", [:])]
             for (name, settings) in configurations {
-                let environment = ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat", "AIRSHIP_SWITCH_FIXTURE": fixture.path].merging(settings) { _, value in value }
+                let environment = ["AIRSHIP_MOCK": "1", "AIRSHIP_PREVIEW": "1", "AIRSHIP_SWITCH_FIXTURE": fixture.path].merging(settings) { _, value in value }
                 let result = try run([executable.path, work.appendingPathComponent(name + ".json").path], environment: environment, timeout: 300)
                 print(name + "\n" + result.out)
             }
@@ -304,7 +304,7 @@ final class NativeChecks {
         try run(["swiftc", "-parse-as-library", app.appendingPathComponent("Tests/ConversationTranscriptFixture.swift").path, "-o", fixture.path], timeout: 120)
         let executable = URL(fileURLWithPath: binary).appendingPathComponent("Airship-" + work.pathExtension)
         try FileManager.default.copyItem(at: URL(fileURLWithPath: binary).appendingPathComponent("Airship"), to: executable)
-        let result = try run([executable.path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_THREAD_MODE": "chat", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
+        let result = try run([executable.path, work.appendingPathComponent("timings.json").path], environment: ["AIRSHIP_PREVIEW": "1", "AIRSHIP_CONVERSATION_FIXTURE": fixture.path, "AIRSHIP_CONVERSATION_ROOT": work.appendingPathComponent("conversations").path], timeout: 60)
         print(result.out)
     }
 }
