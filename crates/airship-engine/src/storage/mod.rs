@@ -65,8 +65,48 @@ impl fmt::Display for Error {
             Self::Io(_) => formatter.write_str("storage IO failure"),
             Self::Sqlite(_) => formatter.write_str("storage database failure"),
             Self::Json(_) => formatter.write_str("storage serialization failure"),
-            other => write!(formatter, "{other:?}"),
+            Self::Paths(error) => write!(formatter, "{error}"),
+            Self::InvalidRequest(field) => write!(formatter, "Invalid request: {field}"),
+            Self::FieldTooLong(field) => write!(formatter, "{field} is too long"),
+            Self::AnswerForgery => formatter.write_str("That answer does not match the open question"),
+            Self::DeliveryCode(code) => formatter.write_str(delivery_message(code)),
+            Self::AskCap => formatter.write_str("Too many open questions for this unit"),
+            Self::AskCapHost => formatter.write_str("Too many open questions on this host"),
+            Self::IdempotencyConflict(_) => {
+                formatter.write_str("This request id was already used for a different request")
+            }
+            Self::RevisionChanged => formatter.write_str("This changed before the update applied"),
+            Self::StoreBusy => formatter.write_str("Airship is busy; try again in a moment"),
+            Self::SchemaMismatch => formatter.write_str("Stored data has an unexpected format"),
+            Self::MigrationRequired => formatter.write_str("Stored data needs a migration"),
+            Self::NotFound => formatter.write_str("Not found"),
+            Self::Refused => formatter.write_str("Only the operator can do this"),
+            Self::Random => formatter.write_str("Secure random bytes are unavailable"),
+            Self::Closed => formatter.write_str("Airship is shutting down"),
         }
+    }
+}
+
+pub fn delivery_message(code: &str) -> &'static str {
+    match code {
+        "queue_changed" => "The queue changed before this action applied",
+        "queue_delivering" => "That message is already being delivered",
+        "queue_message_not_found" => "That message is no longer queued",
+        "busy" => "The agent is busy; try again in a moment",
+        "timeout" => "Timed out waiting for the agent",
+        "unit_not_found" => "That session no longer exists",
+        "unit_moving" => "That session is moving to another host",
+        "outbox_full" => "Too many messages are waiting; let some deliver first",
+        "operator_only" => "Only the operator can do this",
+        "not_submitted" => "The message was not submitted",
+        "content_too_large" => "The message is too large",
+        "already_answered" => "That question was already answered",
+        "decision_not_found" => "That decision no longer exists",
+        "decision_moving" => "That decision is moving with its session",
+        "decision_delivery_unknown" => "The answer's delivery could not be confirmed",
+        "decision_not_unknown" => "That answer's delivery is already settled",
+        "bad_args" => "The request was not valid",
+        _ => "The request could not be completed",
     }
 }
 impl std::error::Error for Error {}
