@@ -53,6 +53,15 @@ import Foundation
         check(stale.detail(at: now) == "resets in 2h 10m · read 2h ago", "stale detail")
         check(stale.phase(at: now - 7000) == .current, "freshness follows the clock")
         check(stale.phase(at: now + 7900) == .reset && stale.percent(at: now + 7900) == 0, "reset passes without a new frame")
+        let aged = PlanAccount(id: "o", host: "studio", runtime: "claude", name: "work", signedIn: true, windows: [stale])
+        check(UsageSummary.title([aged], at: now) == "Usage · 61% · 2h ago" && UsageSummary.title([aged], at: now - 7000) == "Usage · 61%", "an old peak is marked in the title")
+        check(UsageSummary.title(accounts + [aged], at: now) == "Usage · 100%", "a current peak is not marked")
+        func pulse(_ activity: String, limit: Bool = false) -> UsagePulse {
+            UsagePulse(HostStatus(units: [Unit(id: "u", activity: activity, blocked: limit ? Blocked(kind: "limit") : nil)]))
+        }
+        check(pulse("idle").moved(from: pulse("working")) && UsagePulse(nil).moved(from: pulse("working")), "a finished turn asks for a read")
+        check(pulse("needs_you", limit: true).moved(from: pulse("needs_you")), "a limit block asks for a read")
+        check(!pulse("working").moved(from: pulse("idle")) && !pulse("idle", limit: true).moved(from: pulse("idle", limit: true)), "a quiet frame asks for nothing")
         let legacy = PlanWindow(AccountWindow(id: "7d", used_percent: 40, resets_at: now + 86400), index: 0)
         check(legacy.phase(at: now) == .current && legacy.label == "Weekly" && legacy.detail(at: now) == "resets in 1d", "older services omit freshness")
         let unknown = PlanWindow(AccountWindow(id: "5h", used_percent: nil), index: 0)
@@ -88,6 +97,12 @@ import Foundation
         await board.settle()
         check(board.reading.isEmpty && board.machineReading.isEmpty, "reads settle")
         check(board.machines["studio"]?.tokens == 1200 && board.machineFailures["dead"] != nil, "machine usage is read per machine")
+        let quick = UsageBoard(floor: 0.05)
+        let before = runner.calls.count
+        for _ in 0..<3 { quick.readAccounts(runner: runner, catalog: catalog, hosts: ["studio"], follow: true) }
+        check(runner.calls.count - before <= 1, "a change inside the floor waits")
+        await quick.settle()
+        check(runner.calls.count == before + 2, "changes inside the floor are read once when it ends")
         print("usage: ok")
     }
 }

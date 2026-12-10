@@ -167,7 +167,11 @@ enum UsageSummary {
 
     static func title(_ accounts: [PlanAccount], at now: Double) -> String {
         guard let peak = peak(accounts, at: now) else { return "Usage" }
-        return "Usage · \(Int(peak.rounded()))%"
+        let title = "Usage · \(Int(peak.rounded()))%"
+        let top = accounts.filter { $0.signedIn != false }.flatMap(\.windows).filter { $0.percent(at: now) == peak }
+        guard top.allSatisfy({ $0.phase(at: now) == .stale }) else { return title }
+        let read = top.compactMap(\.observedAt).filter { $0 <= now }.max()
+        return title + " · " + (read.map { UsageFormat.span(now - $0).prefix { $0 != " " } + " ago" } ?? "old")
     }
 
     static func nearLimit(_ accounts: [PlanAccount], at now: Double) -> Bool {
@@ -175,8 +179,23 @@ enum UsageSummary {
     }
 }
 
+struct UsagePulse: Equatable {
+    var working: Set<String> = []
+    var limited: Set<String> = []
+
+    init(_ status: HostStatus?) {
+        for unit in status?.units ?? [] {
+            let key = unit.id ?? unit.displayName
+            if unit.activity == "working" { working.insert(key) }
+            if unit.blocked?.kind == "limit" { limited.insert(key) }
+        }
+    }
+
+    func moved(from old: UsagePulse) -> Bool { !old.working.isSubset(of: working) || !limited.isSubset(of: old.limited) }
+}
+
 @MainActor @Observable final class UsageBoard {
-    static let floor: TimeInterval = 30
+    let floor: TimeInterval
     private(set) var reading: Set<String> = []
     private(set) var failures: [String: Envelope] = [:]
     private(set) var machines: [String: HostUsage] = [:]
@@ -184,11 +203,29 @@ enum UsageSummary {
     private(set) var machineFailures: [String: Envelope] = [:]
     @ObservationIgnored private var readAt: [String: Date] = [:]
     @ObservationIgnored private var tasks: [String: Task<Void, Never>] = [:]
+    @ObservationIgnored private var later: [String: Task<Void, Never>] = [:]
 
-    func readAccounts(runner: any CLIRunner, catalog: LaunchCatalog, hosts: [String], force: Bool = false) {
-        for host in hosts where begin("accounts|" + host, force: force) {
+    init(floor: TimeInterval = 30) { self.floor = floor }
+
+    func readAccounts(runner: any CLIRunner, catalog: LaunchCatalog, hosts: [String], force: Bool = false, follow: Bool = false) {
+        for host in hosts {
+            let key = "accounts|" + host
+            guard begin(key, force: force) else {
+                if follow, later[key] == nil {
+                    let seen = readAt[key]
+                    let wait = max(0, floor - Date().timeIntervalSince(seen ?? .distantPast))
+                    later[key] = Task { [weak self] in
+                        try? await Task.sleep(for: .seconds(wait))
+                        await self?.tasks[key]?.value
+                        guard let self, !Task.isCancelled else { return }
+                        self.later[key] = nil
+                        if self.readAt[key] == seen { self.readAccounts(runner: runner, catalog: catalog, hosts: [host], force: true) }
+                    }
+                }
+                continue
+            }
             reading.insert(host)
-            tasks["accounts|" + host] = Task { [weak self] in
+            tasks[key] = Task { [weak self] in
                 let result = await runner.run(["accounts", "ls"], host: host, timeout: 8)
                 guard let self, !Task.isCancelled else { return }
                 self.reading.remove(host)
@@ -219,16 +256,16 @@ enum UsageSummary {
         }
     }
 
-    func settle() async { for task in Array(tasks.values) { await task.value } }
+    func settle() async { while let task = later.values.first ?? tasks.values.first { await task.value } }
 
     func cancel() {
-        tasks.values.forEach { $0.cancel() }
-        tasks = [:]; reading = []; machineReading = []
+        (Array(tasks.values) + Array(later.values)).forEach { $0.cancel() }
+        tasks = [:]; later = [:]; reading = []; machineReading = []
     }
 
     private func begin(_ key: String, force: Bool) -> Bool {
         guard tasks[key] == nil else { return false }
-        if !force, let last = readAt[key], Date().timeIntervalSince(last) < Self.floor { return false }
+        if !force, let last = readAt[key], Date().timeIntervalSince(last) < floor { return false }
         readAt[key] = Date()
         return true
     }

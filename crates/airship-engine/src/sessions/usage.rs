@@ -43,22 +43,17 @@ fn window(mut value: Value, now: u64) -> Value {
 }
 
 pub(super) fn accounts(connection: &Connection) -> Result<Value> {
-    let mut statement = connection.prepare("SELECT u.runtime,u.data,(SELECT s.env FROM retained_sessions s WHERE s.unit=u.unit AND s.runtime=u.runtime ORDER BY s.observed DESC LIMIT 1) FROM retained_usage u ORDER BY u.observed DESC LIMIT 256")?;
+    let mut statement = connection.prepare(
+        "SELECT account,data FROM retained_account_usage ORDER BY observed DESC LIMIT 256",
+    )?;
     let rows = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Option<String>>(2)?,
-        ))
+        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
     })?;
     let mut accounts: BTreeMap<String, Vec<Value>> = BTreeMap::new();
     for row in rows {
-        let (runtime, data, env) = row?;
-        let env = env
-            .and_then(|env| serde_json::from_str(&env).ok())
-            .unwrap_or_default();
+        let (account, data) = row?;
         accounts
-            .entry(crate::runtimes::accounts::of(&runtime, &env))
+            .entry(account)
             .or_default()
             .push(serde_json::from_str(&data)?);
     }
@@ -142,10 +137,11 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
         let Some(adapter) = ReadAdapter::retained(&reference.runtime) else {
             continue;
         };
+        let id = crate::runtimes::accounts::of(&reference.runtime, &reference.env);
         let projection: Option<String> = connection
             .query_row(
-                "SELECT data FROM retained_usage WHERE unit=?1 AND runtime=?2",
-                params![reference.unit, reference.runtime],
+                "SELECT data FROM retained_account_usage WHERE unit=?1 AND runtime=?2 AND account=?3",
+                params![reference.unit, reference.runtime, id],
                 |row| row.get(0),
             )
             .optional()?;
@@ -158,7 +154,6 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
             &reference.session,
             &projection,
         );
-        let id = crate::runtimes::accounts::of(&reference.runtime, &reference.env);
         let account_key = (
             reference.runtime.clone(),
             account["account"].as_str().unwrap_or_default().to_owned(),

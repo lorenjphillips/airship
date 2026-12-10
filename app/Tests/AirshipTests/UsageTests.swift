@@ -54,7 +54,7 @@ final class UsageTests: XCTestCase {
         XCTAssertEqual(rows[0].note(at: now), .signedOut)
         XCTAssertEqual(rows[1].windows[0].detail(at: now), "resets in 2h 10m · read 2h ago")
         XCTAssertEqual(rows[1].note(at: now), .stale)
-        XCTAssertEqual(UsageSummary.title(rows, at: now), "Usage · 61%")
+        XCTAssertEqual(UsageSummary.title(rows, at: now), "Usage · 61% · 2h ago")
         XCTAssertEqual(rows[1].windows[0].percent(at: now + 8000), 0)
     }
 }

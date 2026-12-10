@@ -23,11 +23,16 @@ struct UsageIndicator: View {
         .popover(isPresented: $showing, arrowEdge: .top) { UsagePanel(board: board, close: { showing = false }).environment(store) }
         .task { board.readAccounts(runner: store.cli, catalog: store.launchCatalog, hosts: store.answeringHosts) }
         .onChange(of: store.hosts) { _, _ in board.readAccounts(runner: store.cli, catalog: store.launchCatalog, hosts: store.answeringHosts) }
+        .onChange(of: store.usagePulses) { old, new in
+            let moved = store.answeringHosts.filter { new[$0]?.moved(from: old[$0] ?? UsagePulse(nil)) == true }
+            board.readAccounts(runner: store.cli, catalog: store.launchCatalog, hosts: moved, follow: true)
+        }
         .onDisappear { board.cancel() }
     }
 }
 
 @MainActor extension AirshipStore {
+    var usagePulses: [String: UsagePulse] { Dictionary(hosts.map { ($0, UsagePulse(frames[$0])) }, uniquingKeysWith: { first, _ in first }) }
     var answeringHosts: [String] { hosts.filter { frames[$0]?.reachable != false } }
     var planAccounts: [PlanAccount] {
         UsageSummary.accounts(launchCatalog.snapshot, hosts: hosts, unreachable: Set(hosts.filter { frames[$0]?.reachable == false }))
