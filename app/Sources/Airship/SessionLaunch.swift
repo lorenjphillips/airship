@@ -72,7 +72,10 @@ struct SavedThreadDraft: Codable, Equatable {
         if let draft = pendingSession, draft.opened == nil {
             if !draft.busy, host != nil || folder != nil {
                 editDraft(draft) { target in
-                    if let host { target.host = host }
+                    if let host, host != target.host {
+                        target.host = host
+                        if folder == nil { target.cwd = ""; target.worktree = false }
+                    }
                     if let folder { target.cwd = folder; target.worktree = false }
                 }
             }
@@ -80,10 +83,10 @@ struct SavedThreadDraft: Codable, Equatable {
             showDraft()
             return
         }
-        let saved = host == nil && folder == nil ? savedDraft() : nil
+        let saved = savedDraft()
         var inherit: (host: String, cwd: String)?
         if host != nil || folder != nil {
-            inherit = (host ?? local ?? "local", folder ?? "")
+            if folder != nil || host != saved?.target.host { inherit = (host ?? local ?? "local", folder ?? "") }
         } else if saved == nil, let (unitHost, unit) = ShellActions.currentUnit(self), let dir = unit.dir, folderAllowed(dir, host: unitHost) {
             inherit = (unitHost, dir)
         }

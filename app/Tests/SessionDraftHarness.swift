@@ -108,13 +108,30 @@ import Foundation
         check(draft.target.model == "alpha-large" && draft.target.effort == "high", "Model and effort are plain fields")
         check(prefs.data(forKey: AirshipStore.draftKey) != nil, "Draft choices and text persist")
         store.closeTerminal(); store.beginNew()
-        let restored = store.pendingSession!
-        check(restored !== draft && restored.text == "Review the project" && restored.target == draft.target, "Close and New restore the unsent draft whole")
-        check(restored.requestID != draft.requestID, "A new draft has its own request id")
+        let reopened = store.pendingSession!
+        check(reopened !== draft && reopened.text == "Review the project" && reopened.target == draft.target, "Close and New restore the unsent draft whole")
+        check(reopened.requestID != draft.requestID, "A new draft has its own request id")
         store.beginNew(host: "studio", folder: "/workspace/other")
-        check(store.pendingSession === restored && restored.target.host == "studio" && restored.target.cwd == "/workspace/other" && restored.text == "Review the project", "New in a folder retargets the open draft and keeps its text")
-        HostMenu.items("build-box", store).first { $0.title == "New Thread Here" }?.action()
-        check(store.pendingSession === restored && restored.target.host == "build-box" && restored.text == "Review the project", "New on a machine preselects it without a remote call and keeps the draft")
+        check(store.pendingSession === reopened && reopened.target.host == "studio" && reopened.target.cwd == "/workspace/other" && reopened.text == "Review the project", "New in a folder retargets the open draft and keeps its text")
+        func newHere(_ host: String) { HostMenu.items(host, store).first { $0.title == "New Thread Here" }?.action() }
+        store.editDraft(reopened) { $0.worktree = true }
+        newHere("studio")
+        check(store.pendingSession === reopened && reopened.target.cwd == "/workspace/other" && reopened.target.worktree, "New on the open draft's own machine leaves its folder alone")
+        let settled = runner.calls.count
+        newHere("build-box")
+        check(store.pendingSession === reopened && reopened.target.host == "build-box" && reopened.target.cwd == "/srv/service" && !reopened.target.worktree && reopened.text == "Review the project",
+              "New on another machine moves the open draft to that machine's own folder and keeps its text")
+        check(!runner.calls.dropFirst(settled).contains { ["start", "stop", "send", "wait", "config"].contains($0.first ?? "") }, "New on a machine starts nothing and waits on nothing")
+        reopened.attach([URL(fileURLWithPath: "/synthetic/brief.md")])
+        store.closeTerminal(); newHere("studio")
+        let moved = store.pendingSession!
+        check(moved !== reopened && moved.text == "Review the project" && moved.attachments.map(\.path) == ["/synthetic/brief.md"] && moved.target.host == "studio" && moved.target.cwd == "/workspace/project",
+              "New on another machine restores the unsent draft that was left and moves it to that machine's own folder")
+        store.editDraft(moved) { $0.cwd = "/workspace/other"; $0.worktree = true }
+        store.closeTerminal(); newHere("studio")
+        let restored = store.pendingSession!
+        check(restored !== moved && restored.target == moved.target && restored.text == "Review the project" && restored.attachments.map(\.path) == ["/synthetic/brief.md"], "New on the left draft's own machine restores it whole")
+        restored.attachments = []
         store.beginNew(host: "studio", folder: "/workspace/other")
         check(!store.folderAllowed("/workspace/.airship/worktrees/project/worker", host: "build-box") && store.folderAllowed("/workspace/project", host: "studio"), "Managed worktrees are never offered as project folders")
         check(store.launchRole("studio") == "orchestrator" && store.launchRole("build-box") == "agent", "The role follows what the machine accepts")
