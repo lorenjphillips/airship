@@ -409,6 +409,11 @@ pub fn resolve_request(
     if !reuse && tip.as_ref().is_some_and(|tip| tip != &base) {
         return Err(invalid("worktree_branch_diverged"));
     }
+    let compare = request
+        .pinned
+        .as_ref()
+        .and_then(|(_, compare)| compare.clone())
+        .or_else(|| request.fetch.is_empty().then(|| base.clone()));
     Ok(Intent {
         source,
         path,
@@ -420,10 +425,7 @@ pub fn resolve_request(
         base: if reuse { tip.unwrap_or(base) } else { base },
         detach: request.detach,
         existing_branch,
-        compare: request
-            .pinned
-            .as_ref()
-            .and_then(|(_, compare)| compare.clone()),
+        compare,
         disposable: false,
         reuse,
         git: executable.to_owned(),

@@ -358,3 +358,57 @@ fn role_workspaces_start_on_fresh_default_and_reuse_only_free_branches() -> Resu
     assert_eq!(detached.runner_base(), Some(fresh.as_str()));
     Ok(())
 }
+
+#[test]
+fn explicit_role_base_is_preserved_for_detached_and_reused_workspaces() -> Result {
+    let fixture = Fixture::new()?;
+    fixture.run(&fixture.source, &["checkout", "-b", "release"])?;
+    let release = fixture.commit_in(&fixture.source, "release base")?;
+    fixture.run(
+        &fixture.source,
+        &["checkout", "-b", "airship/build-release"],
+    )?;
+    let local = fixture.commit_in(&fixture.source, "unpushed build work")?;
+    fixture.run(&fixture.source, &["checkout", "main"])?;
+    fixture.run(
+        &fixture.source,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/main",
+        ],
+    )?;
+    assert_ne!(release, fixture.commit);
+    assert_ne!(release, local);
+    for (name, detach, expected_head) in [
+        ("gate-release", true, &release),
+        ("build-release", false, &local),
+    ] {
+        let request = Request::role(
+            Some("release".into()),
+            Some("airship/build-release".into()),
+            detach,
+            true,
+        );
+        let spec = fixture.spec(fixture.plan(name, &request)?)?;
+        let intent = spec.worktree.as_ref().ok_or("intent")?;
+        assert_eq!(intent.runner_base(), Some(release.as_str()));
+        assert_eq!(&intent.base, expected_head);
+        prepare(&fixture.paths, &spec)?;
+        let cwd = Path::new(&spec.cwd);
+        assert_eq!(&fixture.run(cwd, &["rev-parse", "HEAD"])?, expected_head);
+        assert_eq!(
+            fixture.run(cwd, &["branch", "--show-current"])?,
+            if detach { "" } else { "airship/build-release" }
+        );
+        assert_eq!(
+            fixture.run(cwd, &["rev-list", "--count", &format!("{release}..HEAD")])?,
+            if detach { "0" } else { "1" }
+        );
+    }
+    assert_eq!(
+        fixture.run(&fixture.source, &["rev-parse", "HEAD"])?,
+        fixture.commit
+    );
+    Ok(())
+}
