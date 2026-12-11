@@ -1,5 +1,7 @@
 mod support;
 
+#[path = "live_state/build_workspace.rs"]
+mod build_workspace;
 #[path = "live_state/resolver_workspace.rs"]
 mod resolver_workspace;
 
@@ -233,9 +235,14 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
         ])
     })?;
     let work = fixture.root.join("work");
+    let remote = fixture.root.join("remote.git");
+    let remote = remote.to_str().ok_or("remote path")?;
     for arguments in [
         &["init", "-q", "-b", "main"][..],
         &["commit", "-q", "--allow-empty", "-m", "Synthetic base"],
+        &["init", "-q", "--bare", "-b", "main", remote],
+        &["remote", "add", "origin", remote],
+        &["push", "-q", "origin", "main"],
     ] {
         let status = Command::new("git")
             .args(["-c", "user.name=Fixture"])

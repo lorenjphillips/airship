@@ -24,6 +24,8 @@ pub struct Intent {
     pub compare: Option<String>,
     #[serde(default)]
     pub disposable: bool,
+    #[serde(default)]
+    reuse: bool,
     git: PathBuf,
     common: PathBuf,
     common_identity: (u64, u64),
@@ -41,13 +43,32 @@ pub struct Request {
     #[serde(default)]
     pub compare: Option<String>,
     #[serde(skip)]
+    pub reuse: bool,
+    #[serde(skip)]
     pinned: Option<(String, Option<String>)>,
 }
 
+const DEFAULT_BASE: &str = "@default";
+
 impl Request {
+    pub fn role(base: Option<String>, branch: Option<String>, detach: bool, reuse: bool) -> Self {
+        Self {
+            base: base.or_else(|| Some(DEFAULT_BASE.into())),
+            branch: branch.filter(|_| !detach),
+            detach,
+            reuse,
+            ..Self::default()
+        }
+    }
+
     fn validate(&self) -> storage::Result<()> {
         if self.detach && self.branch.is_some() {
             return Err(invalid("worktree_branch"));
+        }
+        if self.base.as_deref() == Some(DEFAULT_BASE)
+            && (!self.fetch.is_empty() || self.compare.is_some())
+        {
+            return Err(invalid("worktree_fetch"));
         }
         if self.fetch.len() > 1
             || self
@@ -69,6 +90,14 @@ impl Request {
 impl Intent {
     pub(crate) fn source(&self) -> &Path {
         &self.source
+    }
+
+    pub fn runner_base(&self) -> Option<&str> {
+        if self.detach || self.reuse {
+            self.compare.as_deref()
+        } else {
+            Some(&self.base)
+        }
     }
 }
 
@@ -144,6 +173,34 @@ fn locate(
     })
 }
 
+fn default_branch(executable: &Path, source: &Path) -> storage::Result<String> {
+    let head = match git(
+        executable,
+        source,
+        &["symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
+    ) {
+        Ok(head) => head,
+        Err(_) => remote_git(
+            executable,
+            source,
+            &["ls-remote", "--symref", "--", "origin", "HEAD"],
+        )
+        .map_err(|_| invalid("worktree_default_base"))?
+        .lines()
+        .find_map(|line| {
+            line.strip_prefix("ref: ")?
+                .strip_suffix("\tHEAD")
+                .map(String::from)
+        })
+        .ok_or(invalid("worktree_default_base"))?,
+    };
+    head.strip_prefix("refs/remotes/origin/")
+        .or_else(|| head.strip_prefix("refs/heads/"))
+        .filter(|branch| !branch.is_empty() && !branch.starts_with('-'))
+        .map(String::from)
+        .ok_or(invalid("worktree_default_base"))
+}
+
 fn private_refs(path: &Path) -> [String; 2] {
     let hash = crate::operations::hash(path.as_os_str().as_encoded_bytes());
     [
@@ -174,10 +231,17 @@ pub fn fetch(
     executable: &Path,
 ) -> storage::Result<()> {
     request.validate()?;
-    let Some(reference) = request.fetch.first() else {
+    let default = request.base.as_deref() == Some(DEFAULT_BASE);
+    if request.fetch.is_empty() && !default {
         return Ok(());
-    };
+    }
     let location = locate(paths, name, source, executable)?;
+    if default {
+        let branch = default_branch(executable, &location.source)?;
+        request.fetch = vec![format!("refs/heads/{branch}")];
+        request.base = Some("FETCH_HEAD".into());
+    }
+    let reference = request.fetch.first().ok_or(invalid("worktree_fetch"))?;
     git(
         executable,
         &location.source,
@@ -223,7 +287,7 @@ pub fn fetch(
             &location.source,
             &["merge-base", &refs.names[1], &head],
         )?),
-        None => None,
+        None => default.then(|| head.clone()),
     };
     request.pinned = Some((head, compare));
     Ok(())
@@ -283,7 +347,8 @@ pub fn resolve_request(
             &["for-each-ref", "--format=%(refname)", &reference],
         )?
         .is_empty();
-    if existing_branch && request.fetch.is_empty() {
+    let reuse = existing_branch && request.reuse;
+    if existing_branch && request.fetch.is_empty() && !request.reuse {
         return Err(invalid("worktree_exists"));
     }
     if existing_branch
@@ -295,7 +360,7 @@ pub fn resolve_request(
     }
     let base = match (request.base.as_deref(), &request.pinned) {
         (Some("FETCH_HEAD"), Some((head, _))) => head.clone(),
-        (Some("FETCH_HEAD"), None) => return Err(invalid("worktree_fetch")),
+        (Some("FETCH_HEAD" | DEFAULT_BASE), None) => return Err(invalid("worktree_fetch")),
         (Some(base), _) => base.to_owned(),
         (None, _) => {
             let remotes = git(executable, &source, &["remote"])?;
@@ -332,10 +397,23 @@ pub fn resolve_request(
     if ![40, 64].contains(&base.len()) || !base.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(invalid("worktree_base"));
     }
-    if existing_branch && git(executable, &source, &["rev-parse", "--verify", &reference])? != base
-    {
+    let tip = if existing_branch {
+        Some(git(
+            executable,
+            &source,
+            &["rev-parse", "--verify", &reference],
+        )?)
+    } else {
+        None
+    };
+    if !reuse && tip.as_ref().is_some_and(|tip| tip != &base) {
         return Err(invalid("worktree_branch_diverged"));
     }
+    let compare = request
+        .pinned
+        .as_ref()
+        .and_then(|(_, compare)| compare.clone())
+        .or_else(|| request.fetch.is_empty().then(|| base.clone()));
     Ok(Intent {
         source,
         path,
@@ -344,14 +422,12 @@ pub fn resolve_request(
         } else {
             branch
         },
-        base,
+        base: if reuse { tip.unwrap_or(base) } else { base },
         detach: request.detach,
         existing_branch,
-        compare: request
-            .pinned
-            .as_ref()
-            .and_then(|(_, compare)| compare.clone()),
+        compare,
         disposable: false,
+        reuse,
         git: executable.to_owned(),
         common,
         common_identity: identity,

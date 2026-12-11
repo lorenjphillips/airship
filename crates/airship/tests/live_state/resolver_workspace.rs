@@ -6,9 +6,9 @@ use std::{
     process::{Command, Stdio},
 };
 
-type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
+pub(super) type Result<T = ()> = std::result::Result<T, Box<dyn std::error::Error>>;
 
-fn git(cwd: &Path, args: &[&str]) -> Result<String> {
+pub(super) fn git(cwd: &Path, args: &[&str]) -> Result<String> {
     let output = Command::new("git")
         .args([
             "-c",

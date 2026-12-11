@@ -8,16 +8,80 @@ fn failure(failure: storage::Error) -> ErrorRecord {
         "invalid_value"
     };
     let mut record = error(code, format!("Cannot plan worktree: {failure}"));
-    record.hint = Some("Choose a committed repository, an unused --branch and unit name, and --base REF when origin/HEAD is unavailable.".into());
+    record.hint = Some("Run from a committed clone whose origin names its default branch, choose an unused branch and unit name, close the unit holding that branch, or pass --base REF when origin/HEAD is unavailable.".into());
     record
+}
+
+fn slug(reference: &str, fallback: &str) -> String {
+    let mut slug = String::new();
+    for character in reference.chars() {
+        if character.is_ascii_alphanumeric() || character == '_' {
+            slug.push(character.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    let slug = slug
+        .chars()
+        .take(24)
+        .collect::<String>()
+        .trim_end_matches(['-', '_'])
+        .trim_start_matches('_')
+        .to_owned();
+    if slug.is_empty() {
+        fallback.to_owned()
+    } else {
+        slug
+    }
+}
+
+pub(super) fn role_context(role: &str, reference: &str, vars: &Value) -> Value {
+    json!({"role":role,"ref":reference,"slug":slug(reference, role),"vars":vars})
+}
+
+fn role_request(
+    defaults: &Value,
+    context: &Value,
+) -> Result<Option<worktree::Request>, ErrorRecord> {
+    if defaults["strategy"] != "worktree" {
+        return Ok(None);
+    }
+    let invalid = |message: String| {
+        error(
+            "framework_hook_failed",
+            format!("Invalid role workspace: {message}"),
+        )
+    };
+    let field = |key: &str| match &defaults[key] {
+        Value::Null => Ok(None),
+        Value::String(value) => airship_engine::framework::render(value, context)
+            .map(Some)
+            .map_err(|failure| invalid(failure.message)),
+        _ => Err(invalid(format!("{key} must be a string"))),
+    };
+    let reuse = match field("reuse")?.as_deref() {
+        None => false,
+        Some("branch") => true,
+        Some(other) => return Err(invalid(format!("unsupported reuse {other}"))),
+    };
+    Ok(Some(worktree::Request::role(
+        field("base")?,
+        field("branch")?,
+        defaults["detach"].as_bool().unwrap_or(false),
+        reuse,
+    )))
 }
 
 pub(super) fn resolver_request(
     value: &Value,
     defaults: Option<&Value>,
+    lane: Option<&Value>,
 ) -> Result<Option<worktree::Request>, ErrorRecord> {
     if value.is_null() {
-        return Ok(None);
+        return match (defaults, lane) {
+            (Some(defaults), Some(context)) => role_request(defaults, context),
+            _ => Ok(None),
+        };
     }
     let mut request: worktree::Request =
         serde_json::from_value(value.clone()).map_err(|failure| {
@@ -114,11 +178,7 @@ pub(super) async fn resolve(
                 "detach": intent.detach,
             });
             runner.specification["branch"] = json!(intent.branch);
-            runner.specification["base"] = if intent.detach {
-                json!(intent.compare)
-            } else {
-                json!(intent.base)
-            };
+            runner.specification["base"] = json!(intent.runner_base());
         }
         spec.worktree = Some(intent);
         return Ok(());
@@ -188,23 +248,67 @@ mod tests {
         let review = resolver_request(
             &json!({"base":"FETCH_HEAD","fetch":["refs/pull/27/head"],"compare":"main"}),
             Some(&json!({"strategy":"worktree","detach":true})),
+            None,
         )?
         .ok_or_else(|| error("internal", "missing workspace"))?;
         assert!(review.detach);
         assert_eq!(review.base.as_deref(), Some("FETCH_HEAD"));
         assert_eq!(review.fetch, ["refs/pull/27/head"]);
         assert_eq!(review.compare.as_deref(), Some("main"));
-        let resolve = resolver_request(&json!({"base":"FETCH_HEAD","branch":"topic","detach":false,"fetch":["refs/pull/27/head"]}), Some(&json!({"detach":true})))?.ok_or_else(|| error("internal", "missing workspace"))?;
+        let resolve = resolver_request(&json!({"base":"FETCH_HEAD","branch":"topic","detach":false,"fetch":["refs/pull/27/head"]}), Some(&json!({"detach":true})), None)?.ok_or_else(|| error("internal", "missing workspace"))?;
         assert!(!resolve.detach);
         assert_eq!(resolve.branch.as_deref(), Some("topic"));
-        assert!(resolver_request(&Value::Null, None)?.is_none());
+        assert!(resolver_request(&Value::Null, None, None)?.is_none());
         for value in [
             json!("/tmp/foreign"),
             json!({"fetch":"refs/pull/27/head"}),
             json!({"base":7}),
             json!({"path":"/tmp/foreign"}),
         ] {
-            assert!(resolver_request(&value, None).is_err());
+            assert!(resolver_request(&value, None, None).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn lane_roles_request_their_declared_worktree() -> Result<(), ErrorRecord> {
+        let build = json!({"strategy":"worktree","base":"@default","branch":"airship/build-{{slug}}","reuse":"branch"});
+        let context = role_context("build", "Fix the ~flaky~ Test!", &json!({"title":"x"}));
+        let request = resolver_request(&Value::Null, Some(&build), Some(&context))?
+            .ok_or_else(|| error("internal", "missing workspace"))?;
+        assert_eq!(
+            request.branch.as_deref(),
+            Some("airship/build-fix-the-flaky-test")
+        );
+        assert_eq!(request.base.as_deref(), Some("@default"));
+        assert!(request.reuse && !request.detach);
+        let issue = role_context("build", "35", &Value::Null);
+        let request = resolver_request(&Value::Null, Some(&build), Some(&issue))?
+            .ok_or_else(|| error("internal", "missing workspace"))?;
+        assert_eq!(request.branch.as_deref(), Some("airship/build-35"));
+        let gate = json!({"strategy":"worktree","base":"@default","detach":true});
+        let request = resolver_request(
+            &Value::Null,
+            Some(&gate),
+            Some(&role_context("gate", "", &Value::Null)),
+        )?
+        .ok_or_else(|| error("internal", "missing workspace"))?;
+        assert!(request.detach && request.branch.is_none());
+        assert!(resolver_request(&Value::Null, Some(&build), None)?.is_none());
+        assert!(
+            resolver_request(
+                &Value::Null,
+                Some(&json!({"strategy":"caller"})),
+                Some(&context)
+            )?
+            .is_none()
+        );
+        for invalid in [
+            json!({"strategy":"worktree","reuse":"always"}),
+            json!({"strategy":"worktree","branch":"{{missing}}"}),
+            json!({"strategy":"worktree","base":7}),
+        ] {
+            assert!(resolver_request(&Value::Null, Some(&invalid), Some(&context)).is_err());
         }
         Ok(())
     }
