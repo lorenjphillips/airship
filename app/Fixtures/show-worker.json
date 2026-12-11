@@ -5,10 +5,10 @@
   "data": {
     "unit": {
       "name": "worker",
-      "role": "agent",
+      "role": "lane",
       "kind": "session",
       "runtime": "codex",
-      "parent": "coordinator",
+      "parent": "u-coordinator",
       "activity": "working",
       "id": "host-a:worker",
       "host": "host-a",

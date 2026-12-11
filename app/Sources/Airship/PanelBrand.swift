@@ -14,12 +14,13 @@ struct PanelMarkView: View {
 struct WorkingMark: View {
     var height: CGFloat = 11
     var color: Color = P.accent
+    var animated = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let bounds = BrandMark.bounds(.small)
         Group {
-            if reduceMotion || Motion.reduced {
+            if !animated || reduceMotion || Motion.reduced {
                 BrandMarkShape(variant: .small, tight: true).fill(color)
             } else {
                 WorkingMarkLayers(color: NSColor(color))
@@ -118,4 +119,3 @@ struct BrandLockup: View {
         .accessibilityLabel("Airship")
     }
 }
-

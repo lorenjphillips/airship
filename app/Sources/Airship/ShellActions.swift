@@ -283,6 +283,7 @@ import AppKit
             let tree = SidebarTree.tree(host, s)
             if tree.units.contains(where: { $0.displayName == name }) {
                 st.collapsedHosts.remove(host)
+                if tree.isInLanesGroup(name) { st.expandedParents.insert(tree.lanesKey) }
                 var parent = tree.parent(of: name)
                 while let name = parent {
                     st.expandedParents.insert(host + ":" + name)

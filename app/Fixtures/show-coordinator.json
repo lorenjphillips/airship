@@ -12,7 +12,8 @@
       "id": "host-a:coordinator",
       "host": "host-a",
       "dir": "/workspace/project",
-      "session_id": "synthetic-coordinator"
+      "session_id": "synthetic-coordinator",
+      "unit_id": "u-coordinator"
     },
     "spec": {
       "argv": [
