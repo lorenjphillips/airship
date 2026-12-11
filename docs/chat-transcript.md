@@ -6,6 +6,8 @@ Retain at most 500 displayed events (400 plus 100 rows of slack) and 400 deferre
 
 If backward paging or deferred-event overflow drops a part of the live tail, automatic follow stays in browsing mode. Jump to latest restarts the follower with a fresh tail page. This avoids displaying disconnected history as one continuous range. The existing eight-conversation / 3,200-row / 16 MiB inactive-cache eviction policy remains in effect. Individual full messages can still be large; these limits bound retained event counts rather than promise a fixed process RSS.
 
+PR #43 resolution: Return to latest clears browsing before reopening both search context and an evicted live tail. A search hit may belong to the current session, so session equality cannot distinguish its retained older page from a fresh tail; leaving browsing enabled would defer the replacement page and keep `needsLatest` set. Both paths share the reset and reopen operation. The session-level recovery harness exercises current-session search, six backward pages that evict the tail, and Return to latest for both synthetic runtimes; it also covers the same eviction without search context. It requires the fresh tail to replace retained older rows with no deferred events, browsing state or latest-page requirement left behind.
+
 Spacing is cached in unscaled points when row membership or kinds change. Text-only streaming updates preserve both row identities and the spacing cache; zoom applies at rendering time. Find indexes matching event IDs when results change, so the history-hit fallback does not rescan transcript text in the view body.
 
 Audit: Finder had intrinsic vertical sizing around its lazy scroll view; it now uses its configured viewport height. Compact conversation search now also has an explicit viewport. CommandPalette and SlashPopup already have explicit list heights, so their scroll layouts need no change.
@@ -21,3 +23,9 @@ Validation:
 - The isolated SwiftPM app build passed using disposable homes, private caches and the native check sandbox. Build-script syntax and diff whitespace checks passed. Release packaging remains untested because this host lacks SDK 26.
 
 Visual confirmation and symbolication of a future hang remain release-host checks; no GUI tests ran on this contributor machine.
+
+PR #43 resolution validation:
+
+- `AIRSHIP_TEST_NO_SERVICES=1 make check-app` passed.
+- `AIRSHIP_TEST_NO_SERVICES=1 app/Tests/check.sh full` passed, including 116 transcript recovery checks and 690 conversation lifecycle checks, using disposable homes and synthetic transcript processes without GUI tests.
+- The first repository check exceeded the existing ChatSession line-count ratchet; the shared branch now reduces the file by one line. A subsequent two-thread run timed out in `first_prompt_titles_a_thread_before_its_session_binds` waiting for synthetic idle state. Both title tests passed alone with one test thread; `AIRSHIP_TEST_NO_SERVICES=1 RUST_TEST_THREADS=1 make check` then passed in full, including scrub. Final `make lint` and `git diff --check` passed.

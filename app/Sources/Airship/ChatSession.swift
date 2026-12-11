@@ -346,8 +346,7 @@ import Observation
         } else { rejectRead(result) }
     }
     func latest(_ target: TermTarget, store: AirshipStore) async {
-        if contextSession != nil { store.historyHit = nil; await open(target, store: store); return }
-        if history.needsLatest { history.resume(); await open(target, store: store); return }
+        if contextSession != nil || history.needsLatest { store.historyHit = nil; history.resume(); await open(target, store: store); return }
         history.follow(); observeInputs(target: target)
     }
     func earlier(_ target: TermTarget, store: AirshipStore) async {
