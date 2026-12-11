@@ -152,8 +152,22 @@ struct SidebarHostSection: View {
             if status == nil {
                 HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Loading…").foregroundStyle(P.text2) }
             } else {
-                ForEach(rows, id: \.key) { entry in
+                ForEach(rows.filter { !$0.row.inLanesGroup }, id: \.key) { entry in
                     unitRow(entry.row, selected: selected, stale: stale, attention: attention[entry.row.unit.displayName, default: 0] + (entry.row.unit.blocked != nil ? 1 : 0))
+                }
+                let tree = SidebarTree.tree(host, store)
+                if (!store.filterActive && !tree.unownedLanes.isEmpty) || rows.contains(where: { $0.row.inLanesGroup }) {
+                    HStack(spacing: 8) {
+                        Text("Lanes").font(AType.small.font).foregroundStyle(P.text2)
+                        Spacer(minLength: 4)
+                        SidebarDisclosure(open: store.filterActive || shell.expandedParents.contains(tree.lanesKey), label: "Lanes") {
+                            if !shell.expandedParents.insert(tree.lanesKey).inserted { shell.expandedParents.remove(tree.lanesKey) }
+                        }
+                    }
+                    .listRowBackground(Color.clear)
+                    ForEach(rows.filter { $0.row.inLanesGroup }, id: \.key) { entry in
+                        unitRow(entry.row, selected: selected, stale: stale, attention: attention[entry.row.unit.displayName, default: 0] + (entry.row.unit.blocked != nil ? 1 : 0))
+                    }
                 }
                 ForEach(arriving(status), id: \.id) { move in
                     Label {
@@ -257,7 +271,7 @@ struct UnitSidebarRow: View, Equatable {
     var body: some View {
         let index = store.showNumbers ? SidebarTree.visibleUnits(store).firstIndex { $0.0 == host && $0.1.displayName == unit.displayName } : nil
         HStack(spacing: 8) {
-            StatusGlyph(info: ActivityInfo(activity, reason: unit.reason, since: activitySince, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil))
+            StatusGlyph(info: ActivityInfo(activity, reason: unit.reason, since: activitySince, runtime: unit.runtime, staleNote: stale ? "Host not reporting" : nil), role: unit.roleName)
             HStack(spacing: 6) {
                 Text(unit.visibleTitle).help(unit.visibleTitle + " · " + unit.displayName).accessibilityLabel(unit.visibleTitle + " · " + unit.displayName).font(.appSystem(size: 13, weight: .regular)).lineLimit(1).truncationMode(.tail)
                     .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
@@ -270,7 +284,7 @@ struct UnitSidebarRow: View, Equatable {
                 }
                 if childCount > 0 {
                     Text(String(childCount)).font(.appSystem(size: 11)).monospacedDigit().foregroundStyle(P.text3)
-                    SidebarDisclosure(open: ShellState.shared.expandedParents.contains(host + ":" + unit.displayName), label: unit.visibleTitle) {
+                    SidebarDisclosure(open: store.filterActive || ShellState.shared.expandedParents.contains(host + ":" + unit.displayName), label: unit.visibleTitle) {
                         let key = host + ":" + unit.displayName
                         if !ShellState.shared.expandedParents.insert(key).inserted { ShellState.shared.expandedParents.remove(key) }
                     }
@@ -526,26 +540,6 @@ struct PaneSidebarRow: View {
         [AMenuItem("New thread…", key: Shortcuts.key(.new)) { store.beginNew() },
          AMenuItem("Start as lane…") { store.beginNew(lane: true) },
          AMenuItem("Add Machine…", key: Shortcuts.key(.addHost), separatorBefore: true) { store.sheet = .addHost }]
-    }
-}
-
-struct SidebarDisclosure: View {
-    let open: Bool
-    let label: String
-    let action: () -> Void
-    @FocusState private var focused: Bool
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "chevron.right").font(.appSystem(size: 9, weight: .medium))
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .foregroundStyle(P.text3).frame(width: 20, height: Space.scaled(24))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).focused($focused).focusEffectDisabled().focusRing(focused)
-        .onKeyPress(.leftArrow) { if open { action() }; return .handled }
-        .onKeyPress(.rightArrow) { if !open { action() }; return .handled }
-        .accessibilityLabel((open ? "Collapse " : "Expand ") + label)
-        .help((open ? "Collapse " : "Expand ") + label)
     }
 }
 

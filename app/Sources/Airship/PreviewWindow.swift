@@ -203,7 +203,7 @@ import AppKit
                 let response = await s.cli.run(["programmatic-tree"], host: nil)
                 let host = firstHost(s)
                 s.frames[host]?.units = response.data?["units"]?.decode([Unit].self)
-                ShellState.shared.expandedParents = state == "tree" ? [host + ":coordinator", host + ":worker"] : []
+                ShellState.shared.expandedParents = state == "tree" ? [host + ":coordinator", host + ":worker", host + ":@lanes"] : []
                 let name = state == "command" ? "command" : state == "finished" ? "finished" : state == "tree" ? "coordinator" : "worker"
                 if state == "unavailable" {
                     (s.cli as? MockCLI)?.useChatResponse("transcript", .success(.object(["events": .array([]), "reason": .string("transcript_missing")])))

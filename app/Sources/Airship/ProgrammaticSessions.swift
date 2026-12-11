@@ -16,21 +16,25 @@ struct SessionTree {
         var unit: Unit
         var depth: Int
         var childCount: Int
+        var inLanesGroup = false
     }
     let units: [Unit]
     let host: String
     private var parents: [String: String] {
         let names = Set(units.map(\.displayName))
+        let orchestrators = Set(units.filter { $0.roleName == "orchestrator" }.map(\.displayName))
+        let identities = Dictionary(units.compactMap { unit in unit.unit_id.map { ($0, unit.displayName) } }, uniquingKeysWith: { first, _ in first })
         var links: [String: String] = [:]
         for unit in units {
-            guard let raw = unit.parent else { continue }
+            guard unit.roleName != "orchestrator", let raw = unit.parent else { continue }
             let name: String
             if raw.contains(":") {
                 let parts = raw.split(separator: ":", maxSplits: 1).map(String.init)
                 guard parts.count == 2, parts[0] == host else { continue }
                 name = parts[1]
             } else { name = raw }
-            if name != unit.displayName && names.contains(name) { links[unit.displayName] = name }
+            let resolved = identities[name] ?? name
+            if resolved != unit.displayName && names.contains(resolved) { links[unit.displayName] = resolved }
         }
         let original = links
         for name in original.keys {
@@ -40,31 +44,58 @@ struct SessionTree {
                 cursor = original[current]
             }
         }
+        for unit in units where unit.roleName == "lane" {
+            var cursor = links[unit.displayName]
+            var owned = false
+            while let name = cursor {
+                if orchestrators.contains(name) { owned = true; break }
+                cursor = links[name]
+            }
+            if !owned { links[unit.displayName] = nil }
+        }
         return links
     }
     func parent(of name: String) -> String? { parents[name] }
+    var lanesKey: String { host + ":@lanes" }
+    var unownedLanes: [Unit] {
+        let links = parents
+        return units.filter { $0.roleName == "lane" && links[$0.displayName] == nil }
+    }
+    func isInLanesGroup(_ name: String) -> Bool {
+        let links = parents
+        var root = name
+        while let parent = links[root] { root = parent }
+        return unownedLanes.contains { $0.displayName == root }
+    }
     func rows(expanded: Set<String>, matching: ((Unit) -> Bool)? = nil) -> [Row] {
         let links = parents
         func ordered(_ rows: [Unit]) -> [Unit] {
             let ranks = ["orchestrator": 0, "lane": 1, "agent": 2]
             return rows.sorted { (ranks[$0.roleName, default: 3], $0.displayName) < (ranks[$1.roleName, default: 3], $1.displayName) }
         }
-        if let matching { return ordered(units.filter(matching)).map { Row(unit: $0, depth: 0, childCount: 0) } }
+        var included = Set(units.filter { matching?($0) ?? true }.map(\.displayName))
+        for name in included {
+            var cursor = links[name]
+            while let parent = cursor { included.insert(parent); cursor = links[parent] }
+        }
         var children: [String: [Unit]] = [:]
         var roots: [Unit] = []
-        for unit in units {
+        for unit in units where included.contains(unit.displayName) {
             if let parent = links[unit.displayName] { children[parent, default: []].append(unit) }
             else { roots.append(unit) }
         }
         var result: [Row] = []
-        func visit(_ unit: Unit, depth: Int) {
+        func visit(_ unit: Unit, depth: Int, inLanesGroup: Bool = false) {
             let nested = children[unit.displayName] ?? []
-            result.append(Row(unit: unit, depth: depth, childCount: nested.count))
-            if expanded.contains(host + ":" + unit.displayName) {
-                for child in ordered(nested) { visit(child, depth: depth + 1) }
+            result.append(Row(unit: unit, depth: depth, childCount: nested.count, inLanesGroup: inLanesGroup))
+            if matching != nil || expanded.contains(host + ":" + unit.displayName) {
+                for child in ordered(nested) { visit(child, depth: depth + 1, inLanesGroup: inLanesGroup) }
             }
         }
-        for root in ordered(roots) { visit(root, depth: 0) }
+        for root in ordered(roots) where root.roleName != "lane" { visit(root, depth: 0) }
+        if matching != nil || expanded.contains(lanesKey) {
+            for root in ordered(roots) where root.roleName == "lane" { visit(root, depth: 1, inLanesGroup: true) }
+        }
         return result
     }
 }

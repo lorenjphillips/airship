@@ -86,22 +86,38 @@ struct ActivityInfo {
     }
 }
 
+struct SessionIndicator {
+    var role: String?
+    var activity: Activity
+    var stale = false
+    var working: Bool { !stale && [.working, .starting, .refreshing].contains(activity) }
+    var logo: Bool { role == "orchestrator" || (role != "lane" && working) }
+    func pulses(reduceMotion: Bool) -> Bool { role == "lane" && activity == .working && !stale && !reduceMotion }
+    var label: String {
+        [role == "orchestrator" ? "Orchestrator" : role == "lane" ? "Lane" : nil, activity.title].compactMap { $0 }.joined(separator: " · ")
+    }
+}
+
 struct StatusGlyph: View {
     let info: ActivityInfo
-    private var working: Bool { info.staleNote == nil && [.working, .starting, .refreshing].contains(info.activity) }
+    var role: String? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private var indicator: SessionIndicator { SessionIndicator(role: role, activity: info.activity, stale: info.staleNote != nil) }
 
     var body: some View {
         Group {
-            if working {
-                WorkingMark(height: 9, color: info.activity.color)
+            if indicator.logo {
+                WorkingMark(height: 9, color: info.activity.color, animated: indicator.working)
             } else {
-                Circle().fill(info.activity.color).opacity(info.staleNote != nil ? 0.45 : 1).frame(width: 6, height: 6)
+                ADot(color: info.activity.color, size: 6, pulse: indicator.pulses(reduceMotion: reduceMotion || Motion.reduced))
             }
         }
+        .opacity(info.staleNote != nil ? 0.45 : 1)
         .frame(width: 16, height: 16)
         .contentShape(Rectangle())
         .help(info.tooltip)
-        .accessibilityLabel(info.tooltip)
+        .accessibilityLabel(indicator.label)
+        .accessibilityHint(info.tooltip)
     }
 }
 
