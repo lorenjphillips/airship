@@ -96,7 +96,7 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-Veja o [uso de casks locais](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). O DMG e o cask dependem de um release assinado publicado; artefatos de sem assinatura são para desenvolvimento. Compilar do código-fonte exige Swift 6.2+ e o SDK do macOS 26+; os testes do app e releases universais exigem o Xcode completo:
+Veja o [uso de casks locais](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). O DMG e o cask dependem de um release assinado publicado; artefatos sem assinatura são para desenvolvimento. Compilar do código-fonte exige Swift 6.2+ e o SDK do macOS 26+; os testes do app e releases universais exigem o Xcode completo:
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
