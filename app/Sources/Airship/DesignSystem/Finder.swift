@@ -67,8 +67,7 @@ struct AFinder<Footer: View>: View {
                         }
                         .padding(.vertical, Space.x4)
                     }
-                    .frame(maxHeight: listHeight)
-                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(height: listHeight)
                     .onChange(of: state.index) { _, index in if items.indices.contains(index) { proxy.scrollTo(items[index].id) } }
                 }
             }

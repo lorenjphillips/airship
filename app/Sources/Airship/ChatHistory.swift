@@ -68,6 +68,14 @@ final class ChatPreparation: @unchecked Sendable {
     static let limit = 400
     static let slack = 100
     private(set) var items: [ChatItem] = []
+    private(set) var gaps: [String: Double] = [:]
+    private(set) var recoveryAnchor: String?
+    private(set) var needsLatest = false
+    var canPage: Bool { before != nil || recoveryAnchor != nil }
+    var earlierArguments: [String] {
+        if let recoveryAnchor { return ["--around", recoveryAnchor] }
+        return before.map { ["--before", $0] } ?? []
+    }
     private var indices: [String: Int] = [:]
     private var held: [TranscriptEvent] = []
     private var anchors: [String: String] = [:]
@@ -99,13 +107,16 @@ final class ChatPreparation: @unchecked Sendable {
 
     func reset() {
         items = []; indices = [:]; held = []; anchors = [:]; anchorAttempt = 0; expanded = []
-        scrollAnchor = nil
+        scrollAnchor = nil; recoveryAnchor = nil; needsLatest = false; gaps = [:]
         before = nil; browsing = false; revision += 1; epoch += 1; session = nil
     }
 
     func browse() { browsing = true }
 
+    func resume() { browsing = false }
+
     func follow() {
+        guard !needsLatest else { return }
         let waiting = held
         guard browsing || !waiting.isEmpty else { return }
         browsing = false; held = []
@@ -123,28 +134,35 @@ final class ChatPreparation: @unchecked Sendable {
     func apply(_ events: [TranscriptEvent], earlier: Bool = false) {
         var additions: [ChatItem] = []
         var changed = false
+        var rhythmChanged = false
+        if browsing && !earlier && events.count > Self.limit { needsLatest = true }
         let window = earlier ? Array(events.prefix(Self.limit)) : Array(events.suffix(Self.limit))
         let latest = Dictionary(window.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var processed = Set<String>()
         for raw in window {
             guard processed.insert(raw.id).inserted, let event = latest[raw.id] else { continue }
             if let index = indices[event.id] {
-                if !items[index].event.sameContent(as: event) { items[index].update(event); preparations += 1; changed = true }
+                if !items[index].event.sameContent(as: event) { rhythmChanged = rhythmChanged || items[index].kind != event.kind; items[index].update(event); preparations += 1; changed = true }
             } else if browsing && !earlier {
                 if let waiting = held.firstIndex(where: { $0.id == event.id }) { held[waiting] = event } else { held.append(event) }
             } else {
                 additions.append(ChatItem(event)); preparations += 1; changed = true
             }
         }
-        if held.count > Self.limit { held.removeFirst(held.count - Self.limit) }
+        if held.count > Self.limit { held.removeFirst(held.count - Self.limit); needsLatest = true }
         guard changed else { return }
         let count = items.count
         if !additions.isEmpty {
             if earlier { items.insert(contentsOf: additions, at: 0) }
             else { items.append(contentsOf: additions) }
         }
+        if earlier && items.count > Self.limit + Self.slack {
+            items.removeLast(items.count - Self.limit - Self.slack)
+            needsLatest = true
+        }
         if !earlier && !browsing { trim() }
         if !additions.isEmpty || items.count != count { reindex() }
+        if rhythmChanged && additions.isEmpty { refreshGaps() }
         revision += 1
     }
 
@@ -159,19 +177,27 @@ final class ChatPreparation: @unchecked Sendable {
             preparations += 1
             return ChatItem(event)
         }
+        recoveryAnchor = nil; needsLatest = false
         reindex()
         expanded = expanded.filter { indices[$0] != nil }
         anchors = [:]; anchorAttempt = 0; epoch += 1; session = page.session_id
         learn(page)
-        before = page.before; browsing = false; held = []; revision += 1
+        before = page.before
+        if (page.events?.count ?? 0) > Self.limit { before = nil; recoveryAnchor = items.first?.id }
+        browsing = false; held = []; revision += 1
+    }
+
+    func prepend(_ page: TranscriptPage) {
+        apply(page.events ?? [], earlier: true)
+        before = page.before; recoveryAnchor = nil; learn(page)
     }
 
     func learn(_ page: TranscriptPage) {
-        if let before = page.before, let first = page.events?.first?.id { anchors[first] = before }
+        if let before = page.before, let first = page.events?.first?.id, indices[first] != nil { anchors[first] = before }
     }
 
     var wantsAnchor: Bool {
-        !browsing && items.count - Self.limit > Self.slack && items.count >= anchorAttempt + Self.slack
+        !browsing && items.count - Self.limit >= Self.slack && items.count >= anchorAttempt + Self.slack
     }
 
     func anchorRequested() { anchorAttempt = items.count }
@@ -187,14 +213,36 @@ final class ChatPreparation: @unchecked Sendable {
     private func trim(force: Bool = false) {
         let overflow = items.count - Self.limit
         guard overflow > 0, force || overflow > Self.slack else { return }
-        guard let (id, index) = anchors.compactMap({ id, _ in indices[id].map { (id, $0) } }).filter({ $0.1 > 0 && $0.1 <= overflow }).max(by: { $0.1 < $1.1 }),
-              let token = anchors[id] else { return }
-        for item in items.prefix(index) { expanded.remove(item.id); anchors.removeValue(forKey: item.id) }
-        items.removeFirst(index)
-        before = token; anchorAttempt = 0
+        let boundary = anchors.compactMap { id, token in indices[id].map { ($0, token) } }
+            .filter { $0.0 > 0 && $0.0 <= overflow && $0.0 >= overflow - Self.slack }.max { $0.0 < $1.0 }
+        let count = boundary?.0 ?? overflow
+        items.removeFirst(count)
+        before = boundary?.1
+        recoveryAnchor = boundary == nil ? items.first?.id : nil
+        anchorAttempt = 0
     }
 
     private func reindex() {
         indices = Dictionary(items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        expanded = expanded.filter { indices[$0] != nil }
+        anchors = anchors.filter { indices[$0.key] != nil }
+        refreshGaps()
+    }
+
+    private func refreshGaps() {
+        gaps = Dictionary(uniqueKeysWithValues: items.enumerated().map { index, item in
+            (item.id, Self.gap(after: item.kind, before: index + 1 < items.count ? items[index + 1].kind : nil))
+        })
+    }
+
+    static func gap(after kind: String?, before next: String?) -> Double {
+        let step = kind == "tool" || kind == "thinking"
+        let nextStep = next == "tool" || next == "thinking"
+        guard let next else { return step ? 12 : 20 }
+        if kind == "user" || next == "user" { return 24 }
+        if kind == "notice" || next == "notice" { return 16 }
+        if step && nextStep { return 6 }
+        if step || nextStep { return 14 }
+        return 18
     }
 }

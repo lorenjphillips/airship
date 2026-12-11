@@ -38,6 +38,7 @@ struct ChatPane: View {
     @Environment(AirshipStore.self) private var store
     let term: TermTarget
     @Bindable var chat: ChatSession
+    @State private var viewportHeight: CGFloat = 600
     @State private var atBottom = true
     @State private var userScrolling = false
     @State private var pinTop = false
@@ -60,9 +61,9 @@ struct ChatPane: View {
     private var activity: String? { store.activityForDisplay(term.host, term.target)?.value ?? unit?.activity }
 
     var body: some View {
-        GeometryReader { geometry in
-            let transcriptFloor = min(Space.scaled(120), geometry.size.height * 0.25)
-            let prompt = promptHeight(geometry.size.height)
+        Group {
+            let transcriptFloor = min(Space.scaled(120), viewportHeight * 0.25)
+            let prompt = promptHeight(viewportHeight)
             VStack(spacing: 0) {
                 if chat.find.open { ConversationFindBar(term: term, find: chat.find) }
                 if chat.contextSession != nil {
@@ -78,14 +79,14 @@ struct ChatPane: View {
                             if let hit = store.historyHit { Task { await chat.showHit(hit, target: term, store: store) } }
                         }).padding(.horizontal, Space.x24)
                     }
-                    if let hit = store.historyHit, !chat.history.items.contains(where: { $0.id == hit.event_id && !FindText.ranges(FindText.content($0.event), chat.find.query).isEmpty }) {
+                    if let hit = store.historyHit, !chat.find.matchedEvents.contains(hit.event_id) {
                         Text(FindText.snippet(hit, query: chat.find.query)).textStyle(.small).foregroundStyle(P.text2)
                             .lineLimit(3).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, Space.x24).padding(.vertical, Space.x4)
                     }
                 }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
-                        if chat.history.before != nil {
+                        if chat.history.canPage {
                             AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm, help: Shortcuts.help("Earlier history", .chatEarlier)) { page() }
                                 .frame(maxWidth: .infinity)
                         }
@@ -97,7 +98,7 @@ struct ChatPane: View {
                                 Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
                             }.frame(maxWidth: .infinity, minHeight: 200, alignment: .center).padding(.top, 32)
                         }
-                        let gaps = ChatRhythm.gaps(chat.history.items)
+                        let gaps = chat.history.gaps
                         let expanded = chat.history.expanded
                         let previewExpanded = store.chatPreviewExpanded
                         let findQuery = chat.find.open ? chat.find.query : ""
@@ -105,7 +106,7 @@ struct ChatPane: View {
                         ForEach(chat.history.items) { item in
                             ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch?.range : nil, onToggle: { toggle(item.id) }) {
                                 Task { await chat.full(item.event, target: term, store: store) }
-                            }.equatable().padding(.bottom, gaps[item.id] ?? Space.scaled(18)).id(item.id)
+                            }.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18))).id(item.id)
                         }
                         if let notice = chat.interruptNotice {
                             ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice")
@@ -126,7 +127,8 @@ struct ChatPane: View {
                     .padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
                     .frame(maxWidth: .infinity)
                 }
-                .compositingGroup().clipped()
+                .frame(minHeight: 0, maxHeight: .infinity)
+                .clipped()
                 .padding(.top, 1)
                 .scrollPosition($position)
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
@@ -179,14 +181,15 @@ struct ChatPane: View {
                             .padding(.bottom, 8)
                     }
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                Group {
                     if chat.contextSession == nil && !store.canCompose(term) { readOnlyFooter.background(P.canvas) }
-                    if chat.contextSession == nil && store.canCompose(term) { dock(prompt: prompt, noticeLimit: max(100, geometry.size.height - prompt - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, geometry.size.height - prompt - 120)))
+                    if chat.contextSession == nil && store.canCompose(term) { dock(prompt: prompt, noticeLimit: max(100, viewportHeight - prompt - 110 - transcriptFloor - (working ? 36 : 0)), popupLimit: max(80, min(300, viewportHeight - prompt - 120)))
                         .background(P.canvas) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
         .background(P.canvas)
         .clipped()
         .accessibilityLabel("Conversation with \(store.displayTitle(term))")
@@ -210,8 +213,15 @@ struct ChatPane: View {
         }
     }
     private func page() {
-        guard !chat.paging, chat.history.before != nil else { return }
-        Task { await chat.earlier(term, store: store) }
+        guard !chat.paging, chat.history.canPage else { return }
+        let history = chat.history
+        let anchor = history.scrollAnchor ?? history.items.first?.id
+        Task {
+            await chat.earlier(term, store: store)
+            guard chat.history === history else { return }
+            let retained = history.items.contains { $0.id == anchor }
+            if let target = retained ? anchor : history.items.first?.id { position.scrollTo(id: target, anchor: .top) }
+        }
     }
     private func toggle(_ id: String) {
         pinTop = true

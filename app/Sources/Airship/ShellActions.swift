@@ -56,7 +56,7 @@ import AppKit
         case .interruptTurn: return s.terminal.map { s.canCompose($0) } == true && chatLive(s) && s.historyHit == nil && s.chat.contextSession == nil && !s.chat.interrupting && currentUnit(s)?.1.activity == "working" && currentUnit(s)?.1.interrupt_supported != false
         case .chatSend: return (draftOpen(s) && s.pendingSession?.hasText == true) || s.terminal.map { s.chat.canSubmit($0, store: s) } == true && chatLive(s)
         case .chatLatest: return chatLive(s) && !s.chat.loading
-        case .chatEarlier: return chatLive(s) && s.chat.history.before != nil && !s.chat.paging
+        case .chatEarlier: return chatLive(s) && s.chat.history.canPage && !s.chat.paging
         case .copyLastReply: return chatLive(s) && lastReply(s) != nil
         case .toolToggle: return chatLive(s) && s.chat.history.items.contains { $0.event.kind == "tool" }
         case .sessionNext, .sessionPrevious: return draftOpen(s) || chatLive(s) && s.terminal.flatMap { s.unitForDisplay($0) } != nil

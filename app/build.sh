@@ -71,7 +71,7 @@ for arch in "${target_archs[@]}"; do
   seen_archs+=("$arch")
 done
 for arch in "${target_archs[@]}"; do
-  build_flags=(-c release --build-system native --product Airship --arch "$arch" --scratch-path "$PWD/.build/dist/$arch" --jobs "$build_jobs")
+  build_flags=(-c release -Xswiftc -g --build-system native --product Airship --arch "$arch" --scratch-path "$PWD/.build/dist/$arch" --jobs "$build_jobs")
   # The compiler wrapper overlays accessors without changing SwiftPM inputs.
   # Keep unchanged accessors and objects so a warm build stays incremental.
   swift build "${build_flags[@]}"
@@ -91,6 +91,7 @@ else
   lipo -create "${executables[@]}" -output "$stage/Contents/MacOS/$app_name"
 fi
 lipo "$stage/Contents/MacOS/$app_name" -verify_arch "${target_archs[@]}"
+xcrun dsymutil "$stage/Contents/MacOS/$app_name" -o "$stage.dSYM"
 cp Resources/Airship.icns Resources/Terminal-Licenses.txt Resources/THIRD_PARTY_NOTICES.txt "$stage/Contents/Resources/"
 for resource_bundle in "$bin_dir"/*.bundle(N); do
   cp -R "$resource_bundle" "$stage/Contents/Resources/"

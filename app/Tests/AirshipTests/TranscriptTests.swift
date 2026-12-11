@@ -102,11 +102,13 @@ final class TranscriptTests: XCTestCase {
         XCTAssertEqual(history.items.count, ChatHistory.limit)
         XCTAssertEqual(history.items.last?.id, "live-overflow")
         XCTAssertEqual(history.items.first?.id, "event-101")
-        XCTAssertEqual(history.before, "scope:42:event-101", "paging back resumes exactly where the window was trimmed")
+        XCTAssertNil(history.before)
+        XCTAssertEqual(history.earlierArguments, ["--around", "event-101"])
         let unknown = ChatHistory()
         unknown.replace(TranscriptPage(session_id: "session", events: events))
         for index in 0...ChatHistory.slack { unknown.apply([TranscriptEvent(id: "live-\(index)", kind: "assistant", text: "Live")]) }
-        XCTAssertEqual(unknown.items.count, ChatHistory.limit + ChatHistory.slack + 1, "no trim without a cursor to page back with")
+        XCTAssertEqual(unknown.items.count, ChatHistory.limit)
+        XCTAssertEqual(unknown.earlierArguments, ["--around", unknown.items[0].id])
     }
     func testRereadEventsWithNewBindingFieldsDoNotInvalidateRows() {
         let history = ChatHistory()
