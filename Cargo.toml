@@ -6,6 +6,7 @@ resolver = "3"
 version = "1.0.0"
 edition = "2024"
 rust-version = "1.99.1"
+license = "MIT"
 
 [workspace.dependencies]
 notify = "=8.2.1"
