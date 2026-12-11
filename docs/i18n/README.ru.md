@@ -46,7 +46,7 @@
 
 ## Возможности
 
-- **Агенты продолжают работать.** Управляйте сеансами (юнитами) в tmux на macOS и Linux локально или по ssh. Без ретранслятора, аккаунта Airship и демона Airship.
+- **Агенты продолжают работать.** Управляйте сеансами (юнитами) в tmux на macOS и Linux локально или по ssh. На каждом хосте работает локальная служба Airship; ретранслятор и аккаунт Airship не нужны.
 - **Работайте в нативном чате.** Читайте переписку, изучайте diff инструментов и отвечайте на запросы подтверждения прямо в чате. Терминал доступен в один клик. Просматривайте локальные файлы и перетаскивайте их в чат; загрузка на удалённый хост идёт через CLI.
 - **Видите всё, что требует внимания.** Решения человека, запросы разрешений и ошибки собраны в одном списке. Агенты рекомендуют, люди отвечают, ответы передаются дословно.
 - **Распределяйте работу между машинами.** Размещайте юниты с учётом свободных ресурсов, используйте Git worktree и переносите рабочие каталоги, сеансы и решения между хостами с предварительными проверками, проверкой назначения и откатом, когда это безопасно.
@@ -74,7 +74,7 @@ airship init --dry-run
 airship init
 ```
 
-Используйте `init --no-scheduler`, чтобы запускать tick самостоятельно. Последующие `init` сохраняют этот выбор; `init --scheduler` снова включает планировщик. Настройка записывает интеграции в `~/.airship/install.json`. `uninstall --keep-data` удаляет записанные и не изменённые интеграции и отказывается удалять работающие юниты без явного запроса. См. [настройку и удаление](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
+Используйте `init --no-scheduler`, чтобы запускать tick самостоятельно. Последующие `init` сохраняют этот выбор; `init --scheduler` снова включает планировщик. Настройка записывает интеграции в `~/.airship/install.json`. `uninstall --keep-data` удаляет записанные и не изменённые интеграции и отказывается удалять работающие юниты без явного запроса. См. [настройку и удаление](../../docs/cli.md#uninstall).
 
 For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
@@ -96,16 +96,17 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-См. [использование локальных cask](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG и cask доступны после публикации подписанного релиза; неподписанные артефакты CI предназначены для разработки. Сборка из исходников требует Swift 6 и macOS SDK; тесты приложения и универсальные релизы требуют полного Xcode:
+См. [использование локальных cask](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG и cask доступны после публикации подписанного релиза; неподписанные артефакты предназначены для разработки. Сборка из исходников требует Swift 6.2+ и macOS SDK 26+; тесты приложения и универсальные релизы требуют полного Xcode:
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
+cargo xtask release stage macos-universal dist dist/app-cli
 app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 
-Сборки из исходников по умолчанию имеют ad-hoc подпись. См. [руководство по приложению](../../app/AGENTS.md), [дизайн-систему](../../docs/design/system.md) и [среду синтетических превью](../../app/Preview/README.md). Все скриншоты выше используют синтетические данные.
+Сборки из исходников по умолчанию имеют ad-hoc подпись. См. [руководство по приложению](../../app/AGENTS.md), [дизайн-систему](../../app/Sources/Airship/DesignSystem) и [среду синтетических превью](../../app/Preview/README.md). Все скриншоты выше используют синтетические данные.
 
 ## Быстрый старт за пять минут
 
@@ -134,7 +135,7 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add` развёртывает Airship; установка среды исполнения и вход в неё остаются вашей задачей. Выполните `airship move check helper --to box-a`, затем `airship move helper --to box-a`. `airship evacuate box-a --dry-run` показывает план эвакуации и по умолчанию исключает оркестраторы, если их явно не запросить. См. [перенос и восстановление](../../docs/spec/moves.md).
+`host add` развёртывает Airship; установка среды исполнения и вход в неё остаются вашей задачей. Выполните `airship move check helper --to box-a`, затем `airship move helper --to box-a`. `airship evacuate box-a --dry-run` показывает план эвакуации и по умолчанию исключает оркестраторы, если их явно не запросить. См. [перенос и восстановление](../../docs/cli.md#move).
 
 ## Разрешения
 
@@ -150,7 +151,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Изменения вступают в силу после перезапуска: `--apply idle` ждёт следующего состояния готовности в той же беседе; `--apply now` прерывает текущий ход. Без `--apply` ослабление ограничений ждёт следующего перезапуска. До него проверяйте значок юнита. Сеансы, принятые под управление на месте, пропускаются; недоступные хосты сохраняют последнюю политику и помечаются как устаревшие. При переносе действует политика назначения. **Auto-review (автопроверка)** (`auto`) использует проверку подтверждений среды исполнения, если она поддерживается, иначе возвращается к `ask`. Панель Permissions хоста в приложении показывает те же настройки и последствия. См. [режимы разрешений](../../docs/spec/config.md#6-permission-modes-and-full-access).
+Изменения вступают в силу после перезапуска: `--apply idle` ждёт следующего состояния готовности в той же беседе; `--apply now` прерывает текущий ход. Без `--apply` ослабление ограничений ждёт следующего перезапуска. До него проверяйте значок юнита. Сеансы, принятые под управление на месте, пропускаются; недоступные хосты сохраняют последнюю политику и помечаются как устаревшие. При переносе действует политика назначения. **Auto-review (автопроверка)** (`auto`) использует проверку подтверждений среды исполнения, если она поддерживается, иначе возвращается к `ask`. Панель Permissions хоста в приложении показывает те же настройки и последствия. См. [режимы разрешений](../../docs/cli.md#host-permissions).
 
 ## Фреймворки
 
@@ -192,17 +193,16 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-Замените `<model>` выбранной моделью. Используйте `--host box-a` для настроек хоста или `start --model` / `--effort` / `--ctx-limit` для одного юнита. `models ctx` задаёт порог обновления или сжатия, а не максимальное окно. Если окно не удаётся определить, задайте `models.<runtime>.windows` как JSON-отображение id в число токенов. Настройки по умолчанию влияют на будущие запуски; `airship set` меняет существующий юнит. См. [определение модели и контекста](../../docs/spec/config.md#7-models-and-context).
+Замените `<model>` выбранной моделью. Используйте `--host box-a` для настроек хоста или `start --model` / `--effort` / `--ctx-limit` для одного юнита. `models ctx` задаёт порог обновления или сжатия, а не максимальное окно. Если окно не удаётся определить, задайте `models.<runtime>.windows` как JSON-отображение id в число токенов. Настройки по умолчанию влияют на будущие запуски; `airship set` меняет существующий юнит. См. [определение модели и контекста](../../docs/cli.md#models-ls).
 
 ## Документация и участие
 
 - [Справочник CLI](../../docs/cli.md) · [Протокол JSON](../../docs/protocol.md)
-- [Архитектура](../../docs/spec/00-architecture.md) · [настройка](../../docs/spec/config.md) · [среды исполнения](../../docs/spec/runtimes.md)
-- [Пример фреймворка](../../docs/framework-example.md) · [перенос](../../docs/spec/moves.md) · [приложение Mac](../../docs/spec/app.md) · [тестирование](../../docs/spec/testing.md)
+- [Пример фреймворка](../../docs/framework-example.md) · [перенос](../../docs/cli.md#move) · [приложение Mac](../../app/AGENTS.md) · [тестирование](../../CONTRIBUTING.md)
 - [Участие](../../CONTRIBUTING.md) · [инструкции агентам](../../AGENTS.md) · [переводы](../../docs/i18n/CONTRIBUTING.md)
 - [Выпуск релизов](../../docs/releasing.md) · [конфиденциальные сообщения об уязвимостях](../../SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
+Run `make check` for local validation. Tests use synthetic runtimes, disposable homes and private sockets; they never touch live services.
 
 ## Лицензия
 

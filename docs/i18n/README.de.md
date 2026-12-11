@@ -46,7 +46,7 @@ Betreibe Claude Code und Codex auf deinen eigenen Rechnern – mit einer CLI und
 
 ## Funktionen
 
-- **Agenten laufen weiter.** Verwalte Sitzungen (Units) in tmux auf macOS und Linux, lokal oder über ssh. Ohne Relay, Airship-Konto oder Airship-Daemon.
+- **Agenten laufen weiter.** Verwalte Sitzungen (Units) in tmux auf macOS und Linux, lokal oder über ssh. Jeder Host betreibt einen lokalen Airship-Dienst; ein Relay oder Airship-Konto ist nicht erforderlich.
 - **Arbeite im nativen Chat.** Lies Gespräche, prüfe Werkzeug-Diffs und erteile Freigaben direkt im Chat. Das Terminal ist einen Klick entfernt. Durchsuche lokale Dateien und ziehe sie in den Chat; Uploads auf entfernte Hosts laufen über die CLI.
 - **Sieh, wo du gebraucht wirst.** Ein Posteingang für menschliche Entscheidungen, Berechtigungsdialoge und Fehler. Agenten empfehlen, Menschen entscheiden, Antworten werden wortgetreu übermittelt.
 - **Verteile Arbeit auf mehrere Rechner.** Platziere Units nach Kapazität, nutze Git-Worktrees und verschiebe Arbeitsverzeichnisse, Sitzungen und Entscheidungen zwischen Hosts – mit Vorabprüfung, Zielprüfung und Rollback, wenn dies sicher möglich ist.
@@ -64,7 +64,7 @@ curl -fsSL https://airship.party/install.sh | sh
 export PATH="$HOME/.airship/bin:$PATH"
 ```
 
-Das Installationsskript prüft `SHA256SUMS`, installiert das Zipapp und einen auf deinen Python-Interpreter festgelegten Wrapper und initialisiert Airship samt periodischem Tick und tmux-Dienst. Ergänze die PATH-Zeile in der Startdatei deiner Shell; das Skript verändert sie nicht.
+Das Installationsskript prüft `SHA256SUMS`, installiert die passende native Programmdatei und initialisiert Airship samt periodischem Tick und tmux-Dienst. Ergänze die PATH-Zeile in der Startdatei deiner Shell; das Skript verändert sie nicht.
 
 So prüfst du die Einrichtung vorab:
 
@@ -74,7 +74,7 @@ airship init --dry-run
 airship init
 ```
 
-Mit `init --no-scheduler` verwaltest du Ticks selbst. Ein späteres `init` behält diese Wahl bei; `init --scheduler` aktiviert die Zeitplanung wieder. Die Einrichtung erfasst Integrationen in `~/.airship/install.json`. `uninstall --keep-data` entfernt erfasste, unveränderte Integrationen und entfernt laufende Units nur auf ausdrücklichen Wunsch. Siehe [Einrichtung und Deinstallation](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall).
+Mit `init --no-scheduler` verwaltest du Ticks selbst. Ein späteres `init` behält diese Wahl bei; `init --scheduler` aktiviert die Zeitplanung wieder. Die Einrichtung erfasst Integrationen in `~/.airship/install.json`. `uninstall --keep-data` entfernt erfasste, unveränderte Integrationen und entfernt laufende Units nur auf ausdrücklichen Wunsch. Siehe [Einrichtung und Deinstallation](../../docs/cli.md#uninstall).
 
 For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
@@ -96,16 +96,17 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-Siehe [lokale Casks verwenden](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG und Cask setzen ein veröffentlichtes, signiertes Release voraus; unsignierte CI-Artefakte dienen der Entwicklung. Ein Build aus dem Quellcode benötigt Swift 6 und das macOS SDK; App-Tests und universelle Releases benötigen das vollständige Xcode:
+Siehe [lokale Casks verwenden](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md). DMG und Cask setzen ein veröffentlichtes, signiertes Release voraus; unsignierte Artefakte dienen der Entwicklung. Ein Build aus dem Quellcode benötigt Swift 6.2+ und das macOS SDK 26+; App-Tests und universelle Releases benötigen das vollständige Xcode:
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
+cargo xtask release stage macos-universal dist dist/app-cli
 app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 
-Quellcode-Builds werden standardmäßig ad-hoc signiert. Siehe [App-Anleitung](../../app/AGENTS.md), [Designsystem](../../docs/design/system.md) und [synthetische Vorschauen](../../app/Preview/README.md). Alle obigen Screenshots verwenden synthetische Daten.
+Quellcode-Builds werden standardmäßig ad-hoc signiert. Siehe [App-Anleitung](../../app/AGENTS.md), [Designsystem](../../app/Sources/Airship/DesignSystem) und [synthetische Vorschauen](../../app/Preview/README.md). Alle obigen Screenshots verwenden synthetische Daten.
 
 ## Schnellstart in fünf Minuten
 
@@ -134,7 +135,7 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add` installiert Airship auf dem Host; Installation und Anmeldung der Laufzeitumgebung bleiben deine Aufgabe. Prüfe mit `airship move check helper --to box-a` und verschiebe mit `airship move helper --to box-a`. `airship evacuate box-a --dry-run` zeigt den Räumungsplan und schließt Orchestratoren aus, sofern sie nicht ausdrücklich angefordert werden. Siehe [Verschieben und Wiederherstellung](../../docs/spec/moves.md).
+`host add` installiert Airship auf dem Host; Installation und Anmeldung der Laufzeitumgebung bleiben deine Aufgabe. Prüfe mit `airship move check helper --to box-a` und verschiebe mit `airship move helper --to box-a`. `airship evacuate box-a --dry-run` zeigt den Räumungsplan und schließt Orchestratoren aus, sofern sie nicht ausdrücklich angefordert werden. Siehe [Verschieben und Wiederherstellung](../../docs/cli.md#move).
 
 ## Berechtigungen
 
@@ -150,7 +151,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-Änderungen greifen beim Neustart: `--apply idle` wartet auf den nächsten Bereitschaftspunkt im selben Gespräch; `--apply now` unterbricht den aktuellen Durchlauf. Ohne `--apply` wartet eine Lockerung auf den nächsten Neustart. Prüfe bis dahin das Berechtigungsabzeichen der Unit. An Ort und Stelle übernommene Sitzungen werden übersprungen; unerreichbare Hosts behalten die letzte Richtlinie und erscheinen als veraltet. Beim Verschieben gilt die Richtlinie des Ziels. **Auto-review (automatische Prüfung)** (`auto`) nutzt die Freigabeprüfung der Laufzeitumgebung, falls unterstützt, andernfalls `ask`. Das Permissions-Fenster des Hosts in der App zeigt dieselben Einstellungen und Auswirkungen. Siehe [Berechtigungsmodi](../../docs/spec/config.md#6-permission-modes-and-full-access).
+Änderungen greifen beim Neustart: `--apply idle` wartet auf den nächsten Bereitschaftspunkt im selben Gespräch; `--apply now` unterbricht den aktuellen Durchlauf. Ohne `--apply` wartet eine Lockerung auf den nächsten Neustart. Prüfe bis dahin das Berechtigungsabzeichen der Unit. An Ort und Stelle übernommene Sitzungen werden übersprungen; unerreichbare Hosts behalten die letzte Richtlinie und erscheinen als veraltet. Beim Verschieben gilt die Richtlinie des Ziels. **Auto-review (automatische Prüfung)** (`auto`) nutzt die Freigabeprüfung der Laufzeitumgebung, falls unterstützt, andernfalls `ask`. Das Permissions-Fenster des Hosts in der App zeigt dieselben Einstellungen und Auswirkungen. Siehe [Berechtigungsmodi](../../docs/cli.md#host-permissions).
 
 ## Frameworks
 
@@ -192,17 +193,16 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-Ersetze `<model>` durch deine Wahl. Verwende `--host box-a` für Host-Vorgaben oder `start --model` / `--effort` / `--ctx-limit` für eine Unit. `models ctx` steuert den Schwellwert für Erneuerung oder Komprimierung, nicht das maximale Kontextfenster. Wird kein Fenster erkannt, setze `models.<runtime>.windows` auf eine JSON-Zuordnung von IDs zu Tokenzahlen. Vorgaben gelten für zukünftige Starts; `airship set` ändert eine vorhandene Unit. Siehe [Modell- und Kontextauflösung](../../docs/spec/config.md#7-models-and-context).
+Ersetze `<model>` durch deine Wahl. Verwende `--host box-a` für Host-Vorgaben oder `start --model` / `--effort` / `--ctx-limit` für eine Unit. `models ctx` steuert den Schwellwert für Erneuerung oder Komprimierung, nicht das maximale Kontextfenster. Wird kein Fenster erkannt, setze `models.<runtime>.windows` auf eine JSON-Zuordnung von IDs zu Tokenzahlen. Vorgaben gelten für zukünftige Starts; `airship set` ändert eine vorhandene Unit. Siehe [Modell- und Kontextauflösung](../../docs/cli.md#models-ls).
 
 ## Dokumentation und Mitwirkung
 
 - [CLI-Referenz](../../docs/cli.md) · [JSON-Protokoll](../../docs/protocol.md)
-- [Architektur](../../docs/spec/00-architecture.md) · [Konfiguration](../../docs/spec/config.md) · [Laufzeitumgebungen](../../docs/spec/runtimes.md)
-- [Framework-Beispiel](../../docs/framework-example.md) · [Verschieben](../../docs/spec/moves.md) · [Mac-App](../../docs/spec/app.md) · [Tests](../../docs/spec/testing.md)
+- [Framework-Beispiel](../../docs/framework-example.md) · [Verschieben](../../docs/cli.md#move) · [Mac-App](../../app/AGENTS.md) · [Tests](../../CONTRIBUTING.md)
 - [Mitwirken](../../CONTRIBUTING.md) · [Agentenanweisungen](../../AGENTS.md) · [Übersetzungen](../../docs/i18n/CONTRIBUTING.md)
 - [Releases](../../docs/releasing.md) · [vertrauliche Schwachstellenmeldungen](../../SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
+Run `make check` for local validation. Tests use synthetic runtimes, disposable homes and private sockets; they never touch live services.
 
 ## Lizenz
 

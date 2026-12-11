@@ -46,7 +46,7 @@
 
 ## 功能
 
-- **让智能体持续运行。** 在 macOS 和 Linux 的 tmux 中管理会话（单元），支持本地和 ssh 远程连接。无需中继、Airship 账号或 Airship 守护进程。
+- **让智能体持续运行。** 在 macOS 和 Linux 的 tmux 中管理会话（单元），支持本地和 ssh 远程连接。每台主机运行本地 Airship 服务，无需中继或 Airship 账号。
 - **在原生聊天界面工作。** 阅读对话、查看工具差异并直接处理审批。点一下即可切换到终端。浏览本地文件并拖入聊天；远程上传通过 CLI 完成。
 - **集中处理需要你的事项。** 人工决定、权限对话框和故障汇聚到同一收件箱。智能体给出建议，由人作答，答案原样传递。
 - **将工作分配到多台机器。** 按容量放置单元，使用 Git worktree，并在主机间迁移工作区、会话和人工决定；迁移前检查，迁移后验证，安全时可回滚。
@@ -74,7 +74,7 @@ airship init --dry-run
 airship init
 ```
 
-使用 `init --no-scheduler` 可自行管理 tick；之后的 `init` 会保留此选择，`init --scheduler` 可重新启用调度。安装过程将集成记录在 `~/.airship/install.json`。`uninstall --keep-data` 仅移除已记录且未被修改的集成，未经明确要求不会移除正在运行的单元。参见[安装与卸载](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall)。
+使用 `init --no-scheduler` 可自行管理 tick；之后的 `init` 会保留此选择，`init --scheduler` 可重新启用调度。安装过程将集成记录在 `~/.airship/install.json`。`uninstall --keep-data` 仅移除已记录且未被修改的集成，未经明确要求不会移除正在运行的单元。参见[安装与卸载](../../docs/cli.md#uninstall)。
 
 For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
@@ -96,16 +96,17 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-参见[本地 cask 用法](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)。DMG 和 cask 需等待已签名版本发布；未签名的 CI 产物仅用于开发。从源码构建需要 Swift 6 和 macOS SDK；应用测试和通用架构发布需要完整 Xcode：
+参见[本地 cask 用法](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)。DMG 和 cask 需等待已签名版本发布；未签名的 产物仅用于开发。从源码构建需要 Swift 6.2+ 和 macOS SDK 26+；应用测试和通用架构发布需要完整 Xcode：
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
+cargo xtask release stage macos-universal dist dist/app-cli
 app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 
-源码构建默认使用 ad-hoc 签名。参见[应用指南](../../app/AGENTS.md)、[设计系统](../../docs/design/system.md)和[合成预览工具](../../app/Preview/README.md)。以上截图均使用合成数据。
+源码构建默认使用 ad-hoc 签名。参见[应用指南](../../app/AGENTS.md)、[设计系统](../../app/Sources/Airship/DesignSystem)和[合成预览工具](../../app/Preview/README.md)。以上截图均使用合成数据。
 
 ## 五分钟上手
 
@@ -134,7 +135,7 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add` 部署 Airship；运行时的安装和登录仍由你完成。先执行 `airship move check helper --to box-a` 检查，再用 `airship move helper --to box-a` 迁移。`airship evacuate box-a --dry-run` 可预览疏散，默认排除编排器，除非明确要求包含。参见[迁移与恢复](../../docs/spec/moves.md)。
+`host add` 部署 Airship；运行时的安装和登录仍由你完成。先执行 `airship move check helper --to box-a` 检查，再用 `airship move helper --to box-a` 迁移。`airship evacuate box-a --dry-run` 可预览疏散，默认排除编排器，除非明确要求包含。参见[迁移与恢复](../../docs/cli.md#move)。
 
 ## 权限
 
@@ -150,7 +151,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-更改在重启后生效：`--apply idle` 等待同一对话的下一个就绪点；`--apply now` 会中断当前轮次。不指定 `--apply` 时，放宽权限要等到下次重启。重启前请查看单元的权限标记。原地接管的会话会跳过；无法连接的主机保留上次策略并标为过期。迁移使用目标主机策略。**Auto-review（自动审核）**（`auto`）在支持时使用运行时审批审核，否则回退到 `ask`。应用中的主机 Permissions 面板提供相同控制并展示影响。参见[权限模式](../../docs/spec/config.md#6-permission-modes-and-full-access)。
+更改在重启后生效：`--apply idle` 等待同一对话的下一个就绪点；`--apply now` 会中断当前轮次。不指定 `--apply` 时，放宽权限要等到下次重启。重启前请查看单元的权限标记。原地接管的会话会跳过；无法连接的主机保留上次策略并标为过期。迁移使用目标主机策略。**Auto-review（自动审核）**（`auto`）在支持时使用运行时审批审核，否则回退到 `ask`。应用中的主机 Permissions 面板提供相同控制并展示影响。参见[权限模式](../../docs/cli.md#host-permissions)。
 
 ## 框架
 
@@ -192,17 +193,16 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-将 `<model>` 替换为所选模型。用 `--host box-a` 设置主机默认值，或用 `start --model` / `--effort` / `--ctx-limit` 设置单个单元。`models ctx` 控制刷新或压缩阈值，而非最大上下文窗口。若无法发现窗口大小，将 `models.<runtime>.windows` 设为模型 id 到 token 数的 JSON 映射。默认值影响后续启动；用 `airship set` 修改已有单元。参见[模型与上下文解析](../../docs/spec/config.md#7-models-and-context)。
+将 `<model>` 替换为所选模型。用 `--host box-a` 设置主机默认值，或用 `start --model` / `--effort` / `--ctx-limit` 设置单个单元。`models ctx` 控制刷新或压缩阈值，而非最大上下文窗口。若无法发现窗口大小，将 `models.<runtime>.windows` 设为模型 id 到 token 数的 JSON 映射。默认值影响后续启动；用 `airship set` 修改已有单元。参见[模型与上下文解析](../../docs/cli.md#models-ls)。
 
 ## 文档与贡献
 
 - [CLI 参考](../../docs/cli.md) · [JSON 协议](../../docs/protocol.md)
-- [架构](../../docs/spec/00-architecture.md) · [配置](../../docs/spec/config.md) · [运行时](../../docs/spec/runtimes.md)
-- [框架示例](../../docs/framework-example.md) · [迁移](../../docs/spec/moves.md) · [Mac 应用](../../docs/spec/app.md) · [测试](../../docs/spec/testing.md)
+- [框架示例](../../docs/framework-example.md) · [迁移](../../docs/cli.md#move) · [Mac 应用](../../app/AGENTS.md) · [测试](../../CONTRIBUTING.md)
 - [贡献指南](../../CONTRIBUTING.md) · [智能体指引](../../AGENTS.md) · [翻译](../../docs/i18n/CONTRIBUTING.md)
 - [发布](../../docs/releasing.md) · [私密漏洞报告](../../SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
+Run `make check` for local validation. Tests use synthetic runtimes, disposable homes and private sockets; they never touch live services.
 
 ## 许可证
 

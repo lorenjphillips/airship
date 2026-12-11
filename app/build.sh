@@ -1,10 +1,4 @@
 #!/bin/zsh
-# Build Airship.app with the matching airship CLI inside it.
-#   ./build.sh [--no-open]     developer install: stage, sign, replace $AIRSHIP_APP_DEST/Airship.app, relaunch
-#   ./build.sh --stage <dir>   distribution: stage <dir>/Airship.app unsigned and stop; dist/ signs and packages it
-#   --icon                     regenerate Resources/Airship.icns with Icon/render.swift first
-# Environment (docs/spec/app.md §16): AIRSHIP_APP_NAME, AIRSHIP_BUNDLE_ID, AIRSHIP_APP_DEST, AIRSHIP_VERSION,
-# AIRSHIP_BUILD_NUMBER, AIRSHIP_ARCHS, AIRSHIP_CLI_DIST, MACOS_SIGN_IDENTITY (then AIRSHIP_SIGN_ID).
 set -euo pipefail
 cd "$(dirname "$0")"
 usage() { print -u2 'usage: build.sh [--no-open] [--icon] | build.sh --stage <dir> [--icon]'; exit 2; }
@@ -18,14 +12,11 @@ while (( $# )); do
   esac
 done
 
-# Packaging must include the native macOS 26 chrome, even when deploying to macOS 15.
-# Plain `swift build` remains available with older SDKs for compatibility checks.
 sdk_version=$(xcrun --sdk macosx --show-sdk-version)
 [[ "$sdk_version" =~ '^([0-9]+)(\.[0-9]+)*$' ]] && (( match[1] >= 26 )) || {
   print -u2 'app packaging requires macOS SDK 26+; select a current Xcode with DEVELOPER_DIR'
   exit 1
 }
-# Use the validated SDK consistently, including when the caller exported SDKROOT.
 export SDKROOT="$(xcrun --sdk macosx --show-sdk-path)"
 real_swiftc="${SWIFT_EXEC:-$(xcrun --find swiftc)}"
 compiler_version=$("$real_swiftc" --version)
@@ -43,7 +34,6 @@ build_number="${AIRSHIP_BUILD_NUMBER:-$(git -C .. rev-list --count HEAD 2>/dev/n
 archs="${AIRSHIP_ARCHS:-$(uname -m)}"
 build_jobs="${AIRSHIP_BUILD_JOBS:-2}"
 sign_id="${MACOS_SIGN_IDENTITY:-${AIRSHIP_SIGN_ID:--}}"
-# The values are substituted into Info.plist.in with sed, so they must stay plain.
 [[ "$app_name" =~ '^[A-Za-z0-9][A-Za-z0-9 ._-]*$' ]] || { print -u2 "invalid app name: $app_name"; exit 2; }
 [[ "$bundle_id" =~ '^[A-Za-z0-9][A-Za-z0-9.-]*$' ]] || { print -u2 "invalid bundle id: $bundle_id"; exit 2; }
 [[ "$version" =~ '^[0-9][A-Za-z0-9.+-]*$' ]] || { print -u2 "invalid version: $version"; exit 2; }
@@ -57,9 +47,6 @@ export SWIFT_EXEC="$PWD/.build/tools/bundle-swiftc"
 
 if (( render_icon )); then mkdir -p .build && swiftc -O -o .build/render-icon Icon/Mark.swift Icon/render.swift && .build/render-icon; fi
 
-# 1. Build each requested slice with SwiftPM's native driver. Multiple --arch flags
-# select XCBuild, whose generated package graph can produce duplicate output tasks.
-# Separate scratch directories also keep cross-compilation artifacts from colliding.
 target_archs=(${=archs})
 (( ${#target_archs} > 0 )) || { print -u2 'AIRSHIP_ARCHS must name at least one architecture'; exit 2; }
 executables=()
@@ -72,16 +59,12 @@ for arch in "${target_archs[@]}"; do
 done
 for arch in "${target_archs[@]}"; do
   build_flags=(-c release --build-system native --product Airship --arch "$arch" --scratch-path "$PWD/.build/dist/$arch" --jobs "$build_jobs")
-  # The compiler wrapper overlays accessors without changing SwiftPM inputs.
-  # Keep unchanged accessors and objects so a warm build stays incremental.
   swift build "${build_flags[@]}"
   slice_dir="$(swift build "${build_flags[@]}" --show-bin-path)"
   executables+=("$slice_dir/Airship")
-  # Resource bundles contain data and are identical for each architecture.
   if [[ -z "${bin_dir:-}" ]]; then bin_dir="$slice_dir"; fi
 done
 
-# 2. Stage the bundle.
 if [[ "$mode" == stage ]]; then mkdir -p "$stage_dir"; stage="$(cd "$stage_dir" && pwd)/$app_name.app"; else stage="$PWD/.build/$app_name.app"; fi
 rm -rf "$stage"
 mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources/cli"
@@ -95,8 +78,6 @@ cp Resources/Airship.icns Resources/Terminal-Licenses.txt Resources/THIRD_PARTY_
 for resource_bundle in "$bin_dir"/*.bundle(N); do
   cp -R "$resource_bundle" "$stage/Contents/Resources/"
 done
-# Alternate app icons (system.md §4.4): everything under Resources/AppIcons/ ships at Contents/Resources/AppIcons/.
-# SwiftPM stores the symlinked resource as a link inside its bundle; the staged copy gets the real files there too.
 if [[ -d Resources/AppIcons ]]; then
   rm -rf "$stage/Contents/Resources/AppIcons" "$stage"/Contents/Resources/*_Airship.bundle/AppIcons(N)
   mkdir -p "$stage/Contents/Resources/AppIcons"
@@ -122,14 +103,12 @@ rm -rf "$cli_check"
 trap - EXIT
 [[ "$cli_version" == "$version" ]] || { print -u2 "bundled CLI reports $cli_version but the app version is $version"; exit 1; }
 
-# 4. Info.plist from the template.
 sed -e "s|@APP_NAME@|$app_name|g" -e "s|@BUNDLE_ID@|$bundle_id|g" -e "s|@VERSION@|$version|g" \
     -e "s|@BUILD@|$build_number|g" -e "s|@CLI_VERSION@|$cli_version|g" Info.plist.in > "$stage/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :DTSDKName string macosx$sdk_version" "$stage/Contents/Info.plist"
 plutil -lint -s "$stage/Contents/Info.plist"
 [[ "$mode" == install ]] || { print "staged $stage ($version build $build_number, CLI $cli_version, $archs)"; exit 0; }
 
-# 5. Developer install: sign (ad-hoc unless an identity is set), replace the installed copy, relaunch.
 if [[ "$sign_id" == - ]]; then
   dist/sign.sh --unsigned "$stage"
   print 'ad-hoc signature: macOS privacy grants reset on every rebuild; set MACOS_SIGN_IDENTITY to a stable identity'
@@ -137,7 +116,6 @@ else
   MACOS_SIGN_IDENTITY="$sign_id" dist/sign.sh "$stage"
 fi
 dest="$app_dest/$app_name.app"
-# Match the app executable exactly, keeping the --tmux-server child owner alive.
 pattern=$(printf '%s\n' "$dest/Contents/MacOS/$app_name" | sed -e 's/[][\.*^$+?(){}|]/\\&/g')
 /usr/bin/pkill -xf "$pattern" || true
 mkdir -p "$app_dest"

@@ -1,10 +1,4 @@
 #!/bin/zsh
-# Sign a staged Airship.app (or a .dmg) inside-out with hardened runtime, never --deep.
-#   dist/sign.sh <Airship.app|file.dmg>              Developer ID: MACOS_SIGN_IDENTITY, with the certificate
-#                                                   from MACOS_CERT_P12_BASE64/MACOS_CERT_PASSWORD imported once
-#                                                   into a temporary keychain when they are set (CI)
-#   dist/sign.sh --unsigned <Airship.app|file.dmg>   ad-hoc, no timestamp, still hardened: a clearly labeled dry run
-#   dist/sign.sh --cleanup                           delete the temporary keychain
 set -euo pipefail
 source "${0:A:h}/common.sh"
 unsigned=0
@@ -53,7 +47,6 @@ else
   [[ -f "$entitlements" ]] || die "missing $entitlements"
   executable=$(app_executable "$target")
   [[ -x "$executable" ]] || die "no main executable in $target"
-  # Nested code first (there should be none; verify.sh enforces it), then the main executable via the bundle.
   find "$target/Contents" -type f \( -perm +111 -o -name '*.dylib' -o -name '*.so' \) ! -path "$executable" -print0 \
     | while IFS= read -r -d '' nested; do codesign "${common[@]}" --sign "$identity" "$nested"; done
   for bundle in "$target"/Contents/{Frameworks,PlugIns,XPCServices,Library}/*(N); do

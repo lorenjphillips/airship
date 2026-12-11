@@ -47,7 +47,6 @@
   switching to Terminal silently.
 - `adopt --reparent` renders and validates the complete replacement launch before stopping the
   source agent, and `framework validate` checks `{{#each hosts}}` bodies against a sample host.
-- Reparenting never adds a model or effort flag the original session did not have.
 - Codex units record their session id reliably, including several lanes started at once and
   rollouts that appear late.
 - Every launch path (`start`, `lane <role>`, `lane run`) records the calling unit as `parent`,
@@ -83,6 +82,6 @@ Initial release.
 - Move workspaces, sessions and decisions between hosts with preflight, verification and recovery.
 - Use the bundled default framework, extend individual blocks, bring your own or choose `none`.
 - Drive the same noninteractive CLI from scripts, agents and the Mac app using versioned JSON.
-- Install a Python standard-library zipapp with checksum verification and recorded integrations.
+- Install a native executable with checksum verification and recorded integrations.
 - Use the macOS app with light/dark appearance, keyboard navigation, alternate icons and bundled CLI setup.
-- Build signed, notarized universal DMGs and draft GitHub Releases through CI.
+- Build signed, notarized universal DMGs with the local release tooling.

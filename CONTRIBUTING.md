@@ -1,10 +1,31 @@
 # Contributing
 
 Describe the user-visible problem and expected behavior. Follow [AGENTS.md](AGENTS.md) and use the pinned Rust toolchain.
-Run `make check`; keep tests fast, synthetic and independent of live services. Keep `docs/cli.md` generated with `cargo xtask docs --write`.
-Use `make deploy` for a local development refresh, plus space-separated SSH destinations in `DEPLOY_HOSTS` (environment or gitignored `local.mk`).
-Development deploys use `profile.fast`; shipped releases use `make release-artifacts`.
-For Mac app changes follow [app/AGENTS.md](app/AGENTS.md). Preserve [MIT licensing](LICENSE) and third-party notices.
-Run `make app` for an incremental debug build of Airship Dev using your installed CLI, or `make app-mock` for synthetic fixtures; keep `app/.build` for runtime resources.
-Set `AIRSHIP_APP_DEST` to change the destination (default `~/Applications`), `OPEN=0` to skip launching, or `AIRSHIP_DEV_SIGN_ID` to choose a signing identity.
+
+Run the local checks with the pinned toolchain on PATH:
+
+```sh
+export PATH="$HOME/.cargo/bin:$PATH"
+AIRSHIP_TEST_NO_SERVICES=1 make check </dev/null
+```
+
+Keep tests fast, synthetic and independent of live services, installed apps and real runtime homes.
+Keep `docs/cli.md` generated with `cargo xtask docs --write`. For Mac app changes follow
+[app/AGENTS.md](app/AGENTS.md); `make check-app` runs the contained non-GUI harnesses.
+Build a development app without launching or replacing an installed copy:
+
+```sh
+app_dest=$(mktemp -d)
+AIRSHIP_APP_DEST="$app_dest" app/dev.sh --no-open
+```
+
+Keep `app/.build` for development runtime resources. Set `AIRSHIP_DEV_SIGN_ID` to choose a signing identity.
+GUI and preview checks require a dedicated test environment; follow the app guide's containment rules.
+
+For an intentional development deployment, use `make deploy`, plus space-separated SSH destinations
+in `DEPLOY_HOSTS` (environment or gitignored `local.mk`). This updates the installed CLI and services;
+it is not a test. Development deploys use `profile.fast`; shipped releases use `make release-artifacts`.
+See [release procedures](docs/releasing.md) for packaging and signing.
+
+Preserve [MIT licensing](LICENSE) and third-party notices.
 Report vulnerabilities privately through [SECURITY.md](SECURITY.md).
