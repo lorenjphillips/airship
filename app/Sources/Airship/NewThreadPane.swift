@@ -17,26 +17,24 @@ struct NewThreadPane: View {
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= Space.scaled(640)
-            ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: Space.x24) {
-                        Text("What should we work on?")
-                            .font(.appSystem(size: wide ? 28 : 22, weight: .semibold)).tracking(Space.scaled(-0.4))
-                            .foregroundStyle(P.text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
-                            .accessibilityAddTraits(.isHeader)
-                        dock
-                        if starts { starting } else {
-                            NewThreadSuggestionList(target: draft.target, wide: wide, highlight: highlight, resuming: resuming, open: open, use: use)
+            if !draft.pendingText.isEmpty {
+                VStack(spacing: 0) {
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Space.x8) {
+                            PendingInputRow(text: draft.pendingText, attachments: [], label: draft.message)
+                            if let failure = draft.failure { failureView(failure) }
                         }
+                        .padding(.bottom, Space.x16)
+                        .frame(maxWidth: 720).padding(.horizontal, 28).padding(.top, 28).padding(.bottom, 12)
+                        .frame(maxWidth: .infinity)
+                    }.defaultScrollAnchor(.bottom)
+                    if draft.busy {
+                        dock.disabled(true).frame(maxWidth: 720)
+                            .padding(.horizontal, 24).padding(.top, 10).padding(.bottom, 12)
                     }
-                    .frame(maxWidth: Space.scaled(720))
-                    .padding(.horizontal, wide ? Space.x24 : Space.x12).padding(.vertical, Space.x24)
-                    .frame(maxWidth: .infinity, minHeight: geometry.size.height, alignment: .center)
                 }
-                .onChange(of: highlight) { _, index in
-                    guard let index else { return }
-                    withAnimation(Motion.reduced ? nil : Motion.fast) { proxy.scrollTo(NewThreadSuggestionList.anchor(index)) }
-                }
+            } else {
+                composer(wide: wide, height: geometry.size.height)
             }
         }
         .background(P.canvas)
@@ -46,20 +44,35 @@ struct NewThreadPane: View {
         }
     }
 
-    private var starting: some View {
-        VStack(spacing: Space.x12) {
-            if !draft.pendingText.isEmpty {
-                Text(draft.pendingText).textStyle(.body).foregroundStyle(P.text).textSelection(.enabled)
-                    .padding(.horizontal, Space.x12).padding(.vertical, Space.x8)
-                    .background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r4, style: .continuous))
-                    .frame(maxWidth: .infinity, alignment: .trailing)
+    private func composer(wide: Bool, height: CGFloat) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: Space.x24) {
+                    Text("What should we work on?")
+                        .font(.appSystem(size: wide ? 28 : 22, weight: .semibold)).tracking(Space.scaled(-0.4))
+                        .foregroundStyle(P.text).multilineTextAlignment(.center).fixedSize(horizontal: false, vertical: true)
+                        .accessibilityAddTraits(.isHeader)
+                    dock
+                    if starts { starting } else if draft.failure == nil {
+                        NewThreadSuggestionList(target: draft.target, wide: wide, highlight: highlight, resuming: resuming, open: open, use: use)
+                    }
+                }
+                .frame(maxWidth: Space.scaled(720))
+                .padding(.horizontal, wide ? Space.x24 : Space.x12).padding(.vertical, Space.x24)
+                .frame(maxWidth: .infinity, minHeight: height, alignment: .center)
             }
-            HStack(spacing: Space.x6) {
-                ASpinner(size: 10, color: P.text3)
-                Text(draft.message.isEmpty ? "Starting…" : draft.message).textStyle(.caption).foregroundStyle(P.text3)
+            .onChange(of: highlight) { _, index in
+                guard let index else { return }
+                withAnimation(Motion.reduced ? nil : Motion.fast) { proxy.scrollTo(NewThreadSuggestionList.anchor(index)) }
             }
-            .accessibilityElement(children: .combine)
         }
+    }
+
+    private var starting: some View {
+        HStack(spacing: Space.x6) {
+            ASpinner(size: 10, color: P.text3)
+            Text(draft.message.isEmpty ? "Starting…" : draft.message).textStyle(.caption).foregroundStyle(P.text3)
+        }.accessibilityElement(children: .combine)
     }
 
     private func suggestionKey(_ event: NSEvent) -> Bool {
@@ -109,8 +122,8 @@ struct NewThreadPane: View {
             if draft.lane != nil { laneRow }
             VStack(spacing: 0) {
                 if !draft.attachments.isEmpty { attachments }
-                ChatPrompt(text: $draft.text, autofocus: ShellState.shared.terminalAutofocus, enabled: !draft.busy, onSend: send, drops: store.fileDrops, onFocusChange: { focused = $0 }, onCommandKey: suggestionKey)
-                    .frame(height: promptHeight)
+                ChatPrompt(text: draft.pendingText.isEmpty ? $draft.text : .constant(""), autofocus: ShellState.shared.terminalAutofocus, enabled: !draft.busy, onSend: send, drops: store.fileDrops, onFocusChange: { focused = $0 }, onCommandKey: suggestionKey)
+                    .frame(height: draft.pendingText.isEmpty ? promptHeight : Space.scaled(60))
                     .padding(.horizontal, 14).padding(.top, 8)
                 HStack(alignment: .bottom, spacing: 4) {
                     AIconButton("paperclip", size: .md, help: "Attach files; they upload when the thread starts") { chooseFiles() }
@@ -141,7 +154,7 @@ struct NewThreadPane: View {
             .background(P.surface, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .stroked(P.borderStrong, radius: 16)
             .focusRing(focused, radius: 16)
-            footnote
+            if draft.pendingText.isEmpty { footnote }
         }
     }
 
@@ -214,13 +227,19 @@ struct NewThreadPane: View {
             HStack(spacing: Space.x8) {
                 AButton("Retry", kind: .secondary, size: .sm, help: "Retry with the same request; never starts a second thread") { send() }
                     .disabled(!store.canMutate(draft.target.host))
+                if !draft.pendingText.isEmpty {
+                    AButton("Edit", kind: .quiet, size: .sm) {
+                        draft.pendingText = ""; draft.failure = nil
+                        NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
+                    }
+                }
                 if failure.code == "no_capacity" {
                     AButton("Raise limit…", kind: .quiet, size: .sm) { store.settingsTab = "Hosts"; store.settingsOpen = true }
                 }
                 if ["runtime_logged_out", "runtime_not_installed"].contains(failure.code ?? "") {
                     AButton("Accounts…", kind: .quiet, size: .sm) { store.settingsTab = "Accounts"; store.settingsOpen = true }
                 }
-                if failure.code == "invalid_value" {
+                if failure.code == "invalid_value", draft.pendingText.isEmpty {
                     AButton("Choose folder…", kind: .quiet, size: .sm) { NotificationCenter.default.post(name: .airshipSessionChip, object: ComposerChipKey.place.rawValue) }
                 }
             }
@@ -239,7 +258,7 @@ struct NewThreadPane: View {
 
     private func send() {
         guard canSend else { return }
-        Task { await store.launchDraft(draft) }
+        store.beginLaunch(draft)
     }
 
     private func chooseFiles() {

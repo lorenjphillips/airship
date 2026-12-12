@@ -187,7 +187,6 @@ pub(in crate::service) async fn input(
             pasted.map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native paste outcome is unknown")))?;
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(50));
         super::super::observations::fault::wait(&fault_home, &saved.id, "after")?;
         loop {
             wait_for_paste_render(until.saturating_duration_since(std::time::Instant::now()), || check(true))?;

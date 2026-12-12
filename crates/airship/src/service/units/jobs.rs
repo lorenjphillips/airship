@@ -322,5 +322,8 @@ pub(in crate::service) async fn execute_job(
     )
     .await
     .map_err(unit_error)?;
+    if unit.phase == "live" {
+        let _ = super::super::observations::request_input_observation(service, unit);
+    }
     Ok(result)
 }

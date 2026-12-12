@@ -227,15 +227,13 @@ impl Launcher {
         Ok(())
     }
     pub fn receipt(&self, unit: &Unit, launch: &Launch, release: bool) -> storage::Result<()> {
-        if self
+        let (rows, receipts) = self
             .server
-            .launch_receipt(&unit.name)
-            .map_err(terminal_failure)?
-            != unit.launch_id
-        {
+            .audit_panes(&[&unit.name])
+            .map_err(terminal_failure)?;
+        if receipts.get(&unit.name) != Some(&unit.launch_id) {
             return Err(storage::Error::RevisionChanged);
         }
-        let rows = self.server.read().panes().map_err(terminal_failure)?;
         let matches: Vec<_> = rows
             .iter()
             .filter(|pane| {

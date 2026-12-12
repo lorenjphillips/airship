@@ -91,7 +91,12 @@ final class ChatPreparation: @unchecked Sendable {
     var pending: Int { held.count }
     var revision = 0
     @ObservationIgnored var scrollAnchor: String?
-    var byteCount: Int { items.reduce(0) { $0 + ($1.event.text?.utf8.count ?? 0) + ($1.event.tool?.result?.diff?.utf8.count ?? 0) } }
+    private(set) var launchPrompt: (text: String, binding: ConversationBinding)?
+    func beginLaunch(_ text: String, binding: ConversationBinding) {
+        guard !text.isEmpty, !items.contains(where: { $0.kind == "user" }) else { return }
+        launchPrompt = (text, binding)
+    }
+    var byteCount: Int { items.reduce(launchPrompt?.text.utf8.count ?? 0) { $0 + ($1.event.text?.utf8.count ?? 0) + ($1.event.tool?.result?.diff?.utf8.count ?? 0) } }
 
     func reconcile(_ page: TranscriptPage) {
         if !items.isEmpty, (page.events ?? []).isEmpty { return }
@@ -162,7 +167,7 @@ final class ChatPreparation: @unchecked Sendable {
         }
         if !earlier && !browsing { trim() }
         if !additions.isEmpty || items.count != count { reindex() }
-        if rhythmChanged && additions.isEmpty { refreshGaps() }
+        if rhythmChanged && additions.isEmpty { refreshGaps(); reconcilePrompt() }
         revision += 1
     }
 
@@ -222,7 +227,12 @@ final class ChatPreparation: @unchecked Sendable {
         anchorAttempt = 0
     }
 
+    private func reconcilePrompt() {
+        if launchPrompt != nil, items.contains(where: { $0.kind == "user" }) { launchPrompt = nil }
+    }
+
     private func reindex() {
+        reconcilePrompt()
         indices = Dictionary(items.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
         expanded = expanded.filter { indices[$0] != nil }
         anchors = anchors.filter { indices[$0.key] != nil }

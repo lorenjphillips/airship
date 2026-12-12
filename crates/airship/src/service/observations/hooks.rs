@@ -266,6 +266,7 @@ pub async fn hook(
     )
     .await
     .map_err(storage_error)?;
+    let _ = context.observers.transcripts.send(unit.id.clone());
     if let Ok(mut files) = context.observers.files.lock() {
         if screen_attention {
             if files.attention.insert(unit.launch_id.clone()) {

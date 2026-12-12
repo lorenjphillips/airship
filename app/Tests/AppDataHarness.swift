@@ -20,7 +20,14 @@ private final class DataRunner: CLIRunner, @unchecked Sendable {
             recorded.append(args); running += 1; peak = max(peak, running)
             return serviceDown
         }
-        if delay > 0 { try? await Task.sleep(nanoseconds: delay) }
+        if delay > 0 {
+            await withCheckedContinuation { continuation in
+                let timer = DispatchSource.makeTimerSource(flags: .strict, queue: .global(qos: .userInitiated))
+                timer.schedule(deadline: .now() + .nanoseconds(Int(delay)))
+                timer.setEventHandler { timer.cancel(); continuation.resume() }
+                timer.resume()
+            }
+        }
         defer { lock.withLock { running -= 1 } }
         let head = args.prefix(2).joined(separator: " ")
         if lock.withLock({ () -> Bool in guard let left = timeouts[head], left > 0 else { return false }; timeouts[head] = left - 1; return true }) { return .local("timeout", "The CLI timed out") }

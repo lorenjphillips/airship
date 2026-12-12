@@ -162,24 +162,29 @@ fn run_with(
     }
     drop(tx);
     let mut outputs: [Option<Vec<u8>>; 2] = [None, None];
-    let result = 'poll: loop {
-        if input_result.is_none() {
-            input_result = input_rx.try_recv().ok();
-        }
-        while let Ok((index, bytes)) = rx.try_recv() {
+    let remaining = || client.deadline.saturating_sub(start.elapsed());
+    let result = loop {
+        if outputs.iter().any(Option::is_none) {
+            let Ok((index, bytes)) = rx.recv_timeout(remaining()) else {
+                break Err(Error::Deadline);
+            };
             let bytes = match bytes {
                 Ok(bytes) => bytes,
-                Err(e) => break 'poll Err(e.into()),
+                Err(e) => break Err(e.into()),
             };
             if bytes.len() > client.output_limit {
-                break 'poll Err(Error::OutputLimit);
+                break Err(Error::OutputLimit);
             }
             outputs[index] = Some(bytes);
+            continue;
         }
-        if input_result.is_some()
-            && outputs.iter().all(Option::is_some)
-            && let Some(status) = child.try_wait()?
-        {
+        if input_result.is_none() {
+            let Ok(written) = input_rx.recv_timeout(remaining()) else {
+                break Err(Error::Deadline);
+            };
+            input_result = Some(written);
+        }
+        if let Some(status) = child.try_wait()? {
             break Ok(status);
         }
         if start.elapsed() >= client.deadline {

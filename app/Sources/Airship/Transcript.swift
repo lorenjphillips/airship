@@ -384,7 +384,12 @@ final class Transcript: @unchecked Sendable {
             DispatchQueue.main.async(execute: delivery)
         }
         delivery = work
-        if pendingLines.contains(where: { if case .page = $0 { return true }; return false }) { queue.async(execute: work) }
+        if pendingLines.contains(where: {
+            switch $0 {
+            case .page, .reset: true
+            default: false
+            }
+        }) { queue.async(execute: work) }
         else { queue.asyncAfter(deadline: .now() + .milliseconds(16), execute: work) }
     }
 }

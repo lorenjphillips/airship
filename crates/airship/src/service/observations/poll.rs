@@ -776,6 +776,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         return Err(storage_error(failure));
     }
     drop(readers);
+    if progressed {
+        let _ = context.observers.transcripts.send(unit.id.clone());
+    }
     if !turn.continuation && (!turn.source_present || !turn.reconciliation) {
         context
             .observers

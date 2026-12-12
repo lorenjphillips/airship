@@ -245,6 +245,10 @@ import Observation
         unavailable = page.unavailableMessage
         unavailableReason = page.reason
         if page.reason == "runtime_unsupported" { close() }
+        if page.reason == "transcript_missing", let session = page.session_id {
+            let expected = sessionIdentity(target, store: store)
+            if expected.isEmpty || expected == session { transcriptSession = session }
+        }
         guard page.reason == nil else { return }
         transcriptSession = page.session_id
         boundSession = page.session_id ?? boundSession
@@ -292,6 +296,14 @@ import Observation
                 events.append(event)
             case .reset(let page):
                 if let page, !accepts(page, target: target, store: store, requiresSession: false) { return }
+                if unavailableReason == "session_unknown", transcriptSession == nil, history.items.isEmpty,
+                   let page, page.events?.isEmpty == true, page.session_id != nil,
+                   page.unit_id != nil, page.unit_id == draftBinding.unitID,
+                   page.launch_id != nil, page.launch_id == draftBinding.launchID,
+                   page.conversation_revision == draftBinding.revision {
+                    apply(page, target: target, store: store)
+                    continue
+                }
                 if let previous = transcriptSession, let replacement = page?.session_id,
                    replacement != previous, replacement == sessionIdentity(target, store: store) { automaticResets = 0 }
                 guard automaticResets < 1 || Date().timeIntervalSince(history.refetched) > ChatHistory.resetWindow else {
@@ -320,6 +332,7 @@ import Observation
         guard active == token else { return }
         if !events.isEmpty, ["session_unknown", "transcript_missing"].contains(unavailableReason ?? "") {
             unavailable = nil; unavailableReason = nil
+            boundSession = transcriptSession ?? boundSession
         }
         history.apply(events); observeInputs(target: target); refreshAnchor(target, store: store)
     }
@@ -653,14 +666,6 @@ import Observation
         }
         if inputs.count > 100 { inputs = ConversationInput.retained(inputs) }
     }
-    func visibleInputs(_ unit: Unit?) -> [ConversationInput] {
-        let messages = queue(unit).messages ?? []
-        return inputs.filter { input in
-            guard !input.settled else { return false }
-            guard let message = messages.first(where: { input.matches($0) }) else { return true }
-            return message.status == "delivered" && message.draft != true && !input.placesDraft
-        }
-    }
     func inputLabel(_ input: ConversationInput) -> String {
         input.binding.sameConversation(as: draftBinding) ? input.label : input.label + " · Previous conversation"
     }
@@ -674,21 +679,6 @@ import Observation
     }
     func isDraftPlacement(_ message: QueuedMessage) -> Bool {
         message.draft == true || inputs.contains { $0.matches(message) && $0.placesDraft }
-    }
-    func visibleQueueMessages(_ unit: Unit?) -> [QueuedMessage] {
-        let shown = visibleInputs(unit)
-        return (queue(unit).messages ?? []).map { message in
-            var projected = message
-            if isDraftPlacement(message) { projected.draft = true }
-            return projected
-        }.filter { message in
-            guard !message.id.isEmpty else { return false }
-            if shown.contains(where: { $0.matches(message) }) { return false }
-            if message.status != "delivered" { return true }
-            if message.draft != true { return false }
-            if let session = message.session_id, let current = unit?.session_id, session != current { return false }
-            return true
-        }
     }
     func queue(_ unit: Unit?) -> MessageQueue {
         draftKey.flatMap { queueSnapshots[$0] } ?? MessageQueue()

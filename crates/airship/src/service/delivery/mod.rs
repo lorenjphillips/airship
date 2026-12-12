@@ -1,5 +1,4 @@
 mod commands;
-pub use commands::dispatch;
 mod jobs;
 pub(super) use jobs::admit;
 pub(super) use jobs::arm;
@@ -35,6 +34,78 @@ use airship_engine::{
 #[cfg(debug_assertions)]
 #[path = "../delivery_move_fault.rs"]
 mod move_fault;
+
+pub async fn dispatch(
+    service: &Service,
+    caller: &mut VerifiedCaller,
+    invocation: &Invocation,
+    key: Option<airship_protocol::ipc::RequestKey>,
+) -> DispatchResult {
+    let following = invocation.command == CommandId::Transcript && flag(invocation, "follow");
+    let changes = service
+        .units
+        .as_ref()
+        .filter(|_| following)
+        .map(|context| context.observers.transcripts.subscribe());
+    let mut reply = commands::dispatch(service, caller, invocation, key).await?;
+    if let Some(changes) = changes {
+        wait_for_transcript(changes, &mut reply.0, text(invocation, "after")).await;
+    }
+    Ok(reply)
+}
+
+async fn wait_for_transcript(
+    mut changes: tokio::sync::broadcast::Receiver<String>,
+    page: &mut Value,
+    after: &str,
+) {
+    if let Some(unit) = page["unit_id"].as_str()
+        && page["events"].as_array().is_some_and(Vec::is_empty)
+        && page["reset"] != true
+        && page["cursor"].as_str().unwrap_or_default() == after
+        && matches!(
+            page["reason"].as_str(),
+            None | Some("session_unknown" | "transcript_missing")
+        )
+    {
+        let wake = async {
+            while let Ok(changed) = changes.recv().await {
+                if changed == unit {
+                    break;
+                }
+            }
+        };
+        let _ = tokio::time::timeout(Duration::from_secs(1), wake).await;
+        page["follow_waited"] = json!(true);
+    }
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn transcript_wait_matches_unit_and_cursor() {
+    let (tx, rx) = tokio::sync::broadcast::channel(4);
+    let mut page = json!({"unit_id":"one","cursor":"current","events":[]});
+    wait_for_transcript(rx, &mut page, "previous").await;
+    assert!(page.get("follow_waited").is_none());
+    let mut waiting = Box::pin(wait_for_transcript(tx.subscribe(), &mut page, "current"));
+    assert!(tx.send("two".into()).is_ok());
+    tokio::select! {
+        _ = &mut waiting => panic!("other unit woke reader"),
+        _ = tokio::task::yield_now() => {}
+    }
+    assert!(tx.send("one".into()).is_ok());
+    assert!(
+        tokio::time::timeout(Duration::from_millis(100), waiting)
+            .await
+            .is_ok()
+    );
+    assert_eq!(page["follow_waited"], true);
+    let start = tokio::time::Instant::now();
+    let mut unknown = json!({"unit_id":"one","reason":"session_unknown","events":[]});
+    wait_for_transcript(tx.subscribe(), &mut unknown, "").await;
+    assert_eq!(unknown["follow_waited"], true);
+    assert!(start.elapsed() >= Duration::from_secs(1));
+}
 
 pub(super) fn require_staged_remote_attachments(
     invocation: &Invocation,

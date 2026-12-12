@@ -139,20 +139,39 @@ import Foundation
         check(restored.target.account == "codex:work" && restored.target.model == "alpha-large", "Changing agent picks the last used account and keeps a shared model")
 
         runner.startFailure = .local("no_capacity", "No capacity", hint: "Choose another machine")
-        await store.launchDraft(restored)
+        let initial = store.beginLaunch(restored)
+        check(restored.busy && restored.pendingText == restored.text && store.beginLaunch(restored) == nil, "The prompt is visible synchronously and a second Return cannot start again")
+        await initial?.value
+        check(restored.pendingText == restored.text, "The failed row keeps the exact prompt beside the error")
         check(restored.failure?.code == "no_capacity" && restored.opened == nil && restored.text == "Review the project" && store.pendingSession === restored && !restored.busy, "A failed start keeps the draft, text and selection")
         let failed = runner.calls.last { $0.first == "start" }
         runner.startFailure = .local("timeout", "The CLI timed out")
         await store.launchDraft(restored)
         check(restored.failure?.code == "timeout" && restored.opened == nil, "A slow start stays retryable")
         runner.startFailure = nil
+        let beforeStart = runner.calls.count
         await store.launchDraft(restored)
+        await store.launchCatalog.settle()
+        check(runner.calls.dropFirst(beforeStart).filter { ["launch-options", "projects", "accounts"].contains($0.first ?? "") }.isEmpty, "Opening chat does not race the first transcript with catalog reads")
         let accepted = runner.calls.last { $0.first == "start" }
         check(option(failed, "--request-id") == restored.requestID && option(accepted, "--request-id") == restored.requestID, "Every retry repeats the draft's request id")
         check(option(accepted, "--prompt") == "Review the project" && option(accepted, "--account") == "work" && option(accepted, "--role") == "orchestrator" && accepted?.contains("--idle") == false, "Start carries the prompt, account and role in one command")
         check(!runner.calls.contains { ["send", "wait", "operation", "config"].contains($0.first ?? "") }, "Launch is a single start with no follow-up commands")
         let target = restored.opened!
         check(store.terminal == target && store.pendingSession == nil && store.unitForDisplay(target)?.unit_id == "unit-" + restored.requestID && store.terminalModes[target.id] == nil, "The returned thread opens at once in the default thread mode")
+        let launched = store.unitForDisplay(target)
+        let history = store.chat.history
+        check(history.items.isEmpty && store.chat.startingPrompt(launched) == restored.text, "Chat inherits one pending prompt without inventing a native event")
+        var replacement = launched
+        replacement?.launch_id = "different-launch"
+        check(store.chat.startingPrompt(replacement) == nil, "A different launch cannot inherit a pending prompt")
+        history.reconcile(TranscriptPage(events: []))
+        history.apply([TranscriptEvent(id: "notice", kind: "notice", text: "Session started")])
+        check(store.chat.startingPrompt(launched) == restored.text, "Empty pages and notices keep the pending prompt")
+        let user = TranscriptEvent(id: "first", kind: "user", text: restored.text)
+        history.apply([user])
+        history.reconcile(TranscriptPage(events: [user]))
+        check(store.chat.startingPrompt(launched) == nil && history.items.map(\.id) == ["first"], "The first native user event replaces the pending row once")
         check(store.canCompose(target) && store.chat.draft.isEmpty, "The thread composer is ready and empty after the prompt was delivered")
         check(prefs.data(forKey: AirshipStore.draftKey) == nil && store.launchCatalog.snapshot.last == restored.target, "A started draft is cleared and its configuration becomes the default")
         await store.launchDraft(restored)
@@ -164,6 +183,7 @@ import Foundation
         check(command.target == restored.target && command.text.isEmpty, "The next New repeats the last configuration with an empty prompt")
         command.text = "/review now"
         await store.launchDraft(command)
+        check(store.chat.history.launchPrompt == nil, "Idle launches never echo unsent drafts")
         let idle = runner.calls.last { $0.first == "start" }
         check(idle?.contains("--idle") == true && idle?.contains("--prompt") == false && store.chat.draft == "/review now" && command.opened.map { !store.showsTerminal($0) } == true, "A slash command starts idle and waits in the thread composer")
 

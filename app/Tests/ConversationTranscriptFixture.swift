@@ -50,7 +50,10 @@ import Foundation
                 ownership = currentOwnership
                 var identity: [String: Any] = [:]
                 for key in ["unit_id", "launch_id", "conversation_revision", "session_id"] { identity[key] = data[key] }
-                try emit(["schema": "airship/v1", "event": ["type": "transcript_reset", "data": identity]]); return
+                let initial = first == nil && missing["reason"] as? String == "session_unknown" && seen.isEmpty && data["session_id"] is String
+                if initial { identity["events"] = []; identity["before"] = data["before"] }
+                try emit(["schema": "airship/v1", "event": ["type": "transcript_reset", "data": identity]])
+                if !initial { return }
             }
             for event in data["events"] as? [[String: Any]] ?? [] {
                 guard let id = event["id"] as? String else { continue }
