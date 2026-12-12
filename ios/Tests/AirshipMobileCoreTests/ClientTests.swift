@@ -22,11 +22,13 @@ final class LockedBox<Value>: @unchecked Sendable {
 }
 
 func reply(_ request: URLRequest, payload: String = "{}", ok: Bool = true, status: Int = 200,
-           error: String? = nil, command: String? = nil, schema: String = "airship/v1", url: URL? = nil) -> HTTPResult {
+           error: String? = nil, command: String? = nil, schema: String = "airship/v1", url: URL? = nil,
+           groups: String? = nil, warnings: String = "[]") -> HTTPResult {
     let route = request.url!.lastPathComponent
     let command = command ?? (route == "decisions" ? "decisions ls" : route)
     let errorField = error.map { ",\"error\":\($0)" } ?? ""
-    let json = "{\"schema\":\"\(schema)\",\"ok\":\(ok),\"command\":\"\(command)\",\"host\":\"workshop\",\"data\":\(payload),\"warnings\":[]\(errorField)}"
+    let features = groups.map { ",\"mobile_capabilities\":\($0)" } ?? ""
+    let json = "{\"schema\":\"\(schema)\",\"ok\":\(ok),\"command\":\"\(command)\",\"host\":\"workshop\",\"data\":\(payload),\"warnings\":\(warnings)\(errorField)\(features)}"
     return HTTPResult(data: Data(json.utf8), response: HTTPURLResponse(url: url ?? request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!)
 }
 
@@ -72,6 +74,19 @@ final class ClientTests {
             try expectTrue(request.timeoutInterval > 45)
             try expectFalse(request.url!.absoluteString.contains("test-secret"))
         }
+        for request in requests.prefix(3) {
+            try expectNil(request.httpBody)
+            try expectNil(request.value(forHTTPHeaderField: "Content-Type"))
+        }
+        try expectEqual(requests.map { $0.url?.absoluteString }, [
+            "https://controller.example:9443/v1/status", "https://controller.example:9443/v1/decisions",
+            "https://controller.example:9443/v1/peek?target=workshop%3Aplanner",
+            "https://controller.example:9443/v1/send", "https://controller.example:9443/v1/answer"
+        ])
+        let sendBytes = #"{"target":"workshop:planner","text":"  Keep café\nexactly as written.  \n"}"#
+        let answerBytes = #"{"host":"workshop","id":"d-123456abcdef","text":"  Keep café\nexactly as written.  \n"}"#
+        try expectEqual(requests[3].httpBody, Data(sendBytes.utf8))
+        try expectEqual(requests[4].httpBody, Data(answerBytes.utf8))
         let send = try JSONDecoder().decode([String: String].self, from: requests[3].httpBody!)
         try expectEqual(send, ["target": "workshop:planner", "text": exact])
         let answer = try JSONDecoder().decode([String: String].self, from: requests[4].httpBody!)
@@ -145,6 +160,10 @@ final class ClientTests {
             { reply($0, payload: #"{"result":"sent","unit":"other-box:planner"}"#) },
             { reply($0, ok: false, error: #"{"kind":"not_ready","code":"not_submitted"}"#) },
             { reply($0, ok: false, error: #"{"kind":"future_error","code":"new_code"}"#) },
+            { reply($0, ok: false, error: #"{"kind":"refused","code":"mobile_outcome_unknown"}"#) },
+            { reply($0, ok: false, error: #"{"kind":"refused","details":{"outcome":"unknown"}}"#) },
+            { reply($0, ok: false, status: 502, error: #"{"kind":"refused"}"#) },
+            { _ in throw CancellationError() },
             { HTTPResult(data: Data("Bad gateway".utf8), response: HTTPURLResponse(url: $0.url!, statusCode: 502, httpVersion: nil, headerFields: nil)!) },
         ]
         for handler in handlers {

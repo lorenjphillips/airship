@@ -104,7 +104,7 @@ public final class HTTPSession: HTTPTransport, Sendable {
         config.timeoutIntervalForRequest = requestTimeout
         config.timeoutIntervalForResource = 65
         config.waitsForConnectivity = false
-        config.httpMaximumConnectionsPerHost = 2
+        config.httpMaximumConnectionsPerHost = 4
         return config
     }
 
@@ -130,6 +130,7 @@ public struct ReadResult<Payload: Sendable>: Sendable {
     public let value: Payload
     public let warnings: [WireWarning]
     public let partial: WireError?
+    public let capabilities: Set<MobileCapability>
 }
 
 public struct MobileClient: Sendable {
@@ -145,83 +146,57 @@ public struct MobileClient: Sendable {
     public func cancel() { transport.cancel() }
 
     public func status() async throws -> ReadResult<StatusData> {
-        try await request("status", command: "status")
+        let result = try await request(.status)
+        guard var hosts = result.value.hosts else { throw MobileError(.invalidResponse, "Missing host list.") }
+        for index in hosts.indices {
+            hosts[index].error = hosts[index].error.map(connection.sanitized)
+        }
+        var status = result.value
+        status.hosts = hosts
+        return ReadResult(value: status, warnings: result.warnings, partial: result.partial, capabilities: result.capabilities)
     }
     public func decisions() async throws -> ReadResult<DecisionsData> {
-        try await request("decisions", command: "decisions ls")
+        let result = try await request(.decisions)
+        guard result.value.decisions != nil else { throw MobileError(.invalidResponse, "Missing decision list.") }
+        return result
     }
     public func peek(_ target: UnitReference) async throws -> ReadResult<PeekData> {
-        let result: ReadResult<PeekData> = try await request("peek", command: "peek", target: target.id)
+        let result = try await request(.peek(target))
+        guard result.value.lines != nil else { throw MobileError(.invalidResponse, "Missing session output.") }
         guard target.matchesPeekResponse(unit: result.value.unit, host: result.value.host) else {
             throw MobileError(.invalidResponse, "Output belongs to a different session.")
         }
         return result
     }
     public func send(to target: UnitReference, text: String) async throws -> MutationData {
-        try validate(text)
-        let result: ReadResult<MutationData> = try await request("send", command: "send", body: ["target": target.id, "text": text])
+        let result = try await request(.send(target, text: text))
         guard ["sent", "queued"].contains(result.value.result ?? ""),
               target.matchesResponse(unit: result.value.unit, host: result.value.host, allowName: true) else { throw MobileError.uncertain }
         return result.value
     }
     public func answer(_ target: DecisionReference, text: String) async throws -> MutationData {
-        try validate(text)
-        let result: ReadResult<MutationData> = try await request("answer", command: "answer", body: ["host": target.host, "id": target.decisionID, "text": text])
+        let result = try await request(.answer(target, text: text))
         guard ["sent", "queued", "poll"].contains(result.value.delivery ?? ""),
               result.value.decision?.reference == target,
               result.value.decision?.status == "answered" else { throw MobileError.uncertain }
         return result.value
     }
 
-    private func validate(_ text: String) throws {
-        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            throw MobileError(.invalidInput, "Enter a message.")
-        }
-        guard !text.contains("\0") else { throw MobileError(.invalidInput, "Messages cannot contain a null character.") }
-        guard text.utf8.count <= 16 * 1024 else { throw MobileError(.invalidInput, "Message is too long.", hint: "Shorten it to 16 KiB of UTF-8 text or less.") }
-    }
-
-    private func request<Payload: Codable & Sendable>(
-        _ route: String, command: String, target: String? = nil, body: [String: String]? = nil
-    ) async throws -> ReadResult<Payload> {
-        let isWrite = body != nil
-        guard var parts = URLComponents(url: connection.origin, resolvingAgainstBaseURL: false) else {
-            throw MobileError(.invalidInput, "Invalid server origin.")
-        }
-        parts.path = "/v1/\(route)"
-        if let target {
-            let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_")
-            guard let encoded = target.addingPercentEncoding(withAllowedCharacters: allowed) else {
-                throw MobileError(.invalidInput, "Invalid session target.")
-            }
-            parts.percentEncodedQuery = "target=\(encoded)"
-        }
-        guard let url = parts.url else { throw MobileError(.invalidInput, "Invalid server address.") }
-        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: HTTPSession.requestTimeout)
-        request.httpMethod = isWrite ? "POST" : "GET"
-        request.setValue(connection.bearer, forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Accept")
-        request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
-        if let body {
-            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            let encoded = try JSONEncoder().encode(body)
-            request.httpBody = encoded
-            guard encoded.count <= 32 * 1024 else {
-                throw MobileError(.invalidInput, "Message is too long.", hint: "Shorten the message before sending.")
-            }
-        }
-
+    private func request<Payload>(_ route: CompanionRequest<Payload>) async throws -> ReadResult<Payload> {
+        let request = try route.encoded(for: connection)
+        let isWrite = route.isWrite
+        try Task.checkCancellation()
         let result: HTTPResult
         do {
-            try Task.checkCancellation()
             result = try await transport.data(for: request)
             try Task.checkCancellation()
-        } catch is CancellationError { throw CancellationError() }
-        catch let issue as MobileError {
-            throw isWrite ? MobileError.uncertain : issue
-        }
-        catch {
+        } catch {
             if isWrite { throw MobileError.uncertain }
+            if Task.isCancelled || error is CancellationError { throw CancellationError() }
+            if let issue = error as? MobileError {
+                throw MobileError(issue.kind, connection.redacting(issue.message) ?? "Request failed",
+                                  hint: connection.redacting(issue.hint), code: connection.redacting(issue.code))
+            }
             throw MobileError(.offline, "Server unavailable", hint: "Check your connection and the server, then refresh.")
         }
         guard result.data.count <= Self.responseLimit,
@@ -232,30 +207,47 @@ public struct MobileClient: Sendable {
             throw isWrite ? MobileError.uncertain : MobileError(.redirect, "Server redirected the request.", hint: "Use the final HTTPS server address. Redirects are refused.")
         }
         guard let envelope = try? JSONDecoder().decode(Envelope<Payload>.self, from: result.data),
-              envelope.schema == "airship/v1", envelope.command == command, let ok = envelope.ok else {
+              envelope.schema == "airship/v1", envelope.command == route.command, let ok = envelope.ok else {
             if result.response.statusCode == 401 || result.response.statusCode == 403 {
                 throw MobileError(.unauthorized, "Connection refused", hint: "Disconnect and check the server address and token.")
             }
             throw isWrite ? MobileError.uncertain : MobileError(.invalidResponse, "The server did not return airship/v1.")
         }
-        let isHTTPsuccess = (200...299).contains(result.response.statusCode)
-        if ok, isHTTPsuccess, let data = envelope.data {
-            return ReadResult(value: data, warnings: envelope.warnings ?? [], partial: nil)
-        }
-        if !isWrite, !ok, ![401, 403].contains(result.response.statusCode), envelope.error?.kind == "partial", let data = envelope.data {
-            return ReadResult(value: data, warnings: envelope.warnings ?? [], partial: envelope.error)
+        let partial = !isWrite && !ok && envelope.error?.kind == "partial"
+        if result.response.statusCode == 200, (ok && envelope.error == nil) || partial, let data = envelope.data {
+            let groups = route.isStatus ? envelope.mobile_capabilities ?? [] : []
+            return ReadResult(value: data, warnings: (envelope.warnings ?? []).map(connection.sanitized),
+                              partial: envelope.error.map(connection.sanitized), capabilities: Set(groups))
         }
         if !ok, let error = envelope.error {
             let definite = ["usage", "refused", "not_found", "no_capacity", "ambiguous", "not_ready"]
-            if isWrite, !definite.contains(error.kind ?? "") || ["not_submitted", "decision_delivery_unknown", "operation_outcome_unknown", "terminal_delivery_unknown"].contains(error.code ?? "") {
+            let uncertain = ["not_submitted", "decision_delivery_unknown", "operation_outcome_unknown",
+                             "mobile_outcome_unknown", "terminal_delivery_unknown"]
+            if isWrite, !definite.contains(error.kind ?? "") || uncertain.contains(error.code ?? "") ||
+                error.details?.outcome == "unknown" || result.response.statusCode >= 500 {
                 throw MobileError(.uncertainWrite, connection.redacting(error.message) ?? MobileError.uncertain.message,
                                   hint: connection.redacting(error.details?.inspect ?? error.hint) ?? MobileError.uncertain.hint,
-                                  code: error.code)
+                                  code: connection.redacting(error.code))
             }
             let kind: MobileError.Kind = [401, 403].contains(result.response.statusCode) ? .unauthorized : .server
             throw MobileError(kind, connection.redacting(error.message) ?? "Request refused",
-                              hint: connection.redacting(error.hint), code: error.code)
+                              hint: connection.redacting(error.hint), code: connection.redacting(error.code))
         }
         throw isWrite ? MobileError.uncertain : MobileError(.invalidResponse, "Invalid server response.")
+    }
+}
+
+private extension Connection {
+    func sanitized(_ warning: WireWarning) -> WireWarning {
+        WireWarning(code: redacting(warning.code), message: redacting(warning.message), hint: redacting(warning.hint))
+    }
+
+    func sanitized(_ error: WireError) -> WireError {
+        let details = error.details.map { value in
+            WireErrorDetails(hosts: value.hosts?.mapValues(sanitized), operation_id: redacting(value.operation_id),
+                             inspect: redacting(value.inspect), outcome: redacting(value.outcome))
+        }
+        return WireError(kind: redacting(error.kind), code: redacting(error.code), message: redacting(error.message),
+                         hint: redacting(error.hint), details: details)
     }
 }

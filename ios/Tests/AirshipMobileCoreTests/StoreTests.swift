@@ -328,6 +328,7 @@ final class StoreTests {
         await store.selectUnit(unit, owner: newOwner)
         store.unselectUnit(unit, owner: oldOwner)
         await store.refresh()
+        try await eventually { store.loadingOutputs.isEmpty }
         let count = await transport.requests.filter { $0.url?.lastPathComponent == "peek" }.count
         try expectEqual(count, 3)
         store.unselectUnit(unit, owner: newOwner)
