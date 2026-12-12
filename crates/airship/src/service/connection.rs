@@ -249,6 +249,8 @@ pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) ->
                             Message::ProviderExecution {
                                 id,
                                 argv: permit.argv,
+                                key_env: permit.key_env,
+                                env: permit.env,
                                 secret_input: permit.secret,
                             },
                         )

@@ -4,10 +4,14 @@ use super::*;
 pub struct Binding {
     pub provider: String,
     pub argv: Vec<String>,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
 }
 pub struct ExecutionPermit {
     pub argv: Vec<String>,
     pub secret: SecretInput,
+    pub key_env: String,
+    pub env: BTreeMap<String, String>,
 }
 impl std::fmt::Debug for ExecutionPermit {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -24,18 +28,33 @@ pub fn wrap_launch(
     if plan.secret_env.len() != 1 {
         return Err(storage::Error::Refused);
     }
-    let provider = plan
+    let (key_env, provider) = plan
         .secret_env
-        .get("AIRSHIP_PROVIDER_KEY")
-        .filter(|id| valid_id(id))
-        .cloned()
+        .first_key_value()
         .ok_or(storage::Error::Refused)?;
+    let endpoint = super::super::ReadAdapter::ALL
+        .into_iter()
+        .filter_map(super::super::ReadAdapter::endpoint_spec)
+        .find(|endpoint| endpoint.key_env == key_env)
+        .ok_or(storage::Error::Refused)?;
+    if !valid_id(provider) {
+        return Err(storage::Error::Refused);
+    }
+    let provider = provider.clone();
     if plan.argv.len() > 4096 || serde_json::to_vec(&plan.argv)?.len() > 512 * 1024 {
         return Err(storage::Error::InvalidRequest("provider_argv"));
     }
     let binding = Binding {
         provider: provider.clone(),
         argv: plan.argv.clone(),
+        env: match endpoint.base_url {
+            BaseUrlBinding::Env(name) => plan
+                .env
+                .get(name)
+                .map(|value| BTreeMap::from([(name.into(), value.clone())]))
+                .unwrap_or_default(),
+            BaseUrlBinding::Argv(_) => BTreeMap::new(),
+        },
     };
     let executable = std::env::current_exe()?;
     let mut argv = vec![
@@ -111,12 +130,14 @@ pub(super) fn execution_request(
         .as_ref()
         .map(|step| step.runtime.as_str())
         .unwrap_or(&unit.spec.runtime);
-    if !super::super::roster::adapter(runtime).is_some_and(supports) {
+    let Some((adapter, endpoint)) = super::super::roster::adapter(runtime)
+        .and_then(|adapter| adapter.endpoint_spec().map(|endpoint| (adapter, endpoint)))
+    else {
         return Ok(Err(error(
             "provider_unsupported",
-            "runtime does not support custom providers",
+            "runtime has no provider adapter; select a supported runtime",
         )));
-    }
+    };
     let document = match Document::load(paths.home()) {
         Ok(document) => document,
         Err(error) => return Ok(Err(error)),
@@ -135,23 +156,18 @@ pub(super) fn execution_request(
             "provider metadata is not configured",
         )));
     };
+    if let Err(failure) = require_support(adapter, &provider) {
+        return Ok(Err(failure));
+    }
     let step_name = step_key.as_deref().unwrap_or_default();
     match request {
         Request::RecordLaunch {
             binding, execution, ..
         } => {
-            if binding.provider != selected_provider
-                || binding.argv.is_empty()
-                || provider.wire_api != "responses"
-            {
+            if binding.provider != selected_provider || binding.argv.is_empty() {
                 return Err(storage::Error::Refused);
             }
-            let prefix = format!(
-                "model_providers.airship_{}.base_url={}",
-                provider.id.replace('-', "_"),
-                json!(provider.base_url)
-            );
-            if !binding.argv.iter().any(|argument| argument == &prefix) {
+            if !endpoint.matches(&provider, &binding) {
                 return Err(storage::Error::RevisionChanged);
             }
             let argv = serde_json::to_string(&binding.argv)?;
@@ -261,7 +277,12 @@ pub(super) fn execution_request(
             transaction.execute("INSERT INTO events(transaction_id,kind,entity_id,revision,visibility,payload,created_at) VALUES(?1,'provider.execution_intent',?2,1,'public',?3,?4)",params![unit.operation_id,launch,json!({"provider":provider.id,"step":step_name}).to_string(),storage::db(now)?])?;
             transaction.commit()?;
             match crate::secrets::credential(paths, &provider.id) {
-                Ok(Some(secret)) => Ok(Ok(Reply::Execution(ExecutionPermit { argv, secret }))),
+                Ok(Some(secret)) => Ok(Ok(Reply::Execution(ExecutionPermit {
+                    argv,
+                    secret,
+                    key_env: endpoint.key_env.into(),
+                    env: endpoint.environment(&provider),
+                }))),
                 Ok(None) => Ok(Err(error(
                     "provider_key_missing",
                     "provider key is missing on this host",

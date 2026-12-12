@@ -430,12 +430,6 @@ pub(super) async fn exec(
     });
     let mut input = launch_input(unit, &framework, invocation, resumed)?;
     input.provider = if let Some(id) = &provider {
-        if !airship_engine::runtimes::providers::supports(runtime.read_adapter()) {
-            return Err(error(
-                "provider_unsupported",
-                "runtime does not support custom providers",
-            ));
-        }
         let config = airship_engine::config::document::Document::load(&service.home)?.resolved(
             Some(&service.host),
             "",
@@ -444,12 +438,7 @@ pub(super) async fn exec(
         let selected = airship_engine::runtimes::providers::configured(&config)?
             .remove(id)
             .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
-        if selected.wire_api != "responses" {
-            return Err(error(
-                "provider_unsupported",
-                "runtime requires a Responses API provider",
-            ));
-        }
+        airship_engine::runtimes::providers::require_support(runtime.read_adapter(), &selected)?;
         airship_engine::runtimes::providers::ensure_key(&context.launcher.paths, id)
             .map_err(|failure| error(&failure.code, failure.message))?;
         Some(

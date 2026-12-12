@@ -13,7 +13,7 @@ use std::{
 };
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-fn provider() -> Provider {
+pub(super) fn provider() -> Provider {
     Provider {
         id: "example".into(),
         name: "Example".into(),
@@ -72,13 +72,13 @@ fn http_bounds_framing_and_endpoint_validation() -> TestResult {
         Endpoint::parse("http://[::1]:8080/v1/")
             .map_err(|_| "endpoint")?
             .path,
-        "/v1/models"
+        "/v1"
     );
     assert_eq!(
         Endpoint::parse("https://example.invalid")
             .map_err(|_| "endpoint")?
             .path,
-        "/models"
+        ""
     );
     for url in [
         "http://example.invalid:0",
@@ -112,12 +112,12 @@ fn http_bounds_framing_and_endpoint_validation() -> TestResult {
     assert_eq!(rows[1]["sources"], json!(["fetched", "manual"]));
     Ok(())
 }
-struct Fixture {
+pub(super) struct Fixture {
     root: PathBuf,
-    paths: Paths,
+    pub(super) paths: Paths,
 }
 impl Fixture {
-    fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    pub(super) fn new() -> Result<Self, Box<dyn std::error::Error>> {
         let root = std::env::temp_dir().join(format!(
             "airship-provider-test-{}",
             crate::operations::random_hex(16)?
@@ -196,4 +196,63 @@ fn cache_is_service_owned_and_ignored_when_endpoint_changes() -> TestResult {
     )?;
     assert!(cached()?.is_empty());
     Ok(())
+}
+
+#[test]
+fn probes_use_the_wire_protocol_path_and_authentication() -> TestResult {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    runtime.block_on(async {
+        for (wire, base, path, auth) in [
+            (
+                "responses",
+                "/v1",
+                "/v1/models",
+                "Authorization: Bearer synthetic-private-key\r\n",
+            ),
+            (
+                "anthropic",
+                "/gateway",
+                "/gateway/v1/models",
+                "Authorization: Bearer synthetic-private-key\r\n",
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+            let mut selected = provider();
+            selected.wire_api = wire.into();
+            selected.base_url = format!("http://{}{base}", listener.local_addr()?);
+            selected
+                .headers
+                .insert("X-Client".into(), "synthetic".into());
+            let probe = Probe {
+                provider: selected,
+                key: SecretInput::new("synthetic-private-key".into())?,
+            };
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await?;
+                let mut bytes = Vec::new();
+                while !bytes.ends_with(b"\r\n\r\n") && bytes.len() < 8192 {
+                    bytes.push(stream.read_u8().await?);
+                }
+                let request = String::from_utf8(bytes).map_err(std::io::Error::other)?;
+                assert!(request.starts_with(&format!("GET {path} HTTP/1.1\r\n")));
+                assert!(request.contains(auth));
+                assert!(request.contains("X-Client: synthetic\r\n"));
+                assert_eq!(
+                    request.contains("anthropic-version: 2023-06-01\r\n"),
+                    wire == "anthropic"
+                );
+                assert!(!request.to_ascii_lowercase().contains("x-api-key:"));
+                stream
+                    .write_all(&response(br#"{"data":[{"id":"fetched-model"}]}"#))
+                    .await?;
+                Ok::<_, std::io::Error>(())
+            });
+            let models = probe.execute().await;
+            tokio::time::timeout(Duration::from_secs(5), server).await???;
+            assert_eq!(models.map_err(|error| error.message)?, ["fetched-model"]);
+        }
+        Ok(())
+    })
 }

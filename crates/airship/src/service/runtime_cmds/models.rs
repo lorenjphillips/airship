@@ -2,12 +2,8 @@ use super::*;
 
 pub(super) fn model_edits(
     invocation: &Invocation,
-    adapter: ReadAdapter,
 ) -> Result<Vec<airship_engine::config::write::Edit>, ErrorRecord> {
-    use airship_engine::{
-        config::{models::Limit, write::Edit},
-        runtimes::providers,
-    };
+    use airship_engine::config::{models::Limit, write::Edit};
     let runtime = text(invocation, "runtime");
     let host = invocation
         .options
@@ -68,12 +64,6 @@ pub(super) fn model_edits(
         edits.push(edit(format!("{prefix}.effort"), Some(json!(effort))));
     }
     if let Some(provider) = invocation.arguments.get("provider").and_then(Value::as_str) {
-        if !provider.is_empty() && !providers::supports(adapter) {
-            return Err(error(
-                "provider_unsupported",
-                "runtime does not support custom providers",
-            ));
-        }
         if !provider.is_empty() && !airship_engine::secrets::valid_id(provider) {
             return Err(error("invalid_value", "invalid provider id"));
         }
@@ -107,7 +97,7 @@ pub async fn model_write(
         .read_adapters
         .get(runtime)
         .ok_or_else(|| error("runtime_not_installed", "runtime adapter is unavailable"))?;
-    let edits = model_edits(invocation, adapter)?;
+    let edits = model_edits(invocation)?;
     let key = key.ok_or_else(|| error("bad_args", "model settings require a request key"))?;
     let batch = write::Action::Batch(edits.clone());
     let document = document::Document::load(&service.home)?;
@@ -128,12 +118,10 @@ pub async fn model_write(
             "",
             &service.home,
         )?;
-        if !airship_engine::runtimes::providers::configured(&config)?.contains_key(provider) {
-            return Err(error(
-                "provider_not_found",
-                "provider metadata is not configured",
-            ));
-        }
+        let selected = airship_engine::runtimes::providers::configured(&config)?
+            .remove(provider)
+            .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
+        airship_engine::runtimes::providers::require_support(adapter, &selected)?;
     }
     let cached = if invocation
         .options

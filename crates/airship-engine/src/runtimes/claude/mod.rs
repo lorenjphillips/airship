@@ -1,3 +1,18 @@
+pub(crate) const ENDPOINT: super::providers::EndpointSpec = super::providers::EndpointSpec {
+    wire_api: "anthropic",
+    base_url: super::providers::BaseUrlBinding::Env("ANTHROPIC_BASE_URL"),
+    key_env: "ANTHROPIC_AUTH_TOKEN",
+    blank_env: &[
+        "ANTHROPIC_API_KEY",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+    ],
+    headers_env: Some("ANTHROPIC_CUSTOM_HEADERS"),
+    models_path: "/v1/models",
+};
+
 mod hooks;
 mod launch;
 pub mod screen;

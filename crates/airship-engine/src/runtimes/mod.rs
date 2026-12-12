@@ -232,6 +232,18 @@ pub enum ReadAdapter {
     Codex,
 }
 
+impl ReadAdapter {
+    pub const ALL: [Self; 3] = [Self::Antigravity, Self::Claude, Self::Codex];
+
+    pub fn endpoint_spec(self) -> Option<&'static providers::EndpointSpec> {
+        match self {
+            Self::Antigravity => None,
+            Self::Claude => Some(&claude::ENDPOINT),
+            Self::Codex => Some(&codex::ENDPOINT),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OpenFile {
     pub process: crate::host::process::ProcessIdentity,

@@ -57,11 +57,29 @@ impl Claude {
     }
 
     fn plan(&self, spec: &LaunchSpec, resume: bool) -> Result<LaunchPlan, AdapterError> {
-        if spec.provider.is_some() {
-            return Err(error(
-                "provider_unsupported",
-                "runtime does not support custom providers",
-            ));
+        let mut env = spec.env.clone();
+        let mut secret_env = BTreeMap::new();
+        if let Some(value) = &spec.provider {
+            let provider: super::super::providers::Provider = serde_json::from_value(value.clone())
+                .map_err(|_| error("invalid_value", "invalid provider metadata"))?;
+            super::super::providers::require_support(super::super::ReadAdapter::Claude, &provider)
+                .and_then(|()| provider.validate())
+                .map_err(|failure| error(&failure.code, failure.message))?;
+            env.extend(super::ENDPOINT.environment(&provider));
+            let model = spec.model.as_ref().filter(|model| !model.is_empty()).ok_or_else(|| {
+                error("invalid_value", "Claude custom providers require a model; select one with --model MODEL or models use claude MODEL --provider ID")
+            })?;
+            for name in [
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "ANTHROPIC_SMALL_FAST_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "CLAUDE_CODE_SUBAGENT_MODEL",
+            ] {
+                env.insert(name.into(), model.clone());
+            }
+            secret_env.insert(super::ENDPOINT.key_env.into(), provider.id);
         }
 
         let exec = match spec.mode.as_str() {
@@ -177,12 +195,12 @@ impl Claude {
         };
         Ok(LaunchPlan {
             argv,
-            env: spec.env.clone(),
+            env,
             files,
             stdin,
             session_id: Some(sid),
             notes,
-            secret_env: BTreeMap::new(),
+            secret_env,
         })
     }
 
