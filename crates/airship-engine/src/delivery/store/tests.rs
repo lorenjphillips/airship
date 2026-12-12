@@ -2233,6 +2233,7 @@ fn native_inputs_and_control_keys_supersede_generic_submit_tokens() -> Result<()
     let Reply::Accepted { operation, .. } = mutate(
         &mut db,
         Action::Control {
+            conversation_revision: None,
             unit: "unit".into(),
             launch: "launch".into(),
             session: Some("session".into()),
@@ -2523,6 +2524,7 @@ fn control_receipts_are_session_scoped_and_superseded_keys_cannot_confirm() -> R
     let Reply::Accepted { operation, .. } = mutate(
         &mut db,
         Action::Control {
+            conversation_revision: None,
             unit: "unit".into(),
             launch: "launch".into(),
             session: Some("session".into()),
@@ -2557,12 +2559,8 @@ fn control_receipts_are_session_scoped_and_superseded_keys_cannot_confirm() -> R
         conversation_revision: None,
         bound_session: None,
     };
-    let Reply::Result(saved) = apply(
-        &mut db,
-        Request::Control(super::super::controls::Request::Intent(Box::new(step))),
-        1000,
-    )?
-    else {
+    let intent = super::super::controls::Request::Intent(Box::new(step));
+    let Reply::Result(saved) = apply(&mut db, Request::Control(intent), 1000)? else {
         return Err(Error::NotFound);
     };
     let saved: super::super::controls::Step = serde_json::from_value(saved)?;
@@ -2618,6 +2616,7 @@ fn startup_trust_acknowledges_before_queued_delivery() -> Result<()> {
         let Reply::Accepted { operation, .. } = mutate(
             &mut db,
             Action::Control {
+                conversation_revision: None,
                 unit: "unit".into(),
                 launch: "launch".into(),
                 session: session.map(String::from),

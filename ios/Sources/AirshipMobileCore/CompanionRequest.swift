@@ -6,7 +6,8 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         case launchOptions = "launch-options"
         case launchAccounts = "accounts"
         case edit = "queue/edit", cancel = "queue/cancel", reorder = "queue/reorder"
-        case set, restart
+        case unitCommands = "unit-commands"
+        case set, restart, interrupt
         case dialogReply = "dialog/reply"
         case conversationSend = "conversation/send"
         case accounts = "usage/accounts"
@@ -32,9 +33,9 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
-        case .launchOptions, .projects, .launchAccounts: false
+        case .unitCommands, .launchOptions, .projects, .launchAccounts: false
         case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
-        case .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
+        case .interrupt, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
         }
     }
 
@@ -90,7 +91,23 @@ extension CompanionRequest where Payload == PeekData {
     }
 }
 
+extension CompanionRequest where Payload == CommandPage {
+    static func commands(_ target: UnitReference) -> Self {
+        Self(.unitCommands, query: [("target", target.id)], host: target.host)
+    }
+}
+
 extension CompanionRequest where Payload == MutationData {
+    static func interrupt(_ review: InterruptReview) throws -> Self {
+        let source = review.source
+        guard source.supportsGuard, let launch = source.launchID, let revision = source.revision else {
+            throw MobileError(.invalidInput, "Refresh the conversation before interrupting.")
+        }
+        var fields = ["target": source.target.id, "launch_id": launch, "conversation_revision": String(revision)]
+        fields["turn_id"] = review.turnID
+        return try Self(.interrupt, body: JSONEncoder().encode(fields), host: source.target.host)
+    }
+
     private struct SendBody: MessageBody {
         let target: String
         let text: String

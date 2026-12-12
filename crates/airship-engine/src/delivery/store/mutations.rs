@@ -344,6 +344,7 @@ pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Res
         }
         Action::Control {
             unit,
+            conversation_revision,
             kind: control,
             choice,
             fingerprint,
@@ -354,6 +355,11 @@ pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Res
             let valid:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND session_id IS ?3 AND closed IS NULL)",params![unit,launch,session],|row|row.get(0))?;
             if !valid {
                 return Err(Error::RevisionChanged);
+            }
+            if let Some(expected) = conversation_revision
+                && *expected != crate::units::conversation::revision(&tx, unit)?
+            {
+                return Err(code("busy"));
             }
             kind = if control == "dialog" {
                 "dialog"

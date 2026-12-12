@@ -46,6 +46,20 @@ fn guarded_set_and_restart_refuse_to_discard_pending_settings()
         stale["error"]["message"],
         "The live conversation changed. Review the session again."
     );
+    let interrupt = |revision: u64, dry_run| {
+        let revision = revision.to_string();
+        let mut args = vec!["interrupt", "probe", "--conversation-revision", &revision];
+        if dry_run {
+            args.push("--dry-run");
+        }
+        fixture.run(&args).ok_or("interrupt")
+    };
+    let stale = interrupt(revision + 1, false)?;
+    assert_eq!(stale["error"]["code"], "busy", "{stale}");
+    for dry_run in [false, true] {
+        let idle = interrupt(revision, dry_run)?;
+        assert_eq!(idle["data"]["result"], "not_working", "{idle}");
+    }
     let queued = fixture
         .run(&[
             "set",

@@ -122,7 +122,7 @@ extension MobileStore {
         let target = row.conversation.target
         guard generation == row.generation, !Task.isCancelled else { return false }
         guard isCurrent(row) else {
-            reportQueueChanged(for: target)
+            reportChange(.queue(target), "Queue changed. Review the current queue and try again.")
             return false
         }
         guard canChangeQueue(row.conversation),

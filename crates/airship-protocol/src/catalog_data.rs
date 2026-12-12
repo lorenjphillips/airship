@@ -1515,10 +1515,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         "Interrupt the current turn, keeping the session";
         args: &[
             arg!("target", [], Target, "[host:]name", required: true, dynamic_choices: Some("units")),
+            arg!("launch_id", ["--launch-id"], String, "require this live launch", metavar: Some("ID")),
+            arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision", metavar: Some("N")),
+            arg!("turn_id", ["--turn-id"], String, "require this working turn", metavar: Some("ID")),
         ],
-        dry_run: true,
-        output_schema: Some("interrupt"),
-        exits: &[0, 4, 5, 6, 7, 9],
+        dry_run: true, output_schema: Some("interrupt"), exits: &[0, 4, 5, 6, 7, 9],
     },
     command! {
         QueueLs, ["queue", "ls"], "sessions", Read, Remote,

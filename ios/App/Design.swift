@@ -127,14 +127,17 @@ struct ConnectionBanner: View {
 struct WriteFeedback: View {
     let store: MobileStore
     let key: WriteKey
-    private var updatingQueue: Bool {
-        if case .queue = key { return true }
-        return false
+    private var progress: String {
+        switch key {
+        case .queue: "Updating queue…"
+        case .interrupt: "Interrupting…"
+        default: "Sending…"
+        }
     }
     var body: some View {
         if let state = store.writeStates[key] {
             switch state {
-            case .sending: BusyLabel(text: updatingQueue ? "Updating queue…" : "Sending…").font(.subheadline)
+            case .sending: BusyLabel(text: progress).font(.subheadline)
             case .succeeded(let message): Text(message).font(.subheadline).foregroundStyle(MobilePalette.good)
             case .failed(let issue): IssueView(issue: issue)
             case .uncertain(let issue):
@@ -142,7 +145,7 @@ struct WriteFeedback: View {
                     IssueView(issue: issue)
                     Button("I’ve checked") { store.acknowledgeUncertain(key) }
                         .frame(minHeight: 44)
-                        .accessibilityHint(updatingQueue ? "Allows another queue change after review." : "Allows another explicit send after you have checked the previous delivery.")
+                        .accessibilityHint("Allows another explicit action after review.")
                 }
             }
         }

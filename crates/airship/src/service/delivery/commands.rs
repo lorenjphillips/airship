@@ -463,7 +463,14 @@ pub async fn dispatch(
             let unit = unit
                 .as_ref()
                 .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
-            let (_, frame, observed, _) = control_frame(service, unit).await?;
+            let turn = invocation.arguments.get("turn_id");
+            let guarded = invocation.command == CommandId::Interrupt
+                && (turn.is_some()
+                    || airship_engine::units::change_is_guarded(&invocation.arguments));
+            if guarded && !unit.accepts_change(&invocation.arguments) {
+                return Err(units::live_conversation_changed());
+            }
+            let (_, frame, observed, projection) = control_frame(service, unit).await?;
             let kind = if invocation.command == CommandId::Dialog {
                 "dialog"
             } else {
@@ -503,6 +510,7 @@ pub async fn dispatch(
                 } else if closed_receipt {
                     let key = key.ok_or_else(|| error("invalid_value", "request key required"))?;
                     let action = Action::Control {
+                        conversation_revision: None,
                         unit: unit.id.clone(),
                         launch: unit.launch_id.clone(),
                         session: unit.session_id.clone(),
@@ -540,6 +548,16 @@ pub async fn dispatch(
                 }
             } else if observed.blocked.is_some() {
                 return Err(error("dialog_open", "dialog open"));
+            } else if guarded && observed.turn_active != Some(true) {
+                if observed.turn_active == Some(false) || observed.activity == "idle" {
+                    return Ok((json!({"unit":unit.name,"result":"not_working"}), None));
+                }
+                if observed.activity != "working" {
+                    return Err(error("busy", "No working turn could be verified."));
+                }
+            }
+            if turn.is_some_and(|id| *id != projection.data["turn_id"]) {
+                return Err(error("busy", "The turn changed. Review again."));
             }
             if matches!(unit.phase.as_str(), "moving" | "refreshing") {
                 return Err(error(
@@ -552,13 +570,14 @@ pub async fn dispatch(
                 ));
             }
             Action::Control {
+                conversation_revision: number(invocation, "conversation_revision"),
                 unit: unit.id.clone(),
                 launch: unit.launch_id.clone(),
                 session: unit.session_id.clone(),
                 kind: kind.into(),
                 choice: number(invocation, "choose").map(|value| value as usize),
                 fingerprint: Some(if kind == "interrupt" {
-                    interrupt_fingerprint(service, unit).await?
+                    interrupt_fingerprint(service, unit, &projection).await?
                 } else {
                     text(invocation, "fingerprint").to_owned()
                 }),

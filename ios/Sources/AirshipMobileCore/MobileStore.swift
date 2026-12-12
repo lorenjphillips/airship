@@ -41,6 +41,8 @@ public final class MobileStore {
     let transcripts: TranscriptReader
     @ObservationIgnored private(set) var prefersTimeline = false
     public private(set) var capabilities: Set<MobileCapability> = []
+    var commandIndex: CommandIndex?
+    public internal(set) var interruptReview: InterruptReview?
     var queueRefreshPending = false
     private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
@@ -261,9 +263,8 @@ public final class MobileStore {
         guard isEstablished, isForeground, !Task.isCancelled else { return nil }
         if let old = selectedUnit, old != target || prefersTimeline != timeline { cancelOutput(old) }
         if let takeover, takeover.target != target { self.takeover = nil }
-        if selectedUnit != target || selectedOutputOwner != owner { dismissDialog() }
         prefersTimeline = timeline
-        if selectedOutputOwner != owner || selectedUnit != target { settings = nil }
+        if selectedOutputOwner != owner || selectedUnit != target { invalidateComposer(reset: true) }
         selectedUnit = target
         selectedOutputOwner = owner
         return refreshSelection(scheduled: false)
@@ -271,9 +272,8 @@ public final class MobileStore {
     public func unselectUnit(_ target: UnitReference, owner: UUID) {
         if selectedUnit == target, selectedOutputOwner == owner {
             takeover = nil
-            dismissDialog()
             transcripts.activate(nil)
-            settings = nil
+            invalidateComposer(reset: true)
             selectedUnit = nil
             selectedOutputOwner = nil
             cancelOutput(target)
@@ -341,6 +341,7 @@ public final class MobileStore {
     public func draft(for key: WriteKey) -> String { drafts[key] ?? "" }
     public func setDraft(_ text: String, for key: WriteKey) {
         guard isEstablished else { return }
+        if case .send = key, !Self.validDraft(text) { return }
         drafts[key] = text.isEmpty ? nil : text
     }
 
@@ -356,6 +357,7 @@ public final class MobileStore {
     @discardableResult
     public func send(to conversation: ConversationReference, text: String) async -> Bool {
         guard isLive(conversation.target), composerMode(for: conversation) == .editable,
+              !requiresTerminal(text, for: conversation),
               let current = self.conversation(for: conversation.target) else { return false }
         let guarded = capabilities.contains(.conversationSend)
         return await write(.send(current), text: text) { client in
@@ -383,10 +385,9 @@ public final class MobileStore {
         writeStates[key] = nil
     }
 
-    func reportQueueChanged(for target: UnitReference) {
-        let key = WriteKey.queue(target)
-        guard maySubmit(key) else { return }
-        writeStates[key] = .failed(MobileError(.invalidInput, "Queue changed. Review the current queue and try again."))
+    func reportChange(_ key: WriteKey, _ message: String) {
+        guard writeStates[key] != .sending, writeStates[key]?.isUncertain != true else { return }
+        writeStates[key] = .failed(MobileError(.invalidInput, message))
     }
 
     func write(_ key: WriteKey, text: String? = nil, operation: (MobileClient) async throws -> String) async -> Bool {
@@ -411,9 +412,8 @@ public final class MobileStore {
     }
 
     private func retire() {
-        settings = nil
-        dismissDialog()
         takeover = nil
+        invalidateComposer(reset: true)
         generation = UUID()
         polling?.cancel()
         polling = nil
@@ -535,6 +535,7 @@ public final class MobileStore {
             writeStates = writeStates.filter { key, state in
                 guard state != .sending, !state.isUncertain else { return true }
                 if case .settings(let target) = key { return unit(target) != nil }
+                if case .interrupt(let target) = key { return unit(target) != nil }
                 if case .queue(let target) = key { return unit(target) != nil }
                 guard case .send(let source) = key else { return true }
                 return drafts[key] != nil || conversation(for: source.target) == source
@@ -563,6 +564,7 @@ public final class MobileStore {
             phase = .offline
             statusError = issue
         }
+        invalidateComposer()
         reads.sync(directory, client: availability(of: .launchRead) == .available ? client : nil)
         switch snapshot.decisions {
         case .success(let result):

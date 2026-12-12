@@ -1132,6 +1132,7 @@
         "launch_id": {
           "type": "string"
         },
+        "turn_id": {"type":"string","pattern":"^[0-9a-f]{32}$"},
         "conversation_revision": {
           "type": "integer",
           "minimum": 0

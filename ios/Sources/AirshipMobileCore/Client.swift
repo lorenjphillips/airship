@@ -239,7 +239,7 @@ public struct MobileClient: Sendable {
         if !ok, let error = envelope.error {
             let definite = ["usage", "refused", "not_found", "no_capacity", "ambiguous", "not_ready"]
             let uncertain = ["not_submitted", "decision_delivery_unknown", "operation_outcome_unknown",
-                             "mobile_outcome_unknown", "terminal_delivery_unknown", "dialog_unconfirmed"]
+                             "mobile_outcome_unknown", "terminal_delivery_unknown", "dialog_unconfirmed", "interrupt_timeout"]
             if isWrite, !definite.contains(error.kind ?? "") || uncertain.contains(error.code ?? "") ||
                 error.details?.outcome == "unknown" || result.response.statusCode >= 500 {
                 throw MobileError(.uncertainWrite, connection.redacting(error.message) ?? MobileError.uncertain.message,

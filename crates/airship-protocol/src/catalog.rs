@@ -15,6 +15,8 @@ pub const MOBILE_GROUPS: &[&str] = &[
     "transcript",
     "usage",
     "providers",
+    "unit-commands",
+    "interrupt",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

@@ -1238,6 +1238,9 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: interrup
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | true | [host:]name |
+| `--launch-id` | false | require this live launch |
+| `--conversation-revision` | false | require this conversation revision |
+| `--turn-id` | false | require this working turn |
 
 ## queue ls
 
