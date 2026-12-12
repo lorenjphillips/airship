@@ -1,6 +1,16 @@
 import Foundation
 import Observation
 
+struct LaunchPrompt {
+    let text: String
+    let binding: ConversationBinding
+    let deadline = ContinuousClock.now + .seconds(5)
+
+    func inGracePeriod(activity: String?, blocked: String?, now: ContinuousClock.Instant) -> Bool {
+        now < deadline && blocked == nil && activity != "needs_you" && activity != "asked"
+    }
+}
+
 extension TranscriptEvent {
     func sameContent(as other: TranscriptEvent) -> Bool {
         id == other.id && ts == other.ts && kind == other.kind && text == other.text && truncated == other.truncated
@@ -91,10 +101,10 @@ final class ChatPreparation: @unchecked Sendable {
     var pending: Int { held.count }
     var revision = 0
     @ObservationIgnored var scrollAnchor: String?
-    private(set) var launchPrompt: (text: String, binding: ConversationBinding)?
+    private(set) var launchPrompt: LaunchPrompt?
     func beginLaunch(_ text: String, binding: ConversationBinding) {
         guard !text.isEmpty, !items.contains(where: { $0.kind == "user" }) else { return }
-        launchPrompt = (text, binding)
+        launchPrompt = LaunchPrompt(text: text, binding: binding)
     }
     var byteCount: Int { items.reduce(launchPrompt?.text.utf8.count ?? 0) { $0 + ($1.event.text?.utf8.count ?? 0) + ($1.event.tool?.result?.diff?.utf8.count ?? 0) } }
 

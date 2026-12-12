@@ -142,12 +142,12 @@ import Foundation
         let initial = store.beginLaunch(restored)
         check(restored.busy && restored.pendingText == restored.text && store.beginLaunch(restored) == nil, "The prompt is visible synchronously and a second Return cannot start again")
         await initial?.value
-        check(restored.pendingText == restored.text, "The failed row keeps the exact prompt beside the error")
+        check(restored.pendingText == restored.text && restored.pendingLabel == "Not sent", "The failed row keeps the exact prompt and a failure caption")
         check(restored.failure?.code == "no_capacity" && restored.opened == nil && restored.text == "Review the project" && store.pendingSession === restored && !restored.busy, "A failed start keeps the draft, text and selection")
         let failed = runner.calls.last { $0.first == "start" }
         runner.startFailure = .local("timeout", "The CLI timed out")
         await store.launchDraft(restored)
-        check(restored.failure?.code == "timeout" && restored.opened == nil, "A slow start stays retryable")
+        check(restored.failure?.code == "timeout" && restored.opened == nil && restored.pendingLabel == "Start unconfirmed", "A slow start stays retryable without claiming failure")
         runner.startFailure = nil
         let beforeStart = runner.calls.count
         await store.launchDraft(restored)
@@ -161,13 +161,19 @@ import Foundation
         check(store.terminal == target && store.pendingSession == nil && store.unitForDisplay(target)?.unit_id == "unit-" + restored.requestID && store.terminalModes[target.id] == nil, "The returned thread opens at once in the default thread mode")
         let launched = store.unitForDisplay(target)
         let history = store.chat.history
-        check(history.items.isEmpty && store.chat.startingPrompt(launched) == restored.text, "Chat inherits one pending prompt without inventing a native event")
+        check(history.items.isEmpty && store.chat.startingPrompt(launched)?.text == restored.text, "Chat inherits one pending prompt without inventing a native event")
+        let prompt = history.launchPrompt!
+        let early = prompt.deadline - .seconds(1)
+        check(prompt.inGracePeriod(activity: "starting", blocked: nil, now: early), "Ordinary startup briefly suppresses redundant status")
+        check(!prompt.inGracePeriod(activity: "starting", blocked: "permission", now: early), "A startup dialog shows immediately")
+        check(!prompt.inGracePeriod(activity: "needs_you", blocked: nil, now: early), "An input request bypasses the grace period")
+        check(!prompt.inGracePeriod(activity: "starting", blocked: nil, now: prompt.deadline), "Waiting status returns even without a native user row")
         var replacement = launched
         replacement?.launch_id = "different-launch"
         check(store.chat.startingPrompt(replacement) == nil, "A different launch cannot inherit a pending prompt")
         history.reconcile(TranscriptPage(events: []))
         history.apply([TranscriptEvent(id: "notice", kind: "notice", text: "Session started")])
-        check(store.chat.startingPrompt(launched) == restored.text, "Empty pages and notices keep the pending prompt")
+        check(store.chat.startingPrompt(launched)?.text == restored.text, "Empty pages and notices keep the pending prompt")
         let user = TranscriptEvent(id: "first", kind: "user", text: restored.text)
         history.apply([user])
         history.reconcile(TranscriptPage(events: [user]))

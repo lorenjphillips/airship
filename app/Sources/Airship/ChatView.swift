@@ -112,7 +112,7 @@ struct ChatPane: View {
                             ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice")
                         }
                         if let starting {
-                            PendingInputRow(text: starting, attachments: [], label: "Starting…").padding(.bottom, Space.x16)
+                            PendingInputRow(text: starting.text, attachments: [], label: launchGrace ? "Starting…" : "Awaiting confirmation").padding(.bottom, Space.x16)
                         }
                         ForEach(chat.visibleInputs(unit)) { input in
                             PendingMessage(term: term, unit: unit, chat: chat, input: input).padding(.bottom, Space.x16)
@@ -193,12 +193,22 @@ struct ChatPane: View {
             commands.invalidate(commandIdentity)
             if store.canCompose(term) && slashRequested { await commands.load(term, identity: commandIdentity, store: store) }
         }
+        .task(id: starting?.deadline) {
+            guard let deadline = starting?.deadline else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            expiredLaunch = deadline
+        }
         .onChange(of: unit?.session_id) { _, _ in chat.selectDraft(term, store: store) }
         .onChange(of: commands.selected) { _, _ in chat.persistDraft() }
         .onChange(of: commands.dismissed) { _, _ in chat.persistDraft() }
     }
-    private var starting: String? { chat.startingPrompt(unit) }
-    private var waitingForStart: Bool { starting != nil && chat.awaitingFirstTranscript && !chat.ended && chat.failure == nil }
+    @State private var expiredLaunch: ContinuousClock.Instant?
+    private var starting: LaunchPrompt? { chat.startingPrompt(unit) }
+    private var blocked: String? { store.activityForDisplay(term.host, term.target)?.blocked ?? unit?.blocked?.kind }
+    private var launchGrace: Bool {
+        guard let starting, !chat.ended, chat.failure == nil, starting.deadline != expiredLaunch else { return false }
+        return starting.inGracePeriod(activity: activity, blocked: blocked, now: .now)
+    }
     private var inlineFailure: Bool {
         guard let last = chat.inputs.last, last.failure != nil else { return false }
         return chat.visibleInputs(unit).contains { $0.id == last.id }
@@ -261,7 +271,7 @@ struct ChatPane: View {
             ErrorBlock(message: failure.sentence("Could not change the queue"), hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: term.host)))
         }
         if let failure = chat.sendFailure, !inlineFailure {
-            ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))
+            ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: chat.sendUncertain), command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))
             if chat.sendUncertain {
                 if let input = chat.inputs.last(where: { $0.fenced && $0.phase != .submitting }) {
                     AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) { Task { await chat.inspectInput(input, target: term, store: store) } }
@@ -274,9 +284,9 @@ struct ChatPane: View {
             ErrorBlock(message: failure.sentence("Attachment failed"), hint: failure.error?.hint,
                        command: "airship " + Shell.join(CLIArgs.full(chat.attachmentCommand, host: term.host)))
         }
-        if waitingForStart { EmptyView() } else if chat.awaitingFirstTranscript {
+        if chat.failure == nil && (chat.awaitingFirstTranscript || (starting != nil && chat.unavailable == nil)) {
             HStack {
-                Text("Waiting for conversation history").textStyle(.caption).foregroundStyle(P.text3)
+                if !launchGrace { Text("Waiting for conversation history").textStyle(.caption).foregroundStyle(P.text3) }
                 Spacer()
                 if chat.ended { AButton("Reconnect", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } } }
                 AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
@@ -335,7 +345,7 @@ struct ChatPane: View {
     private func dock(prompt: CGFloat, noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             FileTransferFeedback(target: term)
-            if !proposals.isEmpty || unit?.blocked?.kind == "limit" || chat.dialog != nil || chat.dialogFailure != nil || (chat.sendFailure != nil && !inlineFailure) || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || (chat.unavailable != nil && !waitingForStart) || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
+            if !proposals.isEmpty || unit?.blocked?.kind == "limit" || chat.dialog != nil || chat.dialogFailure != nil || (chat.sendFailure != nil && !inlineFailure) || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.unavailable != nil || starting != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
                         .padding(3)
@@ -344,8 +354,8 @@ struct ChatPane: View {
                 .frame(height: min(noticeHeight, noticeLimit))
                 .defaultScrollAnchor(.top)
             }
-            if starting == nil && ActivityPresentation.active(activity) {
-                TurnActivityLine(activity: activity, blocked: store.activityForDisplay(term.host, term.target)?.blocked ?? unit?.blocked?.kind, started: store.activityForDisplay(term.host, term.target)?.turnStart)
+            if blocked != nil || (!launchGrace && ActivityPresentation.active(activity)) {
+                TurnActivityLine(activity: activity, blocked: blocked, started: store.activityForDisplay(term.host, term.target)?.turnStart)
             }
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {

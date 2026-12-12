@@ -80,6 +80,9 @@ extension CLIError {
 }
 
 extension Envelope {
+    func sendHint(uncertain: Bool) -> String {
+        error?.hint ?? (uncertain ? "Check delivery before trying again." : "Your draft is preserved. Try again when the unit is ready.")
+    }
     func sentence(_ fallback: String) -> String { error?.sentence(fallback) ?? fallback }
 }
 

@@ -37,9 +37,9 @@ import Observation
 }
 
 @MainActor extension ChatSession {
-    func startingPrompt(_ unit: Unit?) -> String? {
+    func startingPrompt(_ unit: Unit?) -> LaunchPrompt? {
         guard contextSession == nil, let prompt = history.launchPrompt, prompt.binding == unit?.conversationBinding else { return nil }
-        return prompt.text
+        return prompt
     }
 
     func inlineMessage(_ unit: Unit?) -> QueuedMessage? {

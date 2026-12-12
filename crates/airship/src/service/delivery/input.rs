@@ -187,9 +187,14 @@ pub(in crate::service) async fn input(
             pasted.map_err(|_| failure.borrow_mut().take().unwrap_or_else(|| refused("Native paste outcome is unknown")))?;
             break;
         }
+        let pasted_at = std::time::Instant::now();
         super::super::observations::fault::wait(&fault_home, &saved.id, "after")?;
         loop {
             wait_for_paste_render(until.saturating_duration_since(std::time::Instant::now()), || check(true))?;
+            if !draft {
+                let pause = std::time::Duration::from_millis(50).saturating_sub(pasted_at.elapsed());
+                if !pause.is_zero() { std::thread::sleep(pause); }
+            }
             let _effect = effect_gate.blocking_lock();
             if std::time::Instant::now() >= until {
                 return Err(refused("Input render deadline expired while waiting for final ownership check"));

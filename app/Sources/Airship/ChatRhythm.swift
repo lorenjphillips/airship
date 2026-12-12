@@ -60,7 +60,7 @@ struct PendingMessage: View {
                 .disabled(chat.queueBusy || !store.canCompose(term))
             if let failure = input.failure {
                 let args = input.fenced ? chat.inspectionArguments() : input.id == chat.inputs.last?.id ? chat.failedSendCommand : input.command
-                ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.error?.hint, command: "airship " + Shell.join(CLIArgs.full(args, host: term.host)))
+                ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: input.fenced), command: "airship " + Shell.join(CLIArgs.full(args, host: term.host)))
             }
             if inline == nil && input.fenced && input.phase != .submitting {
                 HStack {

@@ -188,7 +188,7 @@ pub fn dispatch_admitted(
         && request["hook"] == hook
         && let Some(response) = native::static_reply(mode, request)
         && serde_json::to_vec(request).is_ok_and(|v| v.len() as u64 <= LIMIT)
-        && serde_json::to_vec(&response).is_ok_and(|v| (v.len() as u64) < LIMIT)
+        && serde_json::to_vec(&response).is_ok_and(|v| v.len() as u64 <= LIMIT)
         && !admission.cancelled()
         && started.elapsed() < timeout
     {

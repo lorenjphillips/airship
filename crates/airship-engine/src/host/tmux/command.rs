@@ -50,6 +50,13 @@ pub(super) fn run_input(client: &Client, args: &[String], input: &[u8]) -> Resul
     run_with(client, args, None, Some(input))
 }
 
+fn pipe_error(error: mpsc::RecvTimeoutError, disconnected: &'static str) -> Error {
+    match error {
+        mpsc::RecvTimeoutError::Timeout => Error::Deadline,
+        mpsc::RecvTimeoutError::Disconnected => Error::Invalid(disconnected),
+    }
+}
+
 fn run_with(
     client: &Client,
     args: &[String],
@@ -165,8 +172,9 @@ fn run_with(
     let remaining = || client.deadline.saturating_sub(start.elapsed());
     let result = loop {
         if outputs.iter().any(Option::is_none) {
-            let Ok((index, bytes)) = rx.recv_timeout(remaining()) else {
-                break Err(Error::Deadline);
+            let (index, bytes) = match rx.recv_timeout(remaining()) {
+                Ok(output) => output,
+                Err(e) => break Err(pipe_error(e, "tmux output reader disconnected")),
             };
             let bytes = match bytes {
                 Ok(bytes) => bytes,
@@ -179,10 +187,10 @@ fn run_with(
             continue;
         }
         if input_result.is_none() {
-            let Ok(written) = input_rx.recv_timeout(remaining()) else {
-                break Err(Error::Deadline);
-            };
-            input_result = Some(written);
+            match input_rx.recv_timeout(remaining()) {
+                Ok(written) => input_result = Some(written),
+                Err(e) => break Err(pipe_error(e, "tmux input writer disconnected")),
+            }
         }
         if let Some(status) = child.try_wait()? {
             break Ok(status);

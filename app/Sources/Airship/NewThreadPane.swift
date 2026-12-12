@@ -21,7 +21,7 @@ struct NewThreadPane: View {
                 VStack(spacing: 0) {
                     ScrollView {
                         VStack(alignment: .leading, spacing: Space.x8) {
-                            PendingInputRow(text: draft.pendingText, attachments: [], label: draft.message)
+                            PendingInputRow(text: draft.pendingText, attachments: [], label: draft.pendingLabel)
                             if let failure = draft.failure { failureView(failure) }
                         }
                         .padding(.bottom, Space.x16)

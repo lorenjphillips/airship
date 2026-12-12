@@ -26,6 +26,10 @@ struct LaneChoice: Equatable {
 
     var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var editable: Bool { opened == nil && !busy }
+    var pendingLabel: String {
+        guard let failure else { return message }
+        return ["timeout", "operation_outcome_unknown", "start_response"].contains(failure.code ?? "") ? "Start unconfirmed" : "Not sent"
+    }
 
     func attach(_ urls: [URL]) {
         for url in urls where url.isFileURL && !attachments.contains(url) { attachments.append(url) }
