@@ -11,6 +11,10 @@ public final class MobileStore {
     public private(set) var originLabel = ""
     public private(set) var generation = UUID()
     public private(set) var directory = SessionDirectory()
+    public var tab = MobileTab.sessions
+    public internal(set) var pendingRoute: MobileRoute?
+    public internal(set) var alerts = ForegroundAlerts()
+    @ObservationIgnored var alertClock: () -> TimeInterval = { Date().timeIntervalSince1970 }
     public var hosts: [HostStatus] { directory.hosts }
     public var needsCount: Int { decisions.count + directory.blocked.count }
     public private(set) var decisions: [Decision] = []
@@ -193,6 +197,8 @@ public final class MobileStore {
     public func setForeground(_ foreground: Bool) {
         guard isForeground != foreground else { return }
         isForeground = foreground
+        alerts.pause()
+        pendingRoute = nil
         retire()
         guard let connection else { return }
         guard foreground else {
@@ -285,14 +291,6 @@ public final class MobileStore {
             selectedOutputOwner = nil
             cancelOutput(target)
         }
-    }
-
-    public func cancelOutput(_ target: UnitReference) {
-        reads.cancel(host: target.host, kind: .peek, request: .peek(target))
-    }
-
-    public func loadOutput(_ target: UnitReference) async {
-        if let ticket = requestOutput(target) { await reads.wait(for: ticket) }
     }
 
     func requestOutput(_ target: UnitReference, scheduled: Bool = false) -> Reads.Ticket? {
@@ -425,6 +423,9 @@ public final class MobileStore {
     }
 
     private func clearSnapshot() {
+        alerts = ForegroundAlerts()
+        tab = .sessions
+        pendingRoute = nil
         laneDraft = LaneDraft()
         startAttempt = nil
         threadDraft = NewThreadDraft()
@@ -584,5 +585,6 @@ public final class MobileStore {
         case .failure(let issue):
             inboxError = issue
         }
+        projectAlerts()
     }
 }

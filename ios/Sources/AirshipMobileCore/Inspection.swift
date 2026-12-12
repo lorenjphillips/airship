@@ -8,7 +8,8 @@ struct Framework: Codable, Equatable, Sendable {
     var chips: [Chip]?
 }
 struct HostEvent: Codable, Equatable, Sendable {
-    var host, type, level, title, unit: String?
+    var seq: Int?
+    var host, type, level, title, unit, key: String?
     var ts: Double?
 }
 extension UnitStatus {

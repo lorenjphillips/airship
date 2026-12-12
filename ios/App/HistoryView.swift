@@ -36,14 +36,7 @@ struct HistoryView: View {
                     ContentUnavailableView(query.isEmpty ? "No recent threads" : "No matching threads", systemImage: "clock")
                 }
                 ForEach(rows) { row in
-                    Button {
-                        notice = nil
-                        switch store.destination(for: row) {
-                        case .chat(let target): chat = target
-                        case .review(let archive): selected = archive
-                        case .unavailable(let message): notice = message
-                        }
-                    } label: {
+                    Button { open(row) } label: {
                         VStack(alignment: .leading, spacing: 6) {
                             ArchiveSummary(row: row)
                             Text(store.historyAction(row)).font(.subheadline).foregroundStyle(MobilePalette.accent)
@@ -62,6 +55,25 @@ struct HistoryView: View {
                     chat = $0
                 }
             }
+        }
+        .onChange(of: store.pendingRoute, initial: true) { _, _ in
+            guard let route = store.takeRoute(for: .history) else { return }
+            chat = nil
+            notice = nil
+            query = ""
+            if case .archive(let id, let archive) = route {
+                host = id
+                if let row = store.history(on: id).first(where: { $0.record.id == archive }) { open(row) }
+            }
+        }
+    }
+
+    private func open(_ row: HistoryRow) {
+        notice = nil
+        switch store.destination(for: row) {
+        case .chat(let target): chat = target
+        case .review(let archive): selected = archive
+        case .unavailable(let message): notice = message
         }
     }
 }

@@ -12,9 +12,10 @@ struct SessionsView: View {
     @State private var composing = false
     @State private var compactColumn = NavigationSplitViewColumn.sidebar
     @State private var list = SessionListState()
+    @State private var focusedHost: String?
 
     var body: some View {
-        let sections = list.sections(in: store.directory)
+        let sections = list.sections(in: store.directory).filter { focusedHost == nil || $0.host.id == focusedHost }
         NavigationSplitView(preferredCompactColumn: $compactColumn) {
             List(selection: $selection) {
                 Section {
@@ -23,6 +24,9 @@ struct SessionsView: View {
                         Spacer(minLength: 12)
                         Text(store.isDemo ? "Demo" : store.phase.label)
                             .font(.caption).foregroundStyle(MobilePalette.secondary)
+                    }
+                    if let focusedHost {
+                        Button("Showing \(focusedHost) · Show all hosts") { self.focusedHost = nil }
                     }
                     if let target = store.lastSessionChange {
                         WriteFeedback(store: store, key: .session(target))
@@ -124,6 +128,25 @@ struct SessionsView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: store.pendingRoute, initial: true) { _, _ in
+            guard let route = store.takeRoute(for: .sessions) else { return }
+            switch route {
+            case .host(let id):
+                list = SessionListState()
+                focusedHost = id
+                selection = nil
+                compactColumn = .sidebar
+            case .session(let link):
+                list = SessionListState()
+                focusedHost = nil
+                selection = link.target
+                compactColumn = .detail
+            case .newThread:
+                store.openThreadDraft()
+                composing = true
+            default: break
+            }
+        }
         .sheet(item: $inspection) { sheet in
             InspectionSheet(inspection: sheet) { target in
                 list.query = ""
@@ -134,6 +157,7 @@ struct SessionsView: View {
         }
         .sheet(isPresented: $composing) {
             NewThreadView(store: store) { target in
+                focusedHost = nil
                 list.query = ""
                 selection = target
                 compactColumn = .detail
@@ -144,6 +168,7 @@ struct SessionsView: View {
             NewLaneView(store: store)
                 .onChange(of: store.launchedLane) { _, target in
                     guard let target else { return }
+                    focusedHost = nil
                     list.revealLane(target)
                     selection = target
                     compactColumn = .detail

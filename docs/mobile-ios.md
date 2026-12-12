@@ -394,6 +394,25 @@ in Sessions and expand **Lanes**. If the result is uncertain, check the host bef
 acknowledging. Refresh and reconnect never submit a draft. In Xcode, check invalid
 references, cancellation, confirmation and navigation from a collapsed group.
 
+### Foreground alerts and quick navigation
+
+Open **Go to** from any tab to search hosts, sessions, Needs you, recent history
+or New Thread. Enable **In-app alerts while active** there for this connection.
+The count shows the same 32 most recent unhandled alerts as the list. Tap a row
+to open its destination or **Clear alerts** to dismiss all. The Needs you badge
+still counts the inbox. A changed launch or missing destination cannot redirect
+a tap to a replacement session. Drafts stay with their original conversation.
+
+Alerts reuse foreground status and inbox reads. Initial snapshots, returns from
+background and gaps over 60 seconds establish a quiet baseline. A previously
+reporting host must stay unavailable for 30 seconds. Free memory below 15%
+alerts once until recovery. Host events, new decisions and completed or failed
+lanes use generic labels without message bodies. Turning alerts off or disconnecting
+clears the in-memory ledger. No system notification permission is needed.
+
+In Xcode, check VoiceOver labels, continued typing when an alert arrives and
+compact navigation between Sessions and Needs you in both directions.
+
 ### Needs you
 
 Search filters operator asks, proposals and runtime blockers without changing the badge.

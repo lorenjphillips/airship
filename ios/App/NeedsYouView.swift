@@ -10,11 +10,13 @@ struct NeedsYouView: View {
     let store: MobileStore
     let showConnection: () -> Void
     @State private var selection: NeedsSelection?
+    @State private var compactColumn = NavigationSplitViewColumn.sidebar
+    @State private var detailID = UUID()
     @State private var query = ""
 
     var body: some View {
         let inbox = store.inbox(matching: query)
-        NavigationSplitView {
+        NavigationSplitView(preferredCompactColumn: $compactColumn) {
             List(selection: $selection) {
                 if let issue = store.inboxError {
                     Section { IssueView(issue: issue) }
@@ -63,9 +65,20 @@ struct NeedsYouView: View {
                 case .session(let reference): SessionDetail(store: store, target: reference).id(reference)
                 case nil: ContentUnavailableView("Choose an item", systemImage: "tray", description: Text("Review and answer one decision at a time."))
                 }
-            }
+            }.id(detailID)
         }
         .navigationSplitViewStyle(.balanced)
+        .onChange(of: store.pendingRoute, initial: true) { _, _ in
+            guard let route = store.takeRoute(for: .needs) else { return }
+            query = ""
+            detailID = UUID()
+            switch route {
+            case .decision(let ref): selection = .decision(ref)
+            case .blocker(let link): selection = .session(link.target)
+            default: selection = nil
+            }
+            compactColumn = selection == nil ? .sidebar : .detail
+        }
     }
 
     @ViewBuilder
