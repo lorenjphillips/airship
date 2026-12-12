@@ -15,7 +15,8 @@ struct SessionsView: View {
     @State private var focusedHost: String?
 
     var body: some View {
-        let sections = list.sections(in: store.directory).filter { focusedHost == nil || $0.host.id == focusedHost }
+        let sectionsMatchingQuery = list.sections(in: store.directory)
+        let sections = sectionsMatchingQuery.filter { focusedHost == nil || $0.host.id == focusedHost }
         NavigationSplitView(preferredCompactColumn: $compactColumn) {
             List(selection: $selection) {
                 Section {
@@ -132,12 +133,12 @@ struct SessionsView: View {
             guard let route = store.takeRoute(for: .sessions) else { return }
             switch route {
             case .host(let id):
-                list = SessionListState()
+                if !sectionsMatchingQuery.contains(where: { $0.id == .host(id) }) { list.query = "" }
                 focusedHost = id
                 selection = nil
                 compactColumn = .sidebar
             case .session(let link):
-                list = SessionListState()
+                list.reveal(link.target, in: store.directory)
                 focusedHost = nil
                 selection = link.target
                 compactColumn = .detail
@@ -149,7 +150,7 @@ struct SessionsView: View {
         }
         .sheet(item: $inspection) { sheet in
             InspectionSheet(inspection: sheet) { target in
-                list.query = ""
+                list.reveal(target, in: store.directory)
                 selection = target
                 compactColumn = .detail
                 inspection = nil

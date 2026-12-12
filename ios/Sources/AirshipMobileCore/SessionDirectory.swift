@@ -130,6 +130,19 @@ public struct SessionListState: Sendable {
         collapsed.remove(.lanes(.host(target.host)))
     }
 
+    public mutating func reveal(_ target: UnitReference, in directory: SessionDirectory) {
+        query = ""
+        guard let section = directory.sections.first(where: { $0.id == .host(target.host) }) else { return }
+        let inLanes = section.lanes.contains { $0.id == target }
+        if inLanes { collapsed.remove(.lanes(section.id)) }
+        var next = target
+        for item in (inLanes ? section.lanes : section.sessions).reversed() where item.id == next {
+            guard let parent = item.parent else { break }
+            collapsed.remove(.session(parent))
+            next = parent
+        }
+    }
+
     public mutating func reconcile(with directory: SessionDirectory) {
         collapsed = collapsed.filter { group in
             switch group {

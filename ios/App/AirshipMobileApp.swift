@@ -78,8 +78,14 @@ private struct ConnectedHome: View {
                     HStack {
                         Label("Go to", systemImage: "magnifyingglass")
                         Spacer()
-                        if expired { Text("Destination unavailable") }
-                        else if let latest = store.alerts.items.first {
+                        if expired {
+                            Text("Destination unavailable")
+                                .task {
+                                    do { try await Task.sleep(for: .seconds(3)) }
+                                    catch { return }
+                                    expired = false
+                                }
+                        } else if let latest = store.alerts.items.first {
                             Text(latest.title).lineLimit(1)
                             Label("\(store.alerts.count)", systemImage: "bell.fill")
                                 .accessibilityLabel("\(store.alerts.count) alerts")
@@ -89,6 +95,7 @@ private struct ConnectedHome: View {
                 }
             }.background(.bar)
         }
+        .onChange(of: store.tab) { _, _ in expired = false }
         .sheet(isPresented: $switching, onDismiss: {
             if let choice { expired = !store.open(choice) }
             choice = nil

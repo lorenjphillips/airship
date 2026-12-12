@@ -28,6 +28,10 @@ public struct ForegroundAlerts {
     @MainActor
     mutating func project(_ store: MobileStore, now: TimeInterval) {
         guard enabled, store.isForeground, store.isEstablished else { return }
+        guard store.phase == .online else {
+            pause()
+            return
+        }
         if let last, !(0...60).contains(now - last) { pause() }
         last = now
         var next: [String: HostAlerts] = [:]
@@ -39,7 +43,7 @@ public struct ForegroundAlerts {
                 items.insert(ForegroundAlert(host: host, title: title, route: route), at: 0)
                 if items.count > 32 { items.removeLast() }
             }
-            if store.phase == .online, section.host.acceptsWrites {
+            if section.host.acceptsWrites {
                 state.update(section, host: host, directory: store.directory,
                              asks: store.inboxIssue(on: host) == nil ? asks[host] ?? [] : nil, add: add)
             } else if state.live {

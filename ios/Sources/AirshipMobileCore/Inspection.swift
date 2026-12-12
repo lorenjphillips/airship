@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-struct Metrics: Codable, Equatable, Sendable { var mem_free_pct, disk_free_gb: Double? }
+struct HostMetrics: Codable, Equatable, Sendable { var mem_free_pct, disk_free_gb: Double? }
 struct Framework: Codable, Equatable, Sendable {
     struct Chip: Codable, Equatable, Sendable { var text: String? }
     var identity: String?
