@@ -191,16 +191,20 @@ conflict. An uncertain response requires explicit review before another queue ch
 ### New Thread suggestions
 
 With `launch-read`, Core warms an in-memory catalog when the foreground connection
-gains eligible machines. The three reads share the two on-demand slots with Recent
-output and usage reports. Stable status polls leave the catalog alone. A failed, truncated or offline
-section keeps its last rows for browsing and blocks launch readiness on that machine.
-Accounts use the responding host and full account ID. The draft checks exhaustion
-against the supplied time and respects both launch and status capacity.
+gains eligible machines. Catalog reads share two slots with Recent output, transcripts
+and usage reports. User requests take priority. Scheduled polls leave ongoing catalog
+reads alone. A failed, truncated or offline section keeps its last rows for browsing
+and blocks launch readiness on that machine. When New Thread opens, call
+`warmLaunchCatalog()` to retry incomplete reads even if the eligible machines haven't
+changed. Accounts use the responding host and full account ID. The draft checks
+exhaustion against the supplied time and respects both launch and status capacity.
 
 Recent folders use the machine and case-sensitive path. Live sessions take precedence
 over archives with the same machine and session ID. An inherited folder or an explicit
-edit survives late reads. Switching machines resets the folder, account and worktree
-choice while keeping the prompt. This slice adds no start or resume operation.
+edit survives late reads. Only the fields the user chooses become explicit. For
+example, typing a prompt leaves the suggested machine and folder free to update.
+Switching machines resets the folder, account and worktree choice while keeping
+the prompt. This slice adds no start or resume operation.
 
 ### Needs you
 

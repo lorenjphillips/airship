@@ -1,4 +1,5 @@
 import Foundation
+import Observation
 @testable import AirshipMobileCore
 
 private let inventory = """
@@ -111,11 +112,54 @@ final class LaunchTests {
         try expectNil(edited.account)
         try expectEqual(edited.prompt, " keep this ")
         try expectEqual(edited.resolve(in: catalog, at: 100)?.folder.path, "/workshop")
-        draft.edit(.prompt("Stay here"), in: catalog, at: 100)
+        draft.edit(.prompt("Keep this"), in: catalog, at: 100)
         try catalog.merge(snapshot(accounts(signedIn: false, until: 200)), on: "workshop")
+        try expectEqual(draft.resolve(in: catalog, at: 100)?.folder.host, "studio")
+        draft.edit(.host("workshop"), in: catalog, at: 100)
         try expectEqual(draft.resolve(in: catalog, at: 100)?.canStart, false)
-        try expectEqual(NewThreadDraft().resolve(in: catalog, at: 100)?.folder.host, "studio")
         try expectEqual(draft.resolve(in: catalog, at: 200)?.canStart, true)
+    }
+
+    func testEditsBeforeCatalog() throws {
+        var catalog = LaunchCatalog()
+        catalog.sync(try directory(), enabled: true)
+        var prompt = NewThreadDraft(), worktree = NewThreadDraft()
+        var host = NewThreadDraft(), account = NewThreadDraft()
+        try expectEqual(prompt.resolve(in: catalog, at: 100)?.folder, LaunchFolder(host: "studio", path: "~"))
+        prompt.edit(.prompt("First message"), in: catalog, at: 100)
+        worktree.edit(.worktree(true), in: catalog, at: 100)
+        host.edit(.host("studio"), in: catalog, at: 100)
+        account.edit(.account("other:work"), in: catalog, at: 100)
+
+        try catalog.merge(snapshot(options) as ReadResult<LaunchOptions>)
+        try catalog.merge(snapshot(projects) as ReadResult<Projects>)
+        try catalog.merge(snapshot(accounts()), on: "workshop")
+        for draft in [prompt, worktree, account] {
+            try expectNil(draft.host)
+            try expectNil(draft.path)
+            try expectEqual(draft.resolve(in: catalog, at: 100)?.folder, LaunchFolder(host: "workshop", path: "/workshop"))
+        }
+        try expectEqual(prompt.prompt, "First message")
+        try expectTrue(worktree.worktree)
+        try expectEqual(account.resolve(in: catalog, at: 100)?.agent?.account, "other:work")
+        try expectNil(host.path)
+        try expectEqual(host.resolve(in: catalog, at: 100)?.folder, LaunchFolder(host: "studio", path: "/studio"))
+    }
+
+    func testReadPriority() throws {
+        let reads = MobileReads()
+        let directory = try directory()
+        let client = try ClientTests().client(GatedTransport())
+        reads.sync(directory, client: client)
+        defer { reads.cancelAll(in: directory) }
+        let first = try UnitReference(host: "workshop", unit: "design")
+        let next = try UnitReference(host: "workshop", unit: "copy")
+        try expectNil(reads.start(host: first.host, kind: .peek, request: .peek(first), scheduled: true) {})
+        try expectEqual(reads.loading, [.catalog(.options), .catalog(.projects)])
+        _ = try require(reads.start(host: first.host, kind: .peek, request: .peek(first)) {})
+        try expectEqual(reads.loading, [.catalog(.options), .peek(first)])
+        _ = try require(reads.start(host: next.host, kind: .peek, request: .peek(next)) {})
+        try expectEqual(reads.loading, [.catalog(.options), .peek(next)])
     }
 
     func testPartialCatalog() throws {
@@ -210,7 +254,10 @@ final class LaunchTests {
         try await gate.release("accounts")
         try await eventually { !store.warmingCatalog }
         try expectEqual(store.launchCatalog.machines["workshop"]?.canStart(at: 100), true)
+        let changed = LockedBox(false)
+        withObservationTracking { _ = store.launchCatalog } onChange: { changed.set(true) }
         await store.refresh()
+        try expectFalse(changed.get())
         let requests = await transport.requests
         try expectTrue(requests.allSatisfy { $0.httpMethod == "GET" })
         try expectEqual(requests.compactMap(\.url).map(\.absoluteString).filter {

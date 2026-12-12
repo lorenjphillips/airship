@@ -132,15 +132,18 @@ public struct LaunchCatalog: Sendable {
         return recent.min(by: LaunchProject.recentFirst)?.host ?? ready.first ?? ordered.first
     }
 
-    mutating func sync(_ directory: SessionDirectory, enabled: Bool) {
+    @discardableResult
+    mutating func sync(_ directory: SessionDirectory, enabled: Bool) -> Bool {
         var next: [String: LaunchMachine] = [:]
-        active = []
+        var eligible = Set<String>()
+        var changed = false
         for section in directory.sections {
             guard case .host(let id) = section.id, validHost(id) else { continue }
+            if machines[id] == nil || machines[id]?.capacity != section.host.capacity { changed = true }
             var machine = machines[id] ?? LaunchMachine()
             machine.capacity = section.host.capacity
             if enabled && section.host.acceptsWrites && (section.host.stale_s ?? 0) == 0 {
-                active.insert(id)
+                eligible.insert(id)
             } else {
                 machine.optionsCurrent = false
                 machine.projectsCurrent = false
@@ -148,7 +151,10 @@ public struct LaunchCatalog: Sendable {
             }
             next[id] = machine
         }
+        guard changed || next.count != machines.count || eligible != active else { return false }
+        active = eligible
         machines = next
+        return true
     }
 
     mutating func merge(_ result: ReadResult<LaunchOptions>?) {

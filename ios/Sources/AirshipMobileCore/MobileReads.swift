@@ -3,7 +3,17 @@ import Observation
 
 @MainActor @Observable
 final class MobileReads {
-    enum CatalogRead: Hashable { case options, projects, accounts(String) }
+    enum CatalogRead: Hashable {
+        case options, projects, accounts(String)
+
+        var priority: (Int, String) {
+            switch self {
+            case .accounts(let host): (0, host)
+            case .projects: (1, "")
+            case .options: (2, "")
+            }
+        }
+    }
     enum Request: Hashable { case peek(UnitReference), report(String), transcript(UnitReference), catalog(CatalogRead) }
     enum Kind: Hashable { case peek, report, transcript, catalog(CatalogRead) }
     typealias Ticket = ReadCoordinator<Kind, Request>.Ticket
@@ -29,12 +39,13 @@ final class MobileReads {
 
     func start(host: String, kind: Kind, request: Request, scheduled: Bool = false,
                operation: @escaping @MainActor () async -> Void) -> Ticket? {
-        if coordinator.isFull, !loading.contains(request), let read = loadingCatalog.first {
-            coordinator.cancel(host: "", kind: .catalog(read), request: .catalog(read))
-            pending.insert(read, at: 0)
-        }
-        return coordinator.start(host: host, kind: kind, request: request,
-                                 scheduled: scheduled, operation: operation)
+        let ticket = coordinator.start(host: host, kind: kind, request: request,
+                                       scheduled: scheduled, operation: operation)
+        guard ticket == nil, !scheduled,
+              let read = loadingCatalog.min(by: { $0.priority < $1.priority }) else { return ticket }
+        coordinator.cancel(host: "", kind: .catalog(read), request: .catalog(read))
+        pending.insert(read, at: 0)
+        return coordinator.start(host: host, kind: kind, request: request, operation: operation)
     }
 
     func cancel(host: String, kind: Kind, request: Request) {
@@ -54,9 +65,11 @@ final class MobileReads {
 
     func sync(_ directory: SessionDirectory, client: MobileClient?) {
         self.client = client
-        let previous = launchCatalog.active
-        launchCatalog.sync(directory, enabled: client != nil)
-        guard previous != launchCatalog.active else { return }
+        var next = launchCatalog
+        guard next.sync(directory, enabled: client != nil) else { return }
+        let membershipChanged = next.active != launchCatalog.active
+        launchCatalog = next
+        guard membershipChanged else { return }
         pending = []
         for read in loadingCatalog {
             coordinator.cancel(host: "", kind: .catalog(read), request: .catalog(read))

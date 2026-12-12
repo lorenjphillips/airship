@@ -103,6 +103,8 @@ struct MobileChecks {
         let launch = LaunchTests()
         await run("host-scoped folders and sessions", launch.testSuggestions)
         await run("cold defaults and edited drafts", launch.testLateRefresh)
+        await run("edits between status and catalog reads", launch.testEditsBeforeCatalog)
+        await run("catalog priority during polls and replacement reads", launch.testReadPriority)
         await run("partial catalogs, capacity and exhaustion", launch.testPartialCatalog)
         await run("recent output during catalog reads", launch.testOutputDuringWarm)
         await run("foreground catalog reads and retention", launch.testWarming)

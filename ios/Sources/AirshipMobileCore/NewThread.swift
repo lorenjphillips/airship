@@ -81,17 +81,15 @@ public struct NewThreadDraft: Sendable {
     }
 
     public mutating func edit(_ edit: Edit, in catalog: LaunchCatalog, at now: Double) {
-        if pristine, let selection = resolve(in: catalog, at: now) {
-            host = selection.folder.host
-            path = selection.folder.path
-        }
         pristine = false
         switch edit {
         case .host(let next):
-            if next != host { path = nil; account = nil; worktree = false }
+            if next != (host ?? catalog.suggestedHost(at: now)) {
+                path = nil; account = nil; worktree = false
+            }
             host = next
         case .folder(let folder):
-            if folder.host != host { account = nil }
+            if folder.host != (host ?? catalog.suggestedHost(at: now)) { account = nil }
             host = folder.host
             path = folder.path
             worktree = false
