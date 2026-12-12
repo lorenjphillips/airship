@@ -4,6 +4,18 @@ use airship_engine::{config, runtimes::accounts, secrets};
 pub(super) const ENDPOINTS: &[Endpoint] = &[
     Endpoint {
         method: "POST",
+        path: "/v1/refresh",
+        group: Some("refresh"),
+        operation: Operation::Settings(CommandId::Refresh),
+    },
+    Endpoint {
+        method: "POST",
+        path: "/v1/auto",
+        group: Some("auto"),
+        operation: Operation::Settings(CommandId::Auto),
+    },
+    Endpoint {
+        method: "POST",
         path: "/v1/set",
         group: Some("live-settings"),
         operation: Operation::Settings(CommandId::Set),
@@ -24,6 +36,16 @@ pub(super) fn arguments(
     let name = fields.remove("target").ok_or_else(invalid)?;
     let (launch, revision) = send::guards(&name, &mut fields)?;
     let mut args = json!({"target":name,"launch_id":launch,"conversation_revision":revision});
+    if matches!(command, CommandId::Refresh | CommandId::Auto) {
+        if command == CommandId::Auto {
+            let state = fields.remove("state").ok_or_else(invalid)?;
+            if !matches!(state.as_str(), "on" | "off") {
+                return Err(invalid());
+            }
+            args["state"] = json!(state);
+        }
+        return fields.is_empty().then_some(args).ok_or_else(invalid);
+    }
     let interrupt = fields.remove("interrupt");
     let now = if command == CommandId::Restart {
         let account = fields.remove("account").ok_or_else(invalid)?;
@@ -77,6 +99,60 @@ pub(super) fn choice(value: String, limit: usize) -> Result<Value, Failure> {
 mod tests {
     use super::*;
     use crate::mobile::http::tests::request;
+
+    #[test]
+    fn context_changes_require_separate_groups_and_exact_fields()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for (command, state) in [
+            ("refresh", None),
+            ("auto", Some("on")),
+            ("auto", Some("off")),
+        ] {
+            let routes =
+                Routes::from_plan(&json!({"requested_groups":[command]})).map_err(|e| e.message)?;
+            let mut body = json!({"target":"box-b:u-0123456789abcdef0123456789abcdef",
+                "launch_id":"abcdef0123456789abcdef0123456789","conversation_revision":"2"});
+            if let Some(state) = state {
+                body["state"] = json!(state);
+            }
+            let post = |name: &str, data: &Value| {
+                request("POST", &format!("/v1/{name}"), &data.to_string())
+            };
+            let call = routes
+                .route(&post(command, &body))
+                .map_err(|_| "route")?
+                .invocation;
+            let checked = crate::cli::validate_invocation(&call).map_err(|e| e.message)?;
+            assert_eq!(checked.command.wire(), command);
+            assert_eq!(json!(call.arguments), body);
+            assert_eq!(json!(call.options), json!({"client":"app"}));
+            for other in ["auto", "refresh", "set", "restart"]
+                .into_iter()
+                .filter(|name| *name != command)
+            {
+                assert_eq!(
+                    routes.route(&post(other, &body)).err().map(|e| e.status),
+                    Some(404)
+                );
+            }
+            for key in body.as_object().ok_or("body")?.keys() {
+                let mut bad = body.clone();
+                bad.as_object_mut().ok_or("body")?.remove(key);
+                assert!(routes.route(&post(command, &bad)).is_err());
+            }
+            for (key, value) in [
+                ("target", "box-b:planner"),
+                ("state", "toggle"),
+                ("queue", "yes"),
+                ("interrupt", "yes"),
+            ] {
+                let mut bad = body.clone();
+                bad[key] = json!(value);
+                assert!(routes.route(&post(command, &bad)).is_err());
+            }
+        }
+        Ok(())
+    }
 
     #[test]
     fn changes_are_guarded_and_interruption_requires_consent()

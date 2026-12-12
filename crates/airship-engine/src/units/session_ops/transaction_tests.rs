@@ -211,6 +211,42 @@ fn mutation(unit: &Unit, action: Action) -> Result<Mutation> {
     })
 }
 #[test]
+fn guarded_auto_checks_the_current_launch_capability_and_state() -> Result<()> {
+    let (mut db, mut unit) = database()?;
+    let mut change = mutation(&unit, Action::Auto(false))?;
+    change.payload = serde_json::json!({"arguments":{"target":unit.id,"launch_id":unit.launch_id,
+        "conversation_revision":unit.conversation_revision.to_string()}});
+    let submit = |db: &mut Connection, change: &Mutation| {
+        apply(db, Request::Mutate(Box::new(change.clone())), 1000)
+    };
+    assert!(matches!(
+        submit(&mut db, &change),
+        Err(Error::InvalidRequest("no_refresh_cap"))
+    ));
+    unit.spec.capabilities.insert("refresh".into());
+    db.execute(
+        "UPDATE units SET spec=?1",
+        [serde_json::to_string(&unit.spec)?],
+    )?;
+    let mut stale = change.clone();
+    stale.payload["arguments"]["launch_id"] = serde_json::json!("replaced");
+    assert!(matches!(
+        submit(&mut db, &stale),
+        Err(Error::RevisionChanged)
+    ));
+    let mut identical = change.clone();
+    identical.action = Action::Auto(true);
+    assert!(matches!(
+        submit(&mut db, &identical),
+        Err(Error::RevisionChanged)
+    ));
+    assert!(!state(&db, &unit.id)?.disabled);
+    assert!(matches!(submit(&mut db, &change)?, Reply::Complete { .. }));
+    assert!(state(&db, &unit.id)?.disabled);
+    Ok(())
+}
+
+#[test]
 fn auto_replay_is_atomic_and_dry_run_changes_nothing() -> Result<()> {
     let (mut db, unit) = database()?;
     let mut change = mutation(&unit, Action::Auto(false))?;

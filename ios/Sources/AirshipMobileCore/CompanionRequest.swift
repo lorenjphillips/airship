@@ -10,7 +10,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         case launchAccounts = "accounts"
         case edit = "queue/edit", cancel = "queue/cancel", reorder = "queue/reorder"
         case unitCommands = "unit-commands"
-        case lane, set, restart, interrupt
+        case lane, set, restart, interrupt, refresh, auto
         case sessionTitle = "session/title", sessionRestart = "session/restart"
         case sessionStop = "session/stop", sessionClose = "session/close"
         case dialogReply = "dialog/reply"
@@ -42,7 +42,9 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         }
     }
     let expectedHost: String?
-    var startsSession: Bool { operation == .resume || operation == .lane || operation == .start }
+    var inspectAdmittedFailure: Bool {
+        operation == .resume || operation == .lane || operation == .start || operation == .refresh || operation == .auto
+    }
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
@@ -51,7 +53,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         case .hostStatus, .laneResult: false
         case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
         case .interrupt, .resume, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
-        case .start, .lane, .sessionTitle, .sessionRestart, .sessionStop, .sessionClose: true
+        case .start, .lane, .refresh, .auto, .sessionTitle, .sessionRestart, .sessionStop, .sessionClose: true
         }
     }
 
@@ -363,5 +365,18 @@ extension CompanionRequest where Payload == SearchPage {
         let body = try JSONEncoder().encode(fields)
         guard body.count <= 32768 else { throw MobileError(.invalidInput, "Search request is too large.") }
         return Self(.search, body: body)
+    }
+}
+
+extension CompanionRequest where Payload == ContextReceipt {
+    static func context(_ review: ContextReview) throws -> Self {
+        let source = review.source
+        guard source.supportsGuard, let launch = source.launchID, let revision = source.revision else {
+            throw MobileError(.invalidInput, "Refresh the session details first.")
+        }
+        var fields = ["target": source.target.id, "launch_id": launch, "conversation_revision": String(revision)]
+        if case .auto(let enabled) = review.action { fields["state"] = enabled ? "on" : "off" }
+        return try Self(review.action == .refresh ? .refresh : .auto,
+                        body: JSONEncoder().encode(fields), host: source.target.host)
     }
 }

@@ -56,6 +56,7 @@ public enum MobileCapability: String, Codable, Sendable {
     case historyRead = "history-read", historyResume = "history-resume"
     case sessionTitle = "session-title", sessionRestart = "session-restart"
     case sessionStop = "session-stop", sessionClose = "session-close"
+    case refresh, auto
     case liveSettings = "live-settings"
     case unitCommands = "unit-commands"
     case lane, search, inspect, interrupt, transcript, usage, providers
@@ -178,7 +179,14 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     public var blocked: Blocked?
     var model, provider, effort, account, model_warning, caps_reason: String?
     var ctx_tokens, ctx_window, ctx_limit: Int?
+    var auto: Bool?
+    var refresh: Refresh?
     var caps: Caps?
+
+    struct Refresh: Codable, Equatable, Sendable {
+        let phase: String
+        let cooldown_until: UInt64?
+    }
     var pending: Pending?
 
     struct Caps: Codable, Equatable, Sendable { let restart, refresh, oneshot: Bool? }

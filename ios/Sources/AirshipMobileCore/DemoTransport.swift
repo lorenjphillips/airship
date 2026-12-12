@@ -55,8 +55,8 @@ public actor DemoTransport: HTTPTransport {
             }
             if dialogClosed, let index = status.data?.hosts?.first?.units?.firstIndex(where: { $0.unit_id == dialogID && $0.blocked != nil }) {
                 status.data?.hosts?[0].units?[index].blocked = nil
-                status.data?.hosts?[0].units?[index].activity = "working"
-                status.data?.hosts?[0].units?[index].reason = "Reviewing screenshots"
+                status.data?.hosts?[0].units?[index].activity = "idle"
+                status.data?.hosts?[0].units?[index].reason = "Screenshot review finished"
             }
             if path == "/v1/host-status", let id = request.url?.query?.dropFirst(5) {
                 status.host = String(id)
@@ -157,7 +157,8 @@ public actor DemoTransport: HTTPTransport {
             return try response(request, command: command, data: ["projects": [project, other], "truncated_hosts": []])
         case ("GET", "/v1/decisions"):
             return try response(request, command: command, data: ["decisions": try openDecisions()])
-        case ("POST", "/v1/set"), ("POST", "/v1/restart"), ("POST", "/v1/session/restart"),
+        case ("POST", "/v1/refresh"), ("POST", "/v1/auto"),
+             ("POST", "/v1/set"), ("POST", "/v1/restart"), ("POST", "/v1/session/restart"),
              ("POST", "/v1/session/title"), ("POST", "/v1/session/stop"), ("POST", "/v1/session/close"):
             let fields = try JSONDecoder().decode([String:String].self, from: request.httpBody ?? Data())
             let status = try sessionStatus()
@@ -165,6 +166,22 @@ public actor DemoTransport: HTTPTransport {
             guard var unit = workshop?.units?.first(where: { $0.unit_id == dialogID }),
                   fields["launch_id"] == unit.launch_id,
                   fields["target"] == unit.reference(on: "workshop")?.id else { return try notFound(request, command: command) }
+            if command == "refresh" || command == "auto" {
+                guard fields["conversation_revision"] == "0", unit.phase == "live", unit.refresh?.phase == "" else {
+                    return try notFound(request, command: command)
+                }
+                let name = "workshop:review-ui"
+                if command == "auto" {
+                    guard let state = fields["state"], ["on", "off"].contains(state) else { return try notFound(request, command: command) }
+                    unit.auto = state == "on"
+                    changed = unit
+                    return try response(request, command: command, data: ["unit":name, "auto":state == "on"])
+                }
+                unit.refresh = .init(phase: "handoff", cooldown_until: nil)
+                changed = unit
+                return try response(request, command: command, data: ["unit":name, "mode":"handoff", "phase":"handoff",
+                    "delivery":["unit":dialogID, "result":"queued"]])
+            }
             if path.hasPrefix("/v1/session/") {
                 guard fields["expected_session"] == unit.session_id, fields["conversation_revision"] == "0" else {
                     return try notFound(request, command: command)

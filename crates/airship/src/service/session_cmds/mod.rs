@@ -67,6 +67,9 @@ fn failure(failure: storage::Error) -> ErrorRecord {
         storage::Error::InvalidRequest("conversation_changed") => {
             error("busy", "The conversation changed; reopen the title editor")
         }
+        storage::Error::InvalidRequest("no_refresh_cap") => {
+            error("no_refresh_cap", "Session does not support context changes")
+        }
         storage::Error::InvalidRequest("unit_exists") => {
             error("already_exists", "unit name is already in use")
         }
@@ -122,6 +125,9 @@ pub(super) async fn decorate(
     value["auto"] = json!(!state.disabled);
     if let Some(origin) = state.origin {
         value["origin"] = json!(origin);
+    }
+    if state.cooldown_until > 0 {
+        value["refresh"]["cooldown_until"] = json!(state.cooldown_until);
     }
     if let Some(phase) = state.refresh {
         value["refresh"]["phase"] = json!(phase.phase);

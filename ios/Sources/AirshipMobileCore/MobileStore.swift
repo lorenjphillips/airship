@@ -55,6 +55,7 @@ public final class MobileStore {
     var resumeReview: (review: ResumeReview, invalidated: Bool)?
     var pendingResume: (review: ResumeReview, target: UnitReference?)?
     var mutationRefreshPending = false
+    public internal(set) var contextReview: ContextReview?
     var sessionReview: SessionReview?
     var stoppedSession: SessionReview?
     public internal(set) var lastSessionChange: UnitReference?
@@ -516,16 +517,7 @@ public final class MobileStore {
                 self.takeover = nil
             }
             invalidateChangedSettings()
-            writeStates = writeStates.filter { key, state in
-                guard state != .sending, !state.isUncertain else { return true }
-                if case .resume(let id, let session) = key { return retainResume(state, on: id, session: session) }
-                if case .session(let target) = key { return unit(target) != nil || lastSessionChange == target }
-                if case .settings(let target) = key { return unit(target) != nil }
-                if case .interrupt(let target) = key { return unit(target) != nil }
-                if case .queue(let target) = key { return unit(target) != nil }
-                guard case .send(let source) = key else { return true }
-                return drafts[key] != nil || conversation(for: source.target) == source
-            }
+            writeStates = writeStates.filter { retainWrite($0.key, $0.value) }
             for case .report(let id) in reads.loading where host(id)?.acceptsWrites != true {
                 reads.cancel(host: id, kind: .report, request: .report(id))
             }

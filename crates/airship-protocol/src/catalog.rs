@@ -25,6 +25,8 @@ pub const MOBILE_GROUPS: &[&str] = &[
     "providers",
     "unit-commands",
     "interrupt",
+    "refresh",
+    "auto",
     "history-read",
     "history-resume",
     "search",
