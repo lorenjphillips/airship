@@ -56,6 +56,8 @@ private struct ConnectedHome: View {
             NeedsYouView(store: store, showConnection: { showConnection = true })
                 .tabItem { Label("Needs you", systemImage: "tray") }
                 .badge(store.needsCount)
+            HistoryView(store: store)
+                .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
             UsageView(store: store)
                 .tabItem { Label("Usage", systemImage: "chart.bar") }
         }

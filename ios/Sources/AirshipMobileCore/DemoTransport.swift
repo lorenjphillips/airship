@@ -4,6 +4,7 @@ public actor DemoTransport: HTTPTransport {
     private var interrupted = false
     private var queue: QueueSnapshot?
     private var queueTarget: String?
+    private var resumed: [UnitStatus] = []
     private var changed: UnitStatus?
     private var offline = false
     private let dialogID = "u-abcdef0123456789abcdef0123456789"
@@ -44,6 +45,9 @@ public actor DemoTransport: HTTPTransport {
                     hosts[h].units = units
                     break
                 }
+                if let index = hosts.firstIndex(where: { $0.id == "workshop" }) {
+                    hosts[index].units?.append(contentsOf: resumed)
+                }
                 status.data?.hosts = hosts
             }
             if dialogClosed, let index = status.data?.hosts?.first?.units?.firstIndex(where: { $0.unit_id == dialogID }) {
@@ -73,6 +77,8 @@ public actor DemoTransport: HTTPTransport {
             dialogClosed = true
             return try response(request, command: "dialog", data: ["unit_id": dialogID, "fingerprint": fingerprint,
                 "chose": Int(choice) ?? 0, "result": "chosen", "cleared": true])
+        case ("GET", "/v1/history"), ("POST", "/v1/history/resume"):
+            return try history(request)
         case ("GET", "/v1/launch-options"):
             let models: [[String: Any]] = [
                 ["id": "sample-large", "hidden": false, "efforts": ["low", "high"]],
@@ -193,8 +199,9 @@ public actor DemoTransport: HTTPTransport {
         let items = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
         func field(_ key: String) -> String? { items?.first { $0.name == key }?.value }
         let status = try JSONDecoder().decode(Envelope<StatusData>.self, from: fixture("status"))
+        let units = status.data?.hosts?.first { $0.id == "workshop" }?.units ?? []
         guard let target = field("target"),
-              var unit = status.data?.hosts?.first(where: { $0.id == "workshop" })?.units?.first(where: {
+              var unit = (units + resumed).first(where: {
                   $0.reference(on: "workshop")?.id == target
               }) else { return try notFound(request, command: "transcript") }
         if unit.name == "review-ui", let changed { unit = changed }
@@ -240,6 +247,33 @@ public actor DemoTransport: HTTPTransport {
         return try response(request, command: "transcript", data: data)
     }
 
+    private func history(_ request: URLRequest) throws -> HTTPResult {
+        let status = try JSONDecoder().decode(Envelope<StatusData>.self, from: fixture("status"))
+        let host = status.data?.hosts?.first { $0.id == "workshop" }
+        var records = host?.history ?? []
+        let older = #"{"id":"h-000000000005","name":"notes","session_id":"notes","closed":1739900000,"resumable":true}"#
+        records.append(try JSONDecoder().decode(RecentArchive.self, from: Data(older.utf8)))
+        if request.httpMethod == "GET" {
+            guard request.url?.query == "host=workshop" else { return try notFound(request, command: "history ls") }
+            let rows = try JSONSerialization.jsonObject(with: JSONEncoder().encode(records))
+            return try response(request, command: "history ls", data: ["records": rows])
+        }
+        let fields = try JSONDecoder().decode([String:String].self, from: request.httpBody ?? Data())
+        let command = "history resume"
+        guard fields["host"] == "workshop", let name = fields["name"],
+              let record = records.first(where: { $0.id == fields["id"] }), record.resumable == true,
+              let session = record.session_id else { return try notFound(request, command: command) }
+        guard !((host?.units ?? []) + resumed).contains(where: { $0.name == name || $0.session_id == session }) else {
+            return try response(request, command: command, error: ["kind":"refused","code":"already_exists","message":"Already open"])
+        }
+        let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+        let unit = UnitStatus(unit_id: "u-" + id, launch_id: id, conversation_revision: 0, session_id: session,
+                              process_kind: "session", dir: record.cwd, name: name, title: record.title,
+                              host: "workshop", role: "agent", runtime: "stub", activity: "idle")
+        resumed.append(unit)
+        return try response(request, command: command, data: ["unit": try JSONSerialization.jsonObject(with: JSONEncoder().encode(unit))])
+    }
+
     private func updateQueue(_ request: URLRequest, _ action: String) throws -> HTTPResult {
         let command = "queue " + action
         guard let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any],
@@ -278,6 +312,7 @@ public actor DemoTransport: HTTPTransport {
     }
 
     private func targetExists(_ target: String) throws -> Bool {
+        if resumed.contains(where: { $0.reference(on: "workshop")?.id == target }) { return true }
         let envelope = try JSONDecoder().decode(Envelope<StatusData>.self, from: fixture("status"))
         return envelope.data?.hosts?.contains { host in
             host.units?.contains { $0.reference(on: host.id ?? "")?.id == target } == true

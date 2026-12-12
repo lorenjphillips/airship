@@ -196,7 +196,7 @@ extension MobileStore {
         let target = source.target
         guard source.supportsGuard, isSelected(source, owner: owner), composerMode(for: source) == .editable,
               availability(of: .interrupt, on: target.host) == .available, maySubmit(.interrupt(target)),
-              !queueRefreshPending, let unit = unit(target), unit.process_kind == "session",
+              !mutationRefreshPending, let unit = unit(target), unit.process_kind == "session",
               unit.runtime?.isEmpty == false, unit.interrupt_supported != false, unit.blocked == nil,
               unit.permissions?.read_only != true, host(target.host)?.permissions?.read_only != true else { return false }
         return unit.activity == "working"
@@ -230,7 +230,7 @@ extension MobileStore {
             }
         }
         guard generation == ticket else { return false }
-        queueRefreshPending = true
+        mutationRefreshPending = true
         await refresh()
         return success
     }

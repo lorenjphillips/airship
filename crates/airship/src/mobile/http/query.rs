@@ -43,6 +43,18 @@ pub(super) fn unit_id(query: &str) -> Result<String, Failure> {
     Ok(name)
 }
 
+pub(super) fn guarded_target(value: &str, revision: &str) -> Result<(), Failure> {
+    target(value)?;
+    if !has_unit_id(value)
+        || revision.len() > 20
+        || !revision.bytes().all(|byte| byte.is_ascii_digit())
+        || revision.parse::<u64>().is_err()
+    {
+        return Err(Failure::refused(400));
+    }
+    Ok(())
+}
+
 pub(super) fn dialog_read(query: &str) -> Result<Value, Failure> {
     Ok(json!({"target":unit_id(query)?,"review":"read"}))
 }

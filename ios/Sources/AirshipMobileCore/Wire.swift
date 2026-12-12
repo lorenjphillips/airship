@@ -50,6 +50,7 @@ public enum MobileCapability: String, Codable, Sendable {
     case dialogReply = "dialog-reply"
     case queueWrite = "queue-write"
     case launchRead = "launch-read"
+    case historyRead = "history-read", historyResume = "history-resume"
     case liveSettings = "live-settings"
     case unitCommands = "unit-commands"
     case interrupt, transcript, usage, providers

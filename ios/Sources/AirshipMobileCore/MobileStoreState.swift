@@ -13,12 +13,17 @@ public enum ConnectionPhase: Equatable, Sendable {
 
 public enum WriteKey: Hashable, Sendable {
     case interrupt(UnitReference)
+    case resume(host: String, session: String)
     case send(ConversationReference), answer(DecisionReference), queue(UnitReference), settings(UnitReference), dialog(UnitReference)
 
     func unconfirmed(_ issue: MobileError = .uncertain) -> WriteState {
         if case .interrupt = self {
             return .uncertain(MobileError(.uncertainWrite, "Interrupt unconfirmed",
                 hint: "Check the current turn on the computer before interrupting again.", code: issue.code))
+        }
+        if case .resume = self {
+            return .uncertain(MobileError(.uncertainWrite, "Resume unconfirmed",
+                hint: "Check Sessions and the operation on the Mac before trying again.", code: issue.code))
         }
         if case .queue = self {
             return .uncertain(MobileError(.uncertainWrite, "Queue change unconfirmed",
@@ -47,6 +52,14 @@ public enum WriteState: Equatable, Sendable {
 }
 
 extension MobileStore {
+    public func availability(of feature: MobileCapability, on hostID: String? = nil) -> Availability {
+        if phase == .connecting { return .loading }
+        guard capabilities.contains(feature) else { return .unsupported }
+        guard isForeground, phase == .online else { return .stale }
+        if let hostID, host(hostID)?.acceptsWrites != true { return .stale }
+        return .available
+    }
+
     public func canAnswer(_ target: DecisionReference) -> Bool {
         phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true
             && decision(target)?.acceptsText == true && writeStates[.answer(target)]?.isUncertain != true

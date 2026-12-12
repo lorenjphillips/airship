@@ -35,15 +35,15 @@ public final class MobileStore {
         return errors
     }
     public var loadingOutputs: Set<UnitReference> { reads.loadingOutputs }
-    public var launchCatalog: LaunchCatalog { reads.launchCatalog }
-    public var warmingCatalog: Bool { reads.warmingCatalog }
-    public func warmLaunchCatalog() { reads.warmLaunchCatalog() }
     let transcripts: TranscriptReader
     @ObservationIgnored private(set) var prefersTimeline = false
     public private(set) var capabilities: Set<MobileCapability> = []
     var commandIndex: CommandIndex?
     public internal(set) var interruptReview: InterruptReview?
-    var queueRefreshPending = false
+    var historyPage: HistoryPage?
+    var resumeReview: (review: ResumeReview, invalidated: Bool)?
+    var pendingResume: (review: ResumeReview, target: UnitReference?)?
+    var mutationRefreshPending = false
     private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
     public private(set) var drafts: [WriteKey: String] = [:]
@@ -204,22 +204,14 @@ public final class MobileStore {
         let ticket = generation
         defer { if generation == ticket { isRefreshing = false } }
         repeat {
-            let checkingQueue = queueRefreshPending
+            let checkingMutation = mutationRefreshPending
             let snapshot = await Self.snapshot(client)
             guard generation == ticket, !Task.isCancelled, isForeground else { return }
-            if checkingQueue { queueRefreshPending = false }
-            if !queueRefreshPending { apply(snapshot) }
-        } while queueRefreshPending
+            if checkingMutation { mutationRefreshPending = false }
+            if !mutationRefreshPending { apply(snapshot) }
+        } while mutationRefreshPending
         reconcileDialog()
         _ = refreshSelection(scheduled: true)
-    }
-
-    public func availability(of feature: MobileCapability, on hostID: String? = nil) -> Availability {
-        if phase == .connecting { return .loading }
-        guard capabilities.contains(feature) else { return .unsupported }
-        guard isForeground, phase == .online else { return .stale }
-        if let hostID, host(hostID)?.acceptsWrites != true { return .stale }
-        return .available
     }
 
     public func refreshReport(_ id: String) async {
@@ -412,6 +404,7 @@ public final class MobileStore {
     }
 
     private func retire() {
+        resetHistory()
         takeover = nil
         invalidateComposer(reset: true)
         generation = UUID()
@@ -420,7 +413,7 @@ public final class MobileStore {
         client?.cancel()
         client = nil
         isRefreshing = false
-        queueRefreshPending = false
+        mutationRefreshPending = false
         reads.cancelAll(in: directory)
         invalidateReports()
         staleOutputs = Set(outputs.keys)
@@ -534,6 +527,7 @@ public final class MobileStore {
             invalidateChangedSettings()
             writeStates = writeStates.filter { key, state in
                 guard state != .sending, !state.isUncertain else { return true }
+                if case .resume(let id, let session) = key { return retainResume(state, on: id, session: session) }
                 if case .settings(let target) = key { return unit(target) != nil }
                 if case .interrupt(let target) = key { return unit(target) != nil }
                 if case .queue(let target) = key { return unit(target) != nil }
@@ -565,6 +559,7 @@ public final class MobileStore {
             statusError = issue
         }
         invalidateComposer()
+        reconcileHistory()
         reads.sync(directory, client: availability(of: .launchRead) == .available ? client : nil)
         switch snapshot.decisions {
         case .success(let result):

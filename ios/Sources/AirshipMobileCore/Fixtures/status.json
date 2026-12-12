@@ -1,6 +1,6 @@
 {
   "command" : "status",
-  "mobile_capabilities" : ["transcript", "queue-write", "usage", "providers", "launch-read", "live-settings", "dialog-read", "dialog-reply", "unit-commands", "interrupt"],
+  "mobile_capabilities" : ["transcript", "queue-write", "usage", "providers", "launch-read", "live-settings", "dialog-read", "dialog-reply", "unit-commands", "interrupt", "history-read", "history-resume"],
   "data" : {
     "hosts" : [
       {
@@ -8,6 +8,12 @@
           "slots" : 6,
           "used" : 3
         },
+        "history": [
+          {"id":"h-000000000001","host":"workshop","name":"planner","title":"Garden layout","cwd":"/demo/Garden","session_id":"garden-layout","started":1740000000,"closed":1740003600,"resumable":true},
+          {"id":"h-000000000002","name":"planner","title":"Earlier sketches","session_id":"sketches","closed":1739990000,"resumable":false},
+          {"id":"h-000000000003","name":"preview","title":"Review screens","session_id":"demo-session","closed":1739980000,"resumable":true},
+          {"id":"h-000000000004","name":"builder","moved_to":"build-box","session_id":"moved","closed":1739970000,"resumable":false}
+        ],
         "id" : "workshop",
         "label" : "Workshop",
         "permissions" : {

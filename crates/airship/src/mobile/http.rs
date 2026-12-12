@@ -1,4 +1,5 @@
 mod body;
+mod history;
 mod query;
 mod queue;
 mod reports;
@@ -6,7 +7,7 @@ mod send;
 mod settings;
 mod transcript;
 use body::flat_object;
-use query::decode;
+use query::{decode, guarded_target};
 
 use airship_protocol::{
     CommandId,
@@ -220,24 +221,14 @@ fn has_unit_id(value: &str) -> bool {
         .is_some_and(|(_, id)| lower_hex(id, 32))
 }
 
-fn guarded_target(value: &str, revision: &str) -> Result<(), Failure> {
-    target(value)?;
-    if !has_unit_id(value)
-        || revision.len() > 20
-        || !revision.bytes().all(|byte| byte.is_ascii_digit())
-        || revision.parse::<u64>().is_err()
-    {
-        return Err(Failure::refused(400));
-    }
-    Ok(())
-}
-
 #[derive(Clone, Copy)]
 enum Operation {
     Status,
     Stream,
     All(CommandId),
     Accounts,
+    History,
+    Resume,
     Peek,
     UnitCommands,
     Interrupt,
@@ -347,6 +338,7 @@ impl Routes {
         }
         let endpoints: Vec<_> = ENDPOINTS
             .iter()
+            .chain(history::ENDPOINTS)
             .chain(queue::ENDPOINTS)
             .chain(reports::ENDPOINTS)
             .chain(settings::ENDPOINTS)
@@ -417,6 +409,15 @@ impl Routes {
                 }
                 options.insert("host".into(), json!(host));
                 (CommandId::AccountsLs, json!({}), false)
+            }
+            (Operation::History, Some(query)) => {
+                options.insert("host".into(), json!(reports::host(query)?));
+                (CommandId::HistoryLs, json!({"limit":"100"}), false)
+            }
+            (Operation::Resume, None) => {
+                let (host, arguments) = history::resume(&request.body)?;
+                options.insert("host".into(), json!(host));
+                (CommandId::HistoryResume, arguments, false)
             }
             (Operation::Report(command), Some(query)) => {
                 options.insert("host".into(), json!(reports::host(query)?));
