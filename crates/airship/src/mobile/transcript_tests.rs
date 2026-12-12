@@ -294,3 +294,38 @@ async fn transcript_deadline_ends_a_stalled_service_read() -> TestResult {
     assert_eq!(single_response(&routes, "controller", &reply)?.0, 502);
     Ok(())
 }
+
+#[tokio::test]
+async fn authorization_precedes_transcript_dispatch() -> TestResult {
+    let plan = json!({"requested_groups":["transcript", "launch-read", "transcript"]});
+    let enabled = http::Routes::from_plan(&plan).map_err(|e| e.message)?;
+    let disabled = http::Routes::from_plan(&json!({})).map_err(|e| e.message)?;
+    for (routes, token, refused) in [
+        (&disabled, "wrong", Some(401)),
+        (&enabled, "wrong", Some(401)),
+        (&disabled, "fixture", Some(404)),
+        (&enabled, "fixture", None),
+    ] {
+        let raw = format!(
+            "GET /v1/transcript?target=box-a%3Aplanner HTTP/1.1\r\nHost: control.example\r\nAuthorization: Bearer {token}\r\n\r\n"
+        );
+        let result = http::receive(
+            &mut raw.as_bytes(),
+            "https://control.example",
+            8765,
+            "fixture",
+            routes,
+        )
+        .await;
+        assert_eq!(result.err().map(|failure| failure.status), refused);
+    }
+    let mut envelope = Envelope::failure("status", "box-a", unknown());
+    envelope.data = json!({"hosts":[{"id":"box-a"}]});
+    let encoded: Value = serde_json::from_slice(&enabled.encode(&envelope)?)?;
+    assert_eq!(
+        encoded["mobile_capabilities"],
+        json!(["launch-read", "transcript"])
+    );
+    assert_eq!(serde_json::from_value::<Envelope>(encoded)?, envelope);
+    Ok(())
+}
