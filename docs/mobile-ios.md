@@ -218,6 +218,26 @@ reads. Connection generations prevent late completions from crossing disconnect/
 boundaries. A read begun before an acknowledged answer cannot restore that decision
 to the inbox.
 
+### Conversation timeline in Core
+
+The current detail view still selects Recent output. Callers that select a unit with
+`timeline: true` use [transcript pages](mobile.md#transcript-pages) when advertised,
+falling back to peek on older bridges. Core requests 40 events and polls for changes
+using the live cursor on foreground refreshes. Earlier pages and full messages use
+the selected session. Indexed history cursors never replace the live cursor.
+
+The active window keeps up to 400 events with a 4 MiB event budget. Browsing keeps
+the reading anchor fixed, updates visible events in place and counts up to 400
+distinct new event IDs. Resuming live re-reads from the cursor where browsing began
+to keep loaded history. A reset or a gap in live updates requires a fresh tail.
+Jump to latest explicitly fetches a fresh tail. If eviction or an expired earlier
+cursor leaves a gap, Core requests a 40-event window centered on the first
+retained event, typically adding about 20 older events. If the index cannot find
+that event, Core keeps the current window and reports the error.
+Up to four inactive timelines share an 8 MiB memory budget.
+Changing the conversation revision discards the previous window. Disconnect clears
+all windows.
+
 ## Native layout and brand
 
 Sessions and Needs you are native tabs. Each uses
