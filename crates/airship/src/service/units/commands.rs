@@ -377,10 +377,7 @@ pub async fn dispatch(
             .cloned()
             .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
         if !current.accepts_change(&invocation.arguments) {
-            return Err(error(
-                "busy",
-                "The live conversation changed. Review the session again.",
-            ));
+            return Err(live_conversation_changed());
         }
         if units::conversation::state(&service.writer, &current.id, &current.launch_id)
             .await
@@ -398,9 +395,9 @@ pub async fn dispatch(
         if let Some(pending) =
             super::super::observations::policy::pending(service, &origin.unit).await?
         {
-            if invocation.arguments.contains_key("launch_id") {
-                if !pending.applied && pending.failure.is_none() {
-                    return Err(error("busy", "Review pending settings before restarting."));
+            if units::change_is_guarded(&invocation.arguments) {
+                if pending.outstanding() {
+                    return Err(pending_settings_restart());
                 }
             } else if pending.armed {
                 saved = pending.spec;

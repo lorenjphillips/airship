@@ -448,3 +448,61 @@ fn guarded_restart_requires_the_current_launch_and_conversation() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn guarded_changes_preserve_pending_settings() -> Result<()> {
+    use crate::observations::{Fence, policy};
+
+    let (mut db, unit) = established()?;
+    let mut restart = begin_request(&unit.name)?;
+    restart.command = "restart".into();
+    restart.dry_run = true;
+    let change = |args| -> Result<policy::Request> {
+        Ok(policy::Request::Queue(Box::new(policy::Change {
+            fence: Fence {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                session: unit.session_id.clone(),
+                unit_revision: unit.revision,
+                revision: 0,
+            },
+            authorization: restart.authorization.clone(),
+            generation: restart.generation.clone(),
+            key: RequestKey::generate(1003)?,
+            spec: unit.spec.clone(),
+            limits: json!({}),
+            apply: "next-restart".into(),
+            payload: json!({"arguments":args}),
+            dry_run: false,
+        })))
+    };
+    assert!(matches!(
+        policy::apply(&mut db, change(json!({"conversation_revision":"0"}))?, 1003),
+        Err(Error::RevisionChanged)
+    ));
+    assert!(matches!(
+        policy::apply(&mut db, change(json!({"launch_id":"earlier"}))?, 1003),
+        Err(Error::RevisionChanged)
+    ));
+    assert!(matches!(
+        policy::apply(&mut db, change(json!({"conversation_revision":"1"}))?, 1003)?,
+        policy::Reply::Queued { .. }
+    ));
+    for args in [
+        json!({"launch_id":unit.launch_id}),
+        json!({"conversation_revision":"1"}),
+    ] {
+        assert!(matches!(
+            policy::apply(&mut db, change(args.clone())?, 1003),
+            Err(Error::StoreBusy)
+        ));
+        let mut request = restart.clone();
+        request.payload = json!({"arguments":args});
+        assert!(matches!(
+            begin(&mut db, request, 1003),
+            Err(Error::InvalidRequest("pending_settings"))
+        ));
+    }
+    assert!(matches!(begin(&mut db, restart, 1003)?, Reply::Validated));
+    Ok(())
+}

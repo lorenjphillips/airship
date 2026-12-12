@@ -46,6 +46,17 @@ pub struct Context {
     pub runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>>,
     pub read_adapters: BTreeMap<String, airship_engine::runtimes::ReadAdapter>,
 }
+pub(super) fn live_conversation_changed() -> ErrorRecord {
+    error(
+        "busy",
+        "The live conversation changed. Review the session again.",
+    )
+}
+
+fn pending_settings_restart() -> ErrorRecord {
+    error("busy", "Review pending settings before restarting.")
+}
+
 fn unit_error(failure: storage::Error) -> ErrorRecord {
     match failure {
         storage::Error::InvalidRequest("unit_moving") => error(
@@ -58,6 +69,7 @@ fn unit_error(failure: storage::Error) -> ErrorRecord {
         storage::Error::InvalidRequest("no_capacity") => {
             error("no_capacity", "host has no available reservation")
         }
+        storage::Error::InvalidRequest("pending_settings") => pending_settings_restart(),
         storage::Error::InvalidRequest("conversation_unbound") => error(
             "busy",
             "the assigned conversation has no verified native transcript to resume; the current launch and queued input are preserved",

@@ -125,6 +125,8 @@ public final class LiveSettings {
                 guard picker.efforts.contains(picker.effort) else { return nil }
                 fields["effort"] = picker.effort
                 lines.append("Effort \(picker.effort)")
+            } else if picker.selection != nil {
+                lines.append("Effort \(original.effort ?? "default") kept")
             }
             if !limit.isEmpty {
                 guard supportsLimit, let value = Int(limit.dropLast(limit.hasSuffix("%") ? 1 : 0)),

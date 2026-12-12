@@ -200,11 +200,17 @@ fn begin(connection: &mut Connection, request: Begin, now: u64) -> Result<Reply>
             .drain(..)
             .find(|unit| unit.name == request.name && unit.closed.is_none())
             .ok_or(Error::NotFound)?;
-        if request.payload["arguments"]
-            .as_object()
-            .is_some_and(|args| !unit.accepts_change(args))
-        {
-            return Err(Error::RevisionChanged);
+        if let Some(args) = request.payload["arguments"].as_object() {
+            if !unit.accepts_change(args) {
+                return Err(Error::RevisionChanged);
+            }
+            if request.command == "restart"
+                && change_is_guarded(args)
+                && crate::observations::policy::read(&transaction, &unit.id)?
+                    .is_some_and(|pending| pending.outstanding())
+            {
+                return Err(Error::InvalidRequest("pending_settings"));
+            }
         }
         if !matches!(unit.phase.as_str(), "live" | "stopped") {
             let rooted: bool = transaction.query_row(

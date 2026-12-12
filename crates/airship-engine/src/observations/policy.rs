@@ -44,6 +44,10 @@ pub struct Pending {
     policy_revision: u64,
 }
 impl Pending {
+    pub fn outstanding(&self) -> bool {
+        !self.applied && self.failure.is_none()
+    }
+
     pub fn settings(&self) -> Value {
         json!({"model":self.spec.model,"effort":self.spec.effort,
             "provider":self.spec.launch.provider_id().unwrap_or_default(),"apply":self.apply,
@@ -287,20 +291,28 @@ fn queue(connection: &mut Connection, change: Change, now: u64) -> Result<Reply>
     if !valid {
         return Err(Error::RevisionChanged);
     }
-    if let Some(expected) = change.payload["arguments"]["conversation_revision"].as_str()
-        && expected.parse().ok()
-            != Some(crate::units::conversation::revision(
-                &transaction,
-                &change.fence.unit,
-            )?)
-    {
-        return Err(Error::RevisionChanged);
+    let args = change.payload["arguments"].as_object();
+    if let Some(args) = args {
+        if args
+            .get("launch_id")
+            .is_some_and(|id| id != &change.fence.launch)
+        {
+            return Err(Error::RevisionChanged);
+        }
+        if let Some(expected) = args.get("conversation_revision")
+            && expected.as_str().and_then(|s| s.parse().ok())
+                != Some(crate::units::conversation::revision(
+                    &transaction,
+                    &change.fence.unit,
+                )?)
+        {
+            return Err(Error::RevisionChanged);
+        }
     }
-    if read(&transaction, &change.fence.unit)?.is_some_and(|pending| {
-        !pending.applied
-            && pending.failure.is_none()
-            && (pending.operation.is_some() || change.payload["arguments"]["launch_id"].is_string())
-    }) {
+    let guarded = args.is_some_and(crate::units::change_is_guarded);
+    if read(&transaction, &change.fence.unit)?
+        .is_some_and(|pending| pending.outstanding() && (pending.operation.is_some() || guarded))
+    {
         return Err(Error::StoreBusy);
     }
     if change.dry_run {

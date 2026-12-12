@@ -8,6 +8,94 @@ const CALLS: usize = 18;
 const RESTARTS: usize = 2;
 
 #[test]
+fn guarded_set_and_restart_refuse_to_discard_pending_settings()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::start("guarded-policy", "250")?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    let work = fixture.root.join("work");
+    let started = fixture
+        .run(&[
+            "start",
+            "probe",
+            "--runtime",
+            "stub",
+            "--cwd",
+            work.to_str().ok_or("path")?,
+            "--idle",
+        ])
+        .ok_or("start")?;
+    assert_eq!(started["ok"], true, "{started}");
+    let unit = fixture.run(&["show", "probe"]).ok_or("show")?;
+    let revision = unit["data"]["unit"]["conversation_revision"]
+        .as_u64()
+        .ok_or("revision")?;
+    let stale = fixture
+        .run(&[
+            "set",
+            "probe",
+            "--effort",
+            "low",
+            "--conversation-revision",
+            &(revision + 1).to_string(),
+        ])
+        .ok_or("stale set")?;
+    assert_eq!(stale["error"]["code"], "busy", "{stale}");
+    assert_eq!(
+        stale["error"]["message"],
+        "The live conversation changed. Review the session again."
+    );
+    let queued = fixture
+        .run(&[
+            "set",
+            "probe",
+            "--effort",
+            "high",
+            "--apply",
+            "next-restart",
+        ])
+        .ok_or("set")?;
+    assert_eq!(queued["ok"], true, "{queued}");
+    let revision = revision.to_string();
+    let set = fixture
+        .run(&[
+            "set",
+            "probe",
+            "--effort",
+            "low",
+            "--conversation-revision",
+            &revision,
+        ])
+        .ok_or("guarded set")?;
+    assert_eq!(set["error"]["code"], "busy", "{set}");
+    assert_eq!(
+        set["error"]["message"],
+        "Review pending settings before changing them."
+    );
+    let restart = fixture
+        .run(&["restart", "probe", "--conversation-revision", &revision])
+        .ok_or("guarded restart")?;
+    assert_eq!(restart["error"]["code"], "busy", "{restart}");
+    assert_eq!(
+        restart["error"]["message"],
+        "Review pending settings before restarting."
+    );
+    let after = fixture
+        .run(&["show", "probe"])
+        .ok_or("show pending settings")?;
+    assert_eq!(
+        after["data"]["unit"]["pending"]["effort"], "high",
+        "{after}"
+    );
+    assert_eq!(
+        after["data"]["unit"]["launch_id"],
+        unit["data"]["unit"]["launch_id"]
+    );
+    Ok(())
+}
+
+#[test]
 fn policy_changes_and_dialog_reads_absorb_background_unit_writes()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::start("retry", "20")?;

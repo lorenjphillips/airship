@@ -19,7 +19,7 @@ final class LiveSettingsTests {
                 let row = """
                 {"name":"planner","unit_id":"\(target)","launch_id":"\(extra.get() == "new" ? String(repeating:"a", count:32) : launch)",
                 "conversation_revision":2,"process_kind":"session","activity":"working","session_id":"thread",
-                "account":"stub:team","blocked":{"kind":"limit"},"runtime":"stub","model":"sample-large",
+                "account":"stub:team","blocked":{"kind":"limit"},"runtime":"stub","model":"sample-large","effort":"high",
                 "caps":{"restart":\(extra.get() != "unsupported"),"refresh":true}\(extra.get().hasPrefix(",") ? extra.get() : "")}
                 """
                 return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true,"units":[\#(row)]}]}"#,
@@ -55,6 +55,7 @@ final class LiveSettingsTests {
         try expectNil(draft.review)
         draft.limit = "70%"
         let review = try require(draft.review)
+        try expectTrue(review.summary.contains("Effort high kept"))
         await gate.hold("set")
         let task = Task { await store.confirm(review, allowInterruption: false) }
         await gate.waitFor("set")

@@ -22,7 +22,6 @@ pub(super) fn arguments(
 ) -> Result<Value, Failure> {
     let invalid = || Failure::refused(400);
     let name = fields.remove("target").ok_or_else(invalid)?;
-    target(&name)?;
     let (launch, revision) = send::guards(&name, &mut fields)?;
     let mut args = json!({"target":name,"launch_id":launch,"conversation_revision":revision});
     let interrupt = fields.remove("interrupt");
