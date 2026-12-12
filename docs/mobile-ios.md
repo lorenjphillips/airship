@@ -27,7 +27,7 @@ regression runner works with command line Swift 6, including Command Line Tools 
 without XCTest:
 
 ```sh
-python3 ios/Scripts/check.py
+AIRSHIP_TEST_NO_SERVICES=1 sh ios/Scripts/check.sh </dev/null
 ```
 
 The script creates throwaway `HOME` and `AIRSHIP_HOME`, sets
@@ -145,7 +145,7 @@ allows. There is no device-name detection, pose API, fixed screen geometry or or
 lock. Selection and in-memory drafts use host-qualified identities.
 
 The Formation and wordmark source is linked from `app/Icon/Mark.swift`; colours match
-the shared palettes in `app/DesignSystem/Themes.swift`. The icon is Ink with a full-bleed background and the system's
+the shared palettes in `app/Sources/Airship/DesignSystem/Themes.swift`. The icon is Ink with a full-bleed background and the system's
 own mask, following Apple's
 [asset-catalog guidance](https://developer.apple.com/documentation/xcode/configuring-your-app-icon).
 `ios/Scripts/render-icon.swift` renders it from the same mark geometry. Standard iOS

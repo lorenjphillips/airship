@@ -8,7 +8,7 @@ Ghostty — MIT License
 Copyright (c) Mitchell Hashimoto
 Source: https://github.com/ghostty-org/ghostty
 
-The full licenses for the terminal engine and its dependencies appear in Terminal-Licenses.txt.
+The MIT notices for Ghostty and these Swift packages appear in Terminal-Licenses.txt.
 
 MIT License
 

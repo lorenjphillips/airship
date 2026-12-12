@@ -46,7 +46,7 @@
 
 ## 주요 기능
 
-- **에이전트를 계속 실행합니다.** macOS와 Linux의 tmux에서 세션(유닛)을 로컬 또는 ssh로 관리합니다. 중계 서비스, Airship 계정, Airship 데몬이 필요하지 않습니다.
+- **에이전트를 계속 실행합니다.** macOS와 Linux의 tmux에서 세션(유닛)을 로컬 또는 ssh로 관리합니다. 각 호스트에서 로컬 Airship 서비스가 실행되며, 중계 서비스나 Airship 계정은 필요하지 않습니다.
 - **네이티브 채팅에서 작업합니다.** 대화를 읽고 도구의 diff를 확인하며 바로 승인할 수 있습니다. 터미널은 클릭 한 번이면 열립니다. 로컬 파일을 탐색하고 채팅에 드래그하세요. 원격 업로드는 CLI를 거칩니다.
 - **내가 처리할 일을 모읍니다.** 사람의 결정, 권한 대화상자, 오류를 하나의 수신함에서 확인합니다. 에이전트가 권고하고 사람이 답하면 답변이 그대로 전달됩니다.
 - **여러 머신에 작업을 분산합니다.** 여유 용량에 따라 유닛을 배치하고 Git worktree를 사용하며 호스트 간에 작업 공간, 세션, 결정 요청을 이동합니다. 사전 점검과 대상 검증을 거치며 안전한 경우 롤백합니다.
@@ -74,7 +74,7 @@ airship init --dry-run
 airship init
 ```
 
-tick을 직접 관리하려면 `init --no-scheduler`를 사용하세요. 이후 `init`에서도 선택이 유지되며 `init --scheduler`로 다시 켤 수 있습니다. 연동 내역은 `~/.airship/install.json`에 기록됩니다. `uninstall --keep-data`는 기록되어 있고 수정되지 않은 연동을 제거하며, 명시적인 요청 없이 실행 중인 유닛을 제거하지 않습니다. [설정 및 제거](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall)를 참고하세요.
+tick을 직접 관리하려면 `init --no-scheduler`를 사용하세요. 이후 `init`에서도 선택이 유지되며 `init --scheduler`로 다시 켤 수 있습니다. 연동 내역은 `~/.airship/install.json`에 기록됩니다. `uninstall --keep-data`는 기록되어 있고 수정되지 않은 연동을 제거하며, 명시적인 요청 없이 실행 중인 유닛을 제거하지 않습니다. [설정 및 제거](../../docs/cli.md#uninstall)를 참고하세요.
 
 For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
@@ -96,16 +96,17 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-[로컬 cask 사용법](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)을 참고하세요. DMG와 cask는 서명된 릴리스가 게시된 후 제공됩니다. 서명되지 않은 CI 산출물은 개발용입니다. 소스 빌드에는 Swift 6과 macOS SDK가 필요하며 앱 테스트와 유니버설 릴리스에는 전체 Xcode가 필요합니다:
+[로컬 cask 사용법](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)을 참고하세요. DMG와 cask는 서명된 릴리스가 게시된 후 제공됩니다. 서명되지 않은 산출물은 개발용입니다. 소스 빌드에는 Swift 6.2+와 macOS SDK 26+가 필요하며 앱 테스트와 유니버설 릴리스에는 전체 Xcode가 필요합니다:
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
+cargo xtask release stage macos-universal dist dist/app-cli
 app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 
-소스 빌드는 기본적으로 ad-hoc 서명을 사용합니다. [앱 가이드](../../app/AGENTS.md), [디자인 시스템](../../docs/design/system.md), [합성 데이터 미리보기 도구](../../app/Preview/README.md)를 참고하세요. 위 스크린샷은 모두 합성 데이터를 사용합니다.
+소스 빌드는 기본적으로 ad-hoc 서명을 사용합니다. [앱 가이드](../../app/AGENTS.md), [디자인 시스템](../../app/Sources/Airship/DesignSystem), [합성 데이터 미리보기 도구](../../app/Preview/README.md)를 참고하세요. 위 스크린샷은 모두 합성 데이터를 사용합니다.
 
 ## 5분 빠른 시작
 
@@ -134,7 +135,7 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add`는 Airship을 배포합니다. 런타임 설치와 로그인은 직접 해야 합니다. `airship move check helper --to box-a`로 확인한 뒤 `airship move helper --to box-a`로 이동하세요. `airship evacuate box-a --dry-run`은 대피 계획을 보여 주며, 별도로 요청하지 않으면 오케스트레이터를 제외합니다. [이동 및 복구](../../docs/spec/moves.md)를 참고하세요.
+`host add`는 Airship을 배포합니다. 런타임 설치와 로그인은 직접 해야 합니다. `airship move check helper --to box-a`로 확인한 뒤 `airship move helper --to box-a`로 이동하세요. `airship evacuate box-a --dry-run`은 대피 계획을 보여 주며, 별도로 요청하지 않으면 오케스트레이터를 제외합니다. [이동 및 복구](../../docs/cli.md#move)를 참고하세요.
 
 ## 권한
 
@@ -150,7 +151,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-변경은 재시작 때 적용됩니다. `--apply idle`은 같은 대화의 다음 준비 완료 시점까지 기다리고, `--apply now`는 현재 턴을 중단합니다. `--apply` 없이 권한을 완화하면 다음 재시작까지 기다립니다. 재시작 전에는 유닛 배지를 확인하세요. 제자리에서 인계받은 세션은 제외됩니다. 연결할 수 없는 호스트는 마지막 정책을 유지하며 오래된 상태로 표시됩니다. 이동 시에는 대상 호스트의 정책이 적용됩니다. **Auto-review(자동 검토)** (`auto`)는 지원되는 런타임의 승인 검토를 사용하고, 지원되지 않으면 `ask`로 전환합니다. 앱의 호스트 Permissions 시트에서도 같은 설정과 영향을 확인할 수 있습니다. [권한 모드](../../docs/spec/config.md#6-permission-modes-and-full-access)를 참고하세요.
+변경은 재시작 때 적용됩니다. `--apply idle`은 같은 대화의 다음 준비 완료 시점까지 기다리고, `--apply now`는 현재 턴을 중단합니다. `--apply` 없이 권한을 완화하면 다음 재시작까지 기다립니다. 재시작 전에는 유닛 배지를 확인하세요. 제자리에서 인계받은 세션은 제외됩니다. 연결할 수 없는 호스트는 마지막 정책을 유지하며 오래된 상태로 표시됩니다. 이동 시에는 대상 호스트의 정책이 적용됩니다. **Auto-review(자동 검토)** (`auto`)는 지원되는 런타임의 승인 검토를 사용하고, 지원되지 않으면 `ask`로 전환합니다. 앱의 호스트 Permissions 시트에서도 같은 설정과 영향을 확인할 수 있습니다. [권한 모드](../../docs/cli.md#host-permissions)를 참고하세요.
 
 ## 프레임워크
 
@@ -192,17 +193,16 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-`<model>`을 원하는 모델로 바꾸세요. 호스트 기본값에는 `--host box-a`를, 단일 유닛에는 `start --model` / `--effort` / `--ctx-limit`을 사용합니다. `models ctx`는 최대 창 크기가 아닌 갱신/압축 임계값을 제어합니다. 창 크기를 검색할 수 없으면 `models.<runtime>.windows`에 id와 토큰 수의 JSON 맵을 설정하세요. 기본값은 이후 실행에 적용되며 기존 유닛은 `airship set`으로 변경합니다. [모델 및 컨텍스트 결정 규칙](../../docs/spec/config.md#7-models-and-context)을 참고하세요.
+`<model>`을 원하는 모델로 바꾸세요. 호스트 기본값에는 `--host box-a`를, 단일 유닛에는 `start --model` / `--effort` / `--ctx-limit`을 사용합니다. `models ctx`는 최대 창 크기가 아닌 갱신/압축 임계값을 제어합니다. 창 크기를 검색할 수 없으면 `models.<runtime>.windows`에 id와 토큰 수의 JSON 맵을 설정하세요. 기본값은 이후 실행에 적용되며 기존 유닛은 `airship set`으로 변경합니다. [모델 및 컨텍스트 결정 규칙](../../docs/cli.md#models-ls)을 참고하세요.
 
 ## 문서와 기여
 
 - [CLI 참조](../../docs/cli.md) · [JSON 프로토콜](../../docs/protocol.md)
-- [아키텍처](../../docs/spec/00-architecture.md) · [설정](../../docs/spec/config.md) · [런타임](../../docs/spec/runtimes.md)
-- [프레임워크 예제](../../docs/framework-example.md) · [이동](../../docs/spec/moves.md) · [Mac 앱](../../docs/spec/app.md) · [테스트](../../docs/spec/testing.md)
+- [프레임워크 예제](../../docs/framework-example.md) · [이동](../../docs/cli.md#move) · [Mac 앱](../../app/AGENTS.md) · [테스트](../../CONTRIBUTING.md)
 - [기여 안내](../../CONTRIBUTING.md) · [에이전트 지침](../../AGENTS.md) · [번역](../../docs/i18n/CONTRIBUTING.md)
 - [릴리스](../../docs/releasing.md) · [비공개 취약점 보고](../../SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
+Run `make check` for local validation. Tests use synthetic runtimes, disposable homes and private sockets; they never touch live services.
 
 ## 라이선스
 

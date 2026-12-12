@@ -8,7 +8,7 @@
       "role": "lane",
       "kind": "runner",
       "runtime": "codex",
-      "parent": "coordinator",
+      "parent": "u-coordinator",
       "activity": "done",
       "result": {
         "status": "done",

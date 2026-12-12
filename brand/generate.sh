@@ -1,5 +1,4 @@
 #!/bin/sh
-# All deliverable paths come from the app's canonical geometry; never trace a raster.
 set -eu
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
 brand_work=$(mktemp -d "${TMPDIR:-/tmp}/airship-brand.XXXXXXXX")

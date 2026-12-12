@@ -74,7 +74,10 @@ fallback, hidden-window reads, same-id replacements and generated follow frames.
 
 Explorer previews: `terminal-explorer` now explicitly selects Terminal. `chat-explorer` shows matching source lists and typed draft attachment chips; `explorer-drop` shows the conversation/composer target outline; `explorer-upload` and `explorer-failure` synthesize inline transfer states without transport. Render these at both sizes and contrasts and across all ten themes. Tahoe should show a native rounded, inset, full-height trailing inspector with its toggle at the upper trailing edge; macOS 15 retains the under-toolbar inspector. Leading sidebar content shifts 8 pt left only on Tahoe, with traffic-light clearance preserved.
 
-For the chrome lane, local checks are build/test only: never launch the preview binary or render script on the owner's Mac. Regression renders run on the designated rendering host under the shared Swift lock, with the repository mirrored including `.git` and excluding `.build*` and root `dist/`.
+Run GUI checks and regression renders only in a dedicated test environment, following
+[the app contributor guide](../AGENTS.md). Use disposable homes and output directories,
+synthetic fixtures and closed stdin. Keep contributor machines limited to contained
+builds and non-GUI harnesses.
 
 The checked-in `Shortcuts-chat-dark.png` and `Palette-chat-dark.png` are representative mock captures.
 

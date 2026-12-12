@@ -1,10 +1,4 @@
 #!/bin/zsh
-# Verify a staged, signed Airship.app or a DMG before it ships.
-#   dist/verify.sh [--unsigned] [--archs "arm64 x86_64"] <Airship.app|file.dmg>
-# Checks: codesign --verify --deep --strict; hardened runtime; the expected bundle id and Info.plist keys; the
-# bundled CLI (airship matches SHA256SUMS, AirshipCLIVersion matches the app version); no code other than the
-# main executable; every requested slice. Signed mode also demands a Developer ID authority, Gatekeeper
-# acceptance (spctl) and a stapled ticket; a DMG is mounted and its app checked the same way.
 set -euo pipefail
 source "${0:A:h}/common.sh"
 unsigned=0 archs="${AIRSHIP_ARCHS:-$(uname -m)}"

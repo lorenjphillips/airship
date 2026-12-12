@@ -46,7 +46,7 @@
 
 ## 功能
 
-- **讓代理程式持續執行。** 在 macOS 和 Linux 的 tmux 中管理工作階段（單元），支援本機和 ssh 遠端連接。無需中繼、Airship 帳號或 Airship 背景常駐程序。
+- **讓代理程式持續執行。** 在 macOS 和 Linux 的 tmux 中管理工作階段（單元），支援本機和 ssh 遠端連接。每台主機執行本機 Airship 服務，無需中繼或 Airship 帳號。
 - **在原生聊天介面工作。** 閱讀對話、檢視工具差異並直接處理核准。點一下即可切換到終端機。瀏覽本機檔案並拖入聊天；遠端上傳透過 CLI 完成。
 - **集中處理需要你的事項。** 人工決定、權限對話框和故障匯聚到同一收件箱。代理程式給出建議，由人作答，答案原文傳遞。
 - **將工作分配到多台機器。** 按容量放置單元，使用 Git worktree，並在主機間移轉工作區、工作階段和人工決定；移轉前檢查，移轉後驗證，安全時可復原。
@@ -74,7 +74,7 @@ airship init --dry-run
 airship init
 ```
 
-使用 `init --no-scheduler` 可自行管理 tick；之後的 `init` 會保留此選擇，`init --scheduler` 可重新啟用排程。安裝過程將整合記錄在 `~/.airship/install.json`。`uninstall --keep-data` 僅移除已記錄且未被修改的整合，未經明確要求不會移除正在執行的單元。參見[安裝與解除安裝](../../docs/spec/config.md#8-files-outside-airship_home-and-uninstall)。
+使用 `init --no-scheduler` 可自行管理 tick；之後的 `init` 會保留此選擇，`init --scheduler` 可重新啟用排程。安裝過程將整合記錄在 `~/.airship/install.json`。`uninstall --keep-data` 僅移除已記錄且未被修改的整合，未經明確要求不會移除正在執行的單元。參見[安裝與解除安裝](../../docs/cli.md#uninstall)。
 
 For offline release files, put the platform executable and `SHA256SUMS` together and use `install.sh --from` with that directory, or supply an HTTPS release base URL. From source:
 
@@ -96,16 +96,17 @@ curl -fsSL https://github.com/lorenjphillips/airship/releases/latest/download/ai
 brew install --cask ./airship.rb
 ```
 
-參見[本機 cask 使用方式](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)。DMG 和 cask 需等待已簽章版本發布；未簽章的 CI 產出僅用於開發。從原始碼建置需要 Swift 6 和 macOS SDK；應用程式測試和通用架構發布需要完整 Xcode：
+參見[本機 cask 使用方式](https://github.com/Homebrew/homebrew-cask/blob/main/USAGE.md)。DMG 和 cask 需等待已簽章版本發布；未簽章的 產出僅用於開發。從原始碼建置需要 Swift 6.2+ 和 macOS SDK 26+；應用程式測試和通用架構發布需要完整 Xcode：
 
 ```sh
 make release-artifacts PLATFORM=macos-universal
+cargo xtask release stage macos-universal dist dist/app-cli
 app_dest=$(mktemp -d)
-AIRSHIP_APP_DEST="$app_dest" app/build.sh --no-open
+AIRSHIP_APP_DEST="$app_dest" AIRSHIP_CLI_DIST="$PWD/dist/app-cli" app/build.sh --no-open
 open "$app_dest/Airship.app"
 ```
 
-原始碼建置預設使用 ad-hoc 簽章。參見[應用程式指南](../../app/AGENTS.md)、[設計系統](../../docs/design/system.md)和[合成預覽工具](../../app/Preview/README.md)。以上截圖均使用合成資料。
+原始碼建置預設使用 ad-hoc 簽章。參見[應用程式指南](../../app/AGENTS.md)、[設計系統](../../app/Sources/Airship/DesignSystem)和[合成預覽工具](../../app/Preview/README.md)。以上截圖均使用合成資料。
 
 ## 五分鐘上手
 
@@ -134,7 +135,7 @@ airship start remote-helper --runtime codex --host box-a --cwd /path/to/repo
 airship status --host all
 ```
 
-`host add` 部署 Airship；執行環境的安裝和登入仍由你完成。先執行 `airship move check helper --to box-a` 檢查，再用 `airship move helper --to box-a` 移轉。`airship evacuate box-a --dry-run` 可預覽撤離，預設排除協調器，除非明確要求包含。參見[移轉與復原](../../docs/spec/moves.md)。
+`host add` 部署 Airship；執行環境的安裝和登入仍由你完成。先執行 `airship move check helper --to box-a` 檢查，再用 `airship move helper --to box-a` 移轉。`airship evacuate box-a --dry-run` 可預覽撤離，預設排除協調器，除非明確要求包含。參見[移轉與復原](../../docs/cli.md#move)。
 
 ## 權限
 
@@ -150,7 +151,7 @@ airship host set box-a --unattended off --apply idle
 airship host permissions
 ```
 
-變更在重新啟動後生效：`--apply idle` 等待同一對話的下一個就緒點；`--apply now` 會中斷目前回合。不指定 `--apply` 時，放寬權限要等到下次重新啟動。重新啟動前請檢視單元的權限標示。原地接管的工作階段會跳過；無法連接的主機保留上次策略並標為過期。移轉使用目標主機策略。**Auto-review（自動審核）**（`auto`）在支援時使用執行環境核准審核，否則回退到 `ask`。應用程式中的主機 Permissions 面板提供相同控制並展示影響。參見[權限模式](../../docs/spec/config.md#6-permission-modes-and-full-access)。
+變更在重新啟動後生效：`--apply idle` 等待同一對話的下一個就緒點；`--apply now` 會中斷目前回合。不指定 `--apply` 時，放寬權限要等到下次重新啟動。重新啟動前請檢視單元的權限標示。原地接管的工作階段會跳過；無法連接的主機保留上次策略並標為過期。移轉使用目標主機策略。**Auto-review（自動審核）**（`auto`）在支援時使用執行環境核准審核，否則回退到 `ask`。應用程式中的主機 Permissions 面板提供相同控制並展示影響。參見[權限模式](../../docs/cli.md#host-permissions)。
 
 ## 框架
 
@@ -192,17 +193,16 @@ airship models ctx codex auto
 airship config set models.claude.windows '{"<model>": 200000}'
 ```
 
-將 `<model>` 替換為所選模型。用 `--host box-a` 設定主機預設值，或用 `start --model` / `--effort` / `--ctx-limit` 設定單個單元。`models ctx` 控制更新或壓縮門檻，而非最大上下文視窗。若無法發現視窗大小，將 `models.<runtime>.windows` 設為模型 id 到 token 數的 JSON 映射。預設值影響後續啟動；用 `airship set` 修改已有單元。參見[模型與上下文解析](../../docs/spec/config.md#7-models-and-context)。
+將 `<model>` 替換為所選模型。用 `--host box-a` 設定主機預設值，或用 `start --model` / `--effort` / `--ctx-limit` 設定單個單元。`models ctx` 控制更新或壓縮門檻，而非最大上下文視窗。若無法發現視窗大小，將 `models.<runtime>.windows` 設為模型 id 到 token 數的 JSON 映射。預設值影響後續啟動；用 `airship set` 修改已有單元。參見[模型與上下文解析](../../docs/cli.md#models-ls)。
 
 ## 文件與貢獻
 
 - [CLI 參考](../../docs/cli.md) · [JSON 協定](../../docs/protocol.md)
-- [架構](../../docs/spec/00-architecture.md) · [組態](../../docs/spec/config.md) · [執行環境](../../docs/spec/runtimes.md)
-- [框架範例](../../docs/framework-example.md) · [移轉](../../docs/spec/moves.md) · [Mac 應用程式](../../docs/spec/app.md) · [測試](../../docs/spec/testing.md)
+- [框架範例](../../docs/framework-example.md) · [移轉](../../docs/cli.md#move) · [Mac 應用程式](../../app/AGENTS.md) · [測試](../../CONTRIBUTING.md)
 - [貢獻指南](../../CONTRIBUTING.md) · [代理程式指引](../../AGENTS.md) · [翻譯](../../docs/i18n/CONTRIBUTING.md)
 - [發布](../../docs/releasing.md) · [私密漏洞報告](../../SECURITY.md)
 
-Run `make test`, `make lint-boundary`, `make scrub`, `make e2e` and `make release-artifacts`; app changes also need `swift build` and `swift test` from `app/`. Tests isolate homes, runtimes and tmux sockets. Native containment and acceptance checks live in `xtask/`; executable tests require isolated fixture homes and inherited containment.
+Run `make check` for local validation. Tests use synthetic runtimes, disposable homes and private sockets; they never touch live services.
 
 ## 授權條款
 

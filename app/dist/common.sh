@@ -1,9 +1,3 @@
-# Shared by app/dist/*.sh: source it, never run it. Everything here is env-driven and never prompts.
-#   MACOS_SIGN_IDENTITY   "Developer ID Application: …" (or its SHA-1) for codesign
-#   MACOS_CERT_P12_BASE64 base64 of the .p12 holding that identity; imported into a temporary keychain (CI)
-#   MACOS_CERT_PASSWORD   the .p12 password
-#   NOTARY_KEY_ID / NOTARY_ISSUER_ID / NOTARY_KEY_P8_BASE64   App Store Connect API key for notarytool
-#   AIRSHIP_KEYCHAIN      where the temporary keychain lives (default: $RUNNER_TEMP or $TMPDIR)
 dist_dir="${0:A:h}"
 app_src="$dist_dir/.."
 entitlements="$app_src/Airship.entitlements"

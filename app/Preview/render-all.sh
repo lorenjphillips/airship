@@ -1,9 +1,4 @@
 #!/bin/zsh
-# Render every preview screen × light/dark × small/large into a directory, headlessly, in mock mode.
-#   Preview/render-all.sh [--no-build] [--screens a,b,…] [--appearances light,dark] [--sizes small,large] [--contrasts normal,high]
-#                         [--jobs N] [--delay SECONDS] <out-dir>
-# Files are named <screen>-<appearance>-<size>.png. Screens come from the app itself
-# (AIRSHIP_PREVIEW_LIST=1); see docs/spec/app.md §18. Mock mode starts no CLI, tmux server or agent.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -31,7 +26,6 @@ if (( build )); then nice -n 10 swift build -j 4 >/dev/null; fi
 bin=${AIRSHIP_PREVIEW_BINARY:-"$(swift build --show-bin-path -j 4)/Airship"}
 [[ -x "$bin" ]] || { print -u2 "no binary at $bin"; exit 1; }
 
-# Previews never touch the user's defaults or support files: a throwaway HOME per run.
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/airship-render.XXXXXXXX")
 trap 'rm -rf "$scratch"' EXIT
 

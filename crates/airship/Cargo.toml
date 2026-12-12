@@ -3,6 +3,7 @@ name = "airship"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 notify = { workspace = true, features = ["macos_kqueue"] }

@@ -80,10 +80,13 @@ struct ADot: View {
     var color: Color = P.text3
     var size: CGFloat = 7
     var pulse = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var dim = false
+    private var animating: Bool { pulse && !reduceMotion && !Motion.reduced }
     var body: some View {
         Circle().fill(color).frame(width: size, height: size)
-            .opacity(pulse && dim ? 0.5 : 1)
-            .onAppear { if pulse { withAnimation(Motion.pulse) { dim = true } } }
+            .opacity(animating && dim ? 0.5 : 1)
+            .animation(animating ? Motion.pulse : nil, value: dim)
+            .onChange(of: animating, initial: true) { _, active in dim = active }
     }
 }

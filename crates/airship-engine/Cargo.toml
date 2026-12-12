@@ -3,6 +3,7 @@ name = "airship-engine"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
 
 [dependencies]
 airship-protocol = { path = "../airship-protocol" }

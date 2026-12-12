@@ -1,8 +1,4 @@
 #!/bin/zsh
-# Package a signed Airship.app as a DMG with an Applications link, then sign, notarize and staple the image.
-#   dist/dmg.sh [--out <dir>] <Airship.app>              → <dir>/Airship-<version>.dmg, signed + notarized + stapled
-#   dist/dmg.sh --unsigned [--out <dir>] <Airship.app>   → <dir>/Airship-unsigned.dmg, ad-hoc signed, no notarization
-# <dir> defaults to the directory containing Airship.app. Prints the DMG path last.
 set -euo pipefail
 source "${0:A:h}/common.sh"
 unsigned=0 out_dir=

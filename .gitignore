@@ -11,14 +11,10 @@ app/.build/
 tests/e2e/out/
 *.egg-info/
 .venv/
-# Marketing website source and hosting configuration live in a separate private project.
 /site/
 /wrangler.json
 /wrangler.jsonc
 /wrangler.toml
-
-# Synthetic UI renders and local verification logs.
-/.renders/
 
 /target
 /local.mk
