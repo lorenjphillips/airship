@@ -222,25 +222,6 @@ public final class MobileStore {
         return .available
     }
 
-    public var reportHosts: [String] {
-        hosts.compactMap(\.id).filter { validHost($0) && host($0) != nil }
-    }
-
-    public var reportFeatures: Set<MobileCapability> { capabilities.intersection([.usage, .providers]) }
-
-    public func canRefreshReport(_ id: String) -> Bool {
-        guard !reportFeatures.isEmpty, phase == .online, host(id)?.acceptsWrites == true else { return false }
-        return !reads.isFull && !reads.loading.contains(.report(id))
-    }
-
-    public func reportAvailability(_ id: String) -> Availability {
-        if phase == .connecting { return .loading }
-        guard !reportFeatures.isEmpty else { return .unsupported }
-        guard phase == .online, host(id)?.acceptsWrites == true else { return .stale }
-        if reads.loading.contains(.report(id)) { return .loading }
-        return reports[id] == nil ? .idle : .available
-    }
-
     public func refreshReport(_ id: String) async {
         guard isEstablished, isForeground, !Task.isCancelled, let client, validHost(id),
               phase == .online, host(id)?.acceptsWrites == true else { return }
@@ -405,6 +386,12 @@ public final class MobileStore {
     public func acknowledgeUncertain(_ key: WriteKey) {
         guard writeStates[key]?.isUncertain == true else { return }
         writeStates[key] = nil
+    }
+
+    func reportQueueChanged(for target: UnitReference) {
+        let key = WriteKey.queue(target)
+        guard maySubmit(key) else { return }
+        writeStates[key] = .failed(MobileError(.invalidInput, "Queue changed. Review the current queue and try again."))
     }
 
     func write(_ key: WriteKey, text: String?, operation: (MobileClient) async throws -> String) async -> Bool {

@@ -69,18 +69,7 @@ pub(super) fn arguments(command: CommandId, body: &[u8]) -> Result<Value, Failur
         }
         (name, revision, args)
     };
-    target(&name)?;
-    let id = name.split_once(":u-").ok_or_else(invalid)?.1;
-    if id.len() != 32
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        || revision.len() > 20
-        || revision.parse::<u64>().is_err()
-        || !revision.bytes().all(|b| b.is_ascii_digit())
-    {
-        return Err(invalid());
-    }
+    guarded_target(&name, &revision)?;
     args["target"] = json!(name);
     args["revision"] = json!(revision);
     Ok(args)

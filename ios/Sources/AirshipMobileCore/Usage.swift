@@ -141,3 +141,24 @@ public struct UsageReport: Sendable {
         }
     }
 }
+
+extension MobileStore {
+    public var reportHosts: [String] {
+        hosts.compactMap(\.id).filter { validHost($0) && host($0) != nil }
+    }
+
+    public var reportFeatures: Set<MobileCapability> { capabilities.intersection([.usage, .providers]) }
+
+    public func canRefreshReport(_ id: String) -> Bool {
+        guard !reportFeatures.isEmpty, phase == .online, host(id)?.acceptsWrites == true else { return false }
+        return !reads.isFull && !reads.loading.contains(.report(id))
+    }
+
+    public func reportAvailability(_ id: String) -> Availability {
+        if phase == .connecting { return .loading }
+        guard !reportFeatures.isEmpty else { return .unsupported }
+        guard phase == .online, host(id)?.acceptsWrites == true else { return .stale }
+        if reads.loading.contains(.report(id)) { return .loading }
+        return reports[id] == nil ? .idle : .available
+    }
+}

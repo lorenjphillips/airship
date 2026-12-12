@@ -120,7 +120,12 @@ extension MobileStore {
     @discardableResult
     public func changeQueue(_ row: QueueRow, _ action: QueueAction, confirmed: Bool = false) async -> Bool {
         let target = row.conversation.target
-        guard isCurrent(row), canChangeQueue(row.conversation), !Task.isCancelled,
+        guard generation == row.generation, !Task.isCancelled else { return false }
+        guard isCurrent(row) else {
+            reportQueueChanged(for: target)
+            return false
+        }
+        guard canChangeQueue(row.conversation),
               let request = try? row.request(action, confirmed: confirmed) else { return false }
         let success = await write(.queue(target), text: nil) { client in
             let result = try await client.request(request)

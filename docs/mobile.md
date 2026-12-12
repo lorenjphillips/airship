@@ -162,7 +162,7 @@ revision is separate from the conversation revision.
 | Path | Other required fields | Command |
 |---|---|---|
 | `/v1/queue/edit` | `message_id`, `text` (nonblank, up to 16 KiB UTF-8) | `queue edit` |
-| `/v1/queue/cancel` | `message_id` | `queue cancel` |
+| `/v1/queue/cancel` | `message_id` | `queue cancel` cancels pending messages and dismisses `delivery_unknown` messages |
 | `/v1/queue/reorder` | `message_ids` (array of 2–20 distinct IDs in desired order) | `queue reorder` |
 
 Message IDs are 1–64 ASCII letters, digits, underscores or hyphens, starting with a

@@ -7,30 +7,18 @@ pub(super) fn arguments(
 ) -> Result<Value, Failure> {
     let invalid = || Failure::refused(400);
     let name = fields.remove("target").ok_or_else(invalid)?;
-    target(&name)?;
     let mut args = json!({"target":name,"text":text,"queue":true});
     if bound {
-        let id = name.split_once(":u-").ok_or_else(invalid)?.1;
         let launch = fields.remove("launch_id").ok_or_else(invalid)?;
         let revision = fields.remove("conversation_revision").ok_or_else(invalid)?;
-        let valid_id = |value: &str| {
-            value.len() == 32
-                && value
-                    .bytes()
-                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-        };
-        if !valid_id(id)
-            || !valid_id(&launch)
-            || revision.parse::<u64>().is_err()
-            || !revision.bytes().all(|b| b.is_ascii_digit())
-            || revision.len() > 20
-            || text.trim().is_empty()
-            || text.contains('\0')
-        {
+        guarded_target(&name, &revision)?;
+        if !lower_hex(&launch, 32) || text.trim().is_empty() || text.contains('\0') {
             return Err(invalid());
         }
         args["launch_id"] = json!(launch);
         args["conversation_revision"] = json!(revision);
+    } else {
+        target(&name)?;
     }
     if !fields.is_empty() {
         return Err(invalid());

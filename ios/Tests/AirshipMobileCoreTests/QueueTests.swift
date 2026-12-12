@@ -141,12 +141,14 @@ final class QueueTests {
         await refresh.value
         try expectFalse(store.isCurrent(row))
         try expectFalse(await store.changeQueue(row, .cancel, confirmed: true))
+        try expectEqual(store.writeStates[.queue(target)]?.error?.message, "Queue changed. Review the current queue and try again.")
         let current = try require(store.queue(for: target).first)
         try expectTrue(current.canRemove)
         try expectEqual(current.snapshot.revision, 8)
         try expectEqual(await transport.requests.filter { $0.httpMethod == "POST" }.count, 1)
         await store.connect(serverURL: "https://other.example", token: "new-fixture")
         try expectFalse(await store.changeQueue(current, .cancel, confirmed: true))
+        try expectEqual(store.writeStates[.queue(target)], nil)
     }
 
     func testOrderAndReceipts() async throws {

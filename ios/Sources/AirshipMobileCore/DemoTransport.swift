@@ -29,6 +29,7 @@ public actor DemoTransport: HTTPTransport {
                     if queue == nil { queue = units[index].queue }
                     units[index].queue = queue
                     hosts[h].units = units
+                    break
                 }
                 status.data?.hosts = hosts
             }
