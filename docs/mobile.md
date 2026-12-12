@@ -54,10 +54,12 @@ By default the bridge allows only the paths in the table. An operator can repeat
 `--enable GROUP` at startup, for example `--enable transcript --enable dialog-read`.
 The catalog currently reserves `transcript` and `dialog-read` for reads and
 `conversation-send` and `dialog-reply` for writes. No optional routes ship yet.
-Unknown names and wildcards are rejected. A dry run shows supplied names under
-`requested_groups`. Check these flags before upgrading, since newly implemented routes
-in a requested group become available at the next start. Restart without the flag to
-withdraw the group. The bridge refuses disabled paths before service dispatch.
+Unknown names and wildcards are rejected. A dry run lists each supplied name once
+under `requested_groups`. With `--json`, the `listening` event shows both the requested
+groups and the active `mobile_capabilities`. Check these flags before upgrading. Newly
+implemented routes in a requested group become available at the next start. Restart
+without the flag to withdraw the group. The bridge refuses disabled paths before
+service dispatch.
 
 Both `GET /v1/status` and every status stream frame include a top-level
 `"mobile_capabilities":[]` on the `airship/v1` envelope. The array contains only

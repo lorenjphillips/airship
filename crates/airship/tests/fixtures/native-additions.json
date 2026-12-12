@@ -37,7 +37,7 @@
     },
     "mobile": {
       "/$defs/feature_group": {"enum":["conversation-send","dialog-read","dialog-reply","transcript"]},
-      "/$defs/data_mobile_serve/properties/requested_groups": {"type":"array","items":{"$ref":"#/$defs/feature_group"}},
+      "/$defs/data_mobile_serve/properties/requested_groups": {"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/feature_group"}},
       "/$defs/status_envelope": {"allOf":[{"$ref":"envelope"},{"type":"object","properties":{"command":{"const":"status"},"mobile_capabilities":{"type":"array","uniqueItems":true,"items":{"$ref":"#/$defs/feature_group"}}},"required":["mobile_capabilities"]}]},
       "/x-routes/GET ~1v1~1status~1stream": {"command":"status --host all --json","content_type":"application/x-ndjson","frame":"#/$defs/status_envelope"}
     },
@@ -450,7 +450,8 @@
   },
   "schema_replacements": {
     "mobile": {
-      "/description": {"before": "Five fixed authenticated HTTP routes over the existing CLI; responses use the envelope schema.", "after": "Authenticated companion routes. Only HTTP status envelopes and stream frames include mobile_capabilities."}
+      "/description": {"before": "Five fixed authenticated HTTP routes over the existing CLI; responses use the envelope schema.", "after": "Authenticated companion routes. HTTP status responses and stream frames include mobile_capabilities."},
+      "/x-routes/GET ~1v1~1status": {"before": "status --host all --json", "after": {"command":"status --host all --json","response":"#/$defs/status_envelope"}}
     },
     "decision": {
       "/$defs/decision/properties/action/properties/kind": {

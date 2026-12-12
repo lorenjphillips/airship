@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/mobile",
   "title": "Optional foreground mobile bridge",
-  "description": "Authenticated companion routes. Only HTTP status envelopes and stream frames include mobile_capabilities.",
+  "description": "Authenticated companion routes. HTTP status responses and stream frames include mobile_capabilities.",
   "$defs": {
     "request_send": {
       "type": "object",
@@ -74,6 +74,7 @@
         },
         "requested_groups": {
           "type": "array",
+          "uniqueItems": true,
           "items": {
             "$ref": "#/$defs/feature_group"
           }
@@ -122,7 +123,10 @@
     }
   },
   "x-routes": {
-    "GET /v1/status": "status --host all --json",
+    "GET /v1/status": {
+      "command": "status --host all --json",
+      "response": "#/$defs/status_envelope"
+    },
     "GET /v1/decisions": "decisions ls --host all --json",
     "GET /v1/peek?target=host%3Aunit": "peek host:unit --lines 100 --json",
     "POST /v1/send": "#/$defs/request_send",

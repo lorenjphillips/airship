@@ -293,22 +293,17 @@ impl Routes {
         })
     }
 
+    pub(super) fn capabilities(&self) -> &BTreeSet<&'static str> {
+        &self.capabilities
+    }
+
     pub(super) fn encode(&self, envelope: &Envelope) -> io::Result<Vec<u8>> {
-        #[derive(serde::Serialize)]
-        struct Status<'a> {
-            #[serde(flatten)]
-            envelope: &'a Envelope,
-            mobile_capabilities: &'a BTreeSet<&'static str>,
+        if envelope.command != CommandId::Status.wire() {
+            return serde_json::to_vec(envelope).map_err(io::Error::other);
         }
-        if envelope.command == CommandId::Status.wire() {
-            serde_json::to_vec(&Status {
-                envelope,
-                mobile_capabilities: &self.capabilities,
-            })
-        } else {
-            serde_json::to_vec(envelope)
-        }
-        .map_err(io::Error::other)
+        let mut status = serde_json::to_value(envelope).map_err(io::Error::other)?;
+        status["mobile_capabilities"] = json!(self.capabilities());
+        serde_json::to_vec(&status).map_err(io::Error::other)
     }
 
     fn route(&self, request: &Request) -> Result<Route, Failure> {
@@ -615,11 +610,29 @@ mod tests {
                 .map(|args| crate::cli::invocation(spec, &args))
         };
         assert!(!parse(&[])?.arguments.contains_key("enable"));
-        let mut invocation = parse(&["--enable", "transcript", "--enable=dialog-reply"])?;
+        let mut invocation = parse(&[
+            "--enable",
+            "transcript",
+            "--enable=dialog-reply",
+            "--enable=transcript",
+        ])?;
         let checked = crate::cli::validate_invocation(&invocation).map_err(|e| e.message)?;
         assert_eq!(
             checked.arguments["enable"],
-            json!(["transcript", "dialog-reply"])
+            json!(["transcript", "dialog-reply", "transcript"])
+        );
+        let plan =
+            crate::service::server_cmds::mobile_plan(std::path::Path::new("/fixture"), &checked)
+                .map_err(|e| e.message)?;
+        assert_eq!(
+            plan["requested_groups"],
+            json!(["dialog-reply", "transcript"])
+        );
+        assert!(
+            Routes::from_plan(&plan)
+                .map_err(|e| e.message)?
+                .capabilities()
+                .is_empty()
         );
         for invalid in [
             "",
@@ -640,6 +653,15 @@ mod tests {
         assert_eq!(
             mobile["$defs"]["feature_group"]["enum"],
             json!(MOBILE_GROUPS)
+        );
+        let routes = &mobile["x-routes"];
+        assert_eq!(
+            routes["GET /v1/status"]["response"],
+            "#/$defs/status_envelope"
+        );
+        assert_eq!(
+            routes["GET /v1/status/stream"]["frame"],
+            routes["GET /v1/status"]["response"]
         );
         let status: Value = serde_json::from_str(schema::find("status").ok_or("status")?)?;
         assert!(status["properties"].get("mobile_capabilities").is_none());

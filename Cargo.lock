@@ -21,7 +21,6 @@ dependencies = [
  "nix 0.31.3",
  "notify",
  "portable-pty",
- "serde",
  "serde_json",
  "signal-hook",
  "tokio",

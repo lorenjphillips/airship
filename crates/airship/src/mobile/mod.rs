@@ -232,10 +232,28 @@ pub async fn serve(home: &Path, host: &str, plan: Value) -> Result<Value, ErrorR
         active: Arc::new(Semaphore::new(4)),
         routes,
     });
-    let event = json!({"schema":"airship/v1","command":"mobile serve","host":host,"event":{"ts":now(),"type":"listening","bind":"127.0.0.1","port":port,"https_origin":origin,"token_file":home.join("mobile.token")}});
     let json_mode = std::env::var("AIRSHIP_JSON").as_deref() == Ok("1")
         || std::env::args().any(|arg| arg == "--json");
     if json_mode {
+        let requested_groups = plan["requested_groups"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        let event = json!({
+            "schema": "airship/v1",
+            "command": "mobile serve",
+            "host": host,
+            "event": {
+                "ts": now(),
+                "type": "listening",
+                "bind": "127.0.0.1",
+                "port": port,
+                "https_origin": origin,
+                "token_file": home.join("mobile.token"),
+                "requested_groups": requested_groups,
+                "mobile_capabilities": context.routes.capabilities()
+            }
+        });
         writeln!(io::stdout().lock(), "{event}")
             .map_err(|_| error("unreachable", "mobile output closed"))?;
     }
