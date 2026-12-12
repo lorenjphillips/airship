@@ -97,7 +97,12 @@ extension MobileStore {
     private func perform(_ read: TranscriptRead) async {
         guard !Task.isCancelled else { return }
         transcripts.cancel()
+        let binding = transcripts.binding
         if let ticket = requestTranscript(read, scheduled: false) { await reads.wait(for: ticket) }
+        if case .full(let id) = read, binding == transcripts.binding, !Task.isCancelled,
+           timeline.events.contains(where: { $0.id == id && $0.truncated == true }) {
+            transcripts.timeline.failedFull.insert(id)
+        }
     }
 
     func refreshSelection(scheduled: Bool) -> Reads.Ticket? {

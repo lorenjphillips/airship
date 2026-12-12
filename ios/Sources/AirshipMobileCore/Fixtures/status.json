@@ -1,6 +1,6 @@
 {
   "command" : "status",
-  "mobile_capabilities" : ["queue-write", "usage", "providers", "launch-read", "live-settings", "dialog-read", "dialog-reply"],
+  "mobile_capabilities" : ["transcript", "queue-write", "usage", "providers", "launch-read", "live-settings", "dialog-read", "dialog-reply"],
   "data" : {
     "hosts" : [
       {

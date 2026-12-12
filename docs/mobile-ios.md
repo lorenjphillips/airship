@@ -1,7 +1,7 @@
 # Airship for iOS
 
 `ios/AirshipMobile.xcodeproj` is a small native SwiftUI client for an existing Airship
-controller. It supports connecting, grouped session search, host status, recent output, queued messages,
+controller. It supports connecting, grouped session search, host status, structured chat, recent output, queued messages,
 individual decision answers, runtime dialog review, host usage, BYOM availability, live thread settings and disconnect. It includes an interactive, service-free demo.
 The [parity audit](#phone-parity-and-scope) and [ordered plan](#ordered-implementation-plan)
 distinguish available features from planned work.
@@ -123,6 +123,7 @@ and reconnection. Changing connections clears the advertised set.
 | `GET /v1/launch-options` | `launch-options --host all` |
 | `GET /v1/projects` | `projects --host all` |
 | `GET /v1/accounts?host=box-a` | `accounts ls --host box-a` |
+| `GET /v1/transcript?target=host%3Aunit&tail=40` | `transcript host:unit --tail 40` |
 | `GET /v1/peek?target=host%3Aunit` | `peek host:unit --lines 100` |
 | `POST /v1/send` with `{"target":"host:unit","text":"…"}` | `send host:unit --text … --queue` |
 | `POST /v1/conversation/send` with [conversation guards](mobile.md#request-contract) | `send host:unit_id --queue --launch-id … --conversation-revision … --text …` |
@@ -274,7 +275,7 @@ feedback. Drafts are never saved to disk.
 ### Refresh and connection lifetime
 
 Status and decisions are polled about every five seconds while active. Refresh schedules
-the visible session's recent output independently so a slow peek cannot stall polling.
+the visible session’s chat or recent output independently so a slow read cannot stall polling.
 Core allows two on-demand reads at once, leaving room for status and decisions on the
 four-connection session. A host has one slot per read kind. Identical requests share work,
 and a new target in that slot cancels the old read. The last eight output results or
@@ -286,11 +287,26 @@ reads. Connection generations prevent late completions from crossing disconnect/
 boundaries. A read begun before an acknowledged answer cannot restore that decision
 to the inbox.
 
-### Conversation timeline in Core
+### Session chat
 
-The current detail view still selects Recent output. Callers that select a unit with
-`timeline: true` use [transcript pages](mobile.md#transcript-pages) when advertised,
-falling back to peek on older bridges. Core requests 40 events and polls for changes
+Sessions and Needs you open **Chat** when the bridge advertises
+[transcript pages](mobile.md#transcript-pages). Choose **Recent output** in the
+session menu for the last 100 screen lines. Older bridges open that view directly.
+Only the selected detail requests updates, including after a send.
+
+In demo, open **Search experience**, expand **Thinking** and **Edit garden filter**,
+then choose **Show full message**. Copy the code or use **Copy last reply** in
+the session menu to copy the original Markdown. The latter requires a complete
+assistant message and no pending updates. If a full read fails, the preview stays
+visible with **Retry full message**.
+
+Type a draft, scroll up and tap **Earlier messages**. The first visible message
+anchors the page. Send a message while browsing to see a pending update. Scroll
+back to the bottom to resume following, or jump to the latest page. On an Xcode
+host check anchoring, selection, keyboard focus, long lines of code and large
+text at both compact and expanded widths.
+
+Core requests 40 events and polls for changes
 using the live cursor on foreground refreshes. Earlier pages and full messages use
 the selected session. Indexed history cursors never replace the live cursor.
 
@@ -325,7 +341,6 @@ Inline formatting retains only text styles and absolute HTTPS links without
 credentials. Images contribute their alt text. Preparation loads no resources.
 Messages over 128 KiB or 4,096 lines stay literal, as does the remainder after
 256 blocks. Oversized diffs retain their original text without line coloring.
-The session detail will adopt these models in slice 11.
 
 ## Native layout and brand
 
@@ -363,8 +378,8 @@ decisions. A number refers to the ordered implementation plan below. Only 01 is 
 | Per-host feed, cached startup, reconnect, partial errors, last seen, notices, command copy (`Feed`, `HostFrames`, `SnapshotCache`, `ConnectionStatus`) | Active polling, pull to refresh, memory cache, error hints and stale rows | Keep last good per-host reads in memory to limit sensitive data at rest. Add capability-aware reads in 02–03 and redacted diagnostics in 25 and 28. |
 | Collapsible hosts, capacity, permissions, attention and activity, titles, role marks, filter, orchestrators, nested sessions and independent lanes (`Sidebar`, `SidebarHost`, `ProgrammaticSessions`) | 01 adds searchable host sections, selectable roots, nested disclosure, Lanes, role labels and stable targets. Host headers stay visible. | Preserve [tree semantics](sidebar.md) with expanded defaults on phone. Expose account, context, framework, pending, drift and move details on demand in 21–22 and 25. |
 | Palette, recents, keyboard routing, numbered navigation, contextual menus, shortcuts and undo (`CommandPalette`, `ShellActions`, `KeyRouter`) | Two split-view tabs, search and native navigation | Use search, menus, explicit undo and a destination switcher in 24 and 27. Window focus, global chords and quit behavior belong to macOS. |
-| Chat-first sessions, remembered Terminal toggle, transcript follow, pagination, recovery, working state, scroll position, jump to latest (`ChatSession`, `ChatTimeline`, `ChatPaging`, `Transcript`) | Selectable last 100 screen lines, capture age and refresh only | Add structured chat in 08–11 with bounded incremental pages while visible. Preserve Recent output for unsupported controllers and recovery. |
-| Selectable turns, Markdown, tables, lists, quotes, links, fenced code, copy, diffs, tools, thinking, notices and truncated messages (`Markdown`, `MessageText`, `ChatView`) | Plain monospaced output | Prepare blocks and copy text in Core, render lazily and expand on demand in 10–11. Never infer turns from a terminal capture. |
+| Chat-first sessions, remembered Terminal toggle, transcript follow, pagination, recovery, working state, scroll position, jump to latest (`ChatSession`, `ChatTimeline`, `ChatPaging`, `Transcript`) | Structured chat, earlier pages, follow and pending counts | Use Recent output for unsupported controllers and recovery. |
+| Selectable turns, Markdown, tables, lists, quotes, links, fenced code, copy, diffs, tools, thinking, notices and truncated messages (`Markdown`, `MessageText`, `ChatView`) | Selectable chat blocks, copy and expandable details | Prepare blocks in Core and render visible turns on demand. Never infer turns from a terminal capture. |
 | Find, history search, context around a hit, retained sessions and return to live (`ConversationSearch`, `ChatHistory`) | Session filter only | Add local find and bounded history search with read-only context in 12. |
 | Multiline drafts, saved drafts, send sheet, send or queue, delivery inspection, slash commands, skills, interrupt and takeover (`ChatView`, `ConversationDrafts`, `UnitMessageDraft`, `ComposerCommands`) | In-memory drafts, queued text, single submission, uncertain feedback. No revision guard or takeover. | Bind to conversation, preserve unsent work and require explicit takeover in 04. Add scoped commands and interrupt in 14. Keep sensitive drafts off disk. |
 | Queue progress, kept messages, edit, cancel, reorder and dismiss (`ChatQueue`, `QueueChange`) | Receipt only. The status snapshot carries queue data. | Show server state and use revision-checked actions in 13. Never use a client retry queue. |

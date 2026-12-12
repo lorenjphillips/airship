@@ -9,7 +9,7 @@ public actor DemoTransport: HTTPTransport {
     private let fingerprint = String(repeating: "a", count: 40)
     private var dialogClosed = false
     private var answered: Set<String> = []
-    private var messages: [String: [String]] = [:]
+    private var messages: [String: [(id: Int, text: String)]] = [:]
 
     public init() {}
     public func setOffline(_ value: Bool) { offline = value }
@@ -122,6 +122,8 @@ public actor DemoTransport: HTTPTransport {
             let agent: [String: Any] = ["account": "stub:team", "runtime": "stub", "installed": true,
                                         "models": [["provider": "lab", "id": "sample-large"]]]
             return try response(request, command: "launch-options", data: ["agents": [agent]])
+        case ("GET", "/v1/transcript"):
+            return try transcript(request)
         case ("GET", "/v1/peek"):
             let target = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "target" }?.value ?? ""
             guard try targetExists(target) else { return try notFound(request, command: command) }
@@ -130,7 +132,8 @@ public actor DemoTransport: HTTPTransport {
             payload["unit"] = target.split(separator: ":").last.map(String.init)
             payload["host"] = target.split(separator: ":").first.map(String.init)
             let base = payload["lines"] as? [String] ?? []
-            payload["lines"] = Array((base + (messages[target] ?? [])).suffix(100))
+            let sent = (messages[target] ?? []).flatMap { ["", "> " + $0.text, "Message queued for the next ready point."] }
+            payload["lines"] = Array((base + sent).suffix(100))
             return try response(request, command: command, data: payload)
         case ("POST", "/v1/queue/edit"), ("POST", "/v1/queue/cancel"), ("POST", "/v1/queue/reorder"):
             return try updateQueue(request, command)
@@ -141,7 +144,9 @@ public actor DemoTransport: HTTPTransport {
                 queue?.messages.append(.init(id: "demo-\(revision)", text: text, status: "pending", conversation_revision: 2, attachments: []))
                 queue?.revision = revision + 1
             }
-            messages[target, default: []].append(contentsOf: ["", "> " + text, "Message queued for the next ready point."])
+            let id = (messages[target]?.last?.id ?? 0) + 1
+            messages[target, default: []].append((id, text))
+            if messages[target, default: []].count > 40 { messages[target]?.removeFirst() }
             return try response(request, command: command, data: ["unit": target, "result": "queued", "reason": "busy", "bytes": text.utf8.count])
         case ("POST", "/v1/answer"):
             let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
@@ -159,6 +164,57 @@ public actor DemoTransport: HTTPTransport {
         default:
             return try notFound(request, command: command)
         }
+    }
+
+    private func transcript(_ request: URLRequest) throws -> HTTPResult {
+        let items = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
+        func field(_ key: String) -> String? { items?.first { $0.name == key }?.value }
+        let status = try JSONDecoder().decode(Envelope<StatusData>.self, from: fixture("status"))
+        guard let target = field("target"),
+              var unit = status.data?.hosts?.first(where: { $0.id == "workshop" })?.units?.first(where: {
+                  $0.reference(on: "workshop")?.id == target
+              }) else { return try notFound(request, command: "transcript") }
+        if unit.name == "review-ui", let changed { unit = changed }
+        let sent = messages[target] ?? []
+        var page = TranscriptPage(host: "workshop", unit: unit.displayName, unit_id: unit.unit_id,
+                                  launch_id: unit.launch_id, conversation_revision: unit.conversation_revision,
+                                  session_id: unit.session_id ?? "garden", runtime: unit.runtime,
+                                  events: [], cursor: String(sent.last?.id ?? 0))
+        let reply = """
+        **Search** now ignores case.
+
+        ```swift
+        let matches = plants.filter { $0.name.localizedCaseInsensitiveContains(query) }
+        ```
+
+        Try searching for _basil_.
+        """
+        if field("full") == "reply" {
+            page.events = [.init(id: "reply", kind: "assistant", text: reply, truncated: false)]
+        } else if field("before") == "start" {
+            page.events = [
+                .init(id: "start", kind: "notice", text: "Garden review started"),
+                .init(id: "plan", kind: "assistant", text: "| Query | Matches |\n| --- | ---: |\n| basil | 2 |")
+            ]
+        } else {
+            let after = field("after").flatMap(Int.init)
+            if after == nil {
+                let tool = TranscriptTool(title: "Edit garden filter", input: .string("Garden.swift"), status: "ok",
+                                          result: .init(text: "Saved", diff: "-name.contains(query)\n+name.localizedCaseInsensitiveContains(query)", exit: 0))
+                page.before = "start"
+                page.events = [
+                    .init(id: "ask", kind: "user", text: "Find plants regardless of capitalization."),
+                    .init(id: "thought", kind: "thinking", text: "Check the **name** filter first."),
+                    .init(id: "edit", kind: "tool", tool: tool),
+                    .init(id: "reply", kind: "assistant", text: "**Search** now ignores case.", truncated: true)
+                ]
+            }
+            for message in sent where message.id > (after ?? 0) {
+                page.events.append(.init(id: "queued-\(message.id)", kind: "notice", text: "Queued · " + message.text))
+            }
+        }
+        let data = try JSONSerialization.jsonObject(with: JSONEncoder().encode(page)) as? [String: Any]
+        return try response(request, command: "transcript", data: data)
     }
 
     private func updateQueue(_ request: URLRequest, _ action: String) throws -> HTTPResult {
