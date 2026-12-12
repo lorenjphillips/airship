@@ -230,7 +230,7 @@ public struct MobileClient: Sendable {
         if result.response.statusCode == 200, (ok && envelope.error == nil) || partial, let data = envelope.data {
             if let host = route.expectedHost, host != envelope.host {
                 if isWrite { throw MobileError.uncertain }
-                throw MobileError(.invalidResponse, "Report belongs to another host.")
+                throw MobileError(.invalidResponse, "Response belongs to another host.")
             }
             let groups = route.isStatus ? envelope.mobile_capabilities ?? [] : []
             return ReadResult(value: data, warnings: (envelope.warnings ?? []).map(connection.sanitized),
@@ -239,7 +239,7 @@ public struct MobileClient: Sendable {
         if !ok, let error = envelope.error {
             let definite = ["usage", "refused", "not_found", "no_capacity", "ambiguous", "not_ready"]
             let uncertain = ["not_submitted", "decision_delivery_unknown", "operation_outcome_unknown",
-                             "mobile_outcome_unknown", "terminal_delivery_unknown"]
+                             "mobile_outcome_unknown", "terminal_delivery_unknown", "dialog_unconfirmed"]
             if isWrite, !definite.contains(error.kind ?? "") || uncertain.contains(error.code ?? "") ||
                 error.details?.outcome == "unknown" || result.response.statusCode >= 500 {
                 throw MobileError(.uncertainWrite, connection.redacting(error.message) ?? MobileError.uncertain.message,

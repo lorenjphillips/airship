@@ -5,6 +5,9 @@ public actor DemoTransport: HTTPTransport {
     private var queueTarget: String?
     private var changed: UnitStatus?
     private var offline = false
+    private let dialogID = "u-abcdef0123456789abcdef0123456789"
+    private let fingerprint = String(repeating: "a", count: 40)
+    private var dialogClosed = false
     private var answered: Set<String> = []
     private var messages: [String: [String]] = [:]
 
@@ -38,7 +41,33 @@ public actor DemoTransport: HTTPTransport {
                 }
                 status.data?.hosts = hosts
             }
-            return HTTPResult(data: try JSONEncoder().encode(status), response: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            if dialogClosed, let index = status.data?.hosts?.first?.units?.firstIndex(where: { $0.unit_id == dialogID }) {
+                status.data?.hosts?[0].units?[index].blocked = nil
+                status.data?.hosts?[0].units?[index].activity = "working"
+                status.data?.hosts?[0].units?[index].reason = "Reviewing screenshots"
+            }
+            guard let url = request.url, let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
+                throw MobileError(.invalidResponse, "Demo status unavailable")
+            }
+            return HTTPResult(data: try JSONEncoder().encode(status), response: http)
+        case ("GET", "/v1/dialog"):
+            guard !dialogClosed, request.url?.query == "target=workshop%3A\(dialogID)" else {
+                return try notFound(request, command: "dialog")
+            }
+            let prompt: [String: Any] = ["kind": "permission", "source": "screen", "fingerprint": fingerprint,
+                                         "text": "Replace the sample screenshots?",
+                                         "options": ["Yes, proceed", "Always allow", "No, cancel"]]
+            return try response(request, command: "dialog", data: ["unit_id": dialogID, "blocked": prompt,
+                "choices": [1, 3], "screen_tail": "Reviewing the search screen.\nTwo sample screenshots would be overwritten."])
+        case ("POST", "/v1/dialog/reply"):
+            let fields = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+            guard !dialogClosed, let choice = fields["choose"], ["1", "3"].contains(choice),
+                  fields == ["target": "workshop:\(dialogID)", "kind": "permission", "fingerprint": fingerprint, "choose": choice] else {
+                return try notFound(request, command: "dialog")
+            }
+            dialogClosed = true
+            return try response(request, command: "dialog", data: ["unit_id": dialogID, "fingerprint": fingerprint,
+                "chose": Int(choice) ?? 0, "result": "chosen", "cleared": true])
         case ("GET", "/v1/launch-options"):
             let models: [[String: Any]] = [
                 ["id": "sample-large", "hidden": false, "efforts": ["low", "high"]],

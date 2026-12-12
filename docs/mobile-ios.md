@@ -2,7 +2,7 @@
 
 `ios/AirshipMobile.xcodeproj` is a small native SwiftUI client for an existing Airship
 controller. It supports connecting, grouped session search, host status, recent output, queued messages,
-individual decision answers, host usage, BYOM availability, live thread settings and disconnect. It includes an interactive, service-free demo.
+individual decision answers, runtime dialog review, host usage, BYOM availability, live thread settings and disconnect. It includes an interactive, service-free demo.
 The [parity audit](#phone-parity-and-scope) and [ordered plan](#ordered-implementation-plan)
 distinguish available features from planned work.
 
@@ -24,7 +24,8 @@ transport. Collapse **Search experience**, search for **review-ui** and clear th
 to restore the collapsed tree. The separate **Lanes** section on Build box contains
 a session whose orchestrator is on another host. Send a message to a Workshop session,
 answer the flag question, and search **Needs you** for **storage** to see a read-only
-machine proposal. Use **Connection → Offline demo** to
+machine proposal. Open **review-ui → Review dialog** to inspect a screenshot replacement,
+expand **Screen context** and confirm a single choice. Use **Connection → Offline demo** to
 inspect stale data and disabled writes. Demo launch and previews do not access Keychain,
 start services, or run the CLI.
 
@@ -239,6 +240,18 @@ on the Mac before resolving it. The phone never queues an answer for a move.
 A session with a `blocked` record appears even if its activity is still working or idle.
 The session detail explains how to wait for an account reset, switch accounts, sign in,
 review folder trust or permission bypass, or select a conversation on the computer.
+
+From either Needs you or Sessions, **Review dialog** uses the [managed dialog
+routes](mobile.md#managed-dialogs). With `dialog-read`, Core fetches the current permission
+or question menu and up to 4,000 characters of screen context on demand. With
+`dialog-reply` too, select one permitted option and confirm it separately. The phone
+keeps the original numbering, including gaps for computer-only choices.
+
+The reply carries the inventory host, stable unit ID, prompt kind, fingerprint and
+one-based choice. A changed prompt clears the selection and requires fresh review.
+Closing the sheet, changing sessions or reconnecting discards the selection. If delivery
+is unconfirmed, inspect Terminal on the Mac before tapping **I’ve checked**. The phone
+never replays a choice. Older controllers and unsupported dialogs require computer review.
 
 Recommendation and option controls copy the exact source text into the answer field.
 **Send answer** submits that text without client-side trimming or paraphrasing. The existing
@@ -455,8 +468,8 @@ A hosted Airship relay would also need device enrollment, token rotation/revocat
 tenant isolation, abuse limits, clear data retention, and a delivery protocol that can
 resolve uncertain writes. Those requirements should be designed before selling access.
 The first slice has no terminal emulation, host administration, remote runtime startup,
-background polling, push notification service or subscription implementation. Runtime
-permission/trust/login dialogs remain tasks for the operator's computer.
+background polling, push notification service or subscription implementation. Trust,
+login and persistent permission changes remain tasks for the operator's computer.
 
 Current answer delivery may succeed with `delivery:"unconfirmed"` and decision status
 `delivery_unknown`. The companion keeps the card and draft, disables repeat submission,

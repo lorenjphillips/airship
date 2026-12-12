@@ -2,11 +2,12 @@ import Foundation
 
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
-        case status, decisions, peek, transcript, send, answer, usage, providers, projects
+        case status, decisions, peek, dialog, transcript, send, answer, usage, providers, projects
         case launchOptions = "launch-options"
         case launchAccounts = "accounts"
         case edit = "queue/edit", cancel = "queue/cancel", reorder = "queue/reorder"
         case set, restart
+        case dialogReply = "dialog/reply"
         case conversationSend = "conversation/send"
         case accounts = "usage/accounts"
         case roster = "providers/roster"
@@ -19,6 +20,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         switch operation {
         case .decisions: "decisions ls"
         case .conversationSend: "send"
+        case .dialogReply: "dialog"
         case .accounts, .launchAccounts: "accounts ls"
         case .providers: "providers ls"
         case .roster: "launch-options"
@@ -31,8 +33,8 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     var isWrite: Bool {
         switch operation {
         case .launchOptions, .projects, .launchAccounts: false
-        case .status, .decisions, .peek, .transcript, .usage, .providers, .accounts, .roster: false
-        case .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder: true
+        case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
+        case .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
         }
     }
 
@@ -231,5 +233,18 @@ extension CompanionRequest where Payload == SettingsReceipt {
         let body = try JSONEncoder().encode(review.fields)
         guard body.count <= 32768 else { throw MobileError(.invalidInput, "Settings are too large.") }
         return Self(review.account == nil ? .set : .restart, body: body, host: review.source.target.host)
+    }
+}
+
+extension CompanionRequest where Payload == DialogPage {
+    static func dialog(_ target: UnitReference) -> Self {
+        Self(.dialog, query: [("target", target.id)], host: target.host)
+    }
+}
+
+extension CompanionRequest where Payload == DialogReceipt {
+    static func reply(_ target: UnitReference, prompt: DialogPrompt, index: Int) throws -> Self {
+        let fields = ["target": target.id, "kind": prompt.kind, "fingerprint": prompt.fingerprint, "choose": String(index)]
+        return try Self(.dialogReply, body: JSONEncoder().encode(fields), host: target.host)
     }
 }

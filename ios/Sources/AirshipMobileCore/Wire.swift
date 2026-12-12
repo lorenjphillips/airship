@@ -202,6 +202,8 @@ public struct UnitStatus: Codable, Equatable, Sendable {
 }
 
 public struct Blocked: Codable, Equatable, Sendable {
+    var source: String?
+    var fingerprint: String?
     public var kind: String?
     public var text: String?
     public var account: String?

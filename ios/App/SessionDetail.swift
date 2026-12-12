@@ -21,7 +21,12 @@ struct SessionDetail: View {
                         if let blocked = unit.blocked {
                             Text(blocked.title).font(.headline).accessibilityAddTraits(.isHeader)
                             if let text = blocked.text, !text.isEmpty { Text(text).textSelection(.enabled) }
-                            Text(blocked.guidance).font(.subheadline).foregroundStyle(MobilePalette.warning)
+                            if store.canReviewDialog(target) {
+                                Button("Review dialog") { store.reviewDialog(target, owner: outputOwner) }
+                                    .buttonStyle(.bordered).disabled(!store.maySubmit(.dialog(target)))
+                            } else {
+                                Text(blocked.guidance).font(.subheadline).foregroundStyle(MobilePalette.warning)
+                            }
                         }
                     } else {
                         Text("Session no longer listed").foregroundStyle(MobilePalette.warning)
@@ -30,6 +35,7 @@ struct SessionDetail: View {
                         Text("Host unavailable · last known output").font(.subheadline).foregroundStyle(MobilePalette.warning)
                     }
                 }
+                WriteFeedback(store: store, key: .dialog(target))
                 if let source = store.conversation(for: target), let unit, unit.runtime != nil {
                     Text(unit.settingsSummary).font(.subheadline)
                     SettingsButton(store: store, source: source, owner: outputOwner)
@@ -77,9 +83,78 @@ struct SessionDetail: View {
         .safeAreaInset(edge: .bottom, spacing: 0) {
             if !typeSize.isAccessibilitySize { composer }
         }
+        .sheet(isPresented: Binding(
+            get: { store.dialog?.owner == outputOwner },
+            set: { if !$0, store.dialog?.owner == outputOwner { store.dismissDialog() } }
+        )) {
+            NavigationStack {
+                if let review = store.dialog, review.owner == outputOwner {
+                    dialogSheet(review)
+                }
+            }
+        }
         .task(id: target) { await store.selectUnit(target, owner: outputOwner) }
         .onDisappear { store.unselectUnit(target, owner: outputOwner) }
         .refreshable { await store.loadOutput(target) }
+    }
+
+    private func dialogSheet(_ review: DialogReview) -> some View {
+        let sending = store.writeStates[.dialog(target)] == .sending
+        return List {
+            Section {
+                Text("\(target.host) · \(unit?.visibleTitle ?? target.unit)").font(.subheadline)
+                if let notice = review.notice {
+                    Text(notice)
+                } else if let text = review.text {
+                    if review.changed {
+                        Text("The dialog changed. Review the new choices.").foregroundStyle(MobilePalette.warning)
+                    }
+                    Text(text).font(.headline).textSelection(.enabled)
+                    if let context = review.context, !context.isEmpty {
+                        DisclosureGroup("Screen context") {
+                            Text(context).font(.body.monospaced()).textSelection(.enabled)
+                        }
+                    }
+                } else { BusyLabel(text: "Loading dialog…") }
+            }
+            if sending {
+                BusyLabel(text: "Sending choice…")
+            } else if review.text != nil {
+                Section(review.canReply ? "Choose one option" : "Review only · Answer on the computer") {
+                    ForEach(review.options) { option in
+                        if review.canReply && option.allowed {
+                            Button { store.selectDialogOption(option) } label: {
+                                Label("\(option.index). \(option.label)", systemImage: review.selection == option ? "checkmark.circle.fill" : "circle")
+                                    .multilineTextAlignment(.leading).frame(minHeight: 44)
+                            }
+                            .accessibilityAddTraits(review.selection == option ? .isSelected : [])
+                        } else {
+                            Text("\(option.index). \(option.label)\nChoose on the computer").foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if let choice = review.selection {
+                    Section("Review your choice") {
+                        Text("\(choice.index). \(choice.label)")
+                        if review.permission {
+                            Text("Confirm only if you understand the requested operation. An approval lets it run now.")
+                        }
+                        Button(review.permission ? "Confirm permission choice" : "Confirm answer") {
+                            Task { await store.confirmDialogOption(choice) }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("Runtime dialog").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("Done") { store.dismissDialog() } }
+            ToolbarItem(placement: .topBarTrailing) {
+                Button("Refresh dialog", systemImage: "arrow.clockwise") {
+                    store.reviewDialog(target, owner: outputOwner)
+                }.disabled(sending)
+            }
+        }
     }
 
     @ViewBuilder private var composer: some View {

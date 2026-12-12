@@ -58,6 +58,7 @@ public final class MobileStore {
     @ObservationIgnored private var polling: Task<Void, Never>?
     private(set) var selectedUnit: UnitReference?
     private(set) var selectedOutputOwner: UUID?
+    public internal(set) var dialog: DialogReview?
     public internal(set) var settings: LiveSettings?
     public private(set) var reports: [String: UsageReport] = [:]
     @ObservationIgnored private var recentReports: [String] = []
@@ -207,6 +208,7 @@ public final class MobileStore {
             if checkingQueue { queueRefreshPending = false }
             if !queueRefreshPending { apply(snapshot) }
         } while queueRefreshPending
+        reconcileDialog()
         _ = refreshSelection(scheduled: true)
     }
 
@@ -255,6 +257,7 @@ public final class MobileStore {
         guard isEstablished, isForeground, !Task.isCancelled else { return }
         if let old = selectedUnit, old != target || prefersTimeline != timeline { cancelOutput(old) }
         if let takeover, takeover.target != target { self.takeover = nil }
+        if selectedUnit != target || selectedOutputOwner != owner { dismissDialog() }
         prefersTimeline = timeline
         if selectedOutputOwner != owner || selectedUnit != target { settings = nil }
         selectedUnit = target
@@ -264,6 +267,7 @@ public final class MobileStore {
     public func unselectUnit(_ target: UnitReference, owner: UUID) {
         if selectedUnit == target, selectedOutputOwner == owner {
             takeover = nil
+            dismissDialog()
             transcripts.activate(nil)
             settings = nil
             selectedUnit = nil
@@ -345,12 +349,6 @@ public final class MobileStore {
         takeover = conversation
     }
 
-    public func canAnswer(_ target: DecisionReference) -> Bool {
-        phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true
-            && decision(target)?.acceptsText == true && writeStates[.answer(target)]?.isUncertain != true
-    }
-    public func maySubmit(_ key: WriteKey) -> Bool { !isWriting && writeStates[key]?.isUncertain != true }
-
     @discardableResult
     public func send(to conversation: ConversationReference, text: String) async -> Bool {
         guard isLive(conversation.target), composerMode(for: conversation) == .editable,
@@ -387,7 +385,7 @@ public final class MobileStore {
         writeStates[key] = .failed(MobileError(.invalidInput, "Queue changed. Review the current queue and try again."))
     }
 
-    func write(_ key: WriteKey, text: String?, operation: (MobileClient) async throws -> String) async -> Bool {
+    func write(_ key: WriteKey, text: String? = nil, operation: (MobileClient) async throws -> String) async -> Bool {
         guard maySubmit(key), let client else { return false }
         let ticket = generation
         writeStates[key] = .sending
@@ -410,6 +408,7 @@ public final class MobileStore {
 
     private func retire() {
         settings = nil
+        dismissDialog()
         takeover = nil
         generation = UUID()
         polling?.cancel()

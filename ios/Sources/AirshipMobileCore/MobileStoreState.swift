@@ -12,7 +12,7 @@ public enum ConnectionPhase: Equatable, Sendable {
 }
 
 public enum WriteKey: Hashable, Sendable {
-    case send(ConversationReference), answer(DecisionReference), queue(UnitReference), settings(UnitReference)
+    case send(ConversationReference), answer(DecisionReference), queue(UnitReference), settings(UnitReference), dialog(UnitReference)
 
     func unconfirmed(_ issue: MobileError = .uncertain) -> WriteState {
         if case .queue = self {
@@ -22,6 +22,9 @@ public enum WriteKey: Hashable, Sendable {
         if case .settings = self {
             return .uncertain(MobileError(.uncertainWrite, "Change unconfirmed",
                 hint: "Check the launch, account and pending settings on the Mac before trying again.", code: issue.code))
+        }
+        if case .dialog = self {
+            return .uncertain(MobileError(.uncertainWrite, issue.message, hint: "Check Terminal on the Mac before choosing again.", code: issue.code))
         }
         guard case .send(let conversation) = self,
               issue.hint == MobileError.uncertain.hint || issue.hint?.isEmpty != false else { return .uncertain(issue) }
@@ -36,4 +39,12 @@ public enum WriteState: Equatable, Sendable {
         switch self { case .failed(let error), .uncertain(let error): return error; default: return nil }
     }
     public var isUncertain: Bool { if case .uncertain = self { return true }; return false }
+}
+
+extension MobileStore {
+    public func canAnswer(_ target: DecisionReference) -> Bool {
+        phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true
+            && decision(target)?.acceptsText == true && writeStates[.answer(target)]?.isUncertain != true
+    }
+    public func maySubmit(_ key: WriteKey) -> Bool { !isWriting && writeStates[key]?.isUncertain != true }
 }
