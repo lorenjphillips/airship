@@ -175,8 +175,8 @@ public struct MobileClient: Sendable {
         }
         return result
     }
-    public func send(to target: UnitReference, text: String) async throws -> MutationData {
-        let result = try await request(.send(target, text: text))
+    public func send(to target: UnitReference, text: String, binding: ConversationReference? = nil) async throws -> MutationData {
+        let result = try await request(.send(target, text: text, binding: binding))
         guard ["sent", "queued"].contains(result.value.result ?? ""),
               target.matchesResponse(unit: result.value.unit, host: result.value.host, allowName: true) else { throw MobileError.uncertain }
         return result.value

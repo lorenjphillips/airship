@@ -81,6 +81,7 @@ func eventually(_ condition: () -> Bool) async throws {
 @MainActor
 final class StoreTests {
     let unit = try! UnitReference(host: "workshop", unit: "planner")
+    var conversation: ConversationReference { ConversationReference(unit, status: UnitStatus()) }
     let decision = try! DecisionReference(host: "workshop", decisionID: "d-123456abcdef")
 
     func testDemoDoesNotReadOrWriteCredentialsAndRetainsOfflineSnapshot() async throws {
@@ -173,28 +174,28 @@ final class StoreTests {
         let factory = TransportQueue([first, resumed])
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { factory.next() })
         await store.connect(serverURL: "https://controller.example", token: "fixture-secret")
-        store.setDraft("One message", for: .send(unit))
+        store.setDraft("One message", for: .send(conversation))
         await first.hold("send")
-        let write = Task { await store.send(to: unit, text: "One message") }
+        let write = Task { await store.send(to: conversation, text: "One message") }
         await first.waitFor("send")
         store.setForeground(false)
         try expectEqual(store.phase, .paused)
-        try expectTrue(store.writeStates[.send(unit)]?.isUncertain == true)
-        try expectEqual(store.draft(for: .send(unit)), "One message")
+        try expectTrue(store.writeStates[.send(conversation)]?.isUncertain == true)
+        try expectEqual(store.draft(for: .send(conversation)), "One message")
         try expectTrue(first.cancelled.get())
         try await first.release("send")
         try expectFalse(await write.value)
         store.setForeground(true)
         try await eventually { store.phase == .online }
-        try expectEqual(store.draft(for: .send(unit)), "One message")
-        try expectFalse(await store.send(to: unit, text: "One message"))
+        try expectEqual(store.draft(for: .send(conversation)), "One message")
+        try expectFalse(await store.send(to: conversation, text: "One message"))
         let reads = await resumed.requests
         try expectTrue(reads.allSatisfy { $0.httpMethod == "GET" })
-        store.acknowledgeUncertain(.send(unit))
-        try expectTrue(await store.send(to: unit, text: "Explicit second message"))
+        store.acknowledgeUncertain(.send(conversation))
+        try expectTrue(await store.send(to: conversation, text: "Explicit second message"))
         let writes = await resumed.requests.filter { $0.httpMethod == "POST" }
         try expectEqual(writes.count, 1)
-        try expectEqual(store.draft(for: .send(unit)), "One message")
+        try expectEqual(store.draft(for: .send(conversation)), "One message")
         store.disconnect()
         try expectTrue(store.drafts.isEmpty)
     }
@@ -293,9 +294,9 @@ final class StoreTests {
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
         await store.connect(serverURL: "https://controller.example", token: "fixture-secret")
         await transport.hold("send")
-        let first = Task { await store.send(to: unit, text: "One message") }
+        let first = Task { await store.send(to: conversation, text: "One message") }
         await transport.waitFor("send")
-        try expectFalse(await store.send(to: unit, text: "One message"))
+        try expectFalse(await store.send(to: conversation, text: "One message"))
         try await transport.release("send")
         try expectTrue(await first.value)
         let writes = await transport.requests.filter { $0.httpMethod == "POST" }
@@ -344,7 +345,7 @@ final class StoreTests {
         await store.connect(serverURL: "https://controller.example", token: "fixture-secret")
         let other = try UnitReference(host: "build-box", unit: unit.unit)
         let otherDecision = try DecisionReference(host: "build-box", decisionID: decision.decisionID)
-        let keys: [WriteKey] = [.send(unit), .send(other), .answer(decision), .answer(otherDecision)]
+        let keys: [WriteKey] = [.send(conversation), .send(ConversationReference(other, status: UnitStatus())), .answer(decision), .answer(otherDecision)]
         for (index, key) in keys.enumerated() { store.setDraft("Draft \(index)\n ", for: key) }
         let owner = UUID()
         await store.selectUnit(unit, owner: owner)
@@ -354,10 +355,10 @@ final class StoreTests {
         for (index, key) in keys.enumerated() { try expectEqual(store.draft(for: key), "Draft \(index)\n ") }
         await store.connect(serverURL: "https://replacement.example", token: "replacement-secret")
         try expectTrue(store.drafts.isEmpty)
-        store.setDraft("Replacement draft", for: .send(unit))
+        store.setDraft("Replacement draft", for: .send(conversation))
         await store.startDemo()
         try expectTrue(store.drafts.isEmpty)
-        store.setDraft("Demo draft", for: .send(unit))
+        store.setDraft("Demo draft", for: .send(conversation))
         store.disconnect()
         try expectTrue(store.drafts.isEmpty)
     }
@@ -367,14 +368,14 @@ final class StoreTests {
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
         await store.connect(serverURL: "https://controller.example", token: "fixture-secret")
         for (submitted, edited, remaining) in [("  Exact\n ", "  Exact\n ", ""), ("Earlier", "New edit", "New edit"), ("é", "e\u{301}", "e\u{301}")] {
-            store.setDraft(submitted, for: .send(unit))
+            store.setDraft(submitted, for: .send(conversation))
             await transport.hold("send")
-            let send = Task { await store.send(to: unit, text: submitted) }
+            let send = Task { await store.send(to: conversation, text: submitted) }
             await transport.waitFor("send")
-            store.setDraft(edited, for: .send(unit))
+            store.setDraft(edited, for: .send(conversation))
             try await transport.release("send")
             try expectTrue(await send.value)
-            try expectEqual(Data(store.draft(for: .send(unit)).utf8), Data(remaining.utf8))
+            try expectEqual(Data(store.draft(for: .send(conversation)).utf8), Data(remaining.utf8))
         }
         store.disconnect()
     }
@@ -410,16 +411,16 @@ final class StoreTests {
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
         await store.connect(serverURL: "https://controller.example", token: "fixture-secret")
         for isAnswer in [false, true] {
-            let key: WriteKey = isAnswer ? .answer(decision) : .send(unit)
+            let key: WriteKey = isAnswer ? .answer(decision) : .send(conversation)
             let text = " Keep this exact draft. \n"
             store.setDraft(text, for: key)
             refusal.set(true)
-            let rejected = isAnswer ? await store.answer(decision, text: text) : await store.send(to: unit, text: text)
+            let rejected = isAnswer ? await store.answer(decision, text: text) : await store.send(to: conversation, text: text)
             try expectFalse(rejected)
             try expectEqual(store.writeStates[key]?.error?.kind, .server)
             try expectEqual(store.draft(for: key), text)
             refusal.set(false)
-            let uncertain = isAnswer ? await store.answer(decision, text: text) : await store.send(to: unit, text: text)
+            let uncertain = isAnswer ? await store.answer(decision, text: text) : await store.send(to: conversation, text: text)
             try expectFalse(uncertain)
             try expectTrue(store.writeStates[key]?.isUncertain == true)
             try expectEqual(store.draft(for: key), text)
@@ -441,16 +442,16 @@ final class StoreTests {
         let factory = TransportQueue([old, fresh])
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { factory.next() })
         await store.connect(serverURL: "https://controller.example", token: "old-secret")
-        store.setDraft("Same bytes", for: .send(unit))
+        store.setDraft("Same bytes", for: .send(conversation))
         await old.hold("send")
-        let send = Task { await store.send(to: unit, text: "Same bytes") }
+        let send = Task { await store.send(to: conversation, text: "Same bytes") }
         await old.waitFor("send")
         await store.connect(serverURL: "https://replacement.example", token: "new-secret")
-        store.setDraft("Same bytes", for: .send(unit))
+        store.setDraft("Same bytes", for: .send(conversation))
         try await old.release("send")
         try expectFalse(await send.value)
-        try expectEqual(store.draft(for: .send(unit)), "Same bytes")
-        try expectNil(store.writeStates[.send(unit)])
+        try expectEqual(store.draft(for: .send(conversation)), "Same bytes")
+        try expectNil(store.writeStates[.send(conversation)])
         store.disconnect()
     }
 
@@ -508,12 +509,12 @@ final class StoreTests {
         try expectEqual(store.phase, .online)
         try expectTrue(store.unit(unit) != nil)
         try expectTrue(store.decision(decision) != nil)
-        store.setDraft("Keep offline draft", for: .send(unit))
+        store.setDraft("Keep offline draft", for: .send(conversation))
         try expectFalse(store.canSend(unit))
         try expectFalse(store.canAnswer(decision))
-        try expectFalse(await store.send(to: unit, text: "Keep offline draft"))
+        try expectFalse(await store.send(to: conversation, text: "Keep offline draft"))
         try expectFalse(await store.answer(decision, text: "Answer"))
-        try expectEqual(store.draft(for: .send(unit)), "Keep offline draft")
+        try expectEqual(store.draft(for: .send(conversation)), "Keep offline draft")
         try expectTrue(store.canSend(UnitReference(host: "build-box", unit: "planner")))
         try expectEqual(await transport.requests.filter { $0.httpMethod == "POST" }.count, 0)
         store.disconnect()

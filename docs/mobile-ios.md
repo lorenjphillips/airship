@@ -109,7 +109,7 @@ for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply` and
-`transcript`. The app currently sends only the five requests below. Missing, malformed
+`transcript`. The app uses the requests below. Missing, malformed
 or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -121,7 +121,19 @@ and reconnection. Changing connections clears the advertised set.
 | `GET /v1/decisions` | `decisions ls --host all` |
 | `GET /v1/peek?target=host%3Aunit` | `peek host:unit --lines 100` |
 | `POST /v1/send` with `{"target":"host:unit","text":"…"}` | `send host:unit --text … --queue` |
+| `POST /v1/conversation/send` with [conversation guards](mobile.md#request-contract) | `send host:unit_id --queue --launch-id … --conversation-revision … --text …` |
 | `POST /v1/answer` with `{"host":"host-id","id":"decision-id","text":"…"}` | `answer decision-id --host host-id --operator --text …` |
+
+When status advertises `conversation-send`, missing or invalid identifiers disable
+sending. The app never retries a guarded request through the original endpoint.
+Without that capability it uses `/v1/send`, which cannot detect a change between
+the last status read and delivery. Older snapshots lacking a launch or revision use
+available start and session metadata to distinguish conversations locally.
+
+Commands, finished sessions and active moves are read-only. Select **Take over**
+before composing in a live lane, runner or child session. This unlocks the composer
+for that conversation only. It does not stop automation. Leaving the session,
+losing connectivity or backgrounding the app resets takeover.
 
 Every request carries `Authorization: Bearer …`. Requests use an ephemeral session with
 no cookies, cache or stored URL credentials. Responses are bounded to 4 MiB, requests
@@ -159,7 +171,11 @@ accepted delivery for a later ready point. If a write times out, is cancelled af
 unreadable/uncertain response, the draft stays and another send is blocked until the
 operator checks output or decision status and explicitly chooses **I've checked**. A
 new write still requires pressing Send. Drafts stay in connection-scoped memory, keyed by
-session or decision and host, across selection changes and foreground transitions. A confirmed
+host and conversation or decision, across selection changes and foreground transitions.
+A rename preserves the draft. A replacement, relaunch or new revision starts with
+a separate composer and receipt. **Recover drafts** lists displaced drafts in Sessions
+and session detail. Review uncertain delivery first, then discard the draft or restore
+it into an empty composer on the same host. Recovery never sends a message. A confirmed
 write clears a draft only if its UTF-8 bytes still match the submitted text. Failures and
 unconfirmed writes preserve it. Disconnect or connection replacement discards drafts and
 feedback. Drafts are never saved to disk.
@@ -251,7 +267,7 @@ handles local routing, authenticated SSH delegation, deadlines and partial fan-o
 `bridge.rs` relays service bytes and `bridge_watch.rs` handles service watch frames.
 The phone never opens SSH, a service socket or a PTY. The optional
 `GET /v1/status/stream` repeats authenticated status snapshots as NDJSON. The app
-currently uses the five request/response operations above.
+uses the request/response operations above.
 
 Keep the existing Swift package and app target. Add feature files as their behavior lands.
 

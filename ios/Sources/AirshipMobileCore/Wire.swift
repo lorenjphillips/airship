@@ -118,6 +118,13 @@ public struct Permissions: Codable, Equatable, Sendable {
 public struct UnitStatus: Codable, Equatable, Sendable {
     public var id: String?
     public var unit_id: String?
+    public var launch_id: String?
+    public var conversation_revision: UInt64?
+    public var session_id: String?
+    public var started: Double?
+    public var process_kind: String?
+    var result: Completion?
+    var move: Move?
     public var name: String?
     public var title: String?
     public var parent: String?

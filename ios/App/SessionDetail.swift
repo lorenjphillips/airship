@@ -9,12 +9,7 @@ struct SessionDetail: View {
     @FocusState private var composing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var key: WriteKey { .send(target) }
     private var unit: UnitStatus? { store.unit(target) }
-    private var draft: Binding<String> {
-        Binding(get: { store.draft(for: key) }, set: { store.setDraft($0, for: key) })
-    }
-
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
@@ -35,6 +30,7 @@ struct SessionDetail: View {
                         Text("Host unavailable · last known output").font(.subheadline).foregroundStyle(MobilePalette.warning)
                     }
                 }
+                DraftRecovery(store: store, destination: store.conversation(for: target))
                 if typeSize.isAccessibilitySize { composer }
                 Text("Recent output").font(.headline).accessibilityAddTraits(.isHeader)
                 if let issue = store.outputErrors[target] { IssueView(issue: issue) }
@@ -80,8 +76,29 @@ struct SessionDetail: View {
         .refreshable { await store.loadOutput(target) }
     }
 
-    private var composer: some View {
-        VStack(alignment: .leading, spacing: 8) {
+    @ViewBuilder private var composer: some View {
+        if let conversation = store.conversation(for: target) {
+            switch store.composerMode(for: conversation) {
+            case .readOnly(let reason):
+                Text(reason).font(.subheadline).padding()
+            case .takeoverRequired:
+                VStack {
+                    WriteFeedback(store: store, key: .send(conversation))
+                    Text("This session is managed by automation. Take over to write a message.")
+                    Button("Take over") { store.takeOver(conversation) }
+                        .buttonStyle(.bordered)
+                        .disabled(!store.canTakeOver(conversation))
+                }.padding()
+            case .editable:
+                editor(conversation).id(conversation)
+            }
+        }
+    }
+
+    private func editor(_ conversation: ConversationReference) -> some View {
+        let key = WriteKey.send(conversation)
+        let draft = Binding(get: { store.draft(for: key) }, set: { store.setDraft($0, for: key) })
+        return VStack(alignment: .leading, spacing: 8) {
             Divider()
             TextField("Message…", text: draft, axis: .vertical)
                 .lineLimit(2...6).textFieldStyle(.roundedBorder)
@@ -96,7 +113,8 @@ struct SessionDetail: View {
                 let text = store.draft(for: key), generation = store.generation
                 Task {
                     guard store.generation == generation else { return }
-                    if await store.send(to: target, text: text), store.generation == generation {
+                    if await store.send(to: conversation, text: text), store.generation == generation,
+                       store.isSelected(conversation, owner: outputOwner) {
                         if store.draft(for: key).isEmpty { composing = false }
                         await store.loadOutput(target)
                     }
@@ -106,11 +124,53 @@ struct SessionDetail: View {
             }
             .buttonStyle(.borderedProminent)
             .foregroundStyle(MobilePalette.onAccent)
-            .disabled(!store.canSend(target) || !store.maySubmit(key) || store.draft(for: key).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(!store.canSubmit(conversation))
             .accessibilityHint("Queues the message when the session is busy.")
         }
         .padding(.horizontal, 16).padding(.bottom, 8)
         .frame(maxWidth: 820)
         .background(MobilePalette.surface)
+    }
+}
+
+@MainActor
+struct DraftRecovery: View {
+    let store: MobileStore
+    let destination: ConversationReference?
+    @State private var showing = false
+
+    var body: some View {
+        let drafts = store.recoverableDrafts
+        if !drafts.isEmpty {
+            Button("Recover drafts (\(drafts.count))", systemImage: "doc.text") { showing = true }
+                .sheet(isPresented: $showing) {
+                    NavigationStack {
+                        List {
+                            Text("Drafts stay in memory until you disconnect. Open an empty composer on the same host to restore one. Review it before sending.")
+                            ForEach(drafts, id: \.self) { source in
+                                Section(source.label) {
+                                    Text(store.draft(for: .send(source))).textSelection(.enabled)
+                                    WriteFeedback(store: store, key: .send(source))
+                                    if let destination {
+                                        Button("Restore to \(destination.label)") {
+                                            if store.recover(source, into: destination) { showing = false }
+                                        }.disabled(!store.canRecover(source, into: destination))
+                                    }
+                                    Button("Discard", role: .destructive) {
+                                        store.discard(source)
+                                        if store.recoverableDrafts.isEmpty { showing = false }
+                                    }.disabled(!store.canDiscard(source))
+                                }
+                            }
+                        }
+                        .navigationTitle("Recover drafts")
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showing = false }
+                            }
+                        }
+                    }
+                }
+        }
     }
 }

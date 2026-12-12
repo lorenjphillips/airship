@@ -55,8 +55,8 @@ An operator can repeat `--enable GROUP` at startup, for example
 `--enable transcript --enable launch-read`.
 The `transcript` group grants access to conversation history, including retained
 sessions and full event text. The `launch-read` group grants access to launch, project
-and account snapshots. The catalog also reserves `dialog-read` for reads and
-`conversation-send` and `dialog-reply` for writes.
+and account snapshots. The `conversation-send` group grants access to guarded sends.
+The catalog also reserves `dialog-read` for reads and `dialog-reply` for writes.
 Unknown names and wildcards are rejected. A dry run lists each supplied name once
 under `requested_groups`. With `--json`, the `listening` event shows both the requested
 groups and the active `mobile_capabilities`. Check these flags before upgrading. Newly
@@ -119,6 +119,23 @@ mobile connection URL. Forwarded identity headers grant no authority.
 | `GET /v1/peek?target=box-a%3Aplanner` | `peek box-a:planner --lines 100 --json` |
 | `POST /v1/send`, JSON `{"target":"box-a:planner","text":"..."}` | `send box-a:planner --queue --text=... --json` |
 | `POST /v1/answer`, JSON `{"host":"box-a","id":"d-123456abcdef","text":"..."}` | `answer d-123456abcdef --host box-a --operator --text=... --json` |
+
+With `conversation-send` enabled, `POST /v1/conversation/send` accepts exactly four strings.
+
+```json
+{
+  "target": "box-a:u-0123456789abcdef0123456789abcdef",
+  "launch_id": "abcdef0123456789abcdef0123456789",
+  "conversation_revision": "0",
+  "text": "Continue the review"
+}
+```
+
+Use the host-qualified `unit_id`, `launch_id` and unsigned decimal revision from status.
+The bridge passes these to `send --queue` with `--launch-id` and `--conversation-revision`.
+The service checks both before queue acceptance. A changed conversation can return
+`busy`. Refresh and review the target before submitting again. The response command
+remains `send`. The original `/v1/send` stays available and has no such checks.
 
 POST requests require Content-Type `application/json` (optionally `charset=utf-8`) and exactly
 one Content-Length. Fields are exact: no extra keys, duplicate JSON keys, pane targets, host

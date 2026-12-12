@@ -3,17 +3,24 @@ import Foundation
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
         case status, decisions, peek, send, answer
+        case conversationSend = "conversation/send"
     }
 
     private let operation: Operation
     private let query: [(String, String)]
     private let body: Data?
-    var command: String { operation == .decisions ? "decisions ls" : operation.rawValue }
+    var command: String {
+        switch operation {
+        case .decisions: "decisions ls"
+        case .conversationSend: "send"
+        default: operation.rawValue
+        }
+    }
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
         case .status, .decisions, .peek: false
-        case .send, .answer: true
+        case .send, .conversationSend, .answer: true
         }
     }
 
@@ -72,6 +79,8 @@ extension CompanionRequest where Payload == MutationData {
     private struct SendBody: MessageBody {
         let target: String
         let text: String
+        let launch_id: String?
+        let conversation_revision: String?
     }
 
     private struct AnswerBody: MessageBody {
@@ -80,8 +89,13 @@ extension CompanionRequest where Payload == MutationData {
         let text: String
     }
 
-    static func send(_ target: UnitReference, text: String) throws -> Self {
-        try Self(.send, body: encode(SendBody(target: target.id, text: text)))
+    static func send(_ target: UnitReference, text: String, binding: ConversationReference?) throws -> Self {
+        if let binding, binding.target != target || !binding.supportsGuard {
+            throw MobileError(.invalidInput, "Refresh the conversation before sending.")
+        }
+        let body = SendBody(target: target.id, text: text, launch_id: binding?.launchID,
+                            conversation_revision: binding?.revision.map(String.init))
+        return try Self(binding == nil ? .send : .conversationSend, body: encode(body))
     }
 
     static func answer(_ target: DecisionReference, text: String) throws -> Self {

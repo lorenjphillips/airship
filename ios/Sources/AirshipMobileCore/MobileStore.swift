@@ -15,7 +15,14 @@ public enum ConnectionPhase: Equatable, Sendable {
 }
 
 public enum WriteKey: Hashable, Sendable {
-    case send(UnitReference), answer(DecisionReference)
+    case send(ConversationReference), answer(DecisionReference)
+
+    func unconfirmed(_ issue: MobileError = .uncertain) -> WriteState {
+        guard case .send(let conversation) = self,
+              issue.hint == MobileError.uncertain.hint || issue.hint?.isEmpty != false else { return .uncertain(issue) }
+        let hint = "Check Recent output and the queue on your computer for \(conversation.label) before sending again."
+        return .uncertain(MobileError(.uncertainWrite, issue.message, hint: hint, code: issue.code))
+    }
 }
 
 public enum WriteState: Equatable, Sendable {
@@ -64,6 +71,7 @@ public final class MobileStore {
     private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
     public private(set) var drafts: [WriteKey: String] = [:]
+    private(set) var takeover: ConversationReference?
     public private(set) var isWriting = false
     public private(set) var demoOffline = false
 
@@ -241,13 +249,19 @@ public final class MobileStore {
     public func selectUnit(_ target: UnitReference, owner: UUID) async {
         guard isEstablished, isForeground, !Task.isCancelled else { return }
         if let old = selectedUnit, old != target { cancelOutput(old) }
+        if let takeover, takeover.target != target { self.takeover = nil }
         selectedUnit = target
         selectedOutputOwner = owner
         await loadOutput(target)
     }
 
+    public func isSelected(_ conversation: ConversationReference, owner: UUID) -> Bool {
+        selectedOutputOwner == owner && selectedUnit == conversation.target && self.conversation(for: conversation.target) == conversation
+    }
+
     public func unselectUnit(_ target: UnitReference, owner: UUID) {
         if selectedUnit == target, selectedOutputOwner == owner {
+            takeover = nil
             selectedUnit = nil
             selectedOutputOwner = nil
             cancelOutput(target)
@@ -318,10 +332,15 @@ public final class MobileStore {
         drafts[key] = text.isEmpty ? nil : text
     }
 
-    public func canSend(_ target: UnitReference) -> Bool {
-        guard phase == .online, isForeground, host(target.host)?.acceptsWrites == true, let unit = unit(target) else { return false }
-        return !["moving", "stopped", "done", "failed"].contains(unit.activity ?? "")
+    public func canTakeOver(_ conversation: ConversationReference) -> Bool {
+        isLive(conversation.target) && composerMode(for: conversation) == .takeoverRequired
     }
+
+    public func takeOver(_ conversation: ConversationReference) {
+        guard canTakeOver(conversation) else { return }
+        takeover = conversation
+    }
+
     public func canAnswer(_ target: DecisionReference) -> Bool {
         phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true
             && decision(target)?.acceptsText == true && writeStates[.answer(target)]?.isUncertain != true
@@ -329,11 +348,13 @@ public final class MobileStore {
     public func maySubmit(_ key: WriteKey) -> Bool { !isWriting && writeStates[key]?.isUncertain != true }
 
     @discardableResult
-    public func send(to target: UnitReference, text: String) async -> Bool {
-        guard canSend(target), let current = unit(target)?.reference(on: target.host) else { return false }
+    public func send(to conversation: ConversationReference, text: String) async -> Bool {
+        guard isLive(conversation.target), composerMode(for: conversation) == .editable,
+              let current = self.conversation(for: conversation.target) else { return false }
+        let guarded = capabilities.contains(.conversationSend)
         return await write(.send(current), text: text) { client in
-            let receipt = try await client.send(to: current, text: text)
-            return receipt.result == "queued" ? "Queued" : receipt.result == "sent" ? "Sent" : "Received"
+            let receipt = try await client.send(to: current.target, text: text, binding: guarded ? current : nil)
+            return receipt.result == "queued" ? "Queued" : "Sent"
         }
     }
 
@@ -365,19 +386,20 @@ public final class MobileStore {
         do {
             let message = try await operation(client)
             guard generation == ticket else { return false }
-            guard !Task.isCancelled else { writeStates[key] = .uncertain(.uncertain); return false }
+            guard !Task.isCancelled else { writeStates[key] = key.unconfirmed(); return false }
             writeStates[key] = .succeeded(message)
             if draft(for: key).utf8.elementsEqual(text.utf8) { drafts[key] = nil }
             return true
         } catch {
             guard generation == ticket else { return false }
             let issue = error as? MobileError ?? .uncertain
-            writeStates[key] = issue.isUncertain ? .uncertain(issue) : .failed(issue)
+            writeStates[key] = issue.isUncertain ? key.unconfirmed(issue) : .failed(issue)
             return false
         }
     }
 
     private func retire() {
+        takeover = nil
         generation = UUID()
         polling?.cancel()
         polling = nil
@@ -386,7 +408,7 @@ public final class MobileStore {
         isRefreshing = false
         reads.cancelAll()
         staleOutputs = Set(outputs.keys)
-        for (key, value) in writeStates where value == .sending { writeStates[key] = .uncertain(.uncertain) }
+        for (key, value) in writeStates where value == .sending { writeStates[key] = key.unconfirmed() }
         isWriting = false
     }
 
@@ -471,7 +493,22 @@ public final class MobileStore {
                     updated.append(retained)
                 }
             }
-            if updated != hosts { directory = SessionDirectory(updated) }
+            if updated != hosts {
+                let next = SessionDirectory(updated)
+                if let target = takeover?.target, unit(target)?.session_id != next.unit(target)?.session_id ||
+                    unit(target)?.started != next.unit(target)?.started {
+                    takeover = nil
+                }
+                directory = next
+            }
+            if let takeover, host(takeover.target.host)?.acceptsWrites != true ||
+                unit(takeover.target)?.programmatic != true || composerMode(for: takeover) != .editable {
+                self.takeover = nil
+            }
+            writeStates = writeStates.filter { key, state in
+                guard case .send(let source) = key, state != .sending, !state.isUncertain else { return true }
+                return drafts[key] != nil || conversation(for: source.target) == source
+            }
             for target in loadingOutputs where unit(target) == nil || host(target.host)?.acceptsWrites != true {
                 cancelOutput(target)
             }
@@ -486,6 +523,7 @@ public final class MobileStore {
         case .failure(let issue):
             reads.cancelAll()
             staleOutputs = Set(outputs.keys)
+            takeover = nil
             phase = .offline
             statusError = issue
         }
