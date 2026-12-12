@@ -27,6 +27,24 @@
     "checkpoint"
   ],
   "schema_fields": {
+    "tiers": {
+      "/$defs/tier_option": {"type":"object","required":["runtime","model"],"additionalProperties":false,"properties":{"runtime":{"type":"string","minLength":1,"maxLength":64},"model":{"type":"string","minLength":1,"maxLength":1024},"provider":{"type":["string","null"],"pattern":"^[a-z0-9-]{1,32}$"},"effort":{"type":["string","null"],"minLength":1,"maxLength":128}}},
+      "/$defs/tier/properties/options": {"type":"array","maxItems":16,"items":{"$ref":"#/$defs/tier_option"}},
+      "/properties/role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
+      "/properties/tiers/maxItems": 32,
+      "/$defs/data_tiers_ls/properties/role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
+      "/$defs/data_tiers_ls/properties/tiers/maxItems": 32
+    },
+    "config": {
+      "/$defs/tier_option": {"type":"object","required":["runtime","model"],"additionalProperties":false,"properties":{"runtime":{"type":"string","minLength":1,"maxLength":64},"model":{"type":"string","minLength":1,"maxLength":1024},"provider":{"type":["string","null"],"pattern":"^[a-z0-9-]{1,32}$"},"effort":{"type":["string","null"],"minLength":1,"maxLength":128}}},
+      "/properties/role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
+      "/properties/tiers/maxProperties": 32,
+      "/properties/tiers/additionalProperties": {"type":"object","properties":{"use":{"type":"string","minLength":1,"maxLength":1024},"effort":{"type":"object","additionalProperties":{"type":"string"}},"options":{"type":"array","maxItems":16,"items":{"$ref":"#/$defs/tier_option"}}}}
+    },
+    "framework-describe": {
+      "/$defs/tier_option": {"type":"object","required":["runtime","model"],"additionalProperties":false,"properties":{"runtime":{"type":"string","minLength":1,"maxLength":64},"model":{"type":"string","minLength":1,"maxLength":1024},"provider":{"type":["string","null"],"pattern":"^[a-z0-9-]{1,32}$"},"effort":{"type":["string","null"],"minLength":1,"maxLength":128}}},
+      "/$defs/tier/properties/options": {"type":"array","maxItems":16,"items":{"$ref":"#/$defs/tier_option"}}
+    },
     "decision": {
       "/$defs/decision/properties/action/properties/summary": {
         "type": "string",

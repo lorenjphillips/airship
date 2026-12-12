@@ -54,6 +54,9 @@ pub async fn dispatch(
                 host,
             })
         }
+        CommandId::TiersSet | CommandId::TiersRm | CommandId::TiersRole => {
+            Action::Edit(super::tiers::edit(invocation)?)
+        }
         CommandId::ConfigPush => Action::Push { host },
         CommandId::HostAdd | CommandId::HostSet | CommandId::HostRm => {
             if invocation.arguments.contains_key("permissions") {

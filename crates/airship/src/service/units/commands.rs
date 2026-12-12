@@ -211,7 +211,7 @@ pub async fn dispatch(
             _ => unit.unit_id.clone(),
         });
         let authority = ResolverAuthority {
-            writer: service.writer.clone(),
+            launcher: context.launcher.clone(),
             scope: identity::CallbackScope {
                 framework_label: "framework".into(),
                 served,

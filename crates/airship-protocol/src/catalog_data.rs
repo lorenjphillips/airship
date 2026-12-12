@@ -57,6 +57,8 @@ macro_rules! command {
     };
 }
 
+#[path = "catalog_data/tiers.rs"]
+mod tiers;
 #[path = "catalog_data/titles.rs"]
 mod titles;
 
@@ -1082,16 +1084,11 @@ pub static COMMANDS: &[CommandSpec] = &[
         exits: &[0, 6],
         internal: true,
     },
-    command! {
-        TiersLs, ["tiers", "ls"], "models", Read, Local,
-        "The framework's tiers with resolved models";
-        output_schema: Some("tiers"),
-    },
-    command! {
-        RoleLs, ["role", "ls"], "models", Read, Local,
-        "The framework's roles";
-        output_schema: Some("roles"),
-    },
+    tiers::LIST,
+    tiers::SET,
+    tiers::REMOVE,
+    tiers::ROLE,
+    tiers::ROLES,
     command! {
         FrameworkLs, ["framework", "ls"], "models", Read, Local,
         "Available frameworks";
@@ -1407,7 +1404,7 @@ pub static COMMANDS: &[CommandSpec] = &[
                 "prompt_file", ["--prompt-file"], Path, "first message from a file", metavar: Some("F"),
                 group: Some("prompt"),
             ),
-            arg!("tier", ["--tier"], String, "framework tier", dynamic_choices: Some("tiers"), metavar: Some("T")),
+            arg!("tier", ["--tier"], String, "model tier", dynamic_choices: Some("tiers"), metavar: Some("T")),
             arg!("provider", ["--provider"], String, "custom provider id", metavar: Some("ID")),
             arg!("model", ["--model"], String, "model id", dynamic_choices: Some("models"), metavar: Some("M")),
             arg!("effort", ["--effort"], String, "effort level", metavar: Some("E")),
@@ -1723,7 +1720,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         args: &[
             arg!("role", [], String, "framework role", required: true, dynamic_choices: Some("roles")),
             arg!("ref", [], String, "the role's reference (issue, PR, text)", nargs: Some("?")),
-            arg!("tier", ["--tier"], String, "framework tier", dynamic_choices: Some("tiers"), metavar: Some("T")),
+            arg!("tier", ["--tier"], String, "model tier", dynamic_choices: Some("tiers"), metavar: Some("T")),
             arg!("weight", ["--weight"], Enum, "placement weight", choices: Some(&["light", "heavy"])),
             arg!(
                 "runtime", ["--runtime"], String, "agent runtime", dynamic_choices: Some("runtimes"),

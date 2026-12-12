@@ -1,4 +1,5 @@
 use super::*;
+use airship_engine::framework::commands as tiers;
 
 pub(super) fn resolve(
     home: &Path,
@@ -16,18 +17,11 @@ pub(super) fn resolve(
     {
         return Err(error("bad_args", "--base and --branch require --worktree"));
     }
-    let raw = raw_config(home)?;
+    let document = airship_engine::config::document::Document::load(home)?;
+    let config = document.resolved(Some(host), "operator", home)?;
+    let raw = document.raw;
     let host_config = &raw["hosts"][host];
-    let mut loader = Loader::new(home);
-    loader.native_modes = airship_framework_default::NATIVE_MODES
-        .iter()
-        .copied()
-        .collect();
-    loader.bundled = airship_framework_default::RESOURCES
-        .iter()
-        .map(|resource| (resource.path, resource.bytes))
-        .collect();
-    loader.setting_overrides = raw["framework_settings"].clone();
+    let loader = crate::framework_builtin::loader(home, &raw, false);
     let framework = loader.active(
         raw["framework"].as_str().unwrap_or(active_framework),
         &raw["framework_overrides"],
@@ -35,6 +29,7 @@ pub(super) fn resolve(
     if let Some(failure) = &framework.failure {
         return Err(error(&failure.code, &failure.message));
     }
+    tiers::checked_order(&framework, &config)?;
     let requested = text(invocation, "role");
     let role = framework.roles.get(requested);
     if role.is_none() && !["agent", "lane", "orchestrator"].contains(&requested) {
@@ -82,14 +77,6 @@ pub(super) fn resolve(
         })
         .or_else(|| Some("claude".into()))
         .ok_or_else(|| error("runtime_not_installed", "runtime is unavailable"))?;
-    if !runtimes.contains_key(&runtime)
-        && !(runtime == "none" && role.is_some_and(|role| role.run.is_some()))
-    {
-        return Err(error(
-            "runtime_not_installed",
-            "runtime adapter is unavailable",
-        ));
-    }
     let host_mode = host_config["permissions"]["mode"].as_str().unwrap_or("ask");
     let permissions = option(invocation, "permissions").unwrap_or_else(|| host_mode.into());
     if rank(&permissions)
@@ -176,9 +163,7 @@ pub(super) fn resolve(
         return Err(error("invalid_value", "invalid unit name"));
     }
     if let Some(tier) = option(invocation, "tier") {
-        framework
-            .require_tier(&tier)
-            .map_err(|failure| error(&failure.code, failure.message))?;
+        tiers::tier(&framework, &config, &tier)?;
     }
     let mut resolved = json!({});
     if let Some(entry) = framework
@@ -207,7 +192,7 @@ pub(super) fn resolve(
         scope.framework_label = label;
         let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":start_cwd(invocation).unwrap_or_else(||".".into()),"repo":{}}}});
         resolved = super::super::framework::dispatch(
-            &authority.writer,
+            &authority.launcher.writer,
             &context,
             super::super::framework::Hook {
                 entry: &entry,
@@ -274,17 +259,31 @@ pub(super) fn resolve(
         ));
     }
 
-    let tier = option(invocation, "tier").or_else(|| role.and_then(|role| role.tier.clone()));
-    let resolved_tier = if let Some(tier) = &tier {
-        Some(
-            framework
-                .require_tier(tier)
-                .map_err(|failure| error(&failure.code, failure.message))?,
-        )
-    } else {
-        None
-    };
-    let framework_tier = resolved_tier.map(|tier| {
+    let tier = option(invocation, "tier")
+        .or_else(|| tiers::role_tiers(&framework, &config).remove(requested));
+    let resolved_tier = tier
+        .as_deref()
+        .map(|name| tiers::tier(&framework, &config, name))
+        .transpose()?;
+    let selected = super::super::tiers::select(
+        invocation,
+        &config,
+        tier.as_deref(),
+        runtimes,
+        &authority.launcher,
+    )?;
+    let runtime = selected
+        .as_ref()
+        .map_or(runtime, |item| item.runtime.clone());
+    if !runtimes.contains_key(&runtime)
+        && !(runtime == "none" && role.is_some_and(|role| role.run.is_some()))
+    {
+        return Err(error(
+            "runtime_not_installed",
+            "runtime adapter is unavailable",
+        ));
+    }
+    let framework_tier = resolved_tier.as_ref().map(|tier| {
         json!({runtime.clone():{
             "model":tier.model.get(&runtime).or_else(||tier.model.get("*")),
             "effort":tier.effort.get(&runtime).or_else(||tier.effort.get("*"))
@@ -296,7 +295,10 @@ pub(super) fn resolve(
         &runtime,
         kind,
         tier.as_deref(),
-        option(invocation, "provider").as_deref(),
+        selected
+            .as_ref()
+            .map(|item| item.provider.as_deref().unwrap_or(""))
+            .or_else(|| invocation.arguments.get("provider").and_then(Value::as_str)),
         role.and_then(|role| role.fields.get("provider"))
             .and_then(Value::as_str),
     );
@@ -314,6 +316,13 @@ pub(super) fn resolve(
         None
     };
     let mut model_config = raw.clone();
+    if let (Some(item), Some(name)) = (&selected, &tier) {
+        let record = &mut model_config["hosts"][host]["tiers"][name][&runtime];
+        record["model"] = json!(item.model);
+        if let Some(effort) = &item.effort {
+            record["effort"] = json!(effort);
+        }
+    }
     if provider.is_some() {
         if let Some(models) = model_config["models"][&runtime].as_object_mut() {
             models.remove("windows");
@@ -350,6 +359,7 @@ pub(super) fn resolve(
                 efforts: &[
                     overrides.effort.as_deref(),
                     resolved_tier
+                        .as_ref()
                         .and_then(|tier| tier.effort.get(&runtime).or_else(|| tier.effort.get("*")))
                         .map(String::as_str),
                     raw["models"][&runtime][kind]["effort"].as_str(),
@@ -358,8 +368,9 @@ pub(super) fn resolve(
                     host_config["models"][&runtime]["default"]["effort"].as_str(),
                     tier.as_ref()
                         .and_then(|tier| raw["tiers"][tier][&runtime]["effort"].as_str()),
-                    tier.as_ref()
-                        .and_then(|tier| host_config["tiers"][tier][&runtime]["effort"].as_str()),
+                    tier.as_ref().and_then(|tier| {
+                        model_config["hosts"][host]["tiers"][tier][&runtime]["effort"].as_str()
+                    }),
                 ]
                 .into_iter()
                 .flatten()
@@ -525,18 +536,13 @@ pub(super) fn resolve(
             directory: entry.directory.display().to_string(),
             login_shell,
             failure,
-            specification: json!({"role":requested,"kind":kind,"ref":text(invocation,"ref"),"flags":invocation.arguments,"vars":resolved["vars"],"runtime":runtime,"model":model,"effort":effort,"tier":tier,"ctx_limit":null,"weight":option(invocation,"weight"),"settings":framework.values,"framework":framework.identity,"repo":resolved["repo"],"branch":resolved["branch"],"base":resolved["base"]}),
+            specification: json!({"role":requested,"kind":kind,"ref":text(invocation,"ref"),"flags":invocation.arguments,"vars":resolved["vars"],"runtime":runtime,"model":model,"effort":effort,"tier":tier,"tier_option":selected.is_some(),"ctx_limit":null,"weight":option(invocation,"weight"),"settings":framework.values,"framework":framework.identity,"repo":resolved["repo"],"branch":resolved["branch"],"base":resolved["base"]}),
         })
     } else {
         None
     };
     let session_id = runner.is_none().then_some(session_id);
-    let brief_config = airship_engine::config::document::Document::load(home)?.resolved(
-        Some(host),
-        "operator",
-        home,
-    )?;
-    let mut brief_context = units::brief::context(&framework, &brief_config, host, home);
+    let mut brief_context = units::brief::context(&framework, &config, host, home);
     brief_context["unit"]["runtime"] = json!(runtime);
     brief_context["unit"]["role"] = json!(requested);
     brief_context["unit"]["kind"] = json!(kind);
@@ -623,7 +629,7 @@ pub(in crate::service) async fn adoption_spec(
     let runtimes = context.runtimes.clone();
     let invocation = invocation.clone();
     let authority = ResolverAuthority {
-        writer: service.writer.clone(),
+        launcher: context.launcher.clone(),
         scope: identity::CallbackScope {
             framework_label: "framework".into(),
             served: None,

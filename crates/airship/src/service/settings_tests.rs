@@ -101,6 +101,21 @@ fn remote_units_propose_and_only_an_operator_answer_applies() -> TestResult {
         )?;
         let denied = config::dispatch(&service, &mut unit, &secret, Some(request_key()?)).await;
         assert_eq!(denied.err().map(|e| e.code), Some("operator_only".into()));
+        let tier = request(
+            CommandId::TiersSet,
+            json!({"name":"review","definition":r#"{"options":[{"runtime":"stub","model":"m-1"}]}"#}),
+        )?;
+        let (pending, _) = config::dispatch(&service, &mut unit, &tier, Some(request_key()?))
+            .await
+            .map_err(failure)?;
+        assert_eq!(pending["proposed"], true);
+        let read = || -> TestResult<Value> { Ok(serde_json::from_slice(&std::fs::read(&path)?)?) };
+        assert!(read()?["tiers"].is_null());
+        let accept = answer(&pending["decision"]["id"], ("accept", json!(true)))?;
+        delivery::dispatch(&service, &mut operator, &accept, Some(request_key()?))
+            .await
+            .map_err(failure)?;
+        assert_eq!(read()?["tiers"]["review"]["options"][0]["model"], "m-1");
         let odd = json!({"key":"notify.k","value":"a&&b \u{1b}[2K\u{202e}'"});
         let odd = settings::summary(&request(CommandId::ConfigSet, odd)?);
         assert_eq!(

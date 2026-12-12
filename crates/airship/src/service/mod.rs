@@ -24,6 +24,7 @@ use public::public_whoami;
 
 mod audit;
 mod jobs;
+mod tiers;
 mod titles;
 use jobs::Jobs;
 #[path = "../bridge_service/mod.rs"]

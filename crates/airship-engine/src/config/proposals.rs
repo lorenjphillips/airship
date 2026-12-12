@@ -42,9 +42,12 @@ pub fn runs(action: &Value) -> Option<String> {
 
 pub fn validate(action: &Value) -> storage::Result<()> {
     let summary = action["summary"].as_str().unwrap_or_default();
+    let tier = action["change"]["Edit"]["key"]
+        .as_str()
+        .is_some_and(|key| key.starts_with("tiers."));
     if action["kind"] != KIND
         || summary.trim().is_empty()
-        || summary.chars().count() > 400
+        || summary.chars().count() > if tier { 32768 } else { 400 }
         || summary.chars().any(invisible)
         || action.as_object().is_none_or(|fields| {
             fields

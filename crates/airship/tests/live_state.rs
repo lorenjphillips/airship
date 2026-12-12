@@ -367,3 +367,80 @@ printf '%s\n' '{{"type":"item.completed","item":{{"type":"agent_message","text":
     );
     Ok(())
 }
+
+#[test]
+fn tier_overrides_role_selection_and_brief() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::start_with("t", "250", |root| {
+        let root = root.canonicalize()?;
+        let shim = root.join("codex");
+        std::fs::write(&shim, "#!/bin/sh\necho 'Not logged in'\nexit 1\n")?;
+        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+        let path = std::env::var("PATH").unwrap_or_default();
+        Ok(vec![
+            ("HOME".into(), root.display().to_string()),
+            ("PATH".into(), format!("{}:{path}", root.display())),
+        ])
+    })?;
+    let run = |args: &[&str]| {
+        let reply = fixture.run(args).unwrap_or_default();
+        assert_eq!(reply["ok"], true, "{args:?} {reply}");
+        reply["data"].clone()
+    };
+    let list = || run(&["tiers", "ls"]);
+    let original = list();
+    let invalid =
+        serde_json::json!({"options":vec![serde_json::json!({"runtime":"stub","model":"m"});17]});
+    let rejected = fixture
+        .run(&["tiers", "set", "review", &invalid.to_string()])
+        .ok_or("invalid options")?;
+    assert_eq!(rejected["error"]["code"], "invalid_value");
+    let too_many: serde_json::Map<_, _> = (0..29)
+        .map(|n| (format!("extra-{n}"), serde_json::json!({})))
+        .collect();
+    let tiers = Value::Object(too_many).to_string();
+    let rejected = fixture
+        .run(&["config", "set", "tiers", &tiers])
+        .ok_or("tier limit")?;
+    assert_eq!(rejected["error"]["code"], "invalid_value");
+    let definition = r#"{"use":"inspect patches","effort":{"stub":"low"},"options":[{"runtime":"missing","model":"m-0"},{"runtime":"codex","provider":"relay","model":"m-1"},{"runtime":"codex","model":"signed-out"},{"runtime":"stub","model":"m-2","effort":"high"},{"runtime":"stub","model":"m-3"}]}"#;
+    run(&["tiers", "set", "fast", definition]);
+    let changed = list();
+    assert_eq!(changed["tiers"][0]["source"], "override");
+    assert_eq!(changed["tiers"][0]["effort"]["codex"], "low");
+    run(&["tiers", "rm", "fast"]);
+    assert_eq!(list(), original);
+    run(&["tiers", "set", "review", definition]);
+    run(&["tiers", "role", "review", "review"]);
+    assert_eq!(list()["role_tiers"]["review"], "review");
+    run(&["tiers", "role", "review"]);
+    run(&["tiers", "role", "agent", "review"]);
+    let listing = list();
+    assert_eq!(listing["role_tiers"]["agent"], "review");
+    assert_eq!(listing["tiers"][4]["options"][1]["provider"], "relay");
+    let preview = run(&["framework", "show", "--render", "orchestrator"]);
+    let brief = preview["brief"].as_str().ok_or("missing brief")?;
+    assert!(brief.contains(r#""agent":"review""#));
+    assert!(brief.contains("inspect patches"));
+    assert!(brief.contains(&listing["tiers"][4]["options"].to_string()));
+    if fixture.tmux(&["-V"]).is_some() {
+        let work = fixture.root.join("work");
+        let cwd = work.to_str().ok_or("cwd")?;
+        let refused = fixture
+            .run(&["start", "invalid", "--cwd", cwd, "--provider", "relay"])
+            .ok_or("missing provider")?;
+        assert_eq!(refused["error"]["code"], "requirement_missing");
+        let auto = run(&["start", "probe", "--idle", "--cwd", cwd]);
+        assert_eq!(auto["unit"]["model"], "m-2");
+        assert_eq!(auto["unit"]["effort"], "high");
+        let pin = run(&[
+            "start", "other", "--idle", "--cwd", cwd, "--tier", "review", "--model", "m-3",
+        ]);
+        assert_eq!(pin["unit"]["runtime"], "stub");
+        assert_eq!(pin["unit"]["effort"], "low");
+        assert_eq!(pin["unit"]["model"], "m-3");
+    }
+    run(&["tiers", "role", "agent"]);
+    run(&["tiers", "rm", "review"]);
+    assert_eq!(list(), original);
+    Ok(())
+}

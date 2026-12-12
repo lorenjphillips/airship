@@ -18,7 +18,6 @@ use reconciliation::{Pace, Urgency, reconciliation_due, urgency};
 
 use super::*;
 use airship_engine::{
-    framework::Loader,
     host::tmux::{Client, Hosting, Socket},
     runtimes::{
         LaunchSpec, Runtime,
@@ -404,7 +403,7 @@ pub(super) fn rank(mode: &str) -> Option<u8> {
     }
 }
 struct ResolverAuthority {
-    writer: Arc<Writer>,
+    launcher: Launcher,
     scope: identity::CallbackScope,
     restrictions: identity::Restrictions,
     job_id: String,

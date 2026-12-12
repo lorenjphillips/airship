@@ -697,6 +697,9 @@ fn dispatch(
         | CommandId::ProvidersModels
         | CommandId::InternalProviderExec
         | CommandId::InternalProviderInUse
+        | CommandId::TiersSet
+        | CommandId::TiersRm
+        | CommandId::TiersRole
         | CommandId::TiersLs
         | CommandId::RoleLs
         | CommandId::FrameworkLs
@@ -864,15 +867,6 @@ fn status_framework_choices(envelope: &Envelope, host: &str) -> Option<Framework
 }
 
 fn framework_choices(name: &str, home: &Path) -> FrameworkChoices {
-    let mut loader = airship_engine::framework::Loader::new(home);
-    loader.native_modes = airship_framework_default::NATIVE_MODES
-        .iter()
-        .copied()
-        .collect();
-    loader.bundled = airship_framework_default::RESOURCES
-        .iter()
-        .map(|resource| (resource.path, resource.bytes))
-        .collect();
     let config_path = if home.join("config.json").is_file() {
         home.join("config.json")
     } else {
@@ -887,11 +881,11 @@ fn framework_choices(name: &str, home: &Path) -> FrameworkChoices {
     } else {
         &raw
     };
-    loader.setting_overrides = settings["framework_settings"].clone();
+    let loader = crate::framework_builtin::loader(home, settings, false);
     let framework = loader.active(name, &settings["framework_overrides"]);
     FrameworkChoices {
+        tiers: airship_engine::framework::commands::tier_order(&framework, settings),
         roles: framework.role_order,
-        tiers: framework.tier_order,
         warnings: framework.warnings,
     }
 }

@@ -845,12 +845,44 @@ Agent safe: true. Operator only: false. Internal: true. Output schema: none.
 
 ## tiers ls
 
-The framework's tiers with resolved models
+List effective tiers, ordered model options and role defaults
 
 Agent safe: true. Operator only: false. Internal: false. Output schema: tiers.
 
 | Argument | Required | Meaning |
 |---|---|---|
+
+## tiers set
+
+Add a tier or replace its config override (units propose changes)
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: config.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | true | tier name |
+| `definition` | true | object with use, effort by runtime and ordered options [{runtime, model, provider?, effort?}] |
+
+## tiers rm
+
+Remove a custom tier or restore a framework tier (units propose changes)
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: config.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `name` | true | tier name |
+
+## tiers role
+
+Set a role's default tier or omit the tier to reset it (units propose changes)
+
+Agent safe: false. Operator only: false. Internal: false. Output schema: config.
+
+| Argument | Required | Meaning |
+|---|---|---|
+| `role` | true | role name |
+| `tier` | false | tier name |
 
 ## role ls
 
@@ -1134,7 +1166,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | `--branch` | false | worktree branch name |
 | `--prompt` | false | first message |
 | `--prompt-file` | false | first message from a file |
-| `--tier` | false | framework tier |
+| `--tier` | false | model tier |
 | `--provider` | false | custom provider id |
 | `--model` | false | model id |
 | `--effort` | false | effort level |
@@ -1411,7 +1443,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 |---|---|---|
 | `role` | true | framework role |
 | `ref` | false | the role's reference (issue, PR, text) |
-| `--tier` | false | framework tier |
+| `--tier` | false | model tier |
 | `--weight` | false | placement weight |
 | `--runtime` | false | agent runtime |
 | `--provider` | false | custom provider id |

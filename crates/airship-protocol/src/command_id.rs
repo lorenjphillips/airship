@@ -152,6 +152,12 @@ pub enum CommandId {
     InternalProviderInUse,
     #[serde(rename = "tiers ls")]
     TiersLs,
+    #[serde(rename = "tiers set")]
+    TiersSet,
+    #[serde(rename = "tiers rm")]
+    TiersRm,
+    #[serde(rename = "tiers role")]
+    TiersRole,
     #[serde(rename = "role ls")]
     RoleLs,
     #[serde(rename = "framework ls")]
@@ -405,6 +411,9 @@ impl CommandId {
         Self::InternalProviderExec,
         Self::InternalProviderInUse,
         Self::TiersLs,
+        Self::TiersSet,
+        Self::TiersRm,
+        Self::TiersRole,
         Self::RoleLs,
         Self::FrameworkLs,
         Self::FrameworkShow,
@@ -572,6 +581,9 @@ impl CommandId {
             Self::InternalProviderExec => "_provider-exec",
             Self::InternalProviderInUse => "_provider-in-use",
             Self::TiersLs => "tiers ls",
+            Self::TiersSet => "tiers set",
+            Self::TiersRm => "tiers rm",
+            Self::TiersRole => "tiers role",
             Self::RoleLs => "role ls",
             Self::FrameworkLs => "framework ls",
             Self::FrameworkShow => "framework show",

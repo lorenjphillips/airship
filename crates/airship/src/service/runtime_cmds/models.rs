@@ -32,12 +32,7 @@ pub(super) fn model_edits(
     }
     let role = text(invocation, "role");
     let tier = text(invocation, "tier");
-    if !tier.is_empty()
-        && (!tier
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
-            || tier.len() > 64)
-    {
+    if !tier.is_empty() && !airship_engine::config::tiers::valid_name(tier) {
         return Err(error("invalid_value", "invalid tier name"));
     }
     let prefix = if tier.is_empty() {

@@ -12,7 +12,15 @@ pub fn context(framework: &Framework, config: &Value, host: &str, home: &Path) -
         .flatten()
         .map(|(key, _)| (key.clone(), Value::Bool(false)))
         .collect();
-    json!({"operator":"operator","core":{"version":env!("CARGO_PKG_VERSION")},"unit":{"name":"sample","role":"sample","kind":"lane","runtime":"sample","dir":workspace,"unit_dir":unit,"handoff_path":unit.join("handoff.md"),"caps":{"refresh":true,"inbox":true,"restart":true},"parent":null},"host":host_config,"hosts":[host_config],"repo":{"name":"sample","remote":"","default_branch":"main"},"roles":commands::roles(framework,config),"tiers":commands::tiers(framework,config),"settings":framework.values,"runtime":runtime,"permission":{"mode":"ask","ask":true,"auto":false,"unattended":false},"decisions":config["decisions"],"ctx_limit":1000,"ref":"sample","slug":"sample","vars":{"title":"Sample task","branch":"feature","base":"main"},"goal":"Sample task","k":1,"lim":1000,"parent":null,"n":1})
+    let mut tiers = commands::tiers(framework, config);
+    for tier in &mut tiers {
+        for field in ["effort", "model"] {
+            if let Some(map) = tier[field].as_object_mut() {
+                map.retain(|_, value| !value.is_null());
+            }
+        }
+    }
+    json!({"operator":"operator","core":{"version":env!("CARGO_PKG_VERSION")},"unit":{"name":"sample","role":"sample","kind":"lane","runtime":"sample","dir":workspace,"unit_dir":unit,"handoff_path":unit.join("handoff.md"),"caps":{"refresh":true,"inbox":true,"restart":true},"parent":null},"host":host_config,"hosts":[host_config],"repo":{"name":"sample","remote":"","default_branch":"main"},"roles":commands::roles(framework,config),"tiers":tiers,"role_tiers":commands::role_tiers(framework,config),"settings":framework.values,"runtime":runtime,"permission":{"mode":"ask","ask":true,"auto":false,"unattended":false},"decisions":config["decisions"],"ctx_limit":1000,"ref":"sample","slug":"sample","vars":{"title":"Sample task","branch":"feature","base":"main"},"goal":"Sample task","k":1,"lim":1000,"parent":null,"n":1})
 }
 
 pub fn compose(

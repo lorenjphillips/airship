@@ -4,6 +4,7 @@ pub mod errors;
 pub mod ipc;
 pub mod public;
 pub mod schema;
+pub mod tiers;
 pub use command_id::CommandId;
 pub const SCHEMA: &str = "airship/v1";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

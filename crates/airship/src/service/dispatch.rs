@@ -179,6 +179,9 @@ async fn dispatch_inner(
             | CommandId::ConfigSet
             | CommandId::ConfigUnset
             | CommandId::ConfigPush
+            | CommandId::TiersSet
+            | CommandId::TiersRm
+            | CommandId::TiersRole
             | CommandId::FrameworkUse
             | CommandId::FrameworkNew
             | CommandId::FrameworkEject
@@ -474,26 +477,21 @@ async fn dispatch_inner(
         CommandId::ConfigSet
             | CommandId::ConfigUnset
             | CommandId::ConfigPush
+            | CommandId::TiersSet
+            | CommandId::TiersRm
+            | CommandId::TiersRole
             | CommandId::HostAdd
             | CommandId::HostSet
             | CommandId::HostRm
     ) {
         return config::dispatch(service, caller, invocation, key).await;
     }
-    if matches!(
-        invocation.command,
-        CommandId::TiersLs
-            | CommandId::RoleLs
-            | CommandId::FrameworkLs
-            | CommandId::FrameworkShow
-            | CommandId::FrameworkDescribe
-            | CommandId::FrameworkUse
-            | CommandId::FrameworkNew
-            | CommandId::FrameworkEject
-            | CommandId::FrameworkDiff
-            | CommandId::FrameworkValidate
-            | CommandId::FrameworkSettings
-    ) {
+    if framework_cmds::is_read(invocation.command)
+        || matches!(
+            invocation.command,
+            CommandId::FrameworkUse | CommandId::FrameworkNew | CommandId::FrameworkEject
+        )
+    {
         return framework_cmds::dispatch(service, caller, invocation, key).await;
     }
     if matches!(

@@ -405,6 +405,20 @@ pub(super) async fn exec(
         && saved.as_ref().is_some_and(|step| step.phase != "finished")
     {
         saved.as_ref().and_then(|step| step.provider.clone())
+    } else if option(invocation, "provider").is_none()
+        && runtime_name == unit.spec.runtime
+        && unit
+            .spec
+            .runner
+            .as_ref()
+            .is_some_and(|runner| runner.specification["tier_option"] == true)
+    {
+        unit.spec
+            .launch
+            .provider
+            .as_ref()
+            .and_then(|p| p["id"].as_str())
+            .map(String::from)
     } else {
         airship_engine::runtimes::providers::resolve_id(
             &raw,

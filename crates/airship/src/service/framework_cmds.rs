@@ -1,7 +1,7 @@
 use super::{Service, error, flag, text};
 use airship_engine::{
     config::document::Document,
-    framework::{Framework, Loader, commands},
+    framework::{Framework, commands},
 };
 use airship_protocol::{CommandId, ipc::Invocation, public::ErrorRecord};
 use serde_json::{Value, json};
@@ -13,20 +13,7 @@ fn failure(value: airship_engine::framework::Failure) -> ErrorRecord {
     result
 }
 
-fn loader<'a>(home: &'a Path, config: &Value, strict: bool) -> Loader<'a> {
-    let mut loader = Loader::new(home);
-    loader.bundled = airship_framework_default::RESOURCES
-        .iter()
-        .map(|resource| (resource.path, resource.bytes))
-        .collect();
-    loader.native_modes = airship_framework_default::NATIVE_MODES
-        .iter()
-        .copied()
-        .collect();
-    loader.setting_overrides = config["framework_settings"].clone();
-    loader.strict = strict;
-    loader
-}
+use crate::framework_builtin::loader;
 
 pub(super) async fn dispatch(
     service: &Service,
@@ -107,9 +94,7 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
     let loader = loader(home, &config, flag(invocation, "strict"));
     let active = loader.active(active_name, &config["framework_overrides"]);
     match invocation.command {
-        CommandId::TiersLs => Ok(
-            json!({"default":active.document["tiers"]["default"],"order":active.tier_order,"tiers":commands::tiers(&active,&config)}),
-        ),
+        CommandId::TiersLs => commands::tier_listing(&active, &config),
         CommandId::RoleLs => Ok(json!({"roles":commands::roles(&active,&config)})),
         CommandId::FrameworkDescribe => Ok(commands::describe(&active, &config)),
         CommandId::FrameworkLs => {

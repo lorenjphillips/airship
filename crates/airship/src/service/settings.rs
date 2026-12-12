@@ -87,13 +87,20 @@ pub(super) async fn intercept(
     key: &airship_protocol::ipc::RequestKey,
     action: &Action,
 ) -> Result<Option<(Value, Option<Receipt>)>, ErrorRecord> {
-    let controller = Document::load(&service.home)?.controller;
+    let document = Document::load(&service.home)?;
+    let controller = document.controller;
+    if controller {
+        super::tiers::validate(&document, action)?;
+    }
     let remote = delegated(caller);
     if !matches!(
         invocation.command,
         CommandId::ConfigSet
             | CommandId::ConfigUnset
             | CommandId::HostSet
+            | CommandId::TiersSet
+            | CommandId::TiersRm
+            | CommandId::TiersRole
             | CommandId::ModelsUse
             | CommandId::ModelsCtx
     ) || (controller && !remote && !matches!(caller.principal(), Principal::Unit { .. }))
@@ -296,6 +303,16 @@ async fn apply(
     caller: &mut VerifiedCaller,
     decision: &Decision,
 ) -> Result<airship_engine::delivery::Action, ErrorRecord> {
+    if let Some(action) = decision
+        .input
+        .action
+        .as_ref()
+        .filter(|a| a["applied"].is_null())
+    {
+        let change = serde_json::from_value(action["change"].clone())
+            .map_err(|_| error("invalid_value", "invalid settings change"))?;
+        super::tiers::validate(&Document::load(&service.home)?, &change)?;
+    }
     let reply = service
         .writer
         .submit(DbRequest::SettingsProposalApply(proposals::Apply {
