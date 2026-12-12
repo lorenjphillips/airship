@@ -278,6 +278,22 @@ Up to four inactive timelines share an 8 MiB memory budget.
 Changing the conversation revision discards the previous window. Disconnect clears
 all windows.
 
+### Chat text in Core
+
+Prepare a `ChatTurn` from a visible transcript event. Human input, notices and
+unrecognized events stay literal. Agent replies and thinking use Markdown blocks
+identified by event ID and starting line, so closing a streaming fence keeps its
+identity. Copy from `ChatTurn.copyText` or `ChatCode.copyText`. Code includes every
+byte between the fence lines, including indentation and the last line ending.
+Tool requests can already include a diff. Tool output stays literal, and structured
+input is displayed as JSON with sorted keys.
+
+Inline formatting retains only text styles and absolute HTTPS links without
+credentials. Images contribute their alt text. Preparation loads no resources.
+Messages over 128 KiB or 4,096 lines stay literal, as does the remainder after
+256 blocks. Oversized diffs retain their original text without line coloring.
+The session detail will adopt these models in slice 11.
+
 ## Native layout and brand
 
 Sessions and Needs you are native tabs. Each uses
