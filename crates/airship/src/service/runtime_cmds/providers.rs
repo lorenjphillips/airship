@@ -233,6 +233,12 @@ pub(super) fn provider_from_invocation(
             .map(String::from)
             .collect(),
     };
+    if provider.wire_api == "chat" {
+        return Err(error(
+            "provider_unsupported",
+            "wire_api=chat is no longer supported; use a Responses-compatible gateway such as LiteLLM/OpenRouter",
+        ));
+    }
     provider.validate()?;
     Ok(provider)
 }

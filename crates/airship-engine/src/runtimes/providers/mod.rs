@@ -7,7 +7,9 @@ use probe::response_body;
 mod redact;
 pub use redact::redact_output;
 use redact::secret_in_model;
+mod endpoint;
 mod execution;
+pub use endpoint::{BaseUrlBinding, EndpointSpec, require_support};
 use execution::execution_request;
 pub use execution::{Binding, ExecutionPermit, ensure_key, resolve_id, wrap_launch};
 
@@ -31,8 +33,8 @@ pub struct Provider {
     pub models: Vec<String>,
 }
 
-pub fn supports(adapter: super::ReadAdapter) -> bool {
-    matches!(adapter, super::ReadAdapter::Codex)
+pub fn supports(adapter: super::ReadAdapter, wire_api: &str) -> bool {
+    adapter.endpoint_spec().wire_api == wire_api
 }
 
 fn default_wire() -> String {
@@ -60,7 +62,7 @@ impl Provider {
                 c.is_whitespace() || c.is_control() || matches!(c, '@' | '?' | '#' | '\\' | '"')
             })
             || authority.contains('%')
-            || !matches!(self.wire_api.as_str(), "responses" | "chat")
+            || !matches!(self.wire_api.as_str(), "responses" | "anthropic" | "chat")
             || self.headers.len() > 32
             || self.models.len() > 4096
         {
@@ -371,3 +373,6 @@ mod probe_tests;
 
 #[cfg(test)]
 mod execution_tests;
+
+#[cfg(test)]
+mod permit_tests;

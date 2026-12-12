@@ -316,7 +316,7 @@ pub fn provider_exec(args: &[String]) -> Option<std::process::ExitCode> {
                 )
             })?;
         let runtime = runtime()?;
-        let (argv, secret) = runtime.block_on(async {
+        let (argv, secret, key_env, env) = runtime.block_on(async {
             let (mut stream, generation, _) = connect(&home).await?;
             let key = RequestKey::generate(service::now()).map_err(service::storage_error)?;
             wire::send(
@@ -344,7 +344,9 @@ pub fn provider_exec(args: &[String]) -> Option<std::process::ExitCode> {
                     id,
                     argv,
                     secret_input,
-                } if id == key.random => Ok((argv, secret_input)),
+                    key_env,
+                    env,
+                } if id == key.random => Ok((argv, secret_input, key_env, env)),
                 Message::Reply { envelope, .. } => Err(envelope.error.unwrap_or_else(|| {
                     error(
                         "provider_unavailable",
@@ -374,7 +376,8 @@ pub fn provider_exec(args: &[String]) -> Option<std::process::ExitCode> {
         let mut command = std::process::Command::new(&argv[0]);
         command
             .args(&argv[1..])
-            .env("AIRSHIP_PROVIDER_KEY", secret.expose());
+            .envs(env)
+            .env(key_env, secret.expose());
         for name in [
             "AIRSHIP_CALLER",
             "AIRSHIP_FORWARDED",

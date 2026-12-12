@@ -526,7 +526,7 @@ has `{id,label,provider,provider_name,sources}`. Sources include `provider` plus
 adapters. Model identity is the `(provider,id)` pair, with null provider meaning
 the runtime's own provider. Unit, history and model-resolution objects add optional
 `provider`. `providers models ID [--refresh]` returns `{id,models:[]}`;
-`providers test ID` returns `{id,connected:true,model_count}` after one GET /models.
+`providers test ID` returns `{id,connected:true,model_count}` after one GET models request (`{base}/models` for Responses, `{base}/v1/models` for Anthropic with `x-api-key` and `anthropic-version: 2023-06-01`).
 `providers add` returns `{provider,host}`, `rm` returns `{removed}`, and `key`
 returns `{id,key_present}`. Keys never occur in these outputs.
 
@@ -535,8 +535,23 @@ transport. Keys are host-local and can only be written on stdin through `provide
 add --stdin` or `providers key --stdin`; the latter forwards stdin over the existing
 transport. `move check` includes `session.provider`, with a fail and exact remedy
 when the destination lacks metadata/key or points at a different endpoint. It is
-not leavable. Current Codex refuses Chat-only provider launches with
-`provider_unsupported`; a Responses-compatible gateway is required.
+not leavable. `wire_api=responses` selects Codex; `wire_api=anthropic` selects
+Claude. Mismatched pairs return `provider_unsupported` and require a compatible
+gateway such as LiteLLM/OpenRouter. New `chat` providers are rejected with a
+Responses-compatible gateway remedy; saved Chat providers remain readable but
+cannot launch. Base URLs require HTTPS except HTTP to localhost or a loopback IP,
+and must not contain query strings, fragments or credentials.
+
+Each runtime adapter owns its endpoint binding, key environment variable,
+competing selectors to blank and models path. Codex retains `env_key` indirection
+and binds the saved argv's provider base URL. Claude binds `ANTHROPIC_BASE_URL`,
+sets `ANTHROPIC_MODEL` when selected and encodes nonsecret headers as newline-separated
+`Name: Value` entries in `ANTHROPIC_CUSTOM_HEADERS`. Its key is delivered only at
+execution as `ANTHROPIC_AUTH_TOKEN`; `ANTHROPIC_API_KEY`, `CLAUDE_CODE_OAUTH_TOKEN`,
+`CLAUDE_CODE_USE_BEDROCK` and `CLAUDE_CODE_USE_VERTEX` are explicitly empty.
+The private execution permit supplies the adapter's key variable and authoritative
+nonsecret environment, so inherited endpoint/authentication selectors cannot
+redirect the key. No key value is saved in launch metadata or argv.
 
 `_provider-exec` is bound to the current unit and saved launch generation, provider and exact runtime argv. `--key STEP` selects an unfinished runner step. Mismatches return `provider_unavailable` before credential lookup. `providers key --stdin --dry-run` neither reads stdin nor sends a key to a remote host.
 

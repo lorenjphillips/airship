@@ -947,3 +947,59 @@ fn claude_rows_skip_empty_blocks_and_keep_images() {
     let reminder = parser.feed(&json!({"type":"user","uuid":"reminder","message":{"content":[{"type":"text","text":"<system-reminder>only context</system-reminder>"}]}}), 3);
     assert!(reminder.is_empty());
 }
+
+#[test]
+fn anthropic_provider_launch_and_resume_bind_endpoint_without_credentials() -> Result {
+    let case = cases("launch")?
+        .into_iter()
+        .find(|case| case["input"]["provider"].is_object())
+        .ok_or("provider fixture")?;
+    let claude = adapter(&case)?;
+    let mut spec: LaunchSpec = serde_json::from_value(case["input"].clone())?;
+    let provider = spec.provider.as_mut().ok_or("provider")?;
+    provider["wire_api"] = json!("anthropic");
+    provider["headers"] = json!({"X-Client":"synthetic"});
+    let provider: runtimes::providers::Provider = serde_json::from_value(provider.clone())?;
+    let endpoint = runtimes::ReadAdapter::Claude.endpoint_spec();
+    for mode in ["tui", "exec"] {
+        for resume in [false, true] {
+            for model in [None, Some("synthetic-model".to_owned())] {
+                spec.mode = mode.into();
+                spec.model = model.clone();
+                spec.resume_id = resume.then(|| "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee".into());
+                for name in endpoint.blank_env {
+                    spec.env.insert((*name).into(), "inherited-selector".into());
+                }
+                spec.env
+                    .insert("ANTHROPIC_BASE_URL".into(), "https://wrong.invalid".into());
+                let mut plan = if resume {
+                    claude.resume(&spec)?
+                } else {
+                    claude.launch(&spec)?
+                };
+                assert_eq!(plan.env["ANTHROPIC_BASE_URL"], provider.base_url);
+                assert_eq!(plan.env.get("ANTHROPIC_MODEL"), model.as_ref());
+                assert_eq!(plan.env["ANTHROPIC_CUSTOM_HEADERS"], "X-Client: synthetic");
+                for name in endpoint.blank_env {
+                    assert_eq!(plan.env[*name], "");
+                }
+                assert_eq!(plan.secret_env["ANTHROPIC_AUTH_TOKEN"], provider.id);
+                let argv = plan.argv.clone();
+                let binding = runtimes::providers::wrap_launch(
+                    &mut plan,
+                    (mode == "exec").then_some("step"),
+                )?
+                .ok_or("binding")?;
+                assert_eq!(binding.argv, argv);
+                assert!(endpoint.matches(&provider, &binding));
+                assert!(plan.secret_env.is_empty());
+                assert!(plan.argv.iter().any(|arg| arg == "_provider-exec"));
+                assert!(!plan.env.contains_key("ANTHROPIC_AUTH_TOKEN"));
+                let mut changed = provider.clone();
+                changed.base_url = "https://changed.invalid".into();
+                assert!(!endpoint.matches(&changed, &binding));
+            }
+        }
+    }
+    Ok(())
+}

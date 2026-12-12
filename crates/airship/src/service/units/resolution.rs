@@ -305,12 +305,6 @@ pub(super) fn resolve(
             .get(&runtime)
             .ok_or_else(|| error("provider_unsupported", "runtime has no provider adapter"))?
             .read_adapter();
-        if !airship_engine::runtimes::providers::supports(adapter) {
-            return Err(error(
-                "provider_unsupported",
-                "runtime does not support custom providers",
-            ));
-        }
         let config = airship_engine::config::document::Document::load(home)?.resolved(
             Some(host),
             "",
@@ -319,12 +313,7 @@ pub(super) fn resolve(
         let provider = airship_engine::runtimes::providers::configured(&config)?
             .remove(&id)
             .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
-        if provider.wire_api != "responses" {
-            return Err(error(
-                "provider_unsupported",
-                "runtime requires a Responses API provider",
-            ));
-        }
+        airship_engine::runtimes::providers::require_support(adapter, &provider.wire_api)?;
         Some(
             serde_json::to_value(provider)
                 .map_err(|_| error("internal", "provider serialization failed"))?,

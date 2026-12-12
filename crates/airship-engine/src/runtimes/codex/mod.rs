@@ -1,3 +1,18 @@
+pub(crate) const ENDPOINT: super::providers::EndpointSpec = super::providers::EndpointSpec {
+    wire_api: "responses",
+    base_url: super::providers::BaseUrlBinding::Argv(|provider| {
+        format!(
+            "model_providers.airship_{}.base_url={}",
+            provider.id.replace('-', "_"),
+            serde_json::json!(provider.base_url)
+        )
+    }),
+    key_env: "AIRSHIP_PROVIDER_KEY",
+    blank_env: &[],
+    headers_env: None,
+    models_path: "/models",
+};
+
 pub mod launch;
 pub mod screen;
 pub mod session;

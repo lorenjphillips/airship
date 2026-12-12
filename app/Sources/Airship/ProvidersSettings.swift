@@ -46,8 +46,8 @@ struct ProvidersSettings: View {
                             HStack {
                                 Text(model.id ?? "").textStyle(.mono)
                                 Spacer()
-                                AButton("Use model", kind: .quiet, size: .sm, help: "Use this model for new Codex sessions on this machine") {
-                                    perform(["models", "use", "codex", model.id ?? "", "--provider", provider.id ?? ""], success: "Default model updated", controller: true)
+                                AButton("Use model", kind: .quiet, size: .sm, help: "Use this model for new sessions on this machine") {
+                                    perform(["models", "use", provider.wire_api == "anthropic" ? "claude" : "codex", model.id ?? "", "--provider", provider.id ?? ""], success: "Default model updated", controller: true)
                                 }
                             }
                         }
@@ -57,13 +57,13 @@ struct ProvidersSettings: View {
             Section("Add provider") {
                 AField("ID", text: $identifier, placeholder: "endpoint", mono: true)
                 AField("Name", text: $name, placeholder: "Display name")
-                AField("Base URL", text: $baseURL, placeholder: "https://host.example/v1", mono: true)
+                AField("Base URL", text: $baseURL, placeholder: wireAPI == "anthropic" ? "https://host.example" : "https://host.example/v1", mono: true)
                 ALabelled("API key") {
                     ASecretField(text: $key)
                 }
                 ALabelled("Wire API") {
-                    APopup(value: wireAPI == "responses" ? "Responses" : "Chat", items: ["responses", "chat"].map { value in
-                        AMenuItem(value.capitalized, id: value) { wireAPI = value }
+                    APopup(value: wireAPI == "responses" ? "OpenAI Responses" : "Anthropic Messages", items: ["responses", "anthropic"].map { value in
+                        AMenuItem(value == "responses" ? "OpenAI Responses" : "Anthropic Messages", id: value) { wireAPI = value }
                     }, selected: wireAPI)
                 }
                 AField("Models", text: $manualModels, placeholder: "Optional model ids, separated by commas", mono: true)

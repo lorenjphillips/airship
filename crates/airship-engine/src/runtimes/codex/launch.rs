@@ -96,7 +96,7 @@ impl Codex {
             if provider["wire_api"] != "responses" {
                 return Err(error(
                     "provider_unsupported",
-                    "Codex custom providers require the Responses API",
+                    "Codex custom providers require the Responses API; use a Responses-compatible gateway such as LiteLLM/OpenRouter",
                 ));
             }
             let required = |key: &str| {
@@ -121,7 +121,7 @@ impl Codex {
             for (key, value) in [
                 ("name", Value::String(required("name")?.into())),
                 ("base_url", Value::String(required("base_url")?.into())),
-                ("env_key", Value::String("AIRSHIP_PROVIDER_KEY".into())),
+                ("env_key", Value::String(super::ENDPOINT.key_env.into())),
                 ("wire_api", Value::String("responses".into())),
                 ("requires_openai_auth", Value::Bool(false)),
             ] {
@@ -144,7 +144,7 @@ impl Codex {
                 }
             }
             plan.secret_env
-                .insert("AIRSHIP_PROVIDER_KEY".into(), id.into());
+                .insert(super::ENDPOINT.key_env.into(), id.into());
         }
         if let Some(model) = &spec.model {
             plan.argv.extend(["-m".into(), model.clone()]);

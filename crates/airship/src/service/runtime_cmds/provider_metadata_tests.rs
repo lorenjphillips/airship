@@ -43,3 +43,22 @@ fn metadata_never_accepts_credential_headers() -> Result<(), ErrorRecord> {
     assert!(provider_from_invocation(&invocation).is_err());
     Ok(())
 }
+
+#[test]
+fn provider_add_accepts_anthropic_and_rejects_chat_with_gateway_remedy() -> Result<(), ErrorRecord>
+{
+    let mut invocation = Invocation {
+        command: CommandId::ProvidersAdd,
+        arguments: json!({"id":"example","name":"Example","base_url":"https://example.invalid","wire_api":"anthropic"}).as_object().cloned().unwrap_or_default(),
+        options: Default::default(),
+    };
+    assert_eq!(provider_from_invocation(&invocation)?.wire_api, "anthropic");
+    invocation
+        .arguments
+        .insert("wire_api".into(), json!("chat"));
+    let failure = provider_from_invocation(&invocation)
+        .err()
+        .ok_or_else(|| error("internal", "chat accepted"))?;
+    assert!(failure.message.contains("Responses-compatible gateway"));
+    Ok(())
+}

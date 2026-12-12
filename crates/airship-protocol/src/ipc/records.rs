@@ -201,6 +201,8 @@ pub enum Message {
     ProviderExecution {
         id: String,
         argv: Vec<String>,
+        key_env: String,
+        env: std::collections::BTreeMap<String, String>,
         secret_input: SecretInput,
     },
     Accepted {

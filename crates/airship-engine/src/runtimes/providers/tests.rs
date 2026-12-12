@@ -38,3 +38,54 @@ fn rejects_secret_metadata_and_preserves_manual_models() -> Result<(), Box<dyn s
     assert!(configured(&json!({"providers":{"example":{"id":"example","name":"Example","base_url":"https://example.invalid","key":"forbidden"}}})).is_err());
     Ok(())
 }
+
+#[test]
+fn wire_compatibility_and_legacy_chat_loading() -> Result<(), Box<dyn std::error::Error>> {
+    use super::super::ReadAdapter;
+    for (adapter, supported) in [
+        (ReadAdapter::Codex, "responses"),
+        (ReadAdapter::Claude, "anthropic"),
+    ] {
+        for wire in ["responses", "anthropic", "chat"] {
+            assert_eq!(supports(adapter, wire), wire == supported);
+            if wire != supported {
+                let failure = require_support(adapter, wire)
+                    .err()
+                    .ok_or("mismatch accepted")?;
+                assert_eq!(failure.code, "provider_unsupported");
+                assert!(failure.message.contains("LiteLLM/OpenRouter"));
+            }
+        }
+    }
+    let config = json!({"providers":{"legacy":{"id":"legacy","name":"Legacy","base_url":"https://example.invalid/v1","wire_api":"chat"}}});
+    assert_eq!(
+        configured(&config).map_err(|error| error.message)?["legacy"].wire_api,
+        "chat"
+    );
+    for url in [
+        "https://example.invalid",
+        "http://localhost:8080",
+        "http://LOCALHOST:8080/api/",
+        "http://127.0.0.1",
+        "http://127.1.2.3/api",
+        "http://[::1]:8080",
+    ] {
+        assert!(Endpoint::parse(url).is_ok(), "{url}");
+        let mut provider = super::probe_tests::provider();
+        provider.base_url = url.into();
+        assert!(provider.validate().is_ok(), "{url}");
+    }
+    for url in [
+        "http://example.invalid",
+        "http://192.0.2.1",
+        "http://[2001:db8::1]",
+        "https://example.invalid?",
+        "https://example.invalid#",
+    ] {
+        assert!(Endpoint::parse(url).is_err(), "{url}");
+        let mut provider = super::probe_tests::provider();
+        provider.base_url = url.into();
+        assert!(provider.validate().is_err(), "{url}");
+    }
+    Ok(())
+}

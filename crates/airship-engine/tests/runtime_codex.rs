@@ -70,12 +70,18 @@ fn codex_launch_fixture_parity() -> Result {
             adapter.launch(&spec)
         };
         if let Some(error) = expected.get("error") {
-            assert_eq!(
-                serde_json::to_value(result.err().ok_or("expected error")?)?,
-                *error,
-                "{}",
-                case["id"]
-            );
+            let failure = result.err().ok_or("expected error")?;
+            if error["code"] == "provider_unsupported" {
+                assert_eq!(failure.code, "provider_unsupported");
+                assert!(
+                    failure
+                        .message
+                        .starts_with(error["message"].as_str().ok_or("message")?)
+                );
+                assert!(failure.message.contains("Responses-compatible gateway"));
+            } else {
+                assert_eq!(serde_json::to_value(failure)?, *error, "{}", case["id"]);
+            }
         } else {
             let plan = result?;
             assert_eq!(

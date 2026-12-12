@@ -47,7 +47,13 @@ impl Endpoint {
             }
             (host, port)
         };
-        if port == 0 {
+        if port == 0
+            || (!tls
+                && !host.eq_ignore_ascii_case("localhost")
+                && !host
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback()))
+        {
             return Err(());
         }
         Ok(Self {
@@ -55,7 +61,7 @@ impl Endpoint {
             host: host.into(),
             authority: authority.into(),
             port,
-            path: format!("/{}/models", path.trim_end_matches('/')).replace("//models", "/models"),
+            path: format!("/{path}").trim_end_matches('/').into(),
         })
     }
 }
@@ -112,7 +118,9 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> Stream for T {}
 
 async fn network(provider: Provider, key: SecretInput) -> Result<Vec<u8>, ()> {
     use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
-    let endpoint = Endpoint::parse(&provider.base_url)?;
+    let mut endpoint = Endpoint::parse(&provider.base_url)?;
+    let spec = endpoint::for_wire(&provider.wire_api).ok_or(())?;
+    endpoint.path.push_str(spec.models_path);
     let socket = tokio::net::TcpStream::connect((endpoint.host.as_str(), endpoint.port))
         .await
         .map_err(|_| ())?;
@@ -157,11 +165,17 @@ async fn network(provider: Provider, key: SecretInput) -> Result<Vec<u8>, ()> {
         Box::new(socket)
     };
     let mut request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: application/json\r\nAuthorization: Bearer {}\r\n",
-        endpoint.path,
-        endpoint.authority,
-        key.expose()
+        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: application/json\r\n",
+        endpoint.path, endpoint.authority
     );
+    if provider.wire_api == "anthropic" {
+        request.push_str(&format!(
+            "x-api-key: {}\r\nanthropic-version: 2023-06-01\r\n",
+            key.expose()
+        ));
+    } else {
+        request.push_str(&format!("Authorization: Bearer {}\r\n", key.expose()));
+    }
     for (name, value) in provider.headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }

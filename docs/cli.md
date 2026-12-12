@@ -755,7 +755,7 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: models-
 
 ## providers add
 
-Configure an OpenAI-compatible endpoint
+Configure a Responses or Anthropic-compatible endpoint
 
 Agent safe: false. Operator only: true. Internal: false. Output schema: providers.
 
@@ -764,7 +764,7 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: provider
 | `id` | true |  |
 | `--name` | true |  |
 | `--base-url` | true |  |
-| `--wire-api` | false |  |
+| `--wire-api` | false | responses or anthropic; chat requires a Responses-compatible gateway |
 | `--header` | false | nonsecret header NAME=VALUE |
 | `--model` | false | manual model id |
 | `--stdin` | false | read API key from stdin |
