@@ -81,12 +81,14 @@ struct TierDraft: Identifiable {
     let inheritedEffort: [String: String]
     let inheritedUse: String?
     let readable: Bool
+    private let stored: [String: JSONValue]
     var name: String
     var fields: [String: JSONValue]
     var options: [TierSelection]
 
     init(_ tier: Tier? = nil, stored: [String: JSONValue] = [:]) {
         original = tier
+        self.stored = stored
         inheritedUse = stored["use"] == nil ? tier?.use : nil
         inheritedEffort = (tier?.effort ?? [:]).compactMapValues { $0 }.filter { runtime, _ in
             stored[runtime]?["effort"]?.string == nil && stored["effort"]?[runtime] == nil
@@ -133,8 +135,7 @@ struct TierDraft: Identifiable {
         options.swapAt(index, index + delta)
     }
 
-    func problem(in names: [String]) -> String? {
-        if !readable { return "This app cannot read all of the saved options. Update before editing this tier." }
+    func nameProblem(in names: [String]) -> String? {
         if name != original?.name, names.contains(name) { return "A tier already uses this name." }
         if name != original?.name, let original, original.source != "config" { return "Framework names are fixed." }
         if name.isEmpty || name.utf8.count > 64 || name.range(of: "[^a-zA-Z0-9_-]", options: .regularExpression) != nil {
@@ -143,10 +144,32 @@ struct TierDraft: Identifiable {
         return nil
     }
 
-    func commands(config: TierConfig) throws -> [[String]] {
-        guard readable else { throw CocoaError(.coderReadCorrupt) }
+    var useProblem: String? {
+        let value = use
+        guard original == nil || original?.source == "config" || !value.isEmpty else { return nil }
+        if value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return "Describe when the orchestrator should use this tier."
+        }
+        if value.utf8.count > 1024 { return "Use text must be 1024 bytes or fewer." }
+        return nil
+    }
+
+    func problem(in names: [String]) -> String? {
+        if !readable { return "This app cannot read all of the saved options. Update before editing this tier." }
+        return nameProblem(in: names) ?? useProblem
+    }
+
+    private var definition: [String: JSONValue] {
         var definition = fields
         if !options.isEmpty || fields["options"] != nil { definition["options"] = .array(options.map { .object($0.fields) }) }
+        return definition
+    }
+
+    var hasChanges: Bool { name != original?.name || definition != stored }
+
+    func commands(config: TierConfig) throws -> [[String]] {
+        guard readable else { throw CocoaError(.coderReadCorrupt) }
+        guard hasChanges else { return [] }
         let json = String(decoding: try JSONEncoder().encode(definition), as: UTF8.self)
         var commands = [TierCommand.args("set", [name, json])]
         if let old = original?.name, old != name {
@@ -276,24 +299,35 @@ struct TierFailure {
     }
 
     func write(_ commands: [[String]], cli: any CLIRunner) async -> Bool {
-        guard !busy, listing != nil else { return false }
+        guard !busy, listing != nil, !commands.isEmpty else { return false }
         busy = true
-        defer { busy = false }
         failure = nil
         notice = nil
+        var messages: [String] = []
+        defer {
+            notice = messages.isEmpty ? nil : messages.joined(separator: "\n")
+            busy = false
+        }
+        let interrupted = "Rename interrupted. Refresh and check both tiers and their role defaults before retrying."
         for (index, args) in commands.enumerated() {
             let result = await cli.run(args)
             if result.data?["proposed"]?.bool == true {
-                notice = result.data?["hint"]?.string ?? "Proposed for approval. Settings are unchanged."
+                messages.append(result.data?["hint"]?.string ?? "Proposed for approval.")
+                if index > 0 { messages.append(interrupted) }
                 break
             }
-            if !result.succeeded {
+            let savedWithStaleHosts = result.code == "partial"
+            if !result.succeeded && !savedWithStaleHosts {
                 failure = TierFailure(result, args)
-                if index == 0 && result.code != "partial" { return false }
-                if commands.count > 1 { notice = "Rename interrupted. Check both tiers and their role defaults." }
+                if commands.count > 1 { messages.append(interrupted) }
+                if index == 0 { return false }
                 break
             }
-            if let warning = result.warnings?.first { notice = warning.message ?? warning.code }
+            let warning = result.warnings?.first
+            let message = savedWithStaleHosts
+                ? result.error?.message ?? "Configuration saved. Some hosts still need the update."
+                : warning?.message ?? warning?.code
+            if let message, !messages.contains(message) { messages.append(message) }
         }
         await reload(cli)
         return true

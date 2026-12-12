@@ -14,7 +14,7 @@ struct TiersSettings: View {
                 AButton("Refresh", kind: .quiet, size: .sm, loading: model.busy || model.loadingRoster) { Task { await refresh() } }
             }
             if let failure = model.failure { TierError(failure: failure) }
-            if let notice = model.notice { Text(notice).textStyle(.small).foregroundStyle(P.warnFg) }
+            if let notice = model.notice { Text(verbatim: notice).textStyle(.small).foregroundStyle(P.warnFg).textSelection(.enabled) }
             if let listing = model.listing {
                 ForEach(listing.warnings ?? [], id: \.self) { warning in
                     Text([warning.code, warning.message, warning.hint].compactMap { $0 }.joined(separator: " · "))
@@ -137,6 +137,13 @@ private struct TierEditor: View {
 
     private var removeTitle: String { draft.original?.source == "override" ? "Restore default" : "Remove" }
     private var problem: String? { draft.problem(in: model.names) }
+    private var references: [String] {
+        guard draft.original?.source == "config", let name = draft.original?.name else { return [] }
+        return (model.config.role_tiers ?? [:]).filter { $0.value == name }.keys.sorted()
+    }
+    private var primaryDisabled: Bool {
+        store.mock || (confirming ? !references.isEmpty : problem != nil || !draft.hasChanges)
+    }
 
     var body: some View {
         ASheet(draft.original == nil ? "Add tier" : "Edit tier", width: .wide, busy: model.busy, onCancel: cancel) {
@@ -144,23 +151,20 @@ private struct TierEditor: View {
                 let name = draft.original?.name ?? ""
                 Text("\(removeTitle) for \(name)?").textStyle(.heading)
                 Text("This deletes the saved definition, including any model settings for this tier.").textStyle(.small)
-                let references = (model.config.role_tiers ?? [:]).filter { $0.value == name }.keys.sorted()
-                if draft.original?.source == "config", !references.isEmpty {
-                    Text("Reassign these roles first — \(references.joined(separator: ", ")).").textStyle(.small).foregroundStyle(P.warnFg)
-                }
             } else {
                 if draft.original == nil || draft.original?.source == "config" {
                     AField("Name", text: $draft.name, placeholder: "Tier name", mono: true,
-                           error: draft.name.isEmpty ? nil : problem, autofocus: draft.original == nil)
+                           error: draft.name.isEmpty ? nil : draft.nameProblem(in: model.names), autofocus: draft.original == nil)
                     if let old = draft.original?.name, draft.name != old, problem == nil {
                         Text("Saving creates \(draft.name), moves role defaults, then removes \(old).")
                             .textStyle(.caption).foregroundStyle(P.text2)
                     }
                 } else {
                     Text(draft.name).textStyle(.heading)
-                    if let problem { Text(problem).textStyle(.small).foregroundStyle(P.badFg) }
                 }
-                AField("Use", text: $draft.use, placeholder: draft.inheritedUse ?? "When should the orchestrator use this tier?", clearable: true)
+                AField("Use", text: $draft.use, placeholder: draft.inheritedUse ?? "When should the orchestrator use this tier?",
+                       error: draft.useProblem, clearable: true)
+                if !draft.readable, let problem { Text(problem).textStyle(.small).foregroundStyle(P.badFg) }
                 if draft.original?.source == "override" {
                     Text("Leave a field empty to inherit its default.").textStyle(.caption).foregroundStyle(P.text2)
                 }
@@ -175,14 +179,19 @@ private struct TierEditor: View {
             VStack(alignment: .leading, spacing: Space.x8) {
                 if let failure = model.failure {
                     ScrollView { TierError(failure: failure) }.frame(maxHeight: 120).fixedSize(horizontal: false, vertical: true)
+                    if let notice = model.notice { Text(verbatim: notice).textStyle(.small).foregroundStyle(P.warnFg) }
+                }
+                if !references.isEmpty {
+                    Text("Reassign these roles before removing this tier. \(references.joined(separator: ", "))")
+                        .textStyle(.small).foregroundStyle(P.warnFg)
                 }
                 HStack(spacing: Space.controlGap) {
                     if !confirming, let source = draft.original?.source, ["override", "config"].contains(source) {
                         AButton(removeTitle + "…", kind: .destructive) { model.failure = nil; confirming = true }
-                            .disabled(store.mock)
+                            .disabled(store.mock || !references.isEmpty)
                     }
                     ASheetActions(primary: confirming ? removeTitle : "Save", primaryKind: confirming ? .destructiveFilled : .primary,
-                                  disabled: store.mock || (!confirming && problem != nil), loading: model.busy,
+                                  disabled: primaryDisabled, loading: model.busy,
                                   onCancel: cancel, onPrimary: save)
                 }
             }
@@ -198,7 +207,7 @@ private struct TierEditor: View {
     }
 
     private func save() {
-        guard !model.busy, !store.mock, confirming || problem == nil else { return }
+        guard !model.busy, !primaryDisabled else { return }
         do {
             let commands = confirming ? [TierCommand.args("rm", [draft.original?.name ?? ""])] : try draft.commands(config: model.config)
             Task { if await model.write(commands, cli: store.cli) { dismiss() } }
