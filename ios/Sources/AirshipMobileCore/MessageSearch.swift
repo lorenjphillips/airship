@@ -55,6 +55,7 @@ public struct MessageSearch: Sendable {
     public fileprivate(set) var context: SearchContext?
     fileprivate var before: String?
     public var hasMore: Bool { before != nil }
+    public var atLimit: Bool { results.count == 300 }
 
     fileprivate mutating func merge(_ response: ReadResult<SearchPage>) throws {
         let page = response.value
@@ -62,10 +63,11 @@ public struct MessageSearch: Sendable {
             throw MobileError(.invalidResponse, "Invalid search results.")
         }
         var seen = Set(results.map(\.id))
-        results.append(contentsOf: page.results.filter { seen.insert($0.id).inserted })
-        if results.count > 300 { results.removeFirst(results.count - 300) }
+        for hit in page.results where !atLimit && seen.insert(hit.id).inserted {
+            results.append(hit)
+        }
         searched = true
-        indexing = !page.complete && response.partial == nil
+        indexing = !atLimit && !page.complete && response.partial == nil
         let failed = response.partial?.details?.hosts ?? [:]
         var notes = (page.warnings ?? []) + response.warnings.compactMap(\.message)
         if let issue = response.partial {
@@ -79,7 +81,7 @@ public struct MessageSearch: Sendable {
         if before != nil && failed.values.contains(where: { Self.expired($0.code) }) {
             expire()
         } else {
-            before = page.before
+            before = atLimit ? nil : page.before
             if let before, (try? CompanionRequest<SearchPage>.search(query, before: before)) == nil {
                 expire()
             }

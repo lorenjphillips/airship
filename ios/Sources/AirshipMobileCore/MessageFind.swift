@@ -7,6 +7,7 @@ public struct MessageFind {
         fileprivate let offset: Int
     }
 
+    private var scanned: [TranscriptEvent]?
     public private(set) var query = ""
     public private(set) var matches: [Match] = []
     public private(set) var index = 0
@@ -18,13 +19,21 @@ public struct MessageFind {
     public init() {}
 
     public mutating func update(_ text: String, events: [TranscriptEvent]?, lines: [String]?) {
-        let previous = query.utf8.elementsEqual(text.utf8) ? current : nil
+        let sameQuery = query.utf8.elementsEqual(text.utf8)
+        let previous = sameQuery ? current : nil
+        var skip = 0
+        if sameQuery, let events, let scanned, events.starts(with: scanned) {
+            skip = scanned.count
+        } else {
+            matches = []
+            index = 0
+        }
         query = text
-        matches = []
-        index = 0
+        scanned = text.isEmpty ? nil : events
         guard !text.isEmpty else { return }
         if let events {
-            for event in events where matches.count < 1000 {
+            for event in events.dropFirst(skip) {
+                guard matches.count < 1000 else { break }
                 let tool = event.tool
                 let fields = [event.text, tool?.title ?? tool?.name, tool?.result?.text, tool?.result?.diff]
                 collect(event.id, fields.compactMap { $0 }.joined(separator: "\n"))
@@ -34,7 +43,7 @@ public struct MessageFind {
                 collect(String(line), value)
             }
         }
-        if let previous {
+        if skip == 0, let previous {
             index = matches.firstIndex { $0.id == previous.id && $0.offset == previous.offset } ?? 0
         }
     }
@@ -52,8 +61,8 @@ public struct MessageFind {
                                      range: NSRange(location: offset, length: source.length - offset))
             guard range.length > 0 else { break }
             offset = NSMaxRange(range)
-            let start = max(0, range.location - 28)
-            let end = min(source.length, offset + 28)
+            let start = source.rangeOfComposedCharacterSequence(at: max(0, range.location - 28)).location
+            let end = NSMaxRange(source.rangeOfComposedCharacterSequence(at: min(source.length, offset + 28) - 1))
             var excerpt = AttributedString(source.substring(with: NSRange(location: start, length: range.location - start)))
             var match = AttributedString(String(source.substring(with: range).prefix(80)))
             match.inlinePresentationIntent = .stronglyEmphasized

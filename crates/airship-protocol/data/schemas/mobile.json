@@ -194,7 +194,7 @@
       "required": ["query"],
       "properties": {
         "query": {"type":"string","maxLength":256,"pattern":"^(?=[\\s\\S]*\\S)[^\\u0000]+$"},
-        "before": {"type":"string","maxLength":24576,"pattern":"^(?=[\\s\\S]*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$","description":"Opaque continuation up to 24576 UTF-8 bytes."}
+        "before": {"type":"string","maxLength":24576,"pattern":"^(?=.*[!-~])[ -~]+$","description":"Opaque nonblank continuation of up to 24576 printable ASCII characters (24 KiB)."}
       }
     },
     "request_resume": {

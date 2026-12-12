@@ -83,7 +83,7 @@ even without transcript access. Use `POST /v1/search` with a JSON body such
 as `{"query":"basil"}`. For the next page, send the identical query and the
 opaque `before` value from the previous response. Keep both out of URLs.
 The bridge accepts only these fields, a nonblank query of up to 256 Unicode
-scalars without NUL, and an optional nonblank cursor without control characters
+scalars without NUL, and an optional nonblank printable ASCII cursor
 up to 24 KiB. The 32 KiB body limit also applies.
 
 The bridge passes the literal query to

@@ -24,7 +24,9 @@ pub(super) fn search(body: &[u8]) -> Result<Value, Failure> {
     }
     let mut arguments = json!({"query":query,"limit":"30"});
     if let Some(before) = fields.remove("before") {
-        if before.len() > 24576 || before.trim().is_empty() || before.chars().any(char::is_control)
+        if before.len() > 24576
+            || before.trim().is_empty()
+            || !before.bytes().all(|byte| (32..=126).contains(&byte))
         {
             return Err(invalid());
         }
@@ -96,6 +98,7 @@ mod tests {
             r#"{"query":"x","host":"box"}"#,
             r#"{"query":"x","before":""}"#,
             r#"{"query":"x","before":1}"#,
+            r#"{"query":"x","before":"é"}"#,
             &json!({"query":"🌱".repeat(257)}).to_string(),
             &json!({"query":"x","before":"a".repeat(24577)}).to_string(),
         ] {

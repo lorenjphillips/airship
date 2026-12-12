@@ -105,6 +105,7 @@ struct MobileChecks {
         await run("last good output and eviction", companion.testOutputRetention)
         let search = SearchTests()
         await run("literal find stepping and legacy output", search.testFind)
+        await run("keep the newest 300 hits", search.testLimit)
         await run("exact search paging, partial hosts and expiration", search.testPages)
         await run("switch query during delayed search and missing anchor", search.testCancellation)
         await run("read-only archived context and live return", search.testContext)

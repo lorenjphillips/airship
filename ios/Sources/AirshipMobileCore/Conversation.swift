@@ -75,7 +75,10 @@ extension MobileStore {
     }
 
     public func composerMode(for conversation: ConversationReference) -> ComposerMode {
-        if search.context != nil { return .readOnly("Return to the conversation to compose.") }
+        if let hit = search.context?.hit, conversation.target.host == hit.host,
+           unit(conversation.target)?.displayName == hit.unit {
+            return .readOnly("Return to the conversation to compose.")
+        }
         return liveComposerMode(for: conversation)
     }
 

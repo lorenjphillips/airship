@@ -47,12 +47,20 @@ final class SearchTests {
         try expectEqual(find.matches.map(\.id), ["a", "a", "b"])
         find.step(backward: true)
         try expectEqual(find.index, 2)
+        find.update("a.+", events: events + [.init(id: "new", text: "a.+")], lines: nil)
+        try expectEqual(find.matches.map(\.id), ["a", "a", "b", "new"])
+        try expectEqual(find.index, 2)
         find.update("a.+", events: [.init(id: "earlier", text: "a.+")] + events, lines: nil)
         try expectEqual(find.index, 3)
         find.step(backward: false)
         try expectEqual(find.index, 0)
         find.update("x", events: nil, lines: [String(repeating: "x", count: 1200)])
         try expectEqual(find.matches.count, 1000)
+        let padding = String(repeating: " ", count: 27)
+        let line = "🌱" + padding + "needle" + padding + "e\u{301}"
+        find.update("needle", events: nil, lines: [line])
+        let match = try require(find.current)
+        try expectEqual(String(match.excerpt.characters), line)
         find.update("absent", events: events, lines: nil)
         find.step(backward: true)
         try expectNil(find.current)
@@ -110,7 +118,31 @@ final class SearchTests {
         }
         _ = try CompanionRequest<SearchPage>.search(String(repeating: "🌱", count: 256), before: nil)
         try expectThrows(try CompanionRequest<SearchPage>.search(String(repeating: "🌱", count: 257), before: nil))
+        try expectThrows(try CompanionRequest<SearchPage>.search("x", before: "é"))
         try expectThrows(try CompanionRequest<SearchPage>.search("x", before: String(repeating: "x", count: 24577)))
+    }
+
+    func testLimit() async throws {
+        let transport = RecordingTransport { request in
+            switch request.url?.lastPathComponent {
+            case "status": return reply(request, payload: hosts, groups: #"["search"]"#)
+            case "search":
+                let body = try JSONDecoder().decode([String:String].self, from: require(request.httpBody))
+                let start = Int(body["before"] ?? "0") ?? 0
+                let rows = (start..<(start + 29)).map { hit("workshop", String($0)) }
+                return reply(request, payload: page(rows, before: String(start + 29), complete: false))
+            default: return statusReply(request)
+            }
+        }
+        let store = await connect(transport)
+        defer { store.disconnect() }
+        store.editSearch("basil")
+        for index in 0..<11 {
+            store.searchMessages(more: index > 0)
+            try await eventually { !store.searching }
+        }
+        try expectEqual(store.search.results.map(\.event_id), (0..<300).map { String($0) })
+        try expectFalse(store.search.hasMore || store.search.indexing)
     }
 
     func testCancellation() async throws {
@@ -176,7 +208,11 @@ final class SearchTests {
         store.searchMessages()
         try await eventually { !store.searching }
         let archive = try require(store.search.results.last)
+        let other = try require(store.host("workshop")?.units?.first { $0.name == "review-ui" }?.reference(on: "workshop"))
+        let unrelated = try require(store.conversation(for: other))
+        let mode = store.composerMode(for: unrelated)
         store.openHit(archive)
+        try expectEqual(store.composerMode(for: unrelated), mode)
         try expectFalse(store.canSubmit(conversation))
         try expectFalse(await store.send(to: conversation, text: "blocked"))
         try await eventually { !store.searching }

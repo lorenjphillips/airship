@@ -341,7 +341,7 @@ extension CompanionRequest where Payload == SearchPage {
         var fields = ["query": query]
         if let before {
             guard before.utf8.count <= 24576, !before.allSatisfy(\.isWhitespace),
-                  before.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control }) else {
+                  before.utf8.allSatisfy({ (32...126).contains($0) }) else {
                 throw MobileError(.invalidInput, "Invalid continuation. Search again.")
             }
             fields["before"] = before

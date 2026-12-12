@@ -25,6 +25,9 @@ struct MessageFindBar: View {
     let close: () -> Void
     @FocusState private var focused: Bool
 
+    @State private var input = ""
+    @State private var settled = ""
+
     private func update(_ query: String) {
         find.update(query, events: events, lines: lines)
     }
@@ -32,23 +35,34 @@ struct MessageFindBar: View {
     var body: some View {
         VStack(alignment: .leading) {
             HStack {
-                TextField("Find in loaded text", text: Binding(get: { find.query }, set: update))
+                TextField("Find in loaded text", text: $input)
                     .focused($focused).autocorrectionDisabled().textInputAutocapitalization(.never)
                     .onSubmit { find.step(backward: false) }
                 Group {
                     Button("Previous match", systemImage: "chevron.up") { find.step(backward: true) }
                     Button("Next match", systemImage: "chevron.down") { find.step(backward: false) }
-                }.disabled(find.current == nil)
+                }.disabled(input != find.query || find.current == nil)
                 Button("Close find", systemImage: "xmark", action: close)
             }
             .buttonStyle(.bordered).labelStyle(.iconOnly)
-            if !find.query.isEmpty {
+            if input == find.query, !find.query.isEmpty {
                 Text(find.countLabel).font(.caption)
                 if let current = find.current { Text(current.excerpt).lineLimit(3) }
             }
         }
         .padding().background(.regularMaterial)
-        .onAppear { focused = true }
+        .onAppear {
+            focused = true
+            input = find.query
+        }
+        .task(id: input) {
+            if !input.isEmpty {
+                do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+            }
+            guard !Task.isCancelled else { return }
+            settled = input
+        }
+        .onChange(of: settled) { _, query in update(query) }
         .onChange(of: find.current) { _, match in
             guard let id = match?.id else { return }
             detail.revealMatch(id)
@@ -69,6 +83,7 @@ struct MessageSearchButton: View {
             .sheet(isPresented: $presented, onDismiss: { store.closeSearch() }) {
                 NavigationStack { MessageSearchView(store: store) }
                     .labelStyle(.titleAndIcon)
+                    .onDisappear { store.closeSearch() }
             }
     }
 }
@@ -122,6 +137,7 @@ private struct MessageSearchView: View {
                 }.disabled(store.availability(of: .transcript, on: hit.host) != .available)
             }
             if store.searching { BusyLabel(text: "Searching…") }
+            else if search.atLimit { Text("Showing the first 300 results. Refine your search to see other matches.") }
             else if search.hasMore {
                 Button(search.indexing ? "Continue search" : "More results") { store.searchMessages(more: true) }
             } else if search.searched && search.results.isEmpty && search.error == nil {
