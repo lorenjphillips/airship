@@ -52,8 +52,9 @@ access if those holders should no longer connect.
 
 By default the bridge allows only the paths in the table. An operator can repeat
 `--enable GROUP` at startup, for example `--enable transcript --enable dialog-read`.
-The catalog currently reserves `transcript` and `dialog-read` for reads and
-`conversation-send` and `dialog-reply` for writes. No optional routes ship yet.
+The `transcript` group grants access to conversation history, including retained
+sessions and full event text. The catalog also reserves `dialog-read` for reads
+and `conversation-send` and `dialog-reply` for writes.
 Unknown names and wildcards are rejected. A dry run lists each supplied name once
 under `requested_groups`. With `--json`, the `listening` event shows both the requested
 groups and the active `mobile_capabilities`. Check these flags before upgrading. Newly
@@ -121,3 +122,36 @@ and displays “Confirming answer…” during `delivery_pending`, then “Check
 A `decision_delivery_unknown` refusal is also uncertain. Inspect Terminal; explicit
 resolution uses the current CLI's `decisions resolve --operator` command. The bridge
 exposes no resolve route. A later confirmed status/inbox read removes the card normally.
+
+## Transcript pages
+
+With `--enable transcript`, `GET /v1/transcript?target=box-a%3Aplanner&tail=40`
+reads one page through the service as `transcript box-a:planner --tail 40`. A disabled
+listener returns 404 after authentication. The bridge never follows a file or accepts
+a path, host override, command line or stream option. Treat query strings as private
+and disable proxy logging of them.
+
+Supply one host-qualified managed unit name or ID as `target`. Optionally include
+`session` to select a specific session (up to 256 UTF-8 bytes, excluding path separators
+and the names `.` and `..`). Choose at most one of the following selectors.
+
+| Selector | Service read |
+|---|---|
+| Omitted | Latest page |
+| `before` | Earlier page from the opaque `before` token |
+| `after` | New or changed events since the opaque `cursor`, or a fresh page with `reset:true` |
+| `around` | Indexed context around an event ID in the current or specified session |
+| `full` | One event by ID with text and diff caps lifted |
+
+`tail` defaults to 100 and accepts decimal 1–200 without signs or leading zeroes.
+For `around`, it counts up to 100 context events in addition to the anchor. Omit
+`tail` for `full`. Cursor values allow 1024 bytes and event IDs allow 512 bytes.
+Use literal field names once each and percent-encode UTF-8 values. The bridge decodes
+once, preserves plus signs and spaces, and rejects blank values and control characters.
+For example, send `a+/=&` as `a%2B%2F%3D%26`. Limits count decoded bytes except for
+the overall 2 KiB request target.
+
+The [transcript envelope](protocol.md#81-structured-transcripts) preserves event IDs,
+truncation flags, warnings, partial failures and unavailable reasons. A mismatched
+reply host or explicitly selected session, timeout or response over 2 MiB produces
+HTTP 502 without page data. Use smaller pages for large histories.
