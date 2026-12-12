@@ -133,7 +133,7 @@ extension MobileStore {
             return "Queue updated"
         }
         guard generation == row.generation else { return false }
-        queueRefreshPending = true
+        writeRefreshPending = true
         await refresh()
         return success
     }
@@ -146,7 +146,7 @@ extension MobileStore {
 
     private func canChangeQueue(_ conversation: ConversationReference) -> Bool {
         availability(of: .queueWrite, on: conversation.target.host) == .available
-            && maySubmit(.queue(conversation.target)) && !queueRefreshPending && conversation.supportsGuard
+            && maySubmit(.queue(conversation.target)) && !writeRefreshPending && conversation.supportsGuard
             && composerMode(for: conversation) == .editable
     }
 

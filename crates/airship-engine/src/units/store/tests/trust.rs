@@ -38,6 +38,7 @@ fn intent_key(key: &str) -> Result<(Connection, Unit, controls::Step)> {
             dry_run: false,
             answered_by: None,
             action: delivery::Action::Control {
+                conversation_revision: None,
                 unit: unit.id.clone(),
                 launch: unit.launch_id.clone(),
                 session: None,

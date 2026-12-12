@@ -110,7 +110,7 @@ for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
-`launch-read`, `live-settings`, `queue-write`, `transcript`, `usage` and `providers`.
+`launch-read`, `live-settings`, `queue-write`, `unit-commands`, `interrupt`, `transcript`, `usage` and `providers`.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -186,6 +186,28 @@ rejected before submission. Unit targets are qualified with their inventory host
 pane targets are never sent as unit names. Writes require a recognized delivery receipt;
 an empty or mismatched receipt leaves delivery unconfirmed.
 
+### Composer and interrupt
+
+In demo, take over **build-search** and type `/re`. Select the review skill to
+insert its native invocation. Core matches names by case-insensitive prefix at
+the end of the first slash token, shows up to eight results with argument hints
+and preserves any following arguments. Terminal-only commands are marked Mac only.
+With [unit-commands](mobile.md#request-contract), Core caches up to 512 rows for
+the selected conversation for 30 seconds. Use **Refresh commands** after expiry
+or a failed read. A selection, connection, runtime or folder change drops the index.
+
+**Paste** inserts plain text. **Insert path** accepts an absolute path on the session
+host and inserts text such as `workshop:/demo/Garden`. Neither action reads a file.
+Edits replace the original text selection only while the same draft and conversation
+are open. Review the result and press **Send** explicitly.
+
+Enable [interrupt](mobile.md#request-contract) independently. Confirm **Interrupt**
+to end the current working turn. The launch and conversation revision are checked,
+but a new turn in the same conversation can start before the request arrives.
+Check the computer before acknowledging an uncertain outcome. In Xcode, check
+hardware keyboard selection, VoiceOver actions, multiline paste, and cancellation
+and confirmation of interrupt on a narrow display.
+
 ### Server queue
 
 Expand **Server queue** in session detail to inspect the last status snapshot.
@@ -208,8 +230,8 @@ conflict. An uncertain response requires explicit review before another queue ch
 ### New Thread suggestions
 
 With `launch-read`, Core warms an in-memory catalog when the foreground connection
-gains eligible machines. Catalog reads share two slots with Recent output, transcripts
-and usage reports. User requests take priority. Scheduled polls leave ongoing catalog
+gains eligible machines. Catalog reads share two slots with Recent output, transcripts,
+commands, dialog reviews and usage reports. User requests take priority. Scheduled polls leave ongoing catalog
 reads alone. A failed, truncated or offline section keeps its last rows for browsing
 and blocks launch readiness on that machine. When New Thread opens, call
 `warmLaunchCatalog()` to retry incomplete reads even if the eligible machines haven't

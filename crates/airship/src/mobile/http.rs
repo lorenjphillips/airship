@@ -239,6 +239,8 @@ enum Operation {
     All(CommandId),
     Accounts,
     Peek,
+    UnitCommands,
+    Interrupt,
     DialogRead,
     DialogReply,
     Transcript,
@@ -291,6 +293,14 @@ const ENDPOINTS: &[Endpoint] = &[
         Operation::All(CommandId::DecisionsLs),
     ),
     Endpoint::base("GET", "/v1/peek", Operation::Peek),
+    Endpoint {
+        group: Some("unit-commands"),
+        ..Endpoint::base("GET", "/v1/unit-commands", Operation::UnitCommands)
+    },
+    Endpoint {
+        group: Some("interrupt"),
+        ..Endpoint::base("POST", "/v1/interrupt", Operation::Interrupt)
+    },
     Endpoint::base("POST", "/v1/send", Operation::Send),
     Endpoint::base("POST", "/v1/answer", Operation::Answer),
     Endpoint {
@@ -422,6 +432,26 @@ impl Routes {
                 json!({"target":query::target_only(query)?,"lines":"100"}),
                 false,
             ),
+            (Operation::UnitCommands, Some(query)) => (
+                CommandId::UnitCommands,
+                json!({"target":query::unit_id(query)?}),
+                false,
+            ),
+            (Operation::Interrupt, None) => {
+                let mut fields = flat_object(&request.body)?;
+                let name = fields
+                    .remove("target")
+                    .ok_or_else(|| Failure::refused(400))?;
+                let (launch, revision) = send::guards(&name, &mut fields)?;
+                if !fields.is_empty() {
+                    return Err(Failure::refused(400));
+                }
+                (
+                    CommandId::Interrupt,
+                    json!({"target":name,"launch_id":launch,"conversation_revision":revision}),
+                    false,
+                )
+            }
             (Operation::DialogRead, Some(query)) => {
                 (CommandId::Dialog, query::dialog_read(query)?, false)
             }

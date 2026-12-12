@@ -105,7 +105,7 @@ extension MobileStore {
         dismissDialog()
         dialog = DialogReview(owner: owner, conversation: conversation, blocker: blocker,
                               canReply: capabilities.contains(.dialogReply))
-        let ticket = reads.start(host: target.host, kind: .dialog, request: .dialog(target), scheduled: true) { [weak self] in
+        let ticket = reads.start(host: target.host, kind: .dialog, request: .dialog(target)) { [weak self] in
             do {
                 let result = try await client.request(.dialog(target))
                 guard let self, !Task.isCancelled, self.dialog?.owner == owner else { return }

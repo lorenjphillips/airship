@@ -151,3 +151,26 @@ fn uncertain_operations_do_not_consume_active_capacity() -> Result<()> {
     assert_eq!(storage::active_operation_count(&db)?, 1);
     Ok(())
 }
+
+#[test]
+fn interrupt_refuses_a_changed_conversation_before_admission() -> Result<()> {
+    let mut db = database()?;
+    let interrupt = |revision| Action::Control {
+        conversation_revision: Some(revision),
+        unit: "unit".into(),
+        launch: "launch".into(),
+        session: Some("session".into()),
+        kind: "interrupt".into(),
+        choice: None,
+        fingerprint: Some("turn".into()),
+    };
+    assert!(matches!(
+        mutate(&mut db, interrupt(1), false),
+        Err(Error::DeliveryCode("busy"))
+    ));
+    assert!(matches!(
+        mutate(&mut db, interrupt(0), false)?,
+        Reply::Accepted { .. }
+    ));
+    Ok(())
+}

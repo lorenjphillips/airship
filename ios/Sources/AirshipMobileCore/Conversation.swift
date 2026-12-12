@@ -15,9 +15,14 @@ public struct ConversationReference: Hashable, Sendable {
         legacyStart = launchID == nil ? status.started : nil
     }
 
+    var hasManagedID: Bool {
+        guard let id = target.unitID else { return false }
+        return id.hasPrefix("u-") && Self.isHexID(id.dropFirst(2))
+    }
+
     var supportsGuard: Bool {
-        guard let id = target.unitID, let launchID, revision != nil else { return false }
-        return id.hasPrefix("u-") && Self.isHexID(id.dropFirst(2)) && Self.isHexID(launchID)
+        guard let launchID, revision != nil else { return false }
+        return hasManagedID && Self.isHexID(launchID)
     }
 
     private static func isHexID(_ value: some StringProtocol) -> Bool {
@@ -94,6 +99,7 @@ extension MobileStore {
         let key = WriteKey.send(conversation)
         return isLive(conversation.target) && composerMode(for: conversation) == .editable
             && maySubmit(key) && !draft(for: key).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            && !requiresTerminal(draft(for: key), for: conversation)
     }
 
     public var recoverableDrafts: [ConversationReference] {

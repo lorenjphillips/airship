@@ -225,6 +225,8 @@ pub enum Action {
     },
     Control {
         unit: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        conversation_revision: Option<u64>,
         launch: String,
         session: Option<String>,
         kind: String,

@@ -222,13 +222,11 @@ struct SessionDetail: View {
 
     private func editor(_ conversation: ConversationReference) -> some View {
         let key = WriteKey.send(conversation)
-        let draft = Binding(get: { store.draft(for: key) }, set: { store.setDraft($0, for: key) })
         return VStack(alignment: .leading, spacing: 8) {
             Divider()
-            TextField("Message…", text: draft, axis: .vertical)
-                .lineLimit(2...6).textFieldStyle(.roundedBorder)
-                .focused($composing).accessibilityLabel("Message to \(unit?.visibleTitle ?? target.unit)")
+            MessageInput(store: store, source: conversation, owner: outputOwner, composing: $composing)
                 .disabled(store.writeStates[key] == .sending)
+            WriteFeedback(store: store, key: .interrupt(target))
             WriteFeedback(store: store, key: key)
             if !store.canSend(target) {
                 Text(store.phase == .online ? "Sending unavailable for this session" : "Sending paused")
@@ -469,5 +467,112 @@ private struct SettingsButton: View {
             }
         }
         Button("Review change") { review = draft.review }.disabled(draft.review == nil)
+    }
+}
+
+@MainActor
+private struct MessageInput: View {
+    let store: MobileStore
+    let source: ConversationReference
+    let owner: UUID
+    @FocusState.Binding var composing: Bool
+    @State private var selection: TextSelection?
+    @State private var path = ""
+    @State private var destination: DraftSelection?
+    @State private var showingPath = false
+    @State private var review: InterruptReview?
+    @State private var confirming = false
+    @State private var issue: String?
+    @ScaledMetric private var height: CGFloat = 80
+
+    private var draft: Binding<String> {
+        Binding(get: { store.draft(for: .send(source)) }, set: { text in
+            guard MobileStore.validDraft(text) else { issue = "Use at most 16 KiB of text without null characters."; return }
+            issue = nil
+            store.setDraft(text, for: .send(source))
+        })
+    }
+
+    private var insertion: DraftSelection {
+        let text = draft.wrappedValue
+        var range: NSRange?
+        if let selection, case .selection(let indices) = selection.indices, indices.upperBound <= text.endIndex {
+            range = NSRange(indices, in: text)
+        }
+        return store.selection(source, owner: owner, range: range)
+    }
+
+    private func insert(_ value: DraftInsertion, at location: DraftSelection) {
+        do {
+            selection = TextSelection(insertionPoint: try store.insert(value, at: location))
+            issue = nil
+            composing = true
+        } catch { issue = error.localizedDescription }
+    }
+
+    var body: some View {
+        let location = insertion
+        let scope = store.commandScope(location)
+        VStack(alignment: .leading, spacing: 6) {
+            if let scope {
+                switch store.commandState(scope) {
+                case .loading: BusyLabel(text: "Loading commands…")
+                case .stale: Button("Refresh commands") { Task { await store.loadCommands(scope) } }
+                case .available:
+                    let rows = store.suggestions(location)
+                    if rows.isEmpty { Text("No matching commands").font(.caption) }
+                    else {
+                        ScrollView {
+                            ForEach(rows) { row in
+                                Button { insert(.command(row), at: location) } label: {
+                                    VStack(alignment: .leading) {
+                                        Text(row.label).bold()
+                                        Text(row.description).font(.caption)
+                                    }.frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                                }
+                                .disabled(!row.insertable)
+                                .accessibilityHint(row.insertable ? "Inserts into the draft." : "Use Terminal on the Mac.")
+                            }
+                        }.frame(maxHeight: 140)
+                    }
+                default: EmptyView()
+                }
+            }
+            TextEditor(text: draft, selection: $selection)
+                .frame(height: height).focused($composing)
+                .accessibilityLabel("Message to \(source.target.unit)")
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(.secondary))
+            if let issue { Text(issue).font(.caption).foregroundStyle(MobilePalette.warning) }
+            if store.requiresTerminal(draft.wrappedValue, for: source) {
+                Text("Use Terminal on the Mac for this command.").font(.caption)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack { actions(location) }
+                VStack(alignment: .leading) { actions(location) }
+            }
+        }
+        .task(id: scope) { if let scope { await store.loadCommands(scope) } }
+        .alert("Insert path on \(source.target.host)", isPresented: $showingPath) {
+            TextField("/folder/file", text: $path).textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("Insert") { if let destination { insert(.path(path), at: destination) } }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Only the host and path are inserted. No file is uploaded.") }
+        .confirmationDialog("Interrupt this turn?", isPresented: $confirming, titleVisibility: .visible, presenting: review) { item in
+            Button("Interrupt turn", role: .destructive) { Task { await store.interrupt(item) } }
+        } message: { item in Text("\(item.source.label)\nThe session stays open. Work in progress may be lost.") }
+    }
+
+    @ViewBuilder private func actions(_ location: DraftSelection) -> some View {
+        PasteButton(payloadType: String.self) { values in
+            if let text = values.first { insert(.paste(text), at: location) }
+        }.accessibilityLabel("Paste plain text into draft")
+        Button("Insert path") { path = ""; destination = location; showingPath = true }
+            .frame(minHeight: 44)
+        if store.canInterrupt(source, owner: owner) {
+            Button("Interrupt", role: .destructive) {
+                review = store.reviewInterrupt(source, owner: owner)
+                confirming = review != nil
+            }.frame(minHeight: 44)
+        }
     }
 }

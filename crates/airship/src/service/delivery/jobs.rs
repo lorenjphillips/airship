@@ -212,6 +212,7 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
             }
         }
         Action::Control {
+            conversation_revision,
             unit: id,
             launch,
             session,
@@ -225,6 +226,10 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                     "not_running",
                     "control target launch or session changed",
                 ));
+            }
+            if conversation_revision.is_some_and(|expected| unit.conversation_revision != expected)
+            {
+                return Err(units::live_conversation_changed());
             }
             result = run_control(
                 service,

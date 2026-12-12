@@ -33,6 +33,16 @@
       "required": ["target"],
       "additionalProperties": false
     },
+    "request_interrupt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["target", "launch_id", "conversation_revision"],
+      "properties": {
+        "target": {"$ref":"#/$defs/request_conversation_send/properties/target"},
+        "launch_id": {"$ref":"#/$defs/request_conversation_send/properties/launch_id"},
+        "conversation_revision": {"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"}
+      }
+    },
     "request_dialog_reply": {
       "type": "object",
       "properties": {
@@ -232,7 +242,9 @@
         "live-settings",
         "transcript",
         "usage",
-        "providers"
+        "providers",
+        "unit-commands",
+        "interrupt"
       ]
     },
     "snapshot_host_id": {
@@ -638,6 +650,8 @@
     },
     "GET /v1/decisions": "decisions ls --host all --json",
     "GET /v1/peek?target=host%3Aunit": "peek host:unit --lines 100 --json",
+    "GET /v1/unit-commands": {"group":"unit-commands","query":"#/$defs/query_dialog","command":"unit-commands"},
+    "POST /v1/interrupt": {"group":"interrupt","request":"#/$defs/request_interrupt","command":"interrupt"},
     "GET /v1/dialog": {
       "group": "dialog-read",
       "command": "dialog",

@@ -46,6 +46,18 @@ fn guarded_set_and_restart_refuse_to_discard_pending_settings()
         stale["error"]["message"],
         "The live conversation changed. Review the session again."
     );
+    let stale_interrupt = fixture
+        .run(&[
+            "interrupt",
+            "probe",
+            "--conversation-revision",
+            &(revision + 1).to_string(),
+        ])
+        .ok_or("stale interrupt")?;
+    assert_eq!(
+        stale_interrupt["error"]["code"], "busy",
+        "{stale_interrupt}"
+    );
     let queued = fixture
         .run(&[
             "set",

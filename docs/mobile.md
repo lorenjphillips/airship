@@ -141,6 +141,19 @@ The service checks both before queue acceptance. A changed conversation can retu
 `busy`. Refresh and review the target before submitting again. The response command
 remains `send`. The original `/v1/send` stays available and has no such checks.
 
+With `--enable unit-commands`, a bearer can read runtime commands, skills, hints
+and the working directory for one managed unit. Use
+`GET /v1/unit-commands?target=box-a%3Au-0123456789abcdef0123456789abcdef`.
+The only selector is a host-qualified unit ID. Discovery uses the service cache.
+The route accepts no forced refresh, command text or arguments.
+
+Separately, `--enable interrupt` permits `POST /v1/interrupt` with exactly the
+`target`, `launch_id` and `conversation_revision` strings above. The service checks
+the live conversation and the runtime's working state. The result is
+`interrupted` or `not_working`. The session stays open. An `interrupt_timeout`
+requires inspection before a new request. Neither group provides file transfer,
+draft placement in Terminal or arbitrary keystrokes.
+
 With `--enable live-settings`, every bearer can change live sessions and interrupt work.
 Both POST routes require the same string `target`, `launch_id` and `conversation_revision`
 as guarded sends. The owning service checks these at admission. Guarded changes require

@@ -51,7 +51,8 @@ public enum MobileCapability: String, Codable, Sendable {
     case queueWrite = "queue-write"
     case launchRead = "launch-read"
     case liveSettings = "live-settings"
-    case transcript, usage, providers
+    case unitCommands = "unit-commands"
+    case interrupt, transcript, usage, providers
 }
 
 public struct Envelope<Payload: Codable & Sendable>: Codable, Sendable {
@@ -131,6 +132,7 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     public var session_id: String?
     public var started: Double?
     public var process_kind: String?
+    public var interrupt_supported: Bool?
     var result: Completion?
     var move: Move?
     public var dir: String?

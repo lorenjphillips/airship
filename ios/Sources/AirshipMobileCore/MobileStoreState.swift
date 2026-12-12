@@ -12,9 +12,14 @@ public enum ConnectionPhase: Equatable, Sendable {
 }
 
 public enum WriteKey: Hashable, Sendable {
+    case interrupt(UnitReference)
     case send(ConversationReference), answer(DecisionReference), queue(UnitReference), settings(UnitReference), dialog(UnitReference)
 
     func unconfirmed(_ issue: MobileError = .uncertain) -> WriteState {
+        if case .interrupt = self {
+            return .uncertain(MobileError(.uncertainWrite, "Interrupt unconfirmed",
+                hint: "Check the current turn on the computer before interrupting again.", code: issue.code))
+        }
         if case .queue = self {
             return .uncertain(MobileError(.uncertainWrite, "Queue change unconfirmed",
                                           hint: "Check the server queue before making another change.", code: issue.code))

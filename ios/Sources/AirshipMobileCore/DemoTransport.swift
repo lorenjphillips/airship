@@ -1,6 +1,7 @@
 import Foundation
 
 public actor DemoTransport: HTTPTransport {
+    private var interrupted = false
     private var queue: QueueSnapshot?
     private var queueTarget: String?
     private var changed: UnitStatus?
@@ -35,6 +36,10 @@ public actor DemoTransport: HTTPTransport {
                     guard var units = hosts[h].units, let index = units.firstIndex(where: { $0.queue != nil }) else { continue }
                     queueTarget = units[index].reference(on: hosts[h].id ?? "")?.id
                     if queue == nil { queue = units[index].queue }
+                    if interrupted {
+                        units[index].activity = "idle"
+                        units[index].reason = "Turn interrupted"
+                    }
                     units[index].queue = queue
                     hosts[h].units = units
                     break
@@ -124,6 +129,24 @@ public actor DemoTransport: HTTPTransport {
             return try response(request, command: "launch-options", data: ["agents": [agent]])
         case ("GET", "/v1/transcript"):
             return try transcript(request)
+        case ("GET", "/v1/unit-commands"):
+            let target = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false) }?.queryItems?.first?.value
+            guard let target, try targetExists(target) else { return try notFound(request, command: command) }
+            let commands = [
+                ["name":"review", "description":"Review the patch", "argument_hint":"[path]", "group":"skill", "behavior":"send", "invocation":"$review"],
+                ["name":"compact", "description":"Summarize progress", "argument_hint":"", "group":"builtin", "behavior":"send", "invocation":"/compact"],
+                ["name":"model", "description":"Choose a model", "argument_hint":"", "group":"builtin", "behavior":"terminal", "invocation":"/model"]
+            ]
+            return try response(request, command: command, data: ["host":"workshop", "unit":target, "runtime":"stub",
+                "cwd":"/demo/Garden", "commands":commands, "mid_message":false])
+        case ("POST", "/v1/interrupt"):
+            let fields = try JSONDecoder().decode([String:String].self, from: request.httpBody ?? Data())
+            guard let target = fields["target"], target == queueTarget,
+                  fields["launch_id"] == "0123456789abcdef0123456789abcdef",
+                  fields["conversation_revision"] == "2" else { return try notFound(request, command: command) }
+            let result = interrupted ? "not_working" : "interrupted"
+            interrupted = true
+            return try response(request, command: command, data: ["unit":target, "result":result])
         case ("GET", "/v1/peek"):
             let target = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "target" }?.value ?? ""
             guard try targetExists(target) else { return try notFound(request, command: command) }
