@@ -68,6 +68,7 @@ fn a_turn_in_flight_never_blocks_a_rename() -> Outcome {
     let working = wait(&fixture, "working", |row| row["activity"] == "working")?;
     assert_eq!(working["title"], "Named while delivering");
     let renamed = title(&fixture, &working, &["Named mid turn"], session)?;
+    assert_eq!(renamed["data"]["unit"]["title_edit_supported"], true);
     assert_eq!(
         renamed["data"]["unit"]["title_source"], "manual",
         "{renamed}"
@@ -75,6 +76,7 @@ fn a_turn_in_flight_never_blocks_a_rename() -> Outcome {
     let row = unit(&fixture);
     assert_eq!(row["title"], "Named mid turn");
     let cleared = title(&fixture, &row, &["--clear"], session)?;
+    assert_eq!(cleared["data"]["unit"]["title_edit_supported"], true);
     assert_eq!(
         cleared["data"]["unit"]["title_source"], "runtime",
         "{cleared}"

@@ -1320,6 +1320,10 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--launch-id` | false | require this launch |
+| `--conversation-revision` | false | require this conversation revision |
+| `--expected-session` | false | require this native session |
+| `--expected-phase` | false | require this session phase |
 
 ## restart
 
@@ -1330,7 +1334,9 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
-| `--launch-id` | false | require this live launch |
+| `--expected-session` | false | require this native session |
+| `--expected-phase` | false | require this session phase |
+| `--launch-id` | false | require this launch |
 | `--conversation-revision` | false | require this conversation revision |
 | `--message` | false | send this once ready |
 | `--fresh` | false | start a new session instead |
@@ -1356,6 +1362,10 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: history.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--launch-id` | false | require this launch |
+| `--conversation-revision` | false | require this conversation revision |
+| `--expected-session` | false | require this native session |
+| `--expected-phase` | false | require this session phase |
 
 ## title
 

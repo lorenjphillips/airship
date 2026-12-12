@@ -5,6 +5,7 @@ import SwiftUI
 struct SessionsView: View {
     let store: MobileStore
     let showConnection: () -> Void
+    @State private var review: SessionReview?
     @State private var selection: UnitReference?
     @State private var composing = false
     @State private var compactColumn = NavigationSplitViewColumn.sidebar
@@ -20,6 +21,9 @@ struct SessionsView: View {
                         Spacer(minLength: 12)
                         Text(store.isDemo ? "Demo" : store.phase.label)
                             .font(.caption).foregroundStyle(MobilePalette.secondary)
+                    }
+                    if let target = store.lastSessionChange {
+                        WriteFeedback(store: store, key: .session(target))
                     }
                     DraftRecovery(store: store, destination: nil)
                     if let issue = store.statusError { IssueView(issue: issue) }
@@ -83,7 +87,10 @@ struct SessionsView: View {
             .background(MobilePalette.sidebar)
             .navigationTitle("Sessions")
             .searchable(text: $list.query, prompt: "Host, session, or role")
-            .onChange(of: store.hosts) { _, _ in list.reconcile(with: store.directory) }
+            .onChange(of: store.hosts) { _, _ in
+                list.reconcile(with: store.directory)
+                selection = store.repairedSelection(selection)
+            }
             .refreshable { await store.refresh() }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
@@ -109,6 +116,7 @@ struct SessionsView: View {
                 composing = false
             }
         }
+        .sheet(item: $review) { SessionConfirmation(store: store, review: $0) }
     }
 
     private func rows(_ items: [SessionItem], host: HostStatus) -> some View {
@@ -122,6 +130,7 @@ struct SessionsView: View {
                 }
             }
             .padding(.leading, CGFloat(min(item.depth, 4)) * 16)
+            .contextMenu { SessionButtons(store: store, target: item.id, review: $review) }
         }
     }
 
@@ -158,5 +167,68 @@ struct SessionRow: View {
         .padding(.vertical, 6)
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
+    }
+}
+
+struct SessionButtons: View {
+    let store: MobileStore
+    let target: UnitReference
+    @Binding var review: SessionReview?
+
+    var body: some View {
+        if let source = store.conversation(for: target) {
+            ForEach(store.sessionActions(for: target), id: \.self) { action in
+                let undo = action == .restart && store.canUndoStop(source)
+                Button(undo ? "Undo stop by restarting…" : action.label + "…") {
+                    review = store.reviewSession(action, for: source)
+                }
+            }
+        }
+    }
+}
+
+struct SessionConfirmation: View {
+    let store: MobileStore
+    let review: SessionReview
+    @State private var title = ""
+    @State private var submitting = false
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section(review.source.label) {
+                    Text(review.impact)
+                    if review.action == .title {
+                        TextField("Conversation title", text: $title).disabled(submitting)
+                    }
+                }
+                if submitting {
+                    ProgressView("Submitting change…")
+                } else if store.sessionReviewIsCurrent(review) {
+                    Button(review.action == .title ? "Save title" : review.action.label,
+                           role: review.action == .stop || review.action == .close ? .destructive : nil) {
+                        submitting = true
+                        Task {
+                            await store.confirmSession(review, title: title)
+                            dismiss()
+                        }
+                    }
+                    .disabled(!store.canConfirm(review, title: title))
+                } else {
+                    Text("Review expired or session changed. Reopen the menu to review again.")
+                }
+            }
+            .navigationTitle(review.action.label)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { store.cancelSession(review); dismiss() }.disabled(submitting)
+                }
+            }
+        }
+        .onAppear { title = review.title }
+        .interactiveDismissDisabled(submitting)
+        .onDisappear { store.cancelSession(review) }
     }
 }

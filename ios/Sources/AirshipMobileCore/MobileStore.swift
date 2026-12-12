@@ -46,6 +46,9 @@ public final class MobileStore {
     var resumeReview: (review: ResumeReview, invalidated: Bool)?
     var pendingResume: (review: ResumeReview, target: UnitReference?)?
     var mutationRefreshPending = false
+    var sessionReview: SessionReview?
+    var stoppedSession: SessionReview?
+    public internal(set) var lastSessionChange: UnitReference?
     private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
     public private(set) var drafts: [WriteKey: String] = [:]
@@ -324,14 +327,6 @@ public final class MobileStore {
         }
     }
 
-    public func host(_ id: String) -> HostStatus? { directory.host(id) }
-    public func unit(_ target: UnitReference) -> UnitStatus? { directory.unit(target) }
-    public func decision(_ target: DecisionReference) -> Decision? {
-        let matches = decisions.filter { $0.host == target.host && $0.id == target.decisionID }
-        return matches.count == 1 ? matches.first : nil
-    }
-    public func inboxIssue(on host: String) -> MobileError? { inboxError ?? inboxHostErrors[host] }
-
     public func draft(for key: WriteKey) -> String { drafts[key] ?? "" }
     public func setDraft(_ text: String, for key: WriteKey) {
         guard isEstablished else { return }
@@ -407,6 +402,10 @@ public final class MobileStore {
 
     private func retire() {
         resetHistory()
+        sessionReview = nil
+        stoppedSession = nil
+        settings = nil
+        dismissDialog()
         takeover = nil
         invalidateComposer(reset: true)
         generation = UUID()
@@ -444,6 +443,7 @@ public final class MobileStore {
         outputs = [:]
         cachedOutputErrors = [:]
         refusedOutput = nil
+        lastSessionChange = nil
         writeStates = [:]
         drafts = [:]
         acknowledgedAnswers = []
@@ -532,6 +532,7 @@ public final class MobileStore {
             writeStates = writeStates.filter { key, state in
                 guard state != .sending, !state.isUncertain else { return true }
                 if case .resume(let id, let session) = key { return retainResume(state, on: id, session: session) }
+                if case .session(let target) = key { return unit(target) != nil || lastSessionChange == target }
                 if case .settings(let target) = key { return unit(target) != nil }
                 if case .interrupt(let target) = key { return unit(target) != nil }
                 if case .queue(let target) = key { return unit(target) != nil }
@@ -564,6 +565,7 @@ public final class MobileStore {
         }
         invalidateComposer()
         reconcileHistory()
+        reconcileSessionReview()
         reads.sync(directory, client: availability(of: .launchRead) == .available ? client : nil, features: capabilities)
         reconcileFolders()
         switch snapshot.decisions {

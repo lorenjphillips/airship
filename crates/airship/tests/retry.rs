@@ -8,6 +8,75 @@ const CALLS: usize = 18;
 const RESTARTS: usize = 2;
 
 #[test]
+fn lane_restarts_accept_cli_and_live_settings_guards() -> Result<(), Box<dyn std::error::Error>> {
+    let fixture = Fixture::start("lane-restart", "250")?;
+    if fixture.tmux(&["-V"]).is_none() {
+        return Ok(());
+    }
+    let work = fixture.root.join("work");
+    let started = fixture
+        .run(&[
+            "start",
+            "probe",
+            "--role",
+            "lane",
+            "--runtime",
+            "stub",
+            "--idle",
+            "--cwd",
+            work.to_str().ok_or("path")?,
+        ])
+        .ok_or("start")?;
+    assert_eq!(started["ok"], true, "{started}");
+    let show = || {
+        fixture
+            .run(&["show", "probe"])
+            .map(|row| row["data"]["unit"].clone())
+            .ok_or("show")
+    };
+    let first = show()?;
+    assert_eq!(first["role"], "lane", "{first}");
+    assert_eq!(first["phase"], "live", "{first}");
+    let restart = fixture
+        .run(&[
+            "restart",
+            "probe",
+            "--launch-id",
+            first["launch_id"].as_str().ok_or("launch")?,
+        ])
+        .ok_or("CLI restart")?;
+    assert_eq!(restart["ok"], true, "{restart}");
+    let next = show()?;
+    assert_ne!(first["launch_id"], next["launch_id"]);
+    let account = fixture
+        .run(&["accounts", "add", "stub", "spare"])
+        .ok_or("account")?;
+    assert_eq!(account["ok"], true, "{account}");
+    let target = format!(
+        "{}:{}",
+        next["host"].as_str().ok_or("host")?,
+        next["unit_id"].as_str().ok_or("id")?
+    );
+    let restart = fixture
+        .run(&[
+            "restart",
+            &target,
+            "--launch-id",
+            next["launch_id"].as_str().ok_or("launch")?,
+            "--conversation-revision",
+            &next["conversation_revision"].to_string(),
+            "--account",
+            "stub:spare",
+        ])
+        .ok_or("live settings restart")?;
+    assert_eq!(restart["ok"], true, "{restart}");
+    let switched = show()?;
+    assert_ne!(next["launch_id"], switched["launch_id"]);
+    assert_eq!(switched["account"], "stub:spare", "{switched}");
+    Ok(())
+}
+
+#[test]
 fn guarded_set_and_restart_refuse_to_discard_pending_settings()
 -> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::start("guarded-policy", "250")?;

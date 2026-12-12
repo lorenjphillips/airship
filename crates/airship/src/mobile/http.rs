@@ -5,6 +5,7 @@ mod query;
 mod queue;
 mod reports;
 mod send;
+mod session;
 mod settings;
 mod transcript;
 use body::flat_object;
@@ -220,6 +221,7 @@ enum Operation {
     Queue(CommandId),
     Answer,
     Report(CommandId),
+    Session(CommandId),
     Settings(CommandId),
 }
 
@@ -338,6 +340,7 @@ impl Routes {
             .chain(queue::ENDPOINTS)
             .chain(reports::ENDPOINTS)
             .chain(settings::ENDPOINTS)
+            .chain(session::ENDPOINTS)
             .copied()
             .filter(|endpoint| endpoint.group.is_none_or(|group| enabled.contains(group)))
             .collect();
@@ -424,6 +427,9 @@ impl Routes {
             (Operation::Report(command), Some(query)) => {
                 options.insert("host".into(), json!(reports::host(query)?));
                 (command, json!({}), false)
+            }
+            (Operation::Session(cmd), None) => {
+                (cmd, session::arguments(cmd, &request.body)?, false)
             }
             (Operation::Settings(command), None) => (
                 command,

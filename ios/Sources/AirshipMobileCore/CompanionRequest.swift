@@ -10,6 +10,8 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         case edit = "queue/edit", cancel = "queue/cancel", reorder = "queue/reorder"
         case unitCommands = "unit-commands"
         case set, restart, interrupt
+        case sessionTitle = "session/title", sessionRestart = "session/restart"
+        case sessionStop = "session/stop", sessionClose = "session/close"
         case dialogReply = "dialog/reply"
         case conversationSend = "conversation/send"
         case accounts = "usage/accounts"
@@ -25,6 +27,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         case .resume: "history resume"
         case .roles: "role ls"
         case .tiers: "tiers ls"
+        case .sessionTitle, .sessionRestart, .sessionStop, .sessionClose: String(operation.rawValue.dropFirst(8))
         case .decisions: "decisions ls"
         case .conversationSend: "send"
         case .dialogReply: "dialog"
@@ -44,6 +47,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         case .roles, .tiers, .launchOptions, .projects, .launchAccounts: false
         case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
         case .interrupt, .resume, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
+        case .sessionTitle, .sessionRestart, .sessionStop, .sessionClose: true
         }
     }
 
@@ -305,5 +309,17 @@ extension CompanionRequest where Payload == ResumeReceipt {
         let row = review.row
         let fields = ["host": row.host, "id": row.record.id, "name": review.name]
         return try Self(.resume, body: JSONEncoder().encode(fields), host: row.host)
+    }
+}
+
+extension CompanionRequest {
+    static func session(_ review: SessionReview, fields: [String: String]) throws -> Self {
+        let operation: Operation = switch review.action {
+        case .title, .automatic: .sessionTitle
+        case .restart: .sessionRestart
+        case .stop: .sessionStop
+        case .close: .sessionClose
+        }
+        return try Self(operation, body: JSONEncoder().encode(fields), host: review.source.target.host)
     }
 }

@@ -216,6 +216,24 @@ Immediate apply and account restart require `"interrupt":"yes"`. Idle changes re
 that field. A successful set receipt confirms a pending change. Check status for the
 result or a model warning. Never retry an unconfirmed restart automatically.
 
+The following POST routes have independent opt-ins. All require a host-qualified
+stable target, launch ID and conversation revision as above, plus `expected_session`
+from status (up to 256 characters). Title accepts an empty session before binding.
+
+| Group | Route | Additional string fields |
+|---|---|---|
+| `session-title` | `/v1/session/title` | One line of `text` (1–120 characters) or `clear` set to `yes` |
+| `session-restart` | `/v1/session/restart` | `confirm` set to `restart`, `expected_phase` set to `live` or `stopped` |
+| `session-stop` | `/v1/session/stop` | `confirm` set to `stop`, `expected_phase` set to `live` |
+| `session-close` | `/v1/session/close` | `confirm` set to `close`, `expected_phase` set to `live` or `stopped` |
+
+Use the unit's `phase` from status for `expected_phase`. A runtime can report
+`stopped` activity while its process is still live.
+Each lifecycle permission can interrupt work. The owning service rejects lanes and
+checks the reviewed phase and session at admission. Stop retains the unit. Close
+returns the archive in `data.history`. Restart uses the same account and session.
+These routes provide no bulk actions or deletion.
+
 The following optional reads require one inventory host ID and accept no other parameters.
 
 | Group | GET path | Service operation and returned data |

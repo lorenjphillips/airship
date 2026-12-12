@@ -30,3 +30,14 @@ pub(super) const RENAME: CommandSpec = command! {
     output_schema: Some("unit"),
     exits: &[0, 4, 5, 6, 7, 9],
 };
+
+pub(super) const STOP_OR_CLOSE: &[ArgSpec] = &[
+    arg!(
+        "target", [], Target, "[host:]name, or a pane ([host:]server:%pane)", required: true,
+        dynamic_choices: Some("units"),
+    ),
+    arg!("launch_id", ["--launch-id"], String, "require this launch", metavar: Some("ID")),
+    arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision", metavar: Some("N")),
+    arg!("expected_session", ["--expected-session"], String, "require this native session", metavar: Some("ID")),
+    arg!("expected_phase", ["--expected-phase"], Enum, "require this session phase", choices: Some(&["live", "stopped"])),
+];

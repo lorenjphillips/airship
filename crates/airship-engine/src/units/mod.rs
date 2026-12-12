@@ -330,7 +330,14 @@ pub fn resolve_target<'a>(units: &'a [Unit], target: &str) -> Option<&'a Unit> {
 }
 
 pub fn change_is_guarded(args: &serde_json::Map<String, Value>) -> bool {
-    args.contains_key("launch_id") || args.contains_key("conversation_revision")
+    [
+        "launch_id",
+        "conversation_revision",
+        "expected_phase",
+        "expected_session",
+    ]
+    .iter()
+    .any(|key| args.contains_key(*key))
 }
 
 impl Unit {
@@ -346,7 +353,14 @@ impl Unit {
         let launch = args.get("launch_id");
         let revision = args.get("conversation_revision");
         !change_is_guarded(args)
-            || (self.phase == "live"
+            || (args
+                .get("expected_phase")
+                .map_or(self.phase == "live", |phase| {
+                    phase == &self.phase && matches!(self.phase.as_str(), "live" | "stopped")
+                })
+                && args
+                    .get("expected_session")
+                    .is_none_or(|value| self.session_id.as_ref().is_some_and(|id| value == id))
                 && launch.is_none_or(|id| id == &self.launch_id)
                 && revision.is_none_or(|value| {
                     value.as_str().and_then(|s| s.parse().ok()) == Some(self.conversation_revision)
@@ -376,6 +390,7 @@ pub fn public_unit(unit: &Unit) -> Value {
         value["provider"] = serde_json::json!(provider);
     }
     value["unit_id"] = Value::String(unit.id.clone());
+    value["phase"] = Value::String(unit.phase.clone());
     value["conversation_revision"] = serde_json::json!(unit.conversation_revision);
     if crate::runtimes::roster::no_runtime(&unit.spec.runtime) {
         value["runtime"] = Value::Null;

@@ -12,6 +12,7 @@ public enum ConnectionPhase: Equatable, Sendable {
 }
 
 public enum WriteKey: Hashable, Sendable {
+    case session(UnitReference)
     case interrupt(UnitReference)
     case resume(host: String, session: String)
     case send(ConversationReference), answer(DecisionReference), queue(UnitReference), settings(UnitReference), dialog(UnitReference)
@@ -24,6 +25,10 @@ public enum WriteKey: Hashable, Sendable {
         if case .resume = self {
             return .uncertain(MobileError(.uncertainWrite, "Resume unconfirmed",
                 hint: "Check Sessions and the operation on the Mac before trying again.", code: issue.code))
+        }
+        if case .session = self {
+            return .uncertain(MobileError(.uncertainWrite, "Session change unconfirmed",
+                hint: "Check the session and history on the Mac before trying again.", code: issue.code))
         }
         if case .queue = self {
             return .uncertain(MobileError(.uncertainWrite, "Queue change unconfirmed",
@@ -59,6 +64,14 @@ extension MobileStore {
         if let hostID, host(hostID)?.acceptsWrites != true { return .stale }
         return .available
     }
+
+    public func host(_ id: String) -> HostStatus? { directory.host(id) }
+    public func unit(_ target: UnitReference) -> UnitStatus? { directory.unit(target) }
+    public func decision(_ target: DecisionReference) -> Decision? {
+        let matches = decisions.filter { $0.host == target.host && $0.id == target.decisionID }
+        return matches.count == 1 ? matches.first : nil
+    }
+    public func inboxIssue(on host: String) -> MobileError? { inboxError ?? inboxHostErrors[host] }
 
     public func canAnswer(_ target: DecisionReference) -> Bool {
         phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true

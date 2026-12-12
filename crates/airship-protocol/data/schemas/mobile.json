@@ -253,6 +253,55 @@
         "interrupt": {"const":"yes"}
       }
     },
+    "request_session_title": {
+      "type":"object","additionalProperties":false,
+      "required":["target","launch_id","conversation_revision","expected_session"],
+      "properties":{
+        "target":{"$ref":"#/$defs/request_set/properties/target"},
+        "launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},
+        "conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},
+        "expected_session":{"type":"string","maxLength":256},
+        "text":{"type":"string","minLength":1,"maxLength":120},
+        "clear":{"const":"yes"}
+      },
+      "oneOf":[{"required":["text"]},{"required":["clear"]}]
+    },
+    "request_session_restart": {
+      "type":"object","additionalProperties":false,
+      "required":["target","launch_id","conversation_revision","expected_session","expected_phase","confirm"],
+      "properties":{
+        "target":{"$ref":"#/$defs/request_set/properties/target"},
+        "launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},
+        "conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},
+        "expected_session":{"type":"string","minLength":1,"maxLength":256},
+        "expected_phase":{"enum":["live","stopped"]},
+        "confirm":{"const":"restart"}
+      }
+    },
+    "request_session_stop": {
+      "type":"object","additionalProperties":false,
+      "required":["target","launch_id","conversation_revision","expected_session","expected_phase","confirm"],
+      "properties":{
+        "target":{"$ref":"#/$defs/request_set/properties/target"},
+        "launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},
+        "conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},
+        "expected_session":{"type":"string","minLength":1,"maxLength":256},
+        "expected_phase":{"enum":["live"]},
+        "confirm":{"const":"stop"}
+      }
+    },
+    "request_session_close": {
+      "type":"object","additionalProperties":false,
+      "required":["target","launch_id","conversation_revision","expected_session","expected_phase","confirm"],
+      "properties":{
+        "target":{"$ref":"#/$defs/request_set/properties/target"},
+        "launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},
+        "conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},
+        "expected_session":{"type":"string","minLength":1,"maxLength":256},
+        "expected_phase":{"enum":["live","stopped"]},
+        "confirm":{"const":"close"}
+      }
+    },
     "feature_group": {
       "enum": [
         "conversation-send",
@@ -263,6 +312,10 @@
         "framework-read",
         "queue-write",
         "live-settings",
+        "session-title",
+        "session-restart",
+        "session-stop",
+        "session-close",
         "transcript",
         "usage",
         "providers",
@@ -717,6 +770,10 @@
     "POST /v1/history/resume": {"group":"history-resume","request":"#/$defs/request_resume","command":"history resume"},
     "POST /v1/set": {"group":"live-settings","request":"#/$defs/request_set","command":"set"},
     "POST /v1/restart": {"group":"live-settings","request":"#/$defs/request_restart","command":"restart"},
+    "POST /v1/session/title": {"group":"session-title","request":"#/$defs/request_session_title","command":"title"},
+    "POST /v1/session/restart": {"group":"session-restart","request":"#/$defs/request_session_restart","command":"restart"},
+    "POST /v1/session/stop": {"group":"session-stop","request":"#/$defs/request_session_stop","command":"stop"},
+    "POST /v1/session/close": {"group":"session-close","request":"#/$defs/request_session_close","command":"close"},
     "POST /v1/answer": "#/$defs/request_answer",
     "GET /v1/status/stream": {
       "command": "status --host all --json",

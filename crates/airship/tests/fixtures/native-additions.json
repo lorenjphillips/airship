@@ -41,7 +41,7 @@
       "/$defs/data_dialog/properties/choices": {"type":"array","uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":32},"description":"One-based option indices available for a reviewed reply."}
     },
     "mobile": {
-      "/$defs/feature_group": {"enum":["conversation-send","dialog-read","dialog-reply","launch-read","folders-read","framework-read","queue-write","live-settings","transcript","usage","providers","unit-commands","interrupt","history-read","history-resume"]},
+      "/$defs/feature_group": {"enum":["conversation-send","dialog-read","dialog-reply","launch-read","folders-read","framework-read","queue-write","live-settings","session-title","session-restart","session-stop","session-close","transcript","usage","providers","unit-commands","interrupt","history-read","history-resume"]},
       "/$defs/request_interrupt": {"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision"],"properties":{"turn_id":{"$ref":"#/$defs/request_conversation_send/properties/launch_id"},"target":{"$ref":"#/$defs/request_conversation_send/properties/target"},"launch_id":{"$ref":"#/$defs/request_conversation_send/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"}}},
       "/x-routes/GET ~1v1~1unit-commands": {"group":"unit-commands","query":"#/$defs/query_dialog","command":"unit-commands"},
       "/x-routes/POST ~1v1~1interrupt": {"group":"interrupt","request":"#/$defs/request_interrupt","command":"interrupt"},
@@ -55,6 +55,14 @@
       "/x-routes/POST ~1v1~1queue~1edit": {"group":"queue-write","request":"#/$defs/request_queue_edit","command":"queue edit"},
       "/x-routes/POST ~1v1~1queue~1cancel": {"group":"queue-write","request":"#/$defs/request_queue_cancel","command":"queue cancel"},
       "/x-routes/POST ~1v1~1queue~1reorder": {"group":"queue-write","request":"#/$defs/request_queue_reorder","command":"queue reorder"},
+      "/$defs/request_session_title":{"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision","expected_session"],"properties":{"target":{"$ref":"#/$defs/request_set/properties/target"},"launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},"expected_session":{"type":"string","maxLength":256},"text":{"type":"string","minLength":1,"maxLength":120},"clear":{"const":"yes"}},"oneOf":[{"required":["text"]},{"required":["clear"]}]},
+      "/x-routes/POST ~1v1~1session~1title":{"group":"session-title","request":"#/$defs/request_session_title","command":"title"},
+      "/$defs/request_session_restart":{"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision","expected_session","expected_phase","confirm"],"properties":{"target":{"$ref":"#/$defs/request_set/properties/target"},"launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},"expected_session":{"type":"string","minLength":1,"maxLength":256},"expected_phase":{"enum":["live","stopped"]},"confirm":{"const":"restart"}}},
+      "/x-routes/POST ~1v1~1session~1restart":{"group":"session-restart","request":"#/$defs/request_session_restart","command":"restart"},
+      "/$defs/request_session_stop":{"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision","expected_session","expected_phase","confirm"],"properties":{"target":{"$ref":"#/$defs/request_set/properties/target"},"launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},"expected_session":{"type":"string","minLength":1,"maxLength":256},"expected_phase":{"enum":["live"]},"confirm":{"const":"stop"}}},
+      "/x-routes/POST ~1v1~1session~1stop":{"group":"session-stop","request":"#/$defs/request_session_stop","command":"stop"},
+      "/$defs/request_session_close":{"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision","expected_session","expected_phase","confirm"],"properties":{"target":{"$ref":"#/$defs/request_set/properties/target"},"launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},"expected_session":{"type":"string","minLength":1,"maxLength":256},"expected_phase":{"enum":["live","stopped"]},"confirm":{"const":"close"}}},
+      "/x-routes/POST ~1v1~1session~1close":{"group":"session-close","request":"#/$defs/request_session_close","command":"close"},
       "/$defs/request_set":{"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision","apply"],"properties":{"target":{"$ref":"#/$defs/request_conversation_send/properties/target"},"launch_id":{"$ref":"#/$defs/request_conversation_send/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"},"model":{"type":"string","minLength":1,"maxLength":256},"provider":{"type":"string","pattern":"^[a-z0-9-]{0,32}$"},"effort":{"type":"string","minLength":1,"maxLength":256},"ctx_limit":{"type":"string","description":"Valid service context limit."},"apply":{"enum":["idle","now"]},"interrupt":{"const":"yes"}},"anyOf":[{"required":["model"]},{"required":["effort"]},{"required":["ctx_limit"]}],"dependentRequired":{"model":["provider"],"provider":["model"]},"if":{"properties":{"apply":{"const":"now"}}},"then":{"required":["interrupt"]},"else":{"not":{"required":["interrupt"]}}},
       "/x-routes/POST ~1v1~1set":{"group":"live-settings","request":"#/$defs/request_set","command":"set"},
       "/$defs/request_restart":{"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision","account","interrupt"],"properties":{"target":{"$ref":"#/$defs/request_set/properties/target"},"launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},"account":{"type":"string","pattern":"^(?!(?:all|auto):)[a-z0-9][a-z0-9-]{0,31}:[a-z0-9][a-z0-9-]{0,23}$"},"interrupt":{"const":"yes"}}},
@@ -488,6 +496,7 @@
       "/$defs/unit/properties/unit_id": {
         "type": "string"
       },
+      "/$defs/unit/properties/phase": {"type":"string"},
       "/$defs/unit/properties/launch_id": {
         "type": "string"
       },
@@ -585,6 +594,7 @@
       "/$defs/unit/properties/unit_id": {
         "type": "string"
       },
+      "/$defs/unit/properties/phase": {"type":"string"},
       "/$defs/unit/properties/launch_id": {
         "type": "string"
       },

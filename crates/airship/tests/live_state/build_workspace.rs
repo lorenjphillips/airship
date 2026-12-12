@@ -100,6 +100,21 @@ fn build_lanes_work_in_distinct_owned_worktrees_and_leave_the_caller_untouched()
         assert_eq!(runner["base"], fresh.as_str());
         lanes.push((name, cwd, unit, branch));
     }
+    for action in ["stop", "restart", "close"] {
+        for (flag, value) in [
+            ("--expected-phase", "live"),
+            ("--expected-session", "saved"),
+        ] {
+            let refused = fixture
+                .run(&[action, &lanes[0].0, flag, value, "--dry-run"])
+                .ok_or("lane lifecycle review")?;
+            assert_eq!(refused["error"]["code"], "invalid_value", "{refused}");
+            assert_eq!(
+                refused["error"]["message"],
+                "This session does not support reviewed lifecycle changes"
+            );
+        }
+    }
     assert_ne!(lanes[0].1, lanes[1].1);
     for (_, cwd, unit, branch) in &lanes {
         wait("lane result", || unit.join("result.json").exists())?;
