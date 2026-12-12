@@ -1,3 +1,4 @@
+mod send;
 mod transcript;
 
 use airship_protocol::{
@@ -228,6 +229,7 @@ enum Operation {
     Peek,
     Transcript,
     Send,
+    ConversationSend,
     Answer,
 }
 
@@ -281,6 +283,12 @@ const ENDPOINTS: &[Endpoint] = &[
         path: "/v1/transcript",
         group: Some("transcript"),
         operation: Operation::Transcript,
+    },
+    Endpoint {
+        method: "POST",
+        path: "/v1/conversation/send",
+        group: Some("conversation-send"),
+        operation: Operation::ConversationSend,
     },
 ];
 
@@ -394,25 +402,19 @@ impl Routes {
             (Operation::Transcript, Some(query)) => {
                 (CommandId::Transcript, transcript::arguments(query)?, false)
             }
-            (Operation::Send | Operation::Answer, None) => {
+            (Operation::Send | Operation::ConversationSend | Operation::Answer, None) => {
                 let mut fields = flat_object(&request.body)?;
                 let text = fields.remove("text").ok_or_else(|| Failure::refused(400))?;
                 if text.len() > 16384 {
                     return Err(Failure::refused(413));
                 }
-                if matches!(operation, Operation::Send) {
-                    let name = fields
-                        .remove("target")
-                        .ok_or_else(|| Failure::refused(400))?;
-                    if !fields.is_empty() {
-                        return Err(Failure::refused(400));
-                    }
-                    target(&name)?;
-                    (
-                        CommandId::Send,
-                        json!({"target":name,"text":text,"queue":true}),
-                        false,
-                    )
+                if !matches!(operation, Operation::Answer) {
+                    let arguments = send::arguments(
+                        fields,
+                        text,
+                        matches!(operation, Operation::ConversationSend),
+                    )?;
+                    (CommandId::Send, arguments, false)
                 } else {
                     let host = fields.remove("host").ok_or_else(|| Failure::refused(400))?;
                     let id = fields.remove("id").ok_or_else(|| Failure::refused(400))?;
@@ -708,8 +710,7 @@ mod tests {
     }
 
     #[test]
-    fn default_and_unimplemented_groups_keep_the_six_routes()
-    -> Result<(), Box<dyn std::error::Error>> {
+    fn default_and_opted_in_plans_keep_the_six_routes() -> Result<(), Box<dyn std::error::Error>> {
         let all = json!({"host":"all","client":"app"});
         let app = json!({"client":"app"});
         let send = r#"{"text":"go","target":"box-a:planner"}"#;
@@ -743,17 +744,21 @@ mod tests {
                 &json!({"host":"box-a","client":"app"}),
             ),
         ];
-        let base: Vec<_> = ENDPOINTS
-            .iter()
-            .copied()
-            .filter(|e| e.group.is_none())
-            .collect();
-        for routes in [
-            Routes::from_plan(&json!({})),
-            Routes::select(&base, Some(&json!(MOBILE_GROUPS))),
+        for (plan, groups, extra_routes) in [
+            (json!({}), json!([]), 0),
+            (
+                json!({"requested_groups":["dialog-read","dialog-reply"]}),
+                json!([]),
+                0,
+            ),
+            (
+                json!({"requested_groups":["conversation-send"]}),
+                json!(["conversation-send"]),
+                1,
+            ),
         ] {
-            let routes = routes.map_err(|e| e.message)?;
-            assert_eq!(routes.endpoints.len(), cases.len());
+            let routes = Routes::from_plan(&plan).map_err(|e| e.message)?;
+            assert_eq!(routes.endpoints.len(), cases.len() + extra_routes);
             for (method, path, body, command, args, options) in &cases {
                 let route = routes
                     .route(&request(method, path, body))
@@ -768,7 +773,7 @@ mod tests {
                 let bytes = routes.encode(&envelope)?;
                 let mut expected = json!(envelope);
                 if *command == "status" {
-                    expected["mobile_capabilities"] = json!([]);
+                    expected["mobile_capabilities"] = groups.clone();
                 }
                 assert_eq!(serde_json::from_slice::<Value>(&bytes)?, expected);
             }

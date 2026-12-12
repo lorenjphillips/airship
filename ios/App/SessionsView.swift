@@ -19,6 +19,7 @@ struct SessionsView: View {
                         Text(store.isDemo ? "Demo" : store.phase.label)
                             .font(.caption).foregroundStyle(MobilePalette.secondary)
                     }
+                    DraftRecovery(store: store, destination: nil)
                     if let issue = store.statusError { IssueView(issue: issue) }
                     if !store.notices.isEmpty {
                         DisclosureGroup("Server notices") {
