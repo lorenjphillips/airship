@@ -29,7 +29,7 @@ struct PhoneSettingsTests {
         try expectFalse(store.alertsEnabled)
         store.alertsEnabled = true
         try expectTrue(store.drafts.isEmpty)
-        try expectEqual(store.preferences.appearance, .system)
+        try expectEqual(store.preferences.appearance, .dark)
         store.preferences.appearance = .light
         try expectEqual(writes, ["dark"])
         await store.restore()
@@ -48,7 +48,7 @@ struct PhoneSettingsTests {
         try expectEqual(credentials.saves, 1)
         try expectEqual(credentials.loads + credentials.removals, 0)
         await store.startDemo()
-        try expectEqual(store.preferences.appearance, .system)
+        try expectEqual(store.preferences.appearance, .dark)
         store.disconnect()
         await store.restore()
         try expectFalse(store.alertsEnabled)

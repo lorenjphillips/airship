@@ -145,6 +145,14 @@ async fn transcript_admits_only_one_qualified_target_and_one_selector() -> TestR
 #[tokio::test]
 async fn transcript_limits_decoded_bytes_and_encoded_request_target() -> TestResult {
     let routes = enabled()?;
+    let oversized_tail = "/v1/transcript?target=box-a:planner&tail=1000";
+    assert_eq!(
+        receive(&routes, oversized_tail)
+            .await
+            .err()
+            .map(|e| e.status),
+        Some(400)
+    );
     for (field, limit) in [
         ("before", 1024),
         ("after", 1024),

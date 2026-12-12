@@ -163,7 +163,7 @@ public final class MobileStore {
         connectionError = nil
         let demo = DemoTransport()
         demoTransport = demo
-        preferences = PhonePreferences()
+        preferences = PhonePreferences(stored: devicePreferences.appearance.rawValue) { _ in }
         isDemo = true
         demoOffline = false
         guard let next = try? Connection(serverURL: "https://demo.invalid", token: "demo-only") else {

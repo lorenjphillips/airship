@@ -42,6 +42,8 @@ struct MobileChecks {
             do { try await test(); passed += 1; print("PASS \(name)") }
             catch { failures.append(name); print("FAIL \(name): \(error)") }
         }
+        await run("integrated phone workflow with capabilities", WorkflowTests(enabled: true).run)
+        await run("integrated phone workflow on legacy bridge", WorkflowTests(enabled: false).run)
         let client = ClientTests()
         await run("connection validation", client.testConnectionRejectsInsecureAndAmbiguousAddresses)
         await run("routes and verbatim bodies", client.testOnlyAgreedRoutesAndVerbatimBodies)

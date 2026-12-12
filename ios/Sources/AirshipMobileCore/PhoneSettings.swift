@@ -79,7 +79,7 @@ public enum ConnectionGuidance: Equatable, Sendable {
         case .refused:
             "Check the address and request a current mobile token from the controller operator. If connected, disconnect before entering new details."
         case .credentials:
-            "Unlock this device and try again. A saved connection stays in Keychain until removal succeeds."
+            "Unlock this device and try again. If removal failed, the saved connection is still in Keychain."
         case .offline:
             "Check your private network and that the controller’s bridge is running. Reconnect or refresh when reachable. Airship won’t resend messages."
         case .demoOffline:
