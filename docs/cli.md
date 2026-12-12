@@ -599,6 +599,7 @@ Agent safe: false. Operator only: true. Internal: false. Output schema: mobile.
 |---|---|---|
 | `--https-origin` | true | trusted HTTPS origin (no path) |
 | `--port` | false | loopback HTTP port |
+| `--enable` | false | allow implemented routes in one mobile feature group (repeatable, default none) |
 | `--operator` | false | confirm an operator action from an external caller |
 
 ## runtimes ls

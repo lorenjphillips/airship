@@ -88,7 +88,7 @@ fn remove_schema_fields(
                 .pointer_mut(parent)
                 .and_then(Value::as_object_mut)
                 .ok_or("missing parent")?
-                .remove(field);
+                .remove(&field.replace("~1", "/").replace("~0", "~"));
         }
     }
     Ok(())

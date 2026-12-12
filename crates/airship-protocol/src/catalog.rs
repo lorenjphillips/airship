@@ -5,6 +5,13 @@ use serde_json::{Value, json};
 mod data;
 pub use data::{COMMANDS, GLOBAL_FLAGS, GROUPS};
 
+pub const MOBILE_GROUPS: &[&str] = &[
+    "conversation-send",
+    "dialog-read",
+    "dialog-reply",
+    "transcript",
+];
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ArgType {

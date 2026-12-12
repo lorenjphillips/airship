@@ -11,6 +11,21 @@ fn user_home() -> Result<PathBuf, ErrorRecord> {
         .ok_or_else(|| error("invalid_value", "HOME must be absolute"))
 }
 
+pub(crate) fn mobile_plan(home: &Path, invocation: &Invocation) -> Result<Value, ErrorRecord> {
+    let port = text(invocation, "port")
+        .parse::<u64>()
+        .map_err(|_| error("invalid_value", "port must be between 1 and 65535"))?;
+    let mut plan = server::mobile::plan(home, text(invocation, "https_origin"), port)?;
+    if let Some(groups) = invocation.arguments.get("enable").and_then(Value::as_array) {
+        let requested = groups
+            .iter()
+            .filter_map(Value::as_str)
+            .collect::<std::collections::BTreeSet<_>>();
+        plan["requested_groups"] = json!(requested);
+    }
+    Ok(plan)
+}
+
 pub(super) fn guide(
     service: &Service,
     caller: &VerifiedCaller,
@@ -224,10 +239,7 @@ pub(super) async fn dispatch(
                     "mobile serve requires the controller",
                 ));
             }
-            let port = text(invocation, "port")
-                .parse::<u64>()
-                .map_err(|_| error("invalid_value", "port must be between 1 and 65535"))?;
-            let plan = server::mobile::plan(&service.home, text(invocation, "https_origin"), port)?;
+            let plan = mobile_plan(&service.home, invocation)?;
             if !dry_run(invocation) {
                 request(
                     service,

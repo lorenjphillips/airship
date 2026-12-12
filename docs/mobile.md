@@ -14,11 +14,12 @@ requests; restart it explicitly when needed. `--dry-run` shows the plan without 
 token or opening a port. Keep the bridge on the machine that holds the host inventory.
 
 Put an operator-configured trusted HTTPS reverse proxy in front of that loopback address.
-Use its actual HTTPS origin for `--https-origin`. The proxy must preserve Authorization,
-request method, path and body, and forward Host as either that origin's authority or
+Use its actual HTTPS origin for `--https-origin`. Forward HTTP/1.1 to loopback. Preserve
+Authorization, request method, path, query and body. Forward Host as that origin's authority or
 `127.0.0.1:8765` / `localhost:8765`. Do not strip Origin or browser fetch metadata: the bridge
 uses them to refuse browser requests. Disable proxy access logging of credentials/bodies,
-upstream retries and redirects. Set the proxy's response timeout above 50 seconds. TLS,
+upstream retries and redirects. Forward JSON with a single Content-Length, disable response
+buffering for the stream and set the proxy's response timeout above 50 seconds. TLS,
 tailnet access control and proxy configuration belong to the operator.
 
 For an existing Tailscale installation, its [Serve reverse proxy](https://tailscale.com/docs/reference/tailscale-cli/serve)
@@ -37,9 +38,36 @@ with mode 0600, under the private Airship home. Transfer its contents to the nat
 through an operator-controlled channel; the CLI never displays the credential. Configure the
 client with that token and the HTTPS origin, store the token in Keychain, and disconnect
 explicitly to remove saved credentials. The client accepts HTTPS only and rejects redirects.
-To revoke all copies, stop the bridge, remove `mobile.token`, then restart and reconnect with
-the new token. Existing group/world-readable files, links and malformed tokens are refused.
-Anyone who holds the token can perform the five operations below with operator authority.
+To revoke all copies, stop every listener using this home, remove `mobile.token`, then restart
+and reconnect with the new token. Existing group/world-readable files, links and malformed
+tokens are refused. Disconnect only removes the saved credential on that phone. Revocation
+cannot undo a write already dispatched.
+
+## Operator authority and feature groups
+
+Every bearer has operator access to all six paths below, including send and answer, plus
+every optional route enabled on that listener. There are no per-device scopes. Enabling
+a group extends authority to existing token holders too. Rotate the token before widening
+access if those holders should no longer connect.
+
+By default the bridge allows only the paths in the table. An operator can repeat
+`--enable GROUP` at startup, for example `--enable transcript --enable dialog-read`.
+The catalog currently reserves `transcript` and `dialog-read` for reads and
+`conversation-send` and `dialog-reply` for writes. No optional routes ship yet.
+Unknown names and wildcards are rejected. A dry run lists each supplied name once
+under `requested_groups`. With `--json`, the `listening` event shows both the requested
+groups and the active `mobile_capabilities`. Check these flags before upgrading. Newly
+implemented routes in a requested group become available at the next start. Restart
+without the flag to withdraw the group. The bridge refuses disabled paths before
+service dispatch.
+
+Both `GET /v1/status` and every status stream frame include a top-level
+`"mobile_capabilities":[]` on the `airship/v1` envelope. The array contains only
+requested groups with implemented routes. The ordinary CLI status schema and the
+envelope's `command` and `data` stay unchanged. Treat a missing field as an empty list
+and ignore unfamiliar names. Service authorization still applies to each operation.
+
+## Request contract
 
 Every request requires `Authorization: Bearer <token>`. Tokens in URLs, cookies and other
 headers are not accepted. The bridge has no access log, CORS or browser UI. Host is allowlisted;
@@ -72,9 +100,11 @@ It performs only reads, revalidates the credential before every frame and closes
 shutdown, disconnect or a stalled client. Clients connect only while in the foreground. No write
 is queued for reconnect.
 
-Limits: 8 KiB headers, 64 header fields, 2 KiB request target, 32 KiB body, 16 KiB UTF-8 text,
-2 MiB response output, 5 seconds to receive the entire request, 45 seconds per operation, four
-concurrent requests and four queued connections. Transfer-Encoding, Content-Encoding,
+The bridge allows 8 KiB of headers, 64 header fields, a 2 KiB request target, a 32 KiB body,
+16 KiB of UTF-8 text and 2 MiB per response or stream frame including capabilities. It allows
+5 seconds for the entire request, 45 seconds per operation and 5 seconds to write a response
+or frame. Four requests can run concurrently, with four more waiting up to 5 seconds.
+Transfer-Encoding, Content-Encoding,
 Expect, folded headers and duplicate headers are rejected. Excess concurrent connections
 close without executing a command. An untrusted local process can consume these slots; this
 is an operator tool on a trusted controller, not an Internet-facing HTTP server.

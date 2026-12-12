@@ -1,9 +1,17 @@
-use airship_protocol::{CommandId, ipc::Invocation};
-use serde_json::json;
-use std::collections::BTreeMap;
+use airship_protocol::{
+    CommandId,
+    catalog::MOBILE_GROUPS,
+    ipc::Invocation,
+    public::{Envelope, ErrorRecord},
+};
+use serde_json::{Value, json};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
 use tokio::io::{AsyncRead, AsyncReadExt};
 
-pub(super) struct Request {
+struct Request {
     pub method: String,
     pub target: String,
     pub headers: BTreeMap<String, String>,
@@ -23,7 +31,7 @@ impl Failure {
     }
 }
 
-pub(super) fn headers(bytes: &[u8]) -> Result<Request, Failure> {
+fn headers(bytes: &[u8]) -> Result<Request, Failure> {
     if bytes.len() > 8192 {
         return Err(Failure::refused(431));
     }
@@ -78,7 +86,8 @@ pub(super) async fn receive(
     origin: &str,
     port: u16,
     token: &str,
-) -> Result<Request, Failure> {
+    routes: &Routes,
+) -> Result<Route, Failure> {
     let mut bytes = Vec::new();
     let end = loop {
         if let Some(end) = bytes.windows(4).position(|window| window == b"\r\n\r\n") {
@@ -134,15 +143,10 @@ pub(super) async fn receive(
         .read_exact(&mut request.body[retained..])
         .await
         .map_err(|_| Failure::refused(400))?;
-    Ok(request)
+    routes.route(&request)
 }
 
-pub(super) fn authorize(
-    request: &Request,
-    origin: &str,
-    port: u16,
-    token: &str,
-) -> Result<(), Failure> {
+fn authorize(request: &Request, origin: &str, port: u16, token: &str) -> Result<(), Failure> {
     let authority = origin
         .strip_prefix("https://")
         .ok_or_else(|| Failure::refused(403))?;
@@ -214,84 +218,190 @@ fn decode(value: &str) -> Result<String, Failure> {
     String::from_utf8(result).map_err(|_| Failure::refused(400))
 }
 
-pub(super) fn route(request: &Request) -> Result<Route, Failure> {
-    let mut options = serde_json::Map::from_iter([("client".into(), json!("app"))]);
-    let (command, arguments, stream) = match (request.method.as_str(), request.target.as_str()) {
-        ("GET", "/v1/status") => {
-            options.insert("host".into(), json!("all"));
-            (CommandId::Status, json!({}), false)
+#[derive(Clone, Copy)]
+enum Operation {
+    Status,
+    Stream,
+    Decisions,
+    Peek,
+    Send,
+    Answer,
+}
+
+#[derive(Clone, Copy)]
+struct Endpoint {
+    method: &'static str,
+    path: &'static str,
+    group: Option<&'static str>,
+    operation: Operation,
+}
+
+impl Endpoint {
+    const fn base(method: &'static str, path: &'static str, operation: Operation) -> Self {
+        Self {
+            method,
+            path,
+            group: None,
+            operation,
         }
-        ("GET", "/v1/status/stream") => {
-            options.insert("host".into(), json!("all"));
-            (CommandId::Status, json!({}), true)
-        }
-        ("GET", "/v1/decisions") => {
-            options.insert("host".into(), json!("all"));
-            (CommandId::DecisionsLs, json!({}), false)
-        }
-        ("GET", value) if value.starts_with("/v1/peek?target=") => {
-            let value = &value[16..];
-            if value.contains(['&', '#', '?']) {
-                return Err(Failure::refused(400));
+    }
+}
+
+const ENDPOINTS: &[Endpoint] = &[
+    Endpoint::base("GET", "/v1/status", Operation::Status),
+    Endpoint::base("GET", "/v1/status/stream", Operation::Stream),
+    Endpoint::base("GET", "/v1/decisions", Operation::Decisions),
+    Endpoint::base("GET", "/v1/peek", Operation::Peek),
+    Endpoint::base("POST", "/v1/send", Operation::Send),
+    Endpoint::base("POST", "/v1/answer", Operation::Answer),
+];
+
+pub(super) struct Routes {
+    endpoints: Vec<Endpoint>,
+    capabilities: BTreeSet<&'static str>,
+}
+
+impl Routes {
+    pub(super) fn from_plan(plan: &Value) -> Result<Self, ErrorRecord> {
+        Self::select(ENDPOINTS, plan.get("requested_groups"))
+    }
+
+    fn select(implemented: &[Endpoint], requested: Option<&Value>) -> Result<Self, ErrorRecord> {
+        let invalid = || super::error("invalid_value", "invalid mobile feature group");
+        let mut enabled = BTreeSet::new();
+        if let Some(groups) = requested {
+            for value in groups.as_array().ok_or_else(invalid)? {
+                let group = value
+                    .as_str()
+                    .filter(|name| MOBILE_GROUPS.contains(name))
+                    .ok_or_else(invalid)?;
+                enabled.insert(group);
             }
-            let value = decode(value)?;
-            target(&value)?;
-            (
-                CommandId::Peek,
-                json!({"target":value,"lines":"100"}),
-                false,
-            )
         }
-        ("POST", "/v1/send" | "/v1/answer") => {
-            let mut fields = flat_object(&request.body)?;
-            let text = fields.remove("text").ok_or_else(|| Failure::refused(400))?;
-            if text.len() > 16384 {
-                return Err(Failure::refused(413));
+        let endpoints: Vec<_> = implemented
+            .iter()
+            .copied()
+            .filter(|endpoint| endpoint.group.is_none_or(|group| enabled.contains(group)))
+            .collect();
+        let capabilities = endpoints
+            .iter()
+            .filter_map(|endpoint| endpoint.group)
+            .collect();
+        Ok(Self {
+            endpoints,
+            capabilities,
+        })
+    }
+
+    pub(super) fn capabilities(&self) -> &BTreeSet<&'static str> {
+        &self.capabilities
+    }
+
+    pub(super) fn encode(&self, envelope: &Envelope) -> io::Result<Vec<u8>> {
+        if envelope.command != CommandId::Status.wire() {
+            return serde_json::to_vec(envelope).map_err(io::Error::other);
+        }
+        let mut status = serde_json::to_value(envelope).map_err(io::Error::other)?;
+        status["mobile_capabilities"] = json!(self.capabilities());
+        serde_json::to_vec(&status).map_err(io::Error::other)
+    }
+
+    fn route(&self, request: &Request) -> Result<Route, Failure> {
+        if !matches!(request.method.as_str(), "GET" | "POST") {
+            return Err(Failure::refused(405));
+        }
+        let (path, query) = request
+            .target
+            .split_once('?')
+            .map_or((request.target.as_str(), None), |(path, query)| {
+                (path, Some(query))
+            });
+        let operation = self
+            .endpoints
+            .iter()
+            .find(|endpoint| endpoint.method == request.method && endpoint.path == path)
+            .ok_or_else(|| Failure::refused(404))?
+            .operation;
+        let mut options = serde_json::Map::from_iter([("client".into(), json!("app"))]);
+        let (command, arguments, stream) = match (operation, query) {
+            (Operation::Status | Operation::Stream, None) => {
+                options.insert("host".into(), json!("all"));
+                (
+                    CommandId::Status,
+                    json!({}),
+                    matches!(operation, Operation::Stream),
+                )
             }
-            if request.target == "/v1/send" {
-                let name = fields
-                    .remove("target")
+            (Operation::Decisions, None) => {
+                options.insert("host".into(), json!("all"));
+                (CommandId::DecisionsLs, json!({}), false)
+            }
+            (Operation::Peek, Some(query)) => {
+                let value = query
+                    .strip_prefix("target=")
                     .ok_or_else(|| Failure::refused(400))?;
-                if !fields.is_empty() {
+                if value.contains(['&', '#', '?']) {
                     return Err(Failure::refused(400));
                 }
-                target(&name)?;
+                let value = decode(value)?;
+                target(&value)?;
                 (
-                    CommandId::Send,
-                    json!({"target":name,"text":text,"queue":true}),
-                    false,
-                )
-            } else {
-                let host = fields.remove("host").ok_or_else(|| Failure::refused(400))?;
-                let id = fields.remove("id").ok_or_else(|| Failure::refused(400))?;
-                if !fields.is_empty()
-                    || host == "all"
-                    || !airship_engine::config::valid_id(&host)
-                    || !id.strip_prefix("d-").is_some_and(|suffix| {
-                        suffix.len() == 12 && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    })
-                {
-                    return Err(Failure::refused(400));
-                }
-                options.insert("host".into(), json!(host));
-                (
-                    CommandId::Answer,
-                    json!({"id":id,"text":text,"operator":true}),
+                    CommandId::Peek,
+                    json!({"target":value,"lines":"100"}),
                     false,
                 )
             }
-        }
-        ("GET" | "POST", _) => return Err(Failure::refused(404)),
-        _ => return Err(Failure::refused(405)),
-    };
-    Ok(Route {
-        invocation: Invocation {
-            command,
-            arguments: arguments.as_object().cloned().unwrap_or_default(),
-            options,
-        },
-        stream,
-    })
+            (Operation::Send | Operation::Answer, None) => {
+                let mut fields = flat_object(&request.body)?;
+                let text = fields.remove("text").ok_or_else(|| Failure::refused(400))?;
+                if text.len() > 16384 {
+                    return Err(Failure::refused(413));
+                }
+                if matches!(operation, Operation::Send) {
+                    let name = fields
+                        .remove("target")
+                        .ok_or_else(|| Failure::refused(400))?;
+                    if !fields.is_empty() {
+                        return Err(Failure::refused(400));
+                    }
+                    target(&name)?;
+                    (
+                        CommandId::Send,
+                        json!({"target":name,"text":text,"queue":true}),
+                        false,
+                    )
+                } else {
+                    let host = fields.remove("host").ok_or_else(|| Failure::refused(400))?;
+                    let id = fields.remove("id").ok_or_else(|| Failure::refused(400))?;
+                    if !fields.is_empty()
+                        || host == "all"
+                        || !airship_engine::config::valid_id(&host)
+                        || !id.strip_prefix("d-").is_some_and(|suffix| {
+                            suffix.len() == 12
+                                && suffix.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                    {
+                        return Err(Failure::refused(400));
+                    }
+                    options.insert("host".into(), json!(host));
+                    (
+                        CommandId::Answer,
+                        json!({"id":id,"text":text,"operator":true}),
+                        false,
+                    )
+                }
+            }
+            _ => return Err(Failure::refused(400)),
+        };
+        Ok(Route {
+            invocation: Invocation {
+                command,
+                arguments: arguments.as_object().cloned().unwrap_or_default(),
+                options,
+            },
+            stream,
+        })
+    }
 }
 
 fn flat_object(bytes: &[u8]) -> Result<BTreeMap<String, String>, Failure> {
@@ -367,7 +477,14 @@ fn flat_object(bytes: &[u8]) -> Result<BTreeMap<String, String>, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use airship_protocol::{catalog, schema};
     use tokio::io::AsyncWriteExt;
+
+    fn route(request: &Request) -> Result<Route, Failure> {
+        Routes::from_plan(&json!({}))
+            .map_err(|_| Failure::refused(400))?
+            .route(request)
+    }
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     fn request(method: &str, target: &str, body: &str) -> Request {
         Request {
@@ -462,22 +579,202 @@ mod tests {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()?;
+        let routes = Routes::from_plan(&json!({})).map_err(|failure| failure.message)?;
         runtime.block_on(async {
             for suffix in ["", "GET /v1/status HTTP/1.1\r\nHost: control.example\r\n\r\n"] {
                 let raw=format!("GET /v1/status HTTP/1.1\r\nHost: control.example\r\nAuthorization: Bearer {TOKEN}\r\n\r\n{suffix}");
                 let (mut reader,mut writer)=tokio::io::duplex(16384);
                 writer.write_all(raw.as_bytes()).await?;
                 writer.shutdown().await?;
-                let result=tokio::time::timeout(std::time::Duration::from_secs(1),receive(&mut reader,"https://control.example",8765,TOKEN)).await?;
+                let result=tokio::time::timeout(std::time::Duration::from_secs(1),receive(&mut reader,"https://control.example",8765,TOKEN,&routes)).await?;
                 assert_eq!(result.is_ok(),suffix.is_empty());
             }
             let (mut reader,mut writer)=tokio::io::duplex(16384);
             let raw=format!("POST /v1/send HTTP/1.1\r\nHost: control.example\r\nAuthorization: Bearer {TOKEN}\r\nContent-Length: 32769\r\nContent-Type: application/json\r\n\r\n");
             writer.write_all(raw.as_bytes()).await?;
             writer.shutdown().await?;
-            let result=receive(&mut reader,"https://control.example",8765,TOKEN).await;
+            let result=receive(&mut reader,"https://control.example",8765,TOKEN,&routes).await;
             assert_eq!(result.err().map(|failure|failure.status),Some(413));
             Ok::<_,Box<dyn std::error::Error>>(())
         })
+    }
+
+    #[test]
+    fn only_catalog_groups_pass_cli_and_ipc_validation() -> Result<(), Box<dyn std::error::Error>> {
+        let spec = catalog::find("mobile serve").ok_or("missing command")?;
+        assert!(spec.operator_only && spec.operator_flag && !spec.agent_safe);
+        let parse = |extra: &[&str]| {
+            let base = ["--operator", "--https-origin", "https://control.example"];
+            crate::cli::command_parser(spec)
+                .try_get_matches_from(base.into_iter().chain(extra.iter().copied()))
+                .map(|args| crate::cli::invocation(spec, &args))
+        };
+        assert!(!parse(&[])?.arguments.contains_key("enable"));
+        let mut invocation = parse(&[
+            "--enable",
+            "transcript",
+            "--enable=dialog-reply",
+            "--enable=transcript",
+        ])?;
+        let checked = crate::cli::validate_invocation(&invocation).map_err(|e| e.message)?;
+        assert_eq!(
+            checked.arguments["enable"],
+            json!(["transcript", "dialog-reply", "transcript"])
+        );
+        let plan =
+            crate::service::server_cmds::mobile_plan(std::path::Path::new("/fixture"), &checked)
+                .map_err(|e| e.message)?;
+        assert_eq!(
+            plan["requested_groups"],
+            json!(["dialog-reply", "transcript"])
+        );
+        assert!(
+            Routes::from_plan(&plan)
+                .map_err(|e| e.message)?
+                .capabilities()
+                .is_empty()
+        );
+        for invalid in [
+            "",
+            "all",
+            "Transcript",
+            "dialog",
+            "transcript,dialog-read",
+            "send",
+        ] {
+            assert!(parse(&["--enable", invalid]).is_err());
+            invocation
+                .arguments
+                .insert("enable".into(), json!([invalid]));
+            assert!(crate::cli::validate_invocation(&invocation).is_err());
+            assert!(Routes::from_plan(&json!({"requested_groups":[invalid]})).is_err());
+        }
+        let mobile: Value = serde_json::from_str(schema::find("mobile").ok_or("mobile")?)?;
+        assert_eq!(
+            mobile["$defs"]["feature_group"]["enum"],
+            json!(MOBILE_GROUPS)
+        );
+        let routes = &mobile["x-routes"];
+        assert_eq!(
+            routes["GET /v1/status"]["response"],
+            "#/$defs/status_envelope"
+        );
+        assert_eq!(
+            routes["GET /v1/status/stream"]["frame"],
+            routes["GET /v1/status"]["response"]
+        );
+        let status: Value = serde_json::from_str(schema::find("status").ok_or("status")?)?;
+        assert!(status["properties"].get("mobile_capabilities").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn default_and_unimplemented_groups_keep_the_six_routes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let all = json!({"host":"all","client":"app"});
+        let app = json!({"client":"app"});
+        let send = r#"{"text":"go","target":"box-a:planner"}"#;
+        let answer = r#"{"text":"yes","id":"d-123456abcdef","host":"box-a"}"#;
+        let cases = [
+            ("GET", "/v1/status", "", "status", json!({}), &all),
+            ("GET", "/v1/status/stream", "", "status", json!({}), &all),
+            ("GET", "/v1/decisions", "", "decisions ls", json!({}), &all),
+            (
+                "GET",
+                "/v1/peek?target=box-a%3Aplanner",
+                "",
+                "peek",
+                json!({"target":"box-a:planner","lines":"100"}),
+                &app,
+            ),
+            (
+                "POST",
+                "/v1/send",
+                send,
+                "send",
+                json!({"text":"go","target":"box-a:planner","queue":true}),
+                &app,
+            ),
+            (
+                "POST",
+                "/v1/answer",
+                answer,
+                "answer",
+                json!({"text":"yes","id":"d-123456abcdef","operator":true}),
+                &json!({"host":"box-a","client":"app"}),
+            ),
+        ];
+        for plan in [json!({}), json!({"requested_groups":MOBILE_GROUPS})] {
+            let routes = Routes::from_plan(&plan).map_err(|e| e.message)?;
+            assert_eq!(routes.endpoints.len(), cases.len());
+            for (method, path, body, command, args, options) in &cases {
+                let route = routes
+                    .route(&request(method, path, body))
+                    .map_err(|_| "route")?;
+                assert_eq!(route.stream, *path == "/v1/status/stream");
+                let invocation = route.invocation;
+                assert_eq!(invocation.command.wire(), *command);
+                assert_eq!(&json!(invocation.arguments), args);
+                assert_eq!(&json!(invocation.options), *options);
+                crate::cli::validate_invocation(&invocation).map_err(|e| e.message)?;
+                let envelope = Envelope::success(command, "box-a", json!({"hosts":[]}));
+                let bytes = routes.encode(&envelope)?;
+                let mut expected = json!(envelope);
+                if *command == "status" {
+                    expected["mobile_capabilities"] = json!([]);
+                }
+                assert_eq!(serde_json::from_slice::<Value>(&bytes)?, expected);
+            }
+            for path in [
+                "/v1/transcript",
+                "/v1/status?",
+                "/v1/status?enable=transcript",
+                "/v1/send",
+                "/v1/peek?host=all",
+            ] {
+                assert!(routes.route(&request("GET", path, "")).is_err());
+            }
+            let extra = r#"{"text":"yes","id":"d-123456abcdef","host":"box-a","apply":"yes"}"#;
+            assert!(routes.route(&request("POST", "/v1/answer", extra)).is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn authorization_precedes_feature_dispatch() -> Result<(), Box<dyn std::error::Error>> {
+        let endpoints = [Endpoint {
+            method: "GET",
+            path: "/v1/fixture",
+            group: Some("transcript"),
+            operation: Operation::Status,
+        }];
+        let groups = json!(["dialog-read", "transcript", "transcript"]);
+        let enabled = Routes::select(&endpoints, Some(&groups)).map_err(|e| e.message)?;
+        let disabled = Routes::select(&endpoints, None).map_err(|e| e.message)?;
+        for (routes, token, refused) in [
+            (&disabled, "wrong", Some(401)),
+            (&enabled, "wrong", Some(401)),
+            (&disabled, TOKEN, Some(404)),
+            (&enabled, TOKEN, None),
+        ] {
+            let raw = format!(
+                "GET /v1/fixture HTTP/1.1\r\nHost: control.example\r\nAuthorization: Bearer {token}\r\n\r\n"
+            );
+            let result = receive(
+                &mut raw.as_bytes(),
+                "https://control.example",
+                8765,
+                TOKEN,
+                routes,
+            )
+            .await;
+            assert_eq!(result.err().map(|failure| failure.status), refused);
+        }
+        let mut envelope = Envelope::failure("status", "box-a", super::super::unknown());
+        envelope.data = json!({"hosts":[{"id":"box-a"}]});
+        let encoded: Value = serde_json::from_slice(&enabled.encode(&envelope)?)?;
+        assert_eq!(encoded["mobile_capabilities"], json!(["transcript"]));
+        assert_eq!(serde_json::from_value::<Envelope>(encoded)?, envelope);
+        Ok(())
     }
 }
