@@ -3,6 +3,7 @@ import Foundation
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
         case status, decisions, peek, dialog, transcript, send, answer, usage, providers, projects
+        case folders
         case history, resume = "history/resume"
         case launchOptions = "launch-options"
         case launchAccounts = "accounts"
@@ -37,7 +38,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
-        case .unitCommands, .history, .launchOptions, .projects, .launchAccounts: false
+        case .unitCommands, .folders, .history, .launchOptions, .projects, .launchAccounts: false
         case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
         case .interrupt, .resume, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
         }
@@ -254,6 +255,17 @@ extension CompanionRequest where Payload == SettingsReceipt {
         let body = try JSONEncoder().encode(review.fields)
         guard body.count <= 32768 else { throw MobileError(.invalidInput, "Settings are too large.") }
         return Self(review.account == nil ? .set : .restart, body: body, host: review.source.target.host)
+    }
+}
+
+extension CompanionRequest where Payload == FolderPage {
+    static func folders(_ folder: LaunchFolder, prefix: String, limit: Int = FolderPage.limit) throws -> Self {
+        guard validHost(folder.host), folder.validPath, (1...100).contains(limit),
+              prefix.utf8.count <= 128, !prefix.contains("/"), prefix.rangeOfCharacter(from: .controlCharacters) == nil else {
+            throw MobileError(.invalidInput, "Check the host, folder and search prefix.")
+        }
+        return Self(.folders, query: [("host", folder.host), ("path", folder.path),
+                                      ("prefix", prefix), ("limit", String(limit))])
     }
 }
 

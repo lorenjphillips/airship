@@ -1,4 +1,4 @@
-use super::{Failure, flat_object, has_unit_id, lower_hex, target};
+use super::{Failure, flat_object, has_unit_id, lower_hex};
 use serde_json::{Value, json};
 
 pub(super) fn decode(value: &str) -> Result<String, Failure> {
@@ -21,6 +21,17 @@ pub(super) fn decode(value: &str) -> Result<String, Failure> {
         }
     }
     String::from_utf8(result).map_err(|_| Failure::refused(400))
+}
+
+pub(super) fn target(value: &str) -> Result<(), Failure> {
+    let (host, name) = value.split_once(':').ok_or_else(|| Failure::refused(400))?;
+    if !airship_engine::config::valid_id(host)
+        || host == "all"
+        || !airship_engine::units::valid_name(name)
+    {
+        return Err(Failure::refused(400));
+    }
+    Ok(())
 }
 
 pub(super) fn target_only(query: &str) -> Result<String, Failure> {

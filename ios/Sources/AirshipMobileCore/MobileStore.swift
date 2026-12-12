@@ -35,6 +35,8 @@ public final class MobileStore {
         return errors
     }
     public var loadingOutputs: Set<UnitReference> { reads.loadingOutputs }
+    public internal(set) var threadDraft = NewThreadDraft()
+    public internal(set) var folders = FolderBrowser()
     let transcripts: TranscriptReader
     @ObservationIgnored private(set) var prefersTimeline = false
     public private(set) var capabilities: Set<MobileCapability> = []
@@ -422,6 +424,8 @@ public final class MobileStore {
     }
 
     private func clearSnapshot() {
+        threadDraft = NewThreadDraft()
+        folders = FolderBrowser()
         transcripts.clear()
         prefersTimeline = false
         directory = SessionDirectory()
@@ -561,6 +565,7 @@ public final class MobileStore {
         invalidateComposer()
         reconcileHistory()
         reads.sync(directory, client: availability(of: .launchRead) == .available ? client : nil)
+        reconcileFolders()
         switch snapshot.decisions {
         case .success(let result):
             var next = result.value.decisions ?? []

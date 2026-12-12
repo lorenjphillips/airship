@@ -56,6 +56,14 @@ struct CheckProject {
                 return path
             })
         }
+        let core = "Sources/AirshipMobileCore/"
+        for relative in [core + "NewThread.swift", core + "FolderBrowser.swift", core + "LaunchCatalog.swift", "App/NewThreadView.swift"] {
+            let source = try String(contentsOf: root.appendingPathComponent(relative), encoding: .utf8)
+            for api in ["FileManager", "FileHandle", "contentsOf:", "fileURLWithPath", "filePath:", "standardizingPath",
+                        "expandingTildeInPath", "resolvingSymlinks", "NSHomeDirectory", "import Darwin"] {
+                try require(!source.contains(api), "Remote folder selection must avoid local filesystem APIs in " + relative)
+            }
+        }
         let app = root.appendingPathComponent("App")
         let swift = try Set(fm.contentsOfDirectory(at: app, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" })
         try require(phaseFiles("PBXSourcesBuildPhase") == swift, "Source files missing from build phase")

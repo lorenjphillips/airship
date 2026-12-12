@@ -17,22 +17,6 @@ fn failure(failure: storage::Error) -> ErrorRecord {
     record
 }
 
-fn positive(invocation: &Invocation, name: &str, default: usize) -> Result<usize, ErrorRecord> {
-    match invocation
-        .arguments
-        .get(name)
-        .filter(|value| !value.is_null())
-    {
-        None => Ok(default),
-        Some(value) => value
-            .as_u64()
-            .or_else(|| value.as_str().and_then(|value| value.parse().ok()))
-            .and_then(|value| usize::try_from(value).ok())
-            .filter(|value| *value > 0)
-            .ok_or_else(|| error("invalid_value", format!("{name} must be positive"))),
-    }
-}
-
 pub(super) async fn dispatch(
     service: &Service,
     invocation: &Invocation,

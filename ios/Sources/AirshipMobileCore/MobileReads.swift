@@ -15,10 +15,10 @@ final class MobileReads {
         }
     }
     enum Request: Hashable {
-        case commands(CommandScope), peek(UnitReference), history(String), report(String), transcript(UnitReference),
+        case commands(CommandScope), folders(host: String, prefix: String), peek(UnitReference), history(String), report(String), transcript(UnitReference),
              dialog(UnitReference), settings(ConversationReference), catalog(CatalogRead)
     }
-    enum Kind: Hashable { case commands, peek, history, report, transcript, dialog, settings, catalog(CatalogRead) }
+    enum Kind: Hashable { case commands, folders, peek, history, report, transcript, dialog, settings, catalog(CatalogRead) }
     typealias Ticket = ReadCoordinator<Kind, Request>.Ticket
 
     private let coordinator = ReadCoordinator<Kind, Request>()

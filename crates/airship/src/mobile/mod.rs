@@ -277,6 +277,9 @@ async fn connection(
         return response(&mut stream, 502, &context.routes.encode(&failed)?).await;
     }
     let mut envelope = operation(&context, &route.invocation).await;
+    if route.invocation.command == CommandId::Folders {
+        route.project_folders(&mut envelope);
+    }
     if route.report {
         reports::project(route.invocation.command, &mut envelope);
     }

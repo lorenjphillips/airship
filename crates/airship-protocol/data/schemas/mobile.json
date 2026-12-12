@@ -87,6 +87,18 @@
       "required": ["target", "revision", "message_ids"],
       "additionalProperties": false
     },
+    "query_folders": {
+      "type": "object",
+      "description": "Percent-decode UTF-8 values once. Limits count decoded bytes. No repeated fields or control characters.",
+      "properties": {
+        "host": {"$ref":"#/$defs/snapshot_host_id"},
+        "path": {"type":"string","maxLength":512,"pattern":"^(?:/|~(?:/|$))"},
+        "prefix": {"type":"string","maxLength":128,"pattern":"^[^/]*$"},
+        "limit": {"type":"string","pattern":"^(?:[1-9][0-9]?|100)$"}
+      },
+      "required": ["host","path","prefix","limit"],
+      "additionalProperties": false
+    },
     "query_transcript": {
       "type": "object",
       "description": "Percent-decode UTF-8 values once. Limits count decoded bytes. No blank values, control characters or repeated keys. Use one selector at most.",
@@ -247,6 +259,7 @@
         "dialog-read",
         "dialog-reply",
         "launch-read",
+        "folders-read",
         "queue-write",
         "live-settings",
         "transcript",
@@ -643,6 +656,12 @@
     "GET /v1/status": {
       "command": "status --host all --json",
       "response": "#/$defs/status_envelope"
+    },
+    "GET /v1/folders": {
+      "group": "folders-read",
+      "command": "folders",
+      "query": "#/$defs/query_folders",
+      "data": "folders"
     },
     "GET /v1/launch-options": {
       "group": "launch-read",
