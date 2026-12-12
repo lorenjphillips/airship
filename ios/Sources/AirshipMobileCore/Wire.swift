@@ -247,6 +247,12 @@ public struct UnitReference: Hashable, Sendable, Identifiable {
         if unitID == nil { hasher.combine(unit) }
     }
 
+    func matchesPeekResponse(unit returned: String?, host source: String?) -> Bool {
+        if matchesResponse(unit: returned, host: source, allowName: false) { return true }
+        guard unitID == nil, source == host, let returned else { return false }
+        return matches(returned, "^u-[0-9a-f]{32}$")
+    }
+
     func matchesResponse(unit returned: String?, host source: String?, allowName: Bool) -> Bool {
         guard source == nil || source == host else { return false }
         guard let returned else { return unitID == nil }

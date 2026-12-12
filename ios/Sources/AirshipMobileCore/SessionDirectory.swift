@@ -33,9 +33,11 @@ public struct SessionItem: Identifiable, Sendable {
     public let depth: Int
     public let childCount: Int
     fileprivate let parent: UnitReference?
+}
 
-    fileprivate func matches(_ query: String) -> Bool {
-        [unit.visibleTitle, unit.displayName, unit.roleLabel, unit.runtime, unit.summary]
+private extension UnitStatus {
+    func matches(_ query: String) -> Bool {
+        [visibleTitle, displayName, roleLabel, runtime, summary]
             .contains { $0?.localizedCaseInsensitiveContains(query) == true }
     }
 }
@@ -73,7 +75,7 @@ public struct SessionSection: Identifiable, Sendable {
               host.id?.localizedCaseInsensitiveContains(query) != true else { return self }
         func matches(_ items: [SessionItem]) -> [SessionItem] {
             var visible = Set<UnitReference>()
-            for item in items.reversed() where visible.contains(item.id) || item.matches(query) {
+            for item in items.reversed() where visible.contains(item.id) || item.unit.matches(query) {
                 visible.insert(item.id)
                 if let parent = item.parent { visible.insert(parent) }
             }
@@ -82,7 +84,7 @@ public struct SessionSection: Identifiable, Sendable {
         var result = self
         result.sessions = matches(sessions)
         result.lanes = matches(lanes)
-        result.unavailable = unavailable.filter { $0.visibleTitle.localizedCaseInsensitiveContains(query) }
+        result.unavailable = unavailable.filter { $0.matches(query) }
         return result.sessions.isEmpty && result.lanes.isEmpty && result.unavailable.isEmpty ? nil : result
     }
 }
@@ -155,8 +157,9 @@ private struct SessionTree {
         let accepted = Set(valid)
         unavailable = units.indices.filter { !accepted.contains($0) }.map { units[$0] }
         let ranks = ["orchestrator": 0, "lane": 1, "agent": 2]
-        func order(_ index: Int) -> (Int, String) {
-            (ranks[units[index].role ?? "agent", default: 3], units[index].displayName)
+        func order(_ index: Int) -> (Int, String, String) {
+            let unit = units[index]
+            return (ranks[unit.role ?? "agent", default: 3], unit.visibleTitle, unit.displayName)
         }
         let ordered = valid.sorted { order($0) < order($1) }
         var parents: [Int: Int] = [:]

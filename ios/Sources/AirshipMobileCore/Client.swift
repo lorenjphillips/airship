@@ -152,7 +152,7 @@ public struct MobileClient: Sendable {
     }
     public func peek(_ target: UnitReference) async throws -> ReadResult<PeekData> {
         let result: ReadResult<PeekData> = try await request("peek", command: "peek", target: target.id)
-        guard target.matchesResponse(unit: result.value.unit, host: result.value.host, allowName: false) else {
+        guard target.matchesPeekResponse(unit: result.value.unit, host: result.value.host) else {
             throw MobileError(.invalidResponse, "Output belongs to a different session.")
         }
         return result

@@ -51,6 +51,7 @@ struct MobileChecks {
         await run("redirect refusal", client.testEveryRedirectIsRefusedAndWritesAreNeverRetried)
         await run("uncertain writes without retry", client.testUnknownWriteOutcomeDoesNotRetry)
         await run("response validation", client.testReadRejectsWrongSchemaOriginAndOversizedResponse)
+        await run("name-only peek identity", client.testPeekAcceptsNameAndInternalIDForNameOnlyStatusRow)
         await run("input validation before request", client.testValidationDoesNotIssueARequest)
         await run("bridge UTF-8 text boundary", client.testBridgeTextLimitAcceptsExactUTF8Boundary)
         await run("answer receipt identity and delivery", client.testAnswerRequiresMatchingAnsweredDecisionAndKnownDelivery)

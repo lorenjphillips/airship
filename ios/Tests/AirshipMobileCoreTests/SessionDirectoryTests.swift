@@ -13,22 +13,22 @@ struct SessionDirectoryTests {
         {"hosts":[{"id":"box-a","reachable":true,"units":[
           {"name":"check-ui","parent":"box-a:u-task"},
           {"name":"task","unit_id":"u-task","parent":"u-main","role":"lane"},
-          {"name":"loop-b","parent":"loop-a","role":"lane"},
+          {"name":"loop-b","parent":"loop-a","role":"lane","title":"Maintenance"},
           {"name":"remote","parent":"box-b:u-main","role":"lane"},
           {"name":"unowned","parent":"agent","role":"lane"},
           {"name":"child","parent":"box-a:unowned"},
           {"name":"main","unit_id":"u-main","role":"orchestrator","parent":"agent","title":"Fresh design"},
           {"name":"agent","title":"  ","reason":"","last_message":"Ready"},
           {"name":"self","parent":"self","role":"lane"},
-          {"name":"lost","parent":"missing","role":"lane"},
-          {"name":"loop-a","parent":"loop-b","role":"lane"}
+          {"name":"lost","parent":"missing","role":"lane","title":"Before maintenance"},
+          {"name":"loop-a","parent":"loop-b","role":"lane","title":"Maintenance"}
         ]},{"id":"box-b","units":[{"name":"main","unit_id":"u-main","role":"orchestrator"}]}]}
         """#)
         let section = try require(directory.sections.first)
         try expectEqual(section.sessions.map(\.id.unit), ["main", "task", "check-ui", "agent"])
         try expectEqual(section.sessions.map(\.depth), [0, 1, 2, 0])
         try expectEqual(section.sessions.map(\.childCount), [1, 1, 0, 0])
-        try expectEqual(section.lanes.map(\.id.unit), ["loop-a", "loop-b", "lost", "remote", "self", "unowned", "child"])
+        try expectEqual(section.lanes.map(\.id.unit), ["lost", "loop-a", "loop-b", "remote", "self", "unowned", "child"])
         try expectEqual(section.lanes.map(\.depth), [0, 0, 0, 0, 0, 0, 1])
         try expectEqual(section.sessions.first?.unit.visibleTitle, "Fresh design")
         try expectEqual(section.sessions.first?.unit.subtitle(on: "box-a"), "Orchestrator · main · box-a")
@@ -45,7 +45,8 @@ struct SessionDirectoryTests {
           {"name":"a","unit_id":"u-same"},{"name":"b","unit_id":"u-same"},
           {"name":"c","unit_id":"bad:%2"},{"name":"d","host":"box-b"},
           {"name":"e","id":"box-b:e"},{"name":"f","unit_id":"g"},{"name":"g"},
-          {"name":"h","activity":"needs_you"},{"name":"h"},
+          {"name":"ambiguous-job","title":"Review deployment","role":"lane","runtime":"stub","reason":"Pending approval","activity":"needs_you"},
+          {"name":"ambiguous-job","title":"Check tests"},
           {"id":"box-a:valid","title":42,"future":true}
         ]},{"id":"box-b","units":[{"name":"one"}]},{"id":"box-b","units":[{"name":"two"}]}]}
         """#)
@@ -56,6 +57,13 @@ struct SessionDirectoryTests {
         try expectNil(directory.host("box-b"))
         try expectNil(directory.unit(UnitReference(host: "box-b", unit: "one")))
         try expectEqual(Set(directory.sections.map(\.id)).count, 3)
+        var state = SessionListState()
+        for query in ["REVIEW DEPLOYMENT", "LANE", "STUB", "PENDING APPROVAL"] {
+            state.query = query
+            try expectEqual(state.sections(in: directory).flatMap(\.unavailable).map(\.visibleTitle), ["Review deployment"])
+        }
+        state.query = "AMBIGUOUS-JOB"
+        try expectEqual(state.sections(in: directory).flatMap(\.unavailable).map(\.visibleTitle), ["Review deployment", "Check tests"])
     }
 
     func testDisclosureAndSearch() async throws {
