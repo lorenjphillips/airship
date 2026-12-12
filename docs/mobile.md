@@ -208,8 +208,8 @@ The `dialog` envelope includes `data.unit_id`, the current name in `unit`, the
 and `choices`. These are the permitted **one-based** indices into the original
 `blocked.options`. Keep their numbering even when an intervening option is unavailable.
 A null `blocked` means the dialog closed. Only screen-backed permission and question
-menus support review. Leave login, trust, bypass, pickers, persistent permissions
-and unfamiliar permission labels on the computer.
+menus support review. Leave login, trust, bypass, pickers, free-text responses,
+persistent permissions and unfamiliar permission labels on the computer.
 
 Submit this exact set of JSON string fields to `POST /v1/dialog/reply` after review.
 

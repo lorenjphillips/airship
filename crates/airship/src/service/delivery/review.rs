@@ -12,8 +12,16 @@ fn allowed(kind: &str, label: &str) -> bool {
     let label: String = label.chars().filter(|c| !c.is_whitespace()).collect();
     let label = label.to_lowercase();
     let label = label
-        .strip_suffix("(y)")
-        .or_else(|| label.strip_suffix("(n)"))
+        .strip_suffix(')')
+        .and_then(|s| s.rsplit_once('('))
+        .filter(|(_, key)| {
+            key.len() == 1
+                || matches!(
+                    *key,
+                    "esc" | "escape" | "enter" | "return" | "space" | "tab"
+                )
+        })
+        .map(|(text, _)| text)
         .unwrap_or(&label);
     if matches!(
         label,
@@ -26,15 +34,22 @@ fn allowed(kind: &str, label: &str) -> bool {
             | "no,cancel"
             | "deny"
             | "cancel"
-    ) || label.starts_with("no,andtell") && label.ends_with("whattododifferently")
+    ) || label.starts_with("no,andtell") && label.contains("whattododifferently")
     {
         return true;
     }
     kind == "question"
         && !label.is_empty()
-        && !["allow", "approve", "grant"]
-            .iter()
-            .any(|prefix| label.starts_with(prefix))
+        && ![
+            "allow",
+            "approve",
+            "grant",
+            "typesomething",
+            "typeyouranswer",
+            "chataboutthis",
+        ]
+        .iter()
+        .any(|prefix| label.starts_with(prefix))
         && ![
             "always",
             "askagain",
@@ -186,6 +201,72 @@ mod tests {
     }
 
     #[test]
+    fn permission_approval_and_denial_require_the_reviewed_fingerprint() -> Result<(), &'static str>
+    {
+        use airship_engine::runtimes::{claude, codex};
+
+        for (detect, denial) in [
+            (
+                claude::screen::detect as fn(&str, i64) -> Option<Blocked>,
+                "No, and tell Claude what to do differently (esc)",
+            ),
+            (
+                codex::screen::detect,
+                "No, and tell Codex what to do differently (esc)",
+            ),
+            (codex::screen::detect, "No (esc)"),
+            (
+                claude::screen::detect,
+                "No, and tell the agent what to do differently instead of running it",
+            ),
+        ] {
+            let frame = format!(
+                "Run this step?\n❯ 1. Yes, proceed (y)\n  2. Yes, and don't ask again\n  3. {denial}\nEsc to cancel\n"
+            );
+            let prompt = detect(&frame, 1).ok_or("missing permission menu")?;
+            let page = check(&request("read", None), Some(&prompt)).map_err(|_| "review failed")?;
+            assert_eq!(page["choices"], json!([1, 3]), "{denial}");
+            let changed = detect(&frame.replace("this step", "another step"), 2)
+                .ok_or("missing changed menu")?;
+            for index in [1, 3] {
+                let mut write = request("permission", Some(index));
+                write
+                    .arguments
+                    .insert("fingerprint".into(), page["blocked"]["fingerprint"].clone());
+                assert!(check(&write, Some(&prompt)).is_ok());
+                let failure = check(&write, Some(&changed))
+                    .err()
+                    .ok_or("accepted stale reply")?;
+                assert_eq!(failure.code, "dialog_changed");
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn question_choices_skip_free_text_without_renumbering() -> Result<(), ErrorRecord> {
+        let mut current = prompt();
+        current.kind = "question".into();
+        current.options = vec![
+            "Blue".into(),
+            "Type something.".into(),
+            "Chat about this".into(),
+            "Green".into(),
+        ];
+        let page = check(&request("read", None), Some(&current))?;
+        assert_eq!(page["choices"], json!([1, 4]));
+        for index in [2, 3] {
+            let reply = check(&request("question", Some(index)), Some(&current));
+            assert_eq!(
+                reply.err().map(|e| e.code),
+                Some("dialog_unanswerable".into())
+            );
+        }
+        check(&request("question", Some(4)), Some(&current))?;
+        Ok(())
+    }
+
+    #[test]
     fn stale_or_closed_choices_return_current_evidence() -> Result<(), &'static str> {
         let write = request("permission", Some(3));
         let mut changed = prompt();
@@ -225,6 +306,8 @@ mod tests {
             let write = request(kind, Some(2));
             for label in [
                 "Always allow",
+                "Allow (always)",
+                "Yes (for this session)",
                 "Approve everything",
                 "Accept all",
                 "Allow for this project",
