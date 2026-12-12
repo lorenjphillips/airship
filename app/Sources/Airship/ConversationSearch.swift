@@ -62,7 +62,8 @@ struct FeedMatch: Equatable { var event: String; var range: NSRange }
     var query = ""
     var fieldFocused = false
     var focus = 0
-    var matches: [FeedMatch] = []
+    var matches: [FeedMatch] = [] { didSet { matchedEvents = Set(matches.map(\.event)) } }
+    private(set) var matchedEvents: Set<String> = []
     var selected = 0
     var revision = 0
     var earlier = false
@@ -166,7 +167,7 @@ struct ConversationFindBar: View {
                 SearchResults(search: find.history, query: find.query, host: term.host, compact: true, more: {
                     Task { await find.history.run(store: store, target: term, more: true) }
                 }) { hit in store.openHistoryHit(hit) }
-                .frame(maxHeight: Space.scaled(180))
+                .frame(height: Space.scaled(180))
             }
         }.padding(.horizontal, Space.x16).padding(.vertical, Space.x8).background(P.surface)
             .overlay(alignment: .bottom) { Rectangle().fill(P.border).frame(height: 1) }

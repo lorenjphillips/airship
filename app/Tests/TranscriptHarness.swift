@@ -24,31 +24,56 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let history = ChatHistory()
         history.replace(TranscriptPage(session_id: "session", events: events("tail", 200), before: "t1.scope.1000", cursor: "t1.scope.9000.9000"))
         precondition(history.before == "t1.scope.1000" && history.session == "session")
-        for event in events("live", 350) { history.apply([event]) }
-        precondition(history.items.count == 550 && history.items.first?.id == "tail-0" && history.before == "t1.scope.1000", "rows are never dropped without a page token for the new top")
-        precondition(history.wantsAnchor, "an oversized live window asks for a fresh page token")
-        history.anchorRequested()
-        precondition(!history.wantsAnchor, "one request is outstanding at a time")
-        history.anchor(TranscriptPage(session_id: "session", events: events("other", 400), before: "t1.scope.7000"))
-        precondition(history.items.count == 550 && history.before == "t1.scope.1000", "a page that does not line up with the rows changes nothing")
-        let top = history.items[150].id
+        for event in events("live", 5000) {
+            history.apply([event])
+            precondition(history.items.count <= ChatHistory.limit + ChatHistory.slack)
+        }
+        precondition(history.canPage && history.recoveryAnchor != nil, "a missing page token cannot prevent bounded retention")
+        precondition(history.earlierArguments == ["--around", history.items.first!.id], "recover paging from the retained event, never invent a cursor")
+        let top = history.items.suffix(400).first!.id
         history.anchor(TranscriptPage(session_id: "session", events: history.items.suffix(400).map(\.event), before: "t1.scope.5000"))
-        precondition(history.items.count == 400 && history.items.first?.id == top && history.before == "t1.scope.5000", "the window trims to the refreshed page and keeps its token")
+        precondition(history.items.count == 400 && history.items.first?.id == top && history.before == "t1.scope.5000")
+        precondition(history.recoveryAnchor == nil && history.earlierArguments == ["--before", "t1.scope.5000"])
         history.browse()
-        let older = TranscriptPage(session_id: "session", events: events("older", 100), before: "t1.scope.4000")
-        history.apply(older.events ?? [], earlier: true); history.before = older.before; history.learn(older)
-        precondition(history.items.count == 500 && history.items.first?.id == "older-0" && history.before == "t1.scope.4000", "loading older history keeps every row")
+        history.scrollAnchor = top
+        for index in 0..<50 {
+            let older = TranscriptPage(session_id: "session", events: events("older-\(index)", 100), before: "t1.scope.\(index)")
+            history.prepend(older)
+            precondition(history.items.count <= 500 && history.items.first?.id == "older-\(index)-0")
+            precondition(history.before == older.before && history.recoveryAnchor == nil)
+        }
+        precondition(history.needsLatest, "paging evicts the distant tail and requires a fresh latest page")
+        let browsed = history.items.map(\.id)
+        for event in events("waiting", 1000) { history.apply([event]) }
+        precondition(history.pending == 400 && history.items.map(\.id) == browsed)
         history.follow()
-        precondition(history.items.count == 400 && history.items.first?.id == top && history.before == "t1.scope.5000", "returning to latest trims back to a known page boundary")
+        precondition(history.browsing, "automatic bottom tracking must not splice a noncontiguous tail onto older history")
+        history.resume()
+        history.reconcile(TranscriptPage(session_id: "session", events: events("latest", 200), before: "t1.scope.latest"))
+        precondition(!history.needsLatest && !history.browsing && history.pending == 0 && history.items.first?.id == "latest-0")
         history.browse()
-        let again = TranscriptPage(session_id: "session", events: events("again", 100), before: nil)
-        history.apply(again.events ?? [], earlier: true); history.before = again.before; history.learn(again)
-        history.follow()
-        precondition(history.items.count == 400 && history.before == "t1.scope.5000", "the start of the transcript can be paged in again after a trim")
+        history.prepend(TranscriptPage(session_id: "session", events: events("start", 100)))
+        precondition(!history.canPage, "reaching the beginning clears the earlier control")
+        history.apply(events("batch", 1000))
+        precondition(history.needsLatest && history.pending == 400, "a single overflowing batch also requires a fresh tail")
+        let bounded = ChatHistory()
+        bounded.replace(TranscriptPage(session_id: "session", events: events("base", 400)))
+        bounded.learn(TranscriptPage(events: Array(bounded.items.dropFirst().map(\.event)), before: "t1.scope.near-start"))
+        bounded.toggle("base-0")
+        bounded.apply(events("burst", 400))
+        precondition(bounded.items.count <= 500 && bounded.expanded.isEmpty && bounded.gaps.count == bounded.items.count,
+                     "an insufficient known boundary cannot defeat the hard cap or retain evicted row metadata")
+        precondition(bounded.recoveryAnchor == bounded.items.first?.id)
+        let retained = bounded.items[0]
+        bounded.browse()
+        bounded.prepend(TranscriptPage(events: events("recovered", 50) + bounded.items.prefix(51).map(\.event), before: "t1.scope.recovered"))
+        precondition(bounded.items[50] === retained && bounded.items.first?.id == "recovered-0")
+        precondition(Set(bounded.items.map(\.id)).count == bounded.items.count && bounded.recoveryAnchor == nil)
+        precondition(bounded.earlierArguments == ["--before", "t1.scope.recovered"], "overlapping around pages resume ordinary opaque-token paging")
         let epoch = history.epoch
         history.reset()
         precondition(history.epoch != epoch && history.session == nil && history.before == nil && !history.wantsAnchor)
-        print("Opaque transcript cursors page and trim without dropping rows.")
+        print("Bounded transcript windows recover opaque cursors and reload evicted tails.")
     }
 
     @MainActor static func rowInvalidation() {
@@ -56,6 +81,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         history.apply([TranscriptEvent(id: "stream", kind: "assistant", text: "Before"), TranscriptEvent(id: "stable", kind: "user", text: "Unchanged")])
         let identities = history.items.map(ObjectIdentifier.init)
         let changed = DispatchSemaphore(value: 0)
+        withObservationTracking { _ = history.gaps } onChange: { preconditionFailure("a text delta invalidated cached spacing") }
         withObservationTracking { _ = history.items } onChange: { preconditionFailure("a delta republished the row collection") }
         withObservationTracking { _ = history.items.map(\.kind) } onChange: { preconditionFailure("a text delta invalidated row spacing") }
         withObservationTracking { _ = history.items[1].event } onChange: { preconditionFailure("a delta invalidated another row") }
@@ -64,7 +90,15 @@ final class PreparationHeartbeat: @unchecked Sendable {
         precondition(changed.wait(timeout: .now()) == .success)
         precondition(history.items.map(ObjectIdentifier.init) == identities)
         precondition(history.items[0].event.text == "After **streaming**")
-        print("Transcript deltas invalidate only their persistent row")
+        precondition(history.gaps["stream"] == 24 && history.gaps["stable"] == 20)
+        let rhythm = ChatHistory()
+        rhythm.apply([TranscriptEvent(id: "a", kind: "tool"), TranscriptEvent(id: "b", kind: "thinking")])
+        precondition(rhythm.gaps["a"] == 6 && rhythm.gaps["b"] == 12)
+        rhythm.apply([TranscriptEvent(id: "b", kind: "user")])
+        precondition(rhythm.gaps["a"] == 24 && rhythm.gaps["b"] == 20)
+        rhythm.reset()
+        precondition(rhythm.gaps.isEmpty)
+        print("Transcript deltas invalidate only their persistent row; spacing follows kind changes")
     }
 
     static func incrementalMarkdown() {

@@ -173,7 +173,6 @@ import Observation
     private var automaticResets = 0
     private var reads: [UUID: Task<Envelope, Never>] = [:]
     private var queueSnapshots: [String: MessageQueue] = [:]
-
     private func read(_ args: [String], host: String, store: AirshipStore) async -> Envelope {
         let id = UUID()
         let task = Task { await store.cli.run(args, host: host) }
@@ -347,19 +346,19 @@ import Observation
         } else { rejectRead(result) }
     }
     func latest(_ target: TermTarget, store: AirshipStore) async {
-        if contextSession != nil { store.historyHit = nil; await open(target, store: store); return }
+        if contextSession != nil || history.needsLatest { store.historyHit = nil; history.resume(); await open(target, store: store); return }
         history.follow(); observeInputs(target: target)
     }
     func earlier(_ target: TermTarget, store: AirshipStore) async {
-        guard !paging, let before = history.before, store.sessionSurfaceVisible else { return }
+        guard !paging, history.canPage, store.sessionSurfaceVisible else { return }
         paging = true; history.browse(); let active = token
-        let args = ["transcript", requestTarget(target, store: store), "--tail", "100", "--before", before] + ((contextSession ?? transcriptSession).map { ["--session", $0] } ?? [])
+        let args = ["transcript", requestTarget(target, store: store), "--tail", "100"] + history.earlierArguments + ((contextSession ?? transcriptSession).map { ["--session", $0] } ?? [])
         let result = await read(args, host: target.host, store: store)
         guard active == token else { return }
         paging = false
         if result.succeeded, let page = result.data(as: TranscriptPage.self) {
             guard accepts(page, target: target, store: store) else { return }
-            history.apply(page.events ?? [], earlier: true); history.before = page.before; history.learn(page); failure = nil
+            history.prepend(page); failure = nil
         } else { rejectRead(result); command = args }
     }
     func full(_ event: TranscriptEvent, target: TermTarget, store: AirshipStore) async {

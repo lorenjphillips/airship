@@ -80,6 +80,33 @@ import Foundation
                 try await until { children().allSatisfy { kill($0, 0) != 0 } }
             }
             try FileManager.default.removeItem(at: loss)
+            for fromSearch in [true, false] {
+                await store.chat.open(target, store: store)
+                try await until { !store.chat.loading && store.chat.history.items.contains { $0.id == "original" } }
+                if fromSearch {
+                    let hit = HistoryHit(host: "box-a", unit: unit.unit_id!, session_id: unit.session_id!, event_id: "original", snippet: "Original reply")
+                    store.historyHit = hit
+                    let reading = Task { await store.chat.showHit(hit, target: target, store: store) }
+                    try await until { runner.pending != nil }
+                    runner.pending?.resume(returning: .success(.object(page))); runner.pending = nil
+                    await reading.value
+                    try check(store.chat.contextSession == unit.session_id && store.chat.history.browsing, "Current-session search enters browsing context")
+                }
+                for batch in 0..<6 {
+                    let reading = Task { await store.chat.earlier(target, store: store) }
+                    try await until { runner.pending != nil }
+                    var older = identity
+                    older["before"] = .string("earlier-\(batch)")
+                    older["events"] = .array((0..<100).map { .object(["id": .string("older-\(batch)-\($0)"), "kind": .string("assistant"), "text": .string("Earlier reply")]) })
+                    runner.pending?.resume(returning: .success(.object(older))); runner.pending = nil
+                    await reading.value
+                }
+                try check(store.chat.history.needsLatest && store.chat.history.browsing && !store.chat.history.items.contains { $0.id == "original" }, "Backward paging evicts the live tail")
+                await store.chat.latest(target, store: store)
+                try await until { !store.chat.loading }
+                try check(store.chat.failure == nil && store.chat.contextSession == nil && store.historyHit == nil, "Return to latest clears search context")
+                try check(!store.chat.history.browsing && !store.chat.history.needsLatest && store.chat.history.pending == 0 && store.chat.history.items.map(\.id) == ["original"], "Return to latest replaces evicted history with the fresh current-session tail")
+            }
             for method in ["earlier", "full-event", "full-page", "hit"] {
                 await store.chat.open(target, store: store)
                 try await until { store.chat.history.items.contains { $0.id == "original" } }

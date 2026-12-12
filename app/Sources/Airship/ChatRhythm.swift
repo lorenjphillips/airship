@@ -1,27 +1,5 @@
 import SwiftUI
 
-enum ChatRhythm {
-    static func gap(after kind: String?, before next: String?) -> CGFloat {
-        let step = kind == "tool" || kind == "thinking"
-        let nextStep = next == "tool" || next == "thinking"
-        guard let next else { return Space.scaled(step ? 12 : 20) }
-        if kind == "user" || next == "user" { return Space.scaled(24) }
-        if kind == "notice" || next == "notice" { return Space.scaled(16) }
-        if step && nextStep { return Space.scaled(6) }
-        if step || nextStep { return Space.scaled(14) }
-        return Space.scaled(18)
-    }
-
-    static func gaps(_ items: [ChatItem]) -> [String: CGFloat] {
-        var result: [String: CGFloat] = [:]
-        result.reserveCapacity(items.count)
-        for (index, item) in items.enumerated() {
-            result[item.id] = gap(after: item.kind, before: index + 1 < items.count ? items[index + 1].kind : nil)
-        }
-        return result
-    }
-}
-
 struct PendingInputRow: View {
     let text: String
     let attachments: [String]
