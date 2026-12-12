@@ -12,6 +12,7 @@
   },
   "context":{"antigravity":{"limit":null,"limit_pct":null},"claude":{"limit":null,"limit_pct":70},"codex":{"limit":null,"limit_pct":null}},
   "tiers":{},
+  "role_tiers":{},
   "decisions":{"max_open":5,"max_open_external":20,"keep_days":90},
   "notify":{"desktop":"auto","command":null,"command_level":"normal"},
   "tick":{"every_minutes":10,"fast_seconds":60,"restart_after_minutes":30,"max_restarts":3},

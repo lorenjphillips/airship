@@ -1,4 +1,4 @@
-use airship_engine::framework::{EntryPoint, Failure, hooks};
+use airship_engine::framework::{EntryPoint, Failure, Loader, hooks};
 use airship_framework_default::native::{self, Host, Output};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -20,6 +20,21 @@ use std::time::{Duration, Instant};
 const LIMIT: u64 = 1024 * 1024;
 static WORKERS: AtomicUsize = AtomicUsize::new(0);
 static NEXT: AtomicU64 = AtomicU64::new(0);
+
+pub(crate) fn loader<'a>(home: &'a Path, config: &Value, strict: bool) -> Loader<'a> {
+    let mut loader = Loader::new(home);
+    loader.bundled = airship_framework_default::RESOURCES
+        .iter()
+        .map(|resource| (resource.path, resource.bytes))
+        .collect();
+    loader.native_modes = airship_framework_default::NATIVE_MODES
+        .iter()
+        .copied()
+        .collect();
+    loader.setting_overrides = config["framework_settings"].clone();
+    loader.strict = strict;
+    loader
+}
 
 pub fn invocation(
     entry: &EntryPoint,

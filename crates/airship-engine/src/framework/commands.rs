@@ -1,24 +1,87 @@
-use super::{Framework, Loader};
+use super::{Framework, Loader, Tier};
 use crate::config::document::error;
 use airship_protocol::public::ErrorRecord;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub fn role_tiers(framework: &Framework, config: &Value) -> BTreeMap<String, String> {
+    let mut defaults = BTreeMap::new();
+    for (name, role) in &framework.roles {
+        if let Some(tier) = &role.tier {
+            defaults.insert(name.clone(), tier.clone());
+        }
+    }
+    for (name, tier) in config["role_tiers"].as_object().into_iter().flatten() {
+        if let Some(tier) = tier.as_str() {
+            defaults.insert(name.clone(), tier.to_owned());
+        }
+    }
+    defaults
+}
 
 pub fn roles(framework: &Framework, config: &Value) -> Vec<Value> {
+    let defaults = role_tiers(framework, config);
     framework.role_order.iter().filter_map(|name| {
         let role = framework.roles.get(name)?;
         let fields = &role.fields;
         let runtime = role.runtime.clone().or_else(|| config["defaults"][format!("{}_runtime", role.kind)].as_str().map(str::to_owned));
-        Some(json!({"name":name,"kind":role.kind,"summary":role.summary,"ref":fields.get("ref").cloned().unwrap_or_else(||json!({"type":"none","pattern":null,"help":""})),"flags":fields.get("flags").cloned().unwrap_or_else(||json!([])),"default_tier":role.tier,"weight":fields.get("weight"),"runtime":runtime,"requires_unattended":fields.get("requires_unattended").and_then(Value::as_str).unwrap_or("no")}))
+        Some(json!({"name":name,"kind":role.kind,"summary":role.summary,"ref":fields.get("ref").cloned().unwrap_or_else(||json!({"type":"none","pattern":null,"help":""})),"flags":fields.get("flags").cloned().unwrap_or_else(||json!([])),"default_tier":defaults.get(name),"weight":fields.get("weight"),"runtime":runtime,"requires_unattended":fields.get("requires_unattended").and_then(Value::as_str).unwrap_or("no")}))
     }).collect()
 }
 
+pub fn tier_order(framework: &Framework, config: &Value) -> Vec<String> {
+    let mut order = framework.tier_order.clone();
+    order.extend(
+        config["tiers"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter(|(name, _)| !framework.tiers.contains_key(*name))
+            .map(|(name, _)| name.clone()),
+    );
+    order
+}
+
+pub fn tier(framework: &Framework, config: &Value, name: &str) -> Result<Tier, ErrorRecord> {
+    let Some(overlay) = config["tiers"].get(name) else {
+        return framework
+            .require_tier(name)
+            .cloned()
+            .map_err(|e| error(&e.code, e.message));
+    };
+    let mut tier = framework.tiers.get(name).cloned().unwrap_or_default();
+    if let Some(usage) = overlay["use"].as_str() {
+        tier.usage = usage.into();
+    }
+    for (runtime, value) in overlay["effort"].as_object().into_iter().flatten() {
+        if let Some(effort) = value.as_str() {
+            tier.effort.insert(runtime.clone(), effort.into());
+        }
+    }
+    Ok(tier)
+}
+
+pub fn tier_listing(framework: &Framework, config: &Value) -> Value {
+    let order = tier_order(framework, config);
+    let mut listing = json!({"default":framework.document["tiers"]["default"], "order":order, "tiers":tiers(framework,config), "role_tiers":role_tiers(framework,config)});
+    if order.len() > airship_protocol::tiers::MAX_TIERS {
+        listing["warnings"] = json!([{
+            "code":"tier_limit_exceeded",
+            "message":format!("{} effective tiers exceed the limit of 32", order.len()),
+            "hint":"Reset role references and remove unused custom tiers with airship tiers rm NAME."
+        }]);
+    }
+    listing
+}
+
 pub fn tiers(framework: &Framework, config: &Value) -> Vec<Value> {
-    framework
-        .tier_order
+    tier_order(framework, config)
         .iter()
         .filter_map(|name| {
-            let tier = framework.tiers.get(name)?;
+            let tier = tier(framework, config, name).ok()?;
+            let overlay = &config["tiers"][name];
+            let source = if overlay.is_null() { "framework" } else if framework.tiers.contains_key(name) { "override" } else { "config" };
+            let options = overlay.get("options").cloned().unwrap_or_else(||json!([]));
             let mut runtimes = BTreeSet::new();
             runtimes.extend(
                 config["models"]
@@ -30,13 +93,15 @@ pub fn tiers(framework: &Framework, config: &Value) -> Vec<Value> {
             runtimes.extend(tier.effort.keys().map(String::as_str));
             runtimes.extend(tier.model.keys().map(String::as_str));
             runtimes.extend(
-                config["tiers"][name]
+                overlay
                     .as_object()
                     .into_iter()
                     .flatten()
                     .map(|(key, _)| key.as_str()),
             );
-            runtimes.remove("*");
+            for field in ["*", "effort", "use", "options"] {
+                runtimes.remove(field);
+            }
             let mut effort = json!({});
             let mut model = json!({});
             for runtime in runtimes {
@@ -56,7 +121,7 @@ pub fn tiers(framework: &Framework, config: &Value) -> Vec<Value> {
                         .unwrap_or_else(|| config["models"][runtime]["default"][field].clone());
                 }
             }
-            Some(json!({"name":name,"use":tier.usage,"effort":effort,"model":model}))
+            Some(json!({"name":name,"use":tier.usage,"effort":effort,"model":model,"options":options,"source":source}))
         })
         .collect()
 }

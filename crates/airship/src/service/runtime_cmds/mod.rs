@@ -141,9 +141,26 @@ pub(super) async fn probe_argv(
     cwd: Option<&Path>,
 ) -> Result<airship_engine::host::probe::Output, ErrorRecord> {
     let (launcher, executable) = probe_context(service)?;
-    let spec = airship_engine::host::probe::Spec {
+    let spec = probe_spec(argv, adapter, kind, cwd.unwrap_or(&service.home));
+    airship_engine::host::probe::run(launcher.server.clone(), &launcher.paths, &executable, spec)
+        .await
+        .map_err(|_| {
+            error(
+                "not_ready",
+                "managed runtime probe failed; a running managed server is required",
+            )
+        })
+}
+
+pub(super) fn probe_spec(
+    argv: Vec<String>,
+    adapter: ReadAdapter,
+    kind: &str,
+    cwd: &Path,
+) -> airship_engine::host::probe::Spec {
+    airship_engine::host::probe::Spec {
         argv,
-        cwd: cwd.unwrap_or(&service.home).to_owned(),
+        cwd: cwd.to_owned(),
         environment: adapter.login_environment(),
         timeout_ms: if kind == "status" { 8000 } else { 5000 },
         byte_limit: if kind == "roster" {
@@ -154,13 +171,5 @@ pub(super) async fn probe_argv(
         terminal: false,
         read_environment: Vec::new(),
         input: None,
-    };
-    airship_engine::host::probe::run(launcher.server.clone(), &launcher.paths, &executable, spec)
-        .await
-        .map_err(|_| {
-            error(
-                "not_ready",
-                "managed runtime probe failed; a running managed server is required",
-            )
-        })
+    }
 }

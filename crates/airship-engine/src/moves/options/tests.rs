@@ -54,6 +54,66 @@ fn unobserved_carried_percentage_warns_and_observed_window_beats_destination_ros
 }
 
 #[test]
+fn tier_option_moves_keep_effective_choices_until_explicitly_changed()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let config = json!({
+        "providers":{"relay":{"id":"relay","name":"Relay","base_url":"https://example.invalid/v1"}},
+        "tiers":{"review":{"synthetic":{"model":"legacy","effort":"low"}}},
+        "models":{"synthetic":{"default":{"provider":"relay","model":"fallback"}}}
+    });
+    let mut unit = spec()?;
+    unit.tier = Some("review".into());
+    unit.inputs.tier_option = true;
+    unit.inputs.model_source = Some("tier-option:review".into());
+    unit.inputs.effort_source = Some("tier-option:review".into());
+    unit.effort = Some("high".into());
+    unit.launch.effort = unit.effort.clone();
+    let mut moved: Spec = serde_json::from_value(json!(unit))?;
+    apply(&config, "destination", &mut moved, &json!({})).map_err(|e| e.message)?;
+    assert_eq!(moved.model, unit.model);
+    assert_eq!(moved.effort, unit.effort);
+    assert_eq!(moved.launch.model, unit.model);
+    assert_eq!(moved.launch.effort, unit.effort);
+    assert_eq!(moved.launch.provider, None);
+    let changes = json!({"model":"replacement","effort":"medium","provider":"relay"});
+    apply(&config, "destination", &mut moved, &changes).map_err(|e| e.message)?;
+    let mut next = config.clone();
+    next["models"]["synthetic"]["default"]["provider"] = json!("");
+    apply(&next, "next", &mut moved, &json!({})).map_err(|e| e.message)?;
+    assert_eq!(moved.launch.model.as_deref(), Some("replacement"));
+    assert_eq!(moved.launch.effort.as_deref(), Some("medium"));
+    assert_eq!(moved.launch.provider_id(), Some("relay"));
+    apply(&config, "next", &mut moved, &json!({"provider":""})).map_err(|e| e.message)?;
+    assert_eq!(moved.launch.provider, None);
+    Ok(())
+}
+
+#[test]
+fn tier_option_keeps_a_saved_provider_id_and_absent_effort()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::json;
+    let config = json!({
+        "providers":{"relay":{"id":"relay","name":"Relay","base_url":"https://example.invalid/v1"}},
+        "models":{"synthetic":{"default":{"provider":"","effort":"high"}}}
+    });
+    let mut unit = spec()?;
+    unit.tier = Some("review".into());
+    unit.inputs.tier_option = true;
+    unit.inputs.model_source = Some("tier-option:review".into());
+    unit.inputs.effort_source = Some("tier-option:review".into());
+    unit.launch.provider = Some(json!("relay"));
+    apply(&config, "destination", &mut unit, &json!({})).map_err(|e| e.message)?;
+    assert_eq!(unit.launch.provider_id(), Some("relay"));
+    assert_eq!(unit.launch.effort, None);
+    let missing = apply(&json!({}), "next", &mut unit, &json!({}))
+        .err()
+        .ok_or("missing destination metadata accepted")?;
+    assert_eq!(missing.code, "provider_not_found");
+    Ok(())
+}
+
+#[test]
 fn exact_window_requires_unchanged_model_and_provider() -> Result<(), Box<dyn std::error::Error>> {
     let config = serde_json::json!({"providers":{"endpoint":{"id":"endpoint","name":"Synthetic endpoint","base_url":"https://example.invalid/v1","wire_api":"responses"}},
         "models":{"synthetic":{"windows":{"other-model":400000}}}});

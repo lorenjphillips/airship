@@ -11,6 +11,7 @@ pub mod models;
 mod notification_settings;
 pub mod permissions;
 pub mod proposals;
+pub mod tiers;
 pub mod write;
 
 #[cfg(test)]
@@ -385,6 +386,7 @@ fn unknown_warnings(raw: &Value) -> Vec<Warning> {
         "models",
         "context",
         "tiers",
+        "role_tiers",
         "decisions",
         "notify",
         "titles",

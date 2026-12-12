@@ -423,6 +423,7 @@ fn known_path(parts: &[&str]) -> bool {
         }
         ["models", _, "windows", _] | ["models", _, "extra"] => true,
         ["context", _, "limit" | "limit_pct"] => true,
+        ["tiers" | "role_tiers", name] => super::tiers::valid_name(name),
         ["tiers", _, _, "model" | "effort" | "provider"] => true,
         [key] => [
             "version",
@@ -433,6 +434,7 @@ fn known_path(parts: &[&str]) -> bool {
             "models",
             "context",
             "tiers",
+            "role_tiers",
             "decisions",
             "notify",
             "titles",
@@ -756,21 +758,10 @@ fn validate_model_sections(raw: &Value, prefix: &str) -> Result<(), ErrorRecord>
             ));
         }
     }
-    for (tier, runtimes) in raw["tiers"].as_object().into_iter().flatten() {
-        if !runtimes.is_object() {
-            return Err(invalid_key(
-                &format!("{prefix}tiers.{tier}"),
-                "must be an object",
-            ));
-        }
-        for (runtime, value) in runtimes.as_object().into_iter().flatten() {
-            validate_model_record(value, &format!("{prefix}tiers.{tier}.{runtime}"))?;
-        }
-    }
-    Ok(())
+    super::tiers::validate(raw, prefix)
 }
 
-fn validate_model_record(value: &Value, key: &str) -> Result<(), ErrorRecord> {
+pub(super) fn validate_model_record(value: &Value, key: &str) -> Result<(), ErrorRecord> {
     if !value.is_object() {
         return Err(invalid_key(key, "must be an object"));
     }

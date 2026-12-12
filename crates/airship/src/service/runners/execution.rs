@@ -406,18 +406,11 @@ pub(super) async fn exec(
     {
         saved.as_ref().and_then(|step| step.provider.clone())
     } else {
-        airship_engine::runtimes::providers::resolve_id(
+        unit.spec.resolve_provider(
             &raw,
             &service.host,
             runtime_name,
-            &unit.spec.role,
-            unit.spec.tier.as_deref(),
             option(invocation, "provider"),
-            unit.spec
-                .launch
-                .provider
-                .as_ref()
-                .and_then(|value| value["id"].as_str()),
         )
     };
     let resumed = saved.as_ref().is_some_and(|step| {

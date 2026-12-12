@@ -72,7 +72,7 @@ pub struct Role {
     #[serde(flatten)]
     pub fields: BTreeMap<String, Value>,
 }
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Tier {
     #[serde(default)]
     pub effort: BTreeMap<String, String>,

@@ -61,20 +61,9 @@ pub fn apply_with_roster(
             .transpose()?,
         environment_context: None,
     };
-    let old_provider = spec
-        .launch
-        .provider
-        .as_ref()
-        .and_then(|provider| provider["id"].as_str());
-    let provider_id = crate::runtimes::providers::resolve_id(
-        config,
-        host,
-        &spec.runtime,
-        &spec.role,
-        spec.tier.as_deref(),
-        arguments.get("provider").and_then(Value::as_str),
-        old_provider,
-    );
+    let old_provider = spec.launch.provider_id();
+    let provider_id =
+        spec.resolve_provider(config, host, &spec.runtime, arguments["provider"].as_str());
     let provider_changed = provider_id.as_deref() != old_provider;
     let provider_alias_collision = old_provider
         .zip(provider_id.as_deref())
@@ -88,7 +77,7 @@ pub fn apply_with_roster(
                 crate::config::document::error("internal", "provider serialization failed")
             })?
             .or_else(|| {
-                (!provider_changed)
+                (!provider_changed && !spec.inputs.tier_option)
                     .then(|| spec.launch.provider.clone())
                     .flatten()
             })

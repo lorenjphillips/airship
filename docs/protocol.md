@@ -298,7 +298,7 @@ the schema in `output_schema`.
 | `config get` / `validate`, `repo ls`, `framework settings` | `config` | see the schema |
 | `runtimes ls`, `models ls` | `models` | see the schema |
 | `models defaults` | `models-defaults` | `{host, role_runtimes, runtimes:{<rt>:{<role>:{model, effort, ctx_window, ctx_limit, sources}}}}` |
-| `tiers ls` | `tiers` | `{default, order[], tiers:[{name, use, effort, model, source}]}` |
+| `tiers ls` | `tiers` | `{default, order[], role_tiers, tiers:[{name, use, effort, model, options[], source}]}` |
 | `role ls` | `roles` | `{roles:[role]}` |
 | `framework ls` / `show` / `diff` | `framework` | see the schema |
 | `framework describe` | `framework-describe` | `{identity, source, extends, roles[], tiers[], settings[], ticks[], warnings[]}` |
@@ -311,6 +311,51 @@ the schema in `output_schema`.
 Other schemas: `manifest` (a move bundle manifest), `config` (the `config.json` file),
 `framework` (the `framework.json` file, API 1), `hook-events` (normalized runtime hook events),
 `audit` (one `audit.jsonl` record).
+
+### Models and tiers
+
+`tiers ls --json` returns the framework default name (or null), `order` and matching rows
+in framework order followed by custom names sorted by name. `source` is `framework`,
+`override` or `config`. The `effort` and legacy `model` maps have nullable values per
+runtime. `role_tiers` maps role names to effective defaults, also shown as `role ls`
+rows' `default_tier`. Read `config get --json` for the stored `config.tiers` and
+`config.role_tiers` before editing so inherited fields stay inherited.
+
+```sh
+airship tiers set review '{"use":"inspect patches","effort":{"codex":"high"},"options":[{"runtime":"codex","model":"m-1","provider":"relay"},{"runtime":"antigravity","model":"m-2","effort":"medium"}]}'
+airship tiers role review review
+airship tiers role review
+airship tiers rm review
+```
+
+`tiers set NAME JSON` creates or replaces `tiers.NAME`. Send `definition` as a string
+containing a JSON object. A missing definition, a non-string argument or invalid JSON
+leaves the stored tier unchanged. The fields `use`, `effort` and `options` are optional.
+Include existing per-runtime records from `models use --tier NAME` to keep them.
+Both replacement and removal discard omitted records.
+Writes allow 32 effective tiers per host and 16 ordered options per tier. If a framework
+change exceeds the tier limit, `tiers ls` still lists all tiers and includes a
+`tier_limit_exceeded` entry in `data.warnings`. Each option requires
+`runtime` and `model` strings and accepts optional `provider` (ID only) and `effort`.
+`tiers role ROLE [TIER]` sets or clears `role_tiers.ROLE`. Reset or reassign references
+before removing a custom tier. `tiers rm NAME` deletes the record, restoring any framework
+definition. Local controller writes return config edit data including `key`, `value` (null on
+removal), `revision`, `pushed`, `remote_pushed` and `stale`. Reload after a successful edit.
+
+For `lane` and `start`, an explicit tier takes precedence over a resolver result, then the
+configured role default, then the framework role default. With no options, existing per-runtime
+model settings apply. Otherwise a fixed role runtime, `--runtime`, `--model` and
+`--provider` filter the list. Roles with runtime `none` cannot use ordered options
+or configured role defaults. Resuming, adopting or reparenting an existing session
+skips option selection and its account probes.
+The first installed, signed-in match on the target host wins. A custom provider also needs
+compatible metadata and a local key. Antigravity cannot report login status, so explicitly
+select it by runtime or model. Unlisted combinations fail with `invalid_value`, unavailable
+matches with `requirement_missing`. Explicit effort wins over option effort, then tier effort.
+The launch records the effective choice for both sessions and runners. A move preserves
+the selected model, effort and provider (including the runtime's own provider) unless
+explicitly overridden. Fields resolved from an option have source `tier-option:NAME`.
+The destination checks provider compatibility and its own key before accepting the move.
 
 ## 8.1 Structured transcripts
 
@@ -444,7 +489,7 @@ It returns `{decision,delivery,reason,host_id,check}`. Failed attempts retain `a
 and leave the decision open for explicit retry. Generic acceptance never executes actions.
 
 Setting changes follow the same pattern. `host set`, `config set`, `config unset`, `models use`,
-`models ctx` and a `framework settings` write made by a unit, on a non-controller host or through a delegated
+`models ctx`, `tiers set`, `tiers rm`, `tiers role` and a `framework settings` write made by a unit, on a non-controller host or through a delegated
 call are never applied directly: the controller validates the change, records a decision with
 `action:{kind:"settings.change",summary}` (the exact command) and returns
 `{proposed:true,change,decision,hint}`; with `--dry-run` it returns

@@ -39,7 +39,30 @@ pub(super) async fn apply_landing_options(
             efforts: model.efforts,
         })
         .collect();
-    moves::options::apply_with_roster(config, &service.host, spec, arguments, &models)
+    let warnings =
+        moves::options::apply_with_roster(config, &service.host, spec, arguments, &models)?;
+    if spec.inputs.tier_option
+        && let Some(provider) = &spec.launch.provider
+    {
+        let context = service
+            .units
+            .as_ref()
+            .ok_or_else(|| error("internal", "runtime context unavailable"))?;
+        let runtime = context
+            .runtimes
+            .get(&spec.runtime)
+            .ok_or_else(|| error("runtime_not_installed", "destination runtime unavailable"))?;
+        let metadata = serde_json::from_value(provider.clone()).map_err(|_| {
+            error(
+                "provider_not_found",
+                "invalid destination provider metadata",
+            )
+        })?;
+        airship_engine::runtimes::providers::require_support(runtime.read_adapter(), &metadata)?;
+        airship_engine::runtimes::providers::ensure_key(&context.launcher.paths, &metadata.id)
+            .map_err(adapter_error)?;
+    }
+    Ok(warnings)
 }
 
 pub(super) async fn destination_facts(
