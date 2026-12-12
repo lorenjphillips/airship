@@ -77,6 +77,8 @@ struct MobileChecks {
         await run("resume conflict and lost receipts", HistoryTests().testReceipts)
         await run("reviewed stop, restart and archive in demo", SessionActionTests().testLifecycle)
         await run("bound title edit and automatic reset", SessionActionTests().testTitle)
+        await run("server title receipts across turns", SessionActionTests().testTitleReceipts)
+        await run("lifecycle reviews follow process phase", SessionActionTests().testPhase)
         await run("stale reviews, lane refusal and matching undo", SessionActionTests().testRestrictions)
         await run("session refusal and uncertain receipts", SessionActionTests().testFailure)
         let usage = UsageTests()

@@ -31,7 +31,7 @@ public struct SessionReview: Identifiable, Equatable, Sendable {
     let expires = ContinuousClock.now + .seconds(300)
     public var title: String { original.title ?? "" }
     public var impact: String {
-        let interrupt = original.activity == "stopped" ? "" : "This interrupts work and may lose unsaved progress. "
+        let interrupt = original.phase == "stopped" ? "" : "This interrupts work and may lose unsaved progress. "
         switch action {
         case .title: return "Change only the conversation title. Use 1–120 characters on one line."
         case .automatic: return "Remove the manual title and let Airship choose one."
@@ -56,7 +56,7 @@ public struct SessionReview: Identifiable, Equatable, Sendable {
         case .automatic: body["clear"] = "yes"
         default:
             body["confirm"] = action.rawValue
-            body["expected_phase"] = original.activity == "stopped" ? "stopped" : "live"
+            body["expected_phase"] = original.phase
         }
         return body
     }
@@ -64,7 +64,8 @@ public struct SessionReview: Identifiable, Equatable, Sendable {
     func matches(_ unit: UnitStatus?) -> Bool {
         guard let unit, ContinuousClock.now < expires else { return false }
         return unit.session_id == original.session_id && unit.displayName == original.displayName
-            && unit.activity == original.activity && unit.title == original.title && unit.title_source == original.title_source
+            && (action.capability == .sessionTitle || unit.phase == original.phase)
+            && unit.title == original.title && unit.title_source == original.title_source
             && unit.owns_worktree == original.owns_worktree && unit.account == original.account && unit.runtime == original.runtime && unit.role == original.role
     }
 
@@ -72,13 +73,13 @@ public struct SessionReview: Identifiable, Equatable, Sendable {
         let target = source.target
         if action.capability == .sessionTitle {
             let receipt = try await client.request(CompanionRequest<TitleReceipt>.session(self, fields: fields)).value.unit
-            guard receipt["unit_id"] == target.unitID, receipt["host"] == target.host,
-                  let origin = receipt["title_source"], let title = receipt["title"] else { throw MobileError.uncertain }
+            guard receipt.unit_id == target.unitID, receipt.host == target.host else { throw MobileError.uncertain }
             if action == .automatic {
-                guard origin != "manual" else { throw MobileError.uncertain }
+                guard receipt.title_source != "manual", (receipt.title == nil) == (receipt.title_source == nil)
+                    else { throw MobileError.uncertain }
                 return "Automatic title restored"
             }
-            guard origin == "manual", title == fields["text"] else { throw MobileError.uncertain }
+            guard receipt.title_source == "manual", receipt.title == fields["text"] else { throw MobileError.uncertain }
             return "Title updated"
         }
         let receipt = try await client.request(CompanionRequest<SessionReceipt>.session(self, fields: fields)).value
@@ -102,7 +103,23 @@ public struct SessionReview: Identifiable, Equatable, Sendable {
     }
 }
 
-private struct TitleReceipt: Codable, Sendable { let unit: [String: String?] }
+private struct TitleReceipt: Codable, Sendable {
+    let unit: Unit
+
+    struct Unit: Codable, Sendable {
+        let unit_id, host: String
+        let title, title_source: String?
+
+        init(from decoder: Decoder) throws {
+            let fields = try decoder.container(keyedBy: CodingKeys.self)
+            unit_id = try fields.decode(String.self, forKey: .unit_id)
+            host = try fields.decode(String.self, forKey: .host)
+            title = try fields.decode(String?.self, forKey: .title)
+            title_source = try fields.decode(String?.self, forKey: .title_source)
+        }
+    }
+}
+
 private struct SessionReceipt: Codable, Sendable {
     struct Archive: Codable, Sendable { let host, id, unit_id, launch_id, session_id: String }
     let unit, history_id, session_id: String?
@@ -129,13 +146,14 @@ extension MobileStore {
             guard capabilities.contains(action.capability) else { return false }
             if action == .title { return true }
             if action == .automatic { return unit.title_source == "manual" }
-            guard unit.role != "lane", unit.caps?.oneshot != true, unit.pending == nil,
+            guard unit.phase == "live" || unit.phase == "stopped",
+                  unit.role != "lane", unit.caps?.oneshot != true, unit.pending == nil,
                   !session.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return false }
             if action == .restart {
-                return unit.caps?.restart == true && (unit.activity != "stopped" ||
+                return unit.caps?.restart == true && (unit.phase == "live" ||
                     host(target.host)?.units?.filter { $0.session_id == session }.count == 1)
             }
-            return action == .close || unit.activity != "stopped"
+            return action == .close || unit.phase == "live"
         }
     }
 
@@ -164,7 +182,7 @@ extension MobileStore {
     public func canUndoStop(_ source: ConversationReference) -> Bool {
         let target = source.target
         guard let stoppedSession, stoppedSession.source == source, conversation(for: target) == source,
-              ContinuousClock.now < stoppedSession.expires, let unit = unit(target), unit.activity == "stopped",
+              ContinuousClock.now < stoppedSession.expires, let unit = unit(target), unit.phase == "stopped",
               unit.session_id == stoppedSession.original.session_id, unit.account == stoppedSession.original.account,
               unit.runtime == stoppedSession.original.runtime, sessionActions(for: target).contains(.restart) else { return false }
         return true

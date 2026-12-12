@@ -38,11 +38,6 @@ pub(super) const STOP_OR_CLOSE: &[ArgSpec] = &[
     ),
     arg!("launch_id", ["--launch-id"], String, "require this launch", metavar: Some("ID")),
     arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision", metavar: Some("N")),
-    arg!(
-        "expected_session",
-        ["--expected-session"],
-        String,
-        "require this native session"
-    ),
+    arg!("expected_session", ["--expected-session"], String, "require this native session", metavar: Some("ID")),
     arg!("expected_phase", ["--expected-phase"], Enum, "require this session phase", choices: Some(&["live", "stopped"])),
 ];

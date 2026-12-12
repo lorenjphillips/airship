@@ -227,6 +227,8 @@ from status (up to 256 characters). Title accepts an empty session before bindin
 | `session-stop` | `/v1/session/stop` | `confirm` set to `stop`, `expected_phase` set to `live` |
 | `session-close` | `/v1/session/close` | `confirm` set to `close`, `expected_phase` set to `live` or `stopped` |
 
+Use the unit's `phase` from status for `expected_phase`. A runtime can report
+`stopped` activity while its process is still live.
 Each lifecycle permission can interrupt work. The owning service rejects lanes and
 checks the reviewed phase and session at admission. Stop retains the unit. Close
 returns the archive in `data.history`. Restart uses the same account and session.

@@ -290,14 +290,13 @@ pub async fn dispatch(
         let unit = units::resolve_target(&state.units, requested)
             .filter(|unit| unit.closed.is_none())
             .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
-        if units::change_is_guarded(&invocation.arguments)
+        if (invocation.arguments.contains_key("expected_phase")
+            || invocation.arguments.contains_key("expected_session"))
             && (unit.spec.oneshot
                 || unit.spec.role == "lane"
                 || unit.spec.runner.is_some()
                 || units::plain::is_plain(&unit.spec)
-                || (command == "restart"
-                    && invocation.arguments.contains_key("expected_phase")
-                    && !unit.spec.capabilities.contains("restart")))
+                || (command == "restart" && !unit.spec.capabilities.contains("restart")))
         {
             return Err(error(
                 "invalid_value",

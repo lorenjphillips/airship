@@ -1126,6 +1126,7 @@
         "title": {"type": ["string", "null"], "description": "Conversation display title; identifiers remain stable"},
         "title_source": {"enum": ["manual", "runtime", "generated", "local", null]},
         "title_edit_supported": {"type": "boolean"},
+        "phase": {"type": "string"},
         "unit_id": {
           "type": "string"
         },

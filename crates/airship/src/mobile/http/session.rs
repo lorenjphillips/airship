@@ -16,10 +16,8 @@ pub(super) const ENDPOINTS: &[Endpoint] = &[
     session("/v1/session/close", "session-close", CommandId::Close),
 ];
 
-pub(super) fn arguments(
-    command: CommandId,
-    mut fields: BTreeMap<String, String>,
-) -> Result<Value, Failure> {
+pub(super) fn arguments(command: CommandId, body: &[u8]) -> Result<Value, Failure> {
+    let mut fields = flat_object(body)?;
     let invalid = || Failure::refused(400);
     let target = fields.remove("target").ok_or_else(invalid)?;
     let (launch, revision) = send::guards(&target, &mut fields)?;

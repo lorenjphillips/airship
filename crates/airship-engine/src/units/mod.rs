@@ -390,6 +390,7 @@ pub fn public_unit(unit: &Unit) -> Value {
         value["provider"] = serde_json::json!(provider);
     }
     value["unit_id"] = Value::String(unit.id.clone());
+    value["phase"] = Value::String(unit.phase.clone());
     value["conversation_revision"] = serde_json::json!(unit.conversation_revision);
     if crate::runtimes::roster::no_runtime(&unit.spec.runtime) {
         value["runtime"] = Value::Null;

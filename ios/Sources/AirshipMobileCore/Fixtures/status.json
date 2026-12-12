@@ -38,6 +38,7 @@
           },
           {
             "activity" : "working",
+            "phase" : "live",
             "host" : "workshop",
             "id" : "workshop:build-search",
             "unit_id" : "u-0123456789abcdef0123456789abcdef",
@@ -67,6 +68,7 @@
           },
           {
             "activity" : "needs_you",
+            "phase" : "live",
             "blocked" : {
               "kind" : "permission",
               "source" : "screen",

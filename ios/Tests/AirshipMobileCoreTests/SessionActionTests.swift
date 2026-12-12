@@ -48,10 +48,20 @@ final class SessionActionTests {
         try expectEqual(store.host(target.host)?.history?.first?.session_id, "demo-session")
         try expectFalse(store.canUndoStop(next))
         try expectEqual(store.draft(for: .send(source)), "Still here")
+        await store.loadHistory(on: target.host)
+        let row = try require(store.history(on: target.host).first)
+        try expectEqual(row.record.id, "h-222222222222")
+        let resume = try require(store.reviewResume(row, name: target.unit))
+        await store.confirmResume(resume)
+        let resumed = try require(store.takeResumedThread(resume))
+        try expectEqual(store.unit(resumed)?.session_id, "demo-session")
     }
 
     func testTitle() async throws {
         let (store, source) = try await demo()
+        let owner = UUID()
+        await store.selectUnit(source.target, owner: owner)
+        store.takeOver(source)
         let edit = try require(store.reviewSession(.title, for: source))
         try expectNil(store.reviewSession(.automatic, for: source))
         for text in ["  ", "two\nlines", String(repeating: "a", count: 121)] {
@@ -60,11 +70,15 @@ final class SessionActionTests {
         try expectEqual(edit.fields(" Plan "), ["target":"workshop:" + id, "launch_id":launch,
             "conversation_revision":"0", "expected_session":"demo-session", "text":"Plan"])
         try expectTrue(await store.confirmSession(edit, title: " Plan "))
+        try expectEqual(store.writeStates[.session(source.target)], .succeeded("Title updated"))
+        try expectTrue(store.canEditSettings(source, owner: owner))
         try expectEqual(store.unit(source.target)?.title, "Plan")
         let unchanged = try require(store.reviewSession(.title, for: source))
         try expectFalse(await store.confirmSession(unchanged, title: " Plan "))
         let reset = try require(store.reviewSession(.automatic, for: source))
         try expectTrue(await store.confirmSession(reset))
+        try expectEqual(store.writeStates[.session(source.target)], .succeeded("Automatic title restored"))
+        try expectTrue(store.canEditSettings(source, owner: owner))
         try expectNil(store.unit(source.target)?.title)
         try expectNil(store.reviewSession(.automatic, for: source))
     }
@@ -72,6 +86,20 @@ final class SessionActionTests {
     func connected() async throws -> (MobileStore, ConversationReference, RecordingTransport) {
         let transport = RecordingTransport { [mode, result, id, launch] request in
             if request.httpMethod == "POST" {
+                if request.url?.lastPathComponent == "title" {
+                    let fields = try JSONDecoder().decode([String:String].self, from: request.httpBody ?? Data())
+                    if result.get() == "incomplete" {
+                        return reply(request, payload: #"{"unit":{"unit_id":"\#(id)","host":"workshop","title_edit_supported":true}}"#)
+                    }
+                    let manual = fields["text"] == "Plan"
+                    mode.set(manual ? "manual" : "runtime")
+                    let title = manual ? "Plan" : "Suggested"
+                    let row = """
+                    {"id":"workshop:planner","name":"planner","unit_id":"\(id)","host":"workshop",
+                     "title":"\(title)","title_source":"\(mode.get())","title_edit_supported":true}
+                    """
+                    return reply(request, payload: #"{"unit":\#(row)}"#)
+                }
                 switch result.get() {
                 case "error": return reply(request, ok: false, error: #"{"kind":"refused","message":"Refused"}"#)
                 case "lost":
@@ -85,11 +113,13 @@ final class SessionActionTests {
             }
             guard request.url?.lastPathComponent == "status" else { return statusReply(request) }
             let state = mode.get()
+            let activity = ["ended", "stopped"].contains(state) ? "stopped" : state == "idle" ? "idle" : "working"
             let row = """
             {"name":"planner","unit_id":"\(id)","launch_id":"\(state == "launch" ? String(repeating:"b",count:32) : launch)",
              "conversation_revision":\(state == "revision" ? 3 : 2),"session_id":"\(state == "session" ? "new" : "sample")",
              "role":"\(state == "lane" ? "lane" : "agent")","caps":{"restart":\(state != "unsupported"),"oneshot":\(state == "oneshot")},
-             "activity":"\(state == "stopped" ? "stopped" : "working")","permissions":{"read_only":\(state == "readonly")},
+             "title_source":"\(state == "manual" ? "manual" : "runtime")","title":"\(state == "manual" ? "Plan" : "Suggested")",
+             "phase":"\(state == "stopped" ? "stopped" : "live")","activity":"\(activity)","permissions":{"read_only":\(state == "readonly")},
              "process_kind":"\(state == "command" ? "command" : "session")"}
             """
             return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true,"units":[\#(row)]}]}"#,
@@ -99,6 +129,46 @@ final class SessionActionTests {
         await store.connect(serverURL: "https://demo.invalid", token: "demo-only")
         let target = try UnitReference(host: "workshop", unit: "planner", unitID: id)
         return (store, try require(store.conversation(for: target)), transport)
+    }
+
+    func testTitleReceipts() async throws {
+        let (store, source, _) = try await connected()
+        let edit = try require(store.reviewSession(.title, for: source))
+        mode.set("idle")
+        await store.refresh()
+        try expectTrue(await store.confirmSession(edit, title: "Plan"))
+        let reset = try require(store.reviewSession(.automatic, for: source))
+        try expectTrue(await store.confirmSession(reset))
+        try expectEqual(store.unit(source.target)?.title, "Suggested")
+        try expectTrue(store.sessionActions(for: source.target).contains(.stop))
+        mode.set("manual")
+        await store.refresh()
+        result.set("incomplete")
+        let incomplete = try require(store.reviewSession(.automatic, for: source))
+        try expectFalse(await store.confirmSession(incomplete))
+        try expectTrue(store.writeStates[.session(source.target)]?.isUncertain == true)
+    }
+
+    func testPhase() async throws {
+        let (store, source, _) = try await connected()
+        let stop = try require(store.reviewSession(.stop, for: source))
+        for state in ["idle", "ended"] {
+            mode.set(state)
+            await store.refresh()
+            try expectTrue(store.canConfirm(stop))
+        }
+        for action in [SessionAction.stop, .restart, .close] {
+            let review = try require(store.reviewSession(action, for: source))
+            try expectEqual(review.fields("")?["expected_phase"], "live")
+            try expectTrue(review.impact.contains("interrupts"))
+        }
+        let close = try require(store.reviewSession(.close, for: source))
+        mode.set("stopped")
+        await store.refresh()
+        try expectFalse(store.canConfirm(close))
+        let stopped = try require(store.reviewSession(.close, for: source))
+        try expectEqual(stopped.fields("")?["expected_phase"], "stopped")
+        try expectFalse(stopped.impact.contains("interrupts"))
     }
 
     func testRestrictions() async throws {

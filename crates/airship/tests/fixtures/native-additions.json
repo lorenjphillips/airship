@@ -496,6 +496,7 @@
       "/$defs/unit/properties/unit_id": {
         "type": "string"
       },
+      "/$defs/unit/properties/phase": {"type":"string"},
       "/$defs/unit/properties/launch_id": {
         "type": "string"
       },
@@ -593,6 +594,7 @@
       "/$defs/unit/properties/unit_id": {
         "type": "string"
       },
+      "/$defs/unit/properties/phase": {"type":"string"},
       "/$defs/unit/properties/launch_id": {
         "type": "string"
       },

@@ -1612,7 +1612,7 @@ pub static COMMANDS: &[CommandSpec] = &[
                 "target", [], Target, "[host:]name, or a pane ([host:]server:%pane)", required: true,
                 dynamic_choices: Some("units"),
             ),
-            arg!("expected_session", ["--expected-session"], String, "require this native session"),
+            arg!("expected_session", ["--expected-session"], String, "require this native session", metavar: Some("ID")),
             arg!("expected_phase", ["--expected-phase"], Enum, "require this session phase", choices: Some(&["live", "stopped"])),
             arg!("launch_id", ["--launch-id"], String, "require this launch", metavar: Some("ID")),
             arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision", metavar: Some("N")),

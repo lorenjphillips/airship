@@ -428,11 +428,9 @@ impl Routes {
                 options.insert("host".into(), json!(reports::host(query)?));
                 (command, json!({}), false)
             }
-            (Operation::Session(command), None) => (
-                command,
-                session::arguments(command, flat_object(&request.body)?)?,
-                false,
-            ),
+            (Operation::Session(cmd), None) => {
+                (cmd, session::arguments(cmd, &request.body)?, false)
+            }
             (Operation::Settings(command), None) => (
                 command,
                 settings::arguments(command, flat_object(&request.body)?)?,

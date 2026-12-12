@@ -137,6 +137,7 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     public var session_id: String?
     public var started: Double?
     public var process_kind: String?
+    var phase: String?
     public var interrupt_supported: Bool?
     var turn_id: String?
     var result: Completion?
