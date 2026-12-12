@@ -71,6 +71,8 @@ struct MobileChecks {
         await run("cancel, refusal and stale settings", LiveSettingsTests().testInvalidation)
         await run("history demo, conflict and one navigation", HistoryTests().testDemo)
         await run("bounded history and stale reviews", HistoryTests().testStale)
+        await run("expired resume review feedback", HistoryTests().testExpiredReview)
+        await run("resume retry after session exits before status", HistoryTests().testExitedResume)
         await run("changed history host and dismissed review", HistoryTests().testLateReplies)
         await run("resume conflict and lost receipts", HistoryTests().testReceipts)
         let usage = UsageTests()

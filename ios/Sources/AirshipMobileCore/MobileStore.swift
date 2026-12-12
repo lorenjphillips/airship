@@ -35,16 +35,13 @@ public final class MobileStore {
         return errors
     }
     public var loadingOutputs: Set<UnitReference> { reads.loadingOutputs }
-    public var launchCatalog: LaunchCatalog { reads.launchCatalog }
-    public var warmingCatalog: Bool { reads.warmingCatalog }
-    public func warmLaunchCatalog() { reads.warmLaunchCatalog() }
     let transcripts: TranscriptReader
     @ObservationIgnored private(set) var prefersTimeline = false
     public private(set) var capabilities: Set<MobileCapability> = []
     var commandIndex: CommandIndex?
     public internal(set) var interruptReview: InterruptReview?
     var historyPage: HistoryPage?
-    var resumeReview: ResumeReview?
+    var resumeReview: (review: ResumeReview, invalidated: Bool)?
     var pendingResume: (review: ResumeReview, target: UnitReference?)?
     var mutationRefreshPending = false
     private var staleOutputs: Set<UnitReference> = []
@@ -215,14 +212,6 @@ public final class MobileStore {
         } while mutationRefreshPending
         reconcileDialog()
         _ = refreshSelection(scheduled: true)
-    }
-
-    public func availability(of feature: MobileCapability, on hostID: String? = nil) -> Availability {
-        if phase == .connecting { return .loading }
-        guard capabilities.contains(feature) else { return .unsupported }
-        guard isForeground, phase == .online else { return .stale }
-        if let hostID, host(hostID)?.acceptsWrites != true { return .stale }
-        return .available
     }
 
     public func refreshReport(_ id: String) async {

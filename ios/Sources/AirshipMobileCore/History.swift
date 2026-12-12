@@ -34,7 +34,7 @@ public struct ResumeReview: Identifiable, Equatable, Sendable {
     public let id = UUID()
     public let row: HistoryRow
     public let name: String
-    fileprivate let expires = Date().addingTimeInterval(300)
+    fileprivate let expires = ContinuousClock.now + .seconds(300)
 }
 
 extension MobileStore {
@@ -91,7 +91,7 @@ extension MobileStore {
 
     func retainResume(_ state: WriteState, on id: String, session: String) -> Bool {
         guard let machine = host(id) else { return false }
-        if case .succeeded = state { return machine.units?.contains { $0.session_id == session } != true }
+        if case .succeeded = state { return !machine.acceptsWrites || machine.units == nil }
         return machine.history?.contains { $0.session_id == session } == true ||
             (historyPage?.host == id && historyPage?.records?.contains { $0.session_id == session } == true)
     }
@@ -102,7 +102,10 @@ extension MobileStore {
         }
         if let page = historyPage, availability(of: .historyRead, on: page.host) != .available ||
             host(page.host)?.history != page.recent { historyPage = nil }
-        if let review = resumeReview, resumeIssue(review.row, name: review.name) != nil { resumeReview = nil }
+        if let active = resumeReview, !active.invalidated,
+           resumeIssue(active.review.row, name: active.review.name) != nil {
+            resumeReview?.invalidated = true
+        }
     }
 
     public func destination(for id: RecentSession.ID) -> ThreadDestination {
@@ -134,8 +137,13 @@ extension MobileStore {
     private func resolve(_ row: HistoryRow) -> ThreadDestination {
         let archive = row.record
         let destination = archive.moved_to ?? row.host
-        guard let session = archive.session_id, !session.isEmpty else { return .unavailable("No saved session.") }
-        guard isLiveHost(destination), let units = host(destination)?.units else { return .unavailable("Host unavailable.") }
+        let moveNotice = archive.moved_to.map { "Moved to \($0). Check the destination host." }
+        guard let session = archive.session_id, !session.isEmpty else {
+            return .unavailable(moveNotice ?? "No saved session.")
+        }
+        guard isLiveHost(destination), let units = host(destination)?.units else {
+            return .unavailable(moveNotice ?? "Host unavailable.")
+        }
         let open = units.filter { $0.session_id == session }
         if let first = open.first {
             guard open.count == 1, let target = first.reference(on: destination), unit(target) != nil else {
@@ -143,7 +151,7 @@ extension MobileStore {
             }
             return .chat(target)
         }
-        if let moved = archive.moved_to { return .unavailable("Moved to \(moved). Check the destination host.") }
+        if let moveNotice { return .unavailable(moveNotice) }
         guard archive.resumable == true, archive.delivery_unsettled != true,
               archive.id.range(of: "^h-[0-9a-f]{12}\\z", options: .regularExpression) != nil else {
             return .unavailable("Cannot resume this archive. Check on Mac.")
@@ -178,20 +186,28 @@ extension MobileStore {
 
     public func reviewResume(_ row: HistoryRow, name: String) -> ResumeReview? {
         guard resumeIssue(row, name: name) == nil else { return nil }
-        resumeReview = ResumeReview(row: row, name: name)
-        return resumeReview
+        let review = ResumeReview(row: row, name: name)
+        resumeReview = (review, false)
+        return review
     }
 
     public func cancelResume(_ review: ResumeReview) {
-        if resumeReview == review { resumeReview = nil }
+        if resumeReview?.review == review { resumeReview = nil }
         if pendingResume?.review == review { pendingResume = nil }
     }
 
     public func confirmResume(_ review: ResumeReview) async {
+        await confirmResume(review, at: .now)
+    }
+
+    func confirmResume(_ review: ResumeReview, at now: ContinuousClock.Instant) async {
         let row = review.row
-        guard resumeReview == review else { return }
+        guard !Task.isCancelled, let active = resumeReview, active.review == review else { return }
         resumeReview = nil
-        guard !Task.isCancelled, review.expires > Date(), resumeIssue(row, name: review.name) == nil else { return }
+        guard !active.invalidated, review.expires > now, resumeIssue(row, name: review.name) == nil else {
+            reportChange(row.key, "Review expired or history changed. Review again.")
+            return
+        }
         pendingResume = (review, nil)
         var target: UnitReference?
         let success = await write(row.key, text: nil) { client in

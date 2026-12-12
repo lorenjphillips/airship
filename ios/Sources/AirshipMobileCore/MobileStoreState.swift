@@ -52,6 +52,14 @@ public enum WriteState: Equatable, Sendable {
 }
 
 extension MobileStore {
+    public func availability(of feature: MobileCapability, on hostID: String? = nil) -> Availability {
+        if phase == .connecting { return .loading }
+        guard capabilities.contains(feature) else { return .unsupported }
+        guard isForeground, phase == .online else { return .stale }
+        if let hostID, host(hostID)?.acceptsWrites != true { return .stale }
+        return .available
+    }
+
     public func canAnswer(_ target: DecisionReference) -> Bool {
         phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true
             && decision(target)?.acceptsText == true && writeStates[.answer(target)]?.isUncertain != true

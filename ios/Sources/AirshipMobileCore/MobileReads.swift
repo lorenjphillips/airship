@@ -106,3 +106,10 @@ final class MobileReads {
         }
     }
 }
+
+extension MobileStore {
+    public var launchCatalog: LaunchCatalog { reads.launchCatalog }
+    public var warmingCatalog: Bool { reads.warmingCatalog }
+
+    public func warmLaunchCatalog() { reads.warmLaunchCatalog() }
+}

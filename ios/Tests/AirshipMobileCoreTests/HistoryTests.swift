@@ -38,6 +38,11 @@ final class HistoryTests {
         await store.refresh()
         try expectNil(store.takeResumedThread(review))
         try expectEqual(store.destination(for: row), .chat(target))
+        let owner = UUID()
+        await store.selectUnit(target, owner: owner)
+        try expectEqual(store.timelineTarget, target)
+        try expectFalse(store.timeline.events.isEmpty)
+        store.unselectUnit(target, owner: owner)
         await store.loadOutput(target)
         try expectTrue(store.outputs[target]?.lines?.isEmpty == false)
         try expectNil(store.reviewResume(row, name: "copy"))
@@ -52,13 +57,14 @@ final class HistoryTests {
         let state = LockedBox(record)
         let groups = LockedBox("[]")
         let online = LockedBox(true)
+        let destinationOnline = LockedBox(true)
         let records = LockedBox("[]")
         let transport = RecordingTransport { request in
             switch request.url?.lastPathComponent {
             case "status":
                 return reply(request, payload: """
                 {"hosts":[{"id":"workshop","reachable":\(online.get()),"units":[],"history":[\(state.get())]},
-                {"id":"studio","reachable":true,"units":[{"name":"one","session_id":"s"}]}]}
+                {"id":"studio","reachable":\(destinationOnline.get()),"units":[{"name":"one","session_id":"s"}]}]}
                 """, groups: groups.get())
             case "history": return reply(request, payload: #"{"records":\#(records.get())}"#, command: "history ls")
             default: return statusReply(request)
@@ -81,10 +87,17 @@ final class HistoryTests {
             state.set(record)
             await store.refresh()
             await store.confirmResume(review)
+            try expectEqual(store.writeStates[row.key]?.error?.kind, .invalidInput)
         }
         state.set(record.replacingOccurrences(of: "true", with: #"false,"moved_to":"studio""#))
         await store.refresh()
         try expectEqual(store.destination(for: row.id), .chat(try UnitReference(host: "studio", unit: "one")))
+        destinationOnline.set(false)
+        await store.refresh()
+        try expectEqual(store.destination(for: row.id), .unavailable("Moved to studio. Check the destination host."))
+        state.set(record.replacingOccurrences(of: "true", with: #"false,"moved_to":"absent""#))
+        await store.refresh()
+        try expectEqual(store.destination(for: row.id), .unavailable("Moved to absent. Check the destination host."))
         state.set(record)
         online.set(false)
         await store.refresh()
@@ -95,6 +108,7 @@ final class HistoryTests {
         await store.loadHistory(on: "workshop")
         try expectTrue(store.history(on: "workshop").isEmpty)
         await store.confirmResume(previous)
+        try expectEqual(store.writeStates[row.key]?.error?.kind, .invalidInput)
         if case .unavailable = store.destination(for: row.id) {} else { try fail("Missing record was actionable") }
         let tooMany = (0...100).map { #"{"id":"record-\#($0)"}"# }.joined(separator: ",")
         for invalid in [#"[{"id":"missing","host":"studio"}]"#, "[" + tooMany + "]"] {
@@ -104,6 +118,57 @@ final class HistoryTests {
         }
         try expectFalse(await transport.requests.contains { $0.httpMethod == "POST" })
         try expectEqual(await transport.requests.last?.url?.query, "host=workshop")
+    }
+
+    func testExpiredReview() async throws {
+        let demo = DemoTransport()
+        let transport = RecordingTransport { request in try await demo.data(for: request) }
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
+        await store.connect(serverURL: "https://demo.invalid", token: "demo-only")
+        let row = try require(store.history(on: "workshop").first)
+        let review = try require(store.reviewResume(row, name: "garden"))
+        await store.confirmResume(review, at: .now + .seconds(301))
+        let issue = try require(store.writeStates[row.key]?.error)
+        try expectEqual(issue.kind, .invalidInput)
+        try expectEqual(issue.message, "Review expired or history changed. Review again.")
+        try expectFalse(await transport.requests.contains { $0.httpMethod == "POST" })
+        _ = try require(store.reviewResume(row, name: "garden"))
+    }
+
+    func testExitedResume() async throws {
+        let first = #"{"id":"h-123456abcdef","name":"one","resumable":true,"session_id":"s"}"#
+        let latest = #"{"id":"h-123456abcdee","name":"two","resumable":true,"session_id":"s"}"#
+        let archive = LockedBox(first)
+        let online = LockedBox(true)
+        let transport = RecordingTransport { request in
+            switch request.url?.path {
+            case "/v1/status":
+                return reply(request, payload: """
+                {"hosts":[{"id":"workshop","reachable":\(online.get()),"units":[],"history":[\(archive.get())]}]}
+                """, groups: #"["history-resume"]"#)
+            case "/v1/history/resume":
+                online.set(false)
+                return reply(request, payload: """
+                {"unit":{"unit_id":"u-0123456789abcdef0123456789abcdef","session_id":"s","name":"two"}}
+                """, command: "history resume")
+            default: return statusReply(request)
+            }
+        }
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
+        await store.connect(serverURL: "https://demo.invalid", token: "demo-only")
+        let row = try require(store.history(on: "workshop").first)
+        let review = try require(store.reviewResume(row, name: "two"))
+        await store.confirmResume(review)
+        try expectEqual(store.writeStates[row.key], .succeeded("Resumed two"))
+        try expectNil(store.takeResumedThread(review))
+        archive.set(latest + "," + first)
+        online.set(true)
+        await store.refresh()
+        try expectNil(store.writeStates[row.key])
+        try expectNil(store.takeResumedThread(review))
+        let rows = store.history(on: "workshop")
+        try expectEqual(rows.count, 2)
+        for row in rows { try expectNil(store.resumeIssue(row, name: "two")) }
     }
 
     func testLateReplies() async throws {
