@@ -31,7 +31,14 @@ pub(in crate::service) async fn native_probe(
     kind: &str,
     cwd: Option<&Path>,
 ) -> Result<airship_engine::host::probe::Output, ErrorRecord> {
-    probe_argv(service, roster::native_argv(adapter, kind), kind, cwd).await
+    probe_argv(
+        service,
+        roster::native_argv(adapter, kind),
+        adapter,
+        kind,
+        cwd,
+    )
+    .await
 }
 
 pub(super) async fn native_environment(
@@ -96,7 +103,15 @@ pub(super) async fn runtime_tools(
     let mut results = gather(
         ["version", "status", "help"]
             .into_iter()
-            .map(|kind| probe_argv(service, runtime_adapter.probe_argv(kind), kind, None))
+            .map(|kind| {
+                probe_argv(
+                    service,
+                    runtime_adapter.probe_argv(kind),
+                    adapter,
+                    kind,
+                    None,
+                )
+            })
             .collect(),
     )
     .await

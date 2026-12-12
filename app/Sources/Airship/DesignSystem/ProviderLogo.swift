@@ -17,7 +17,7 @@ struct ProviderLogo: View {
     }
     private static let images: [String: NSImage] = {
         var result: [String: NSImage] = [:]
-        for brand in ["openai", "anthropic"] {
+        for brand in ["openai", "anthropic", "antigravity"] {
             if let url = Bundle.module.url(forResource: brand, withExtension: "pdf", subdirectory: "ProviderLogos"),
                let image = NSImage(contentsOf: url) { result[brand] = image }
         }

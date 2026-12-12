@@ -281,12 +281,13 @@ impl ReadAdapter {
             })
     }
 
+    pub fn identity_probe(self) -> bool {
+        !matches!(self, Self::Antigravity)
+    }
+
     pub fn login_environment(self) -> BTreeMap<String, String> {
         match self {
-            Self::Antigravity => BTreeMap::from([
-                ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
-                ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
-            ]),
+            Self::Antigravity => super::antigravity::environment(),
             _ => BTreeMap::new(),
         }
     }

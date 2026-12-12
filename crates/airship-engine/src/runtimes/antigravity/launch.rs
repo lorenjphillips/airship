@@ -16,12 +16,18 @@ impl Antigravity {
         if !matches!(spec.mode.as_str(), "tui" | "exec") {
             return Err(error("invalid_value", "invalid launch mode"));
         }
+        if spec
+            .env
+            .get("AIRSHIP_ACCESS")
+            .is_some_and(|value| value == "read")
+        {
+            return Err(error(
+                "unsupported",
+                "Antigravity cannot enforce read-only access. Select Claude or Codex for this read-only role, or choose a role that permits writes.",
+            ));
+        }
         if spec.provider.is_some()
             || !spec.allow.is_empty()
-            || spec
-                .env
-                .get("AIRSHIP_ACCESS")
-                .is_some_and(|value| value == "read")
             || spec.env.keys().any(|key| key.ends_with("API_KEY"))
         {
             return Err(unsupported());

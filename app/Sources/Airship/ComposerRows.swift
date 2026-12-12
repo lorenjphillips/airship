@@ -20,7 +20,7 @@ enum ComposerLabels {
         return effort.isEmpty ? name : name + " · " + effort.capitalized
     }
 
-    static func brand(_ runtime: String) -> String? { runtime == "claude" ? "anthropic" : runtime == "codex" ? "openai" : nil }
+    static func brand(_ runtime: String) -> String? { RuntimeName.brand(runtime) }
 
     static func reset(_ time: Double?) -> String? {
         guard let time, time > 0 else { return nil }

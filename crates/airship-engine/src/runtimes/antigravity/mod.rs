@@ -5,6 +5,13 @@ pub mod usage;
 
 use super::{AdapterError, ExecEvent, LaunchPlan, LaunchSpec, ReadAdapter, Runtime, RuntimeRead};
 
+pub(super) fn environment() -> std::collections::BTreeMap<String, String> {
+    std::collections::BTreeMap::from([
+        ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
+        ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
+    ])
+}
+
 #[derive(Default)]
 pub struct Antigravity;
 

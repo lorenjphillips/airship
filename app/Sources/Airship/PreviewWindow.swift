@@ -91,12 +91,7 @@ import AppKit
         }
         let signInScreens: [Screen] = ["signed_out", "waiting", "signed_in", "failed", "expired", "cancelled"].map { phase in
             Screen(name: "sign-in-" + phase, kind: .page, note: "Per-host native account sign-in", prepare: { store in
-                for runtime in ["claude", "codex"] {
-                    if let url = store.fixtures?.appendingPathComponent("sign-in-" + runtime + "-" + phase + ".json"),
-                       let data = try? Data(contentsOf: url), let envelope = try? JSONDecoder().decode(Envelope.self, from: data) {
-                        store.runtimeSignIn(host: "box-a", runtime: runtime).snapshot = envelope.data(as: RuntimeSignInState.self)
-                    }
-                }
+                RuntimeSignInPreview.seed(store, phase: phase)
             }) { store in AnyView(RuntimeSignInPreview().environment(store)) }
         }
         let blockedScreens: [Screen] = ["login", "login-recovered", "trust", "bypass_confirm", "picker"].map { kind in

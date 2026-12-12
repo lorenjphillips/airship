@@ -72,7 +72,13 @@ fn unsupported_and_invalid_launches_fail_closed() -> Result<(), Box<dyn std::err
     spec.resume_id = Some("../outside".into());
     assert!(Antigravity.resume(&spec).is_err());
     spec.env.insert("AIRSHIP_ACCESS".into(), "read".into());
-    assert!(Antigravity.launch(&spec).is_err());
+    let refusal = Antigravity
+        .launch(&spec)
+        .err()
+        .ok_or("read-only access was accepted")?;
+    assert_eq!(refusal.code, "unsupported");
+    assert!(refusal.message.contains("cannot enforce read-only access"));
+    assert!(refusal.message.contains("Select Claude or Codex"));
     spec.env.remove("AIRSHIP_ACCESS");
     spec.env
         .insert("GEMINI_API_KEY".into(), "synthetic-key".into());
@@ -86,4 +92,14 @@ fn unsupported_and_invalid_launches_fail_closed() -> Result<(), Box<dyn std::err
         ["--gemini_dir=/fixture/work"]
     );
     Ok(())
+}
+
+#[test]
+fn probe_environments_and_identity_support_stay_with_the_adapter() {
+    assert!(!ReadAdapter::Antigravity.identity_probe());
+    assert_eq!(ReadAdapter::Antigravity.login_environment(), environment());
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        assert!(adapter.identity_probe());
+        assert!(adapter.login_environment().is_empty());
+    }
 }

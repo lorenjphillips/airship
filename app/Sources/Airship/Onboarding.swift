@@ -9,7 +9,10 @@ struct Onboarding: View {
 enum SetupRowState { case pending, running, pass, warn, fail }
 
 struct SetupRow: Identifiable {
-    enum Kind: String, CaseIterable { case cli, tmux, claude, codex }
+    enum Kind: String, CaseIterable {
+        case cli, tmux, claude, codex, antigravity
+        var isRuntime: Bool { RuntimeName.all.contains(rawValue) }
+    }
     let kind: Kind
     var state: SetupRowState
     var status: String
@@ -17,6 +20,9 @@ struct SetupRow: Identifiable {
     var code: String? = nil
     var shortStatus: String? = nil
     var id: String { kind.rawValue }
+    var offersBrowserSignIn: Bool {
+        kind.isRuntime && !RuntimeName.terminalSignIn(kind.rawValue) && (state == .warn || state == .pass)
+    }
     var short: String { shortStatus ?? (status.hasPrefix("installed · ") ? String(status.dropFirst("installed · ".count)) : status) }
     var name: String {
         switch kind {
@@ -24,6 +30,7 @@ struct SetupRow: Identifiable {
         case .tmux: return "tmux 3.2+"
         case .claude: return "Claude Code"
         case .codex: return "Codex"
+        case .antigravity: return "Antigravity"
         }
     }
     var grade: String {
@@ -54,7 +61,7 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
     }
 
     func rows(_ s: AirshipStore, step: Int) -> [SetupRow] {
-        [cliRow(s, step), tmuxRow(s, step), runtimeRow(s, step, "claude"), runtimeRow(s, step, "codex")]
+        [cliRow(s, step), tmuxRow(s, step)] + RuntimeName.all.map { runtimeRow(s, step, $0) }
     }
 
     private func cliRow(_ s: AirshipStore, _ step: Int) -> SetupRow {
@@ -88,10 +95,17 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
     }
 
     private func runtimeRow(_ s: AirshipStore, _ step: Int, _ name: String) -> SetupRow {
-        let kind: SetupRow.Kind = name == "claude" ? .claude : .codex
+        let kind = SetupRow.Kind(rawValue: name) ?? .claude
         let login = "Sign in here, or use the runtime’s login in a terminal on this Mac"
+        let terminalSignIn = RuntimeName.terminalSignIn(name)
+        let terminalLogin = "After setup, sign in with agy login from Hosts settings."
+        let installedStatus = "installed · sign in after setup"
         if mock {
             let failing = preview == name
+            if terminalSignIn {
+                return SetupRow(kind: kind, state: failing ? .pending : .pass, status: failing ? "not detected" : installedStatus,
+                                info: failing ? "Install Google Antigravity on this Mac. \(terminalLogin)" : terminalLogin)
+            }
             if failing { return SetupRow(kind: kind, state: .pending, status: "not detected", info: "Install \(kind.rawValue == "claude" ? "Claude Code" : "Codex") and sign in; Airship re-checks when you come back.", code: name == "claude" ? "npm install -g @anthropic-ai/claude-code" : "npm install -g @openai/codex") }
             if name == "claude" && preview != "init" { return SetupRow(kind: kind, state: .warn, status: "installed · sign in", info: login, code: "claude auth login") }
             return SetupRow(kind: kind, state: .pass, status: "installed · signed in")
@@ -105,7 +119,13 @@ struct SetupFailure { var row: SetupRow.Kind; var message: String; var hint: Str
         let remedy = loginCheck?.remedy ?? installed?.remedy ?? rt?.remedy
         guard let isInstalled else { return SetupRow(kind: kind, state: runtimesProbed ? .pending : .running, status: runtimesProbed ? "not detected" : "checking…") }
         guard isInstalled else {
+            if terminalSignIn {
+                return SetupRow(kind: kind, state: .pending, status: "not detected", info: "Optional. Install Google Antigravity on this Mac. \(terminalLogin)")
+            }
             return SetupRow(kind: kind, state: .pending, status: "not detected", info: remedy.map { "Not required. " + $0 } ?? "Not required. Install it and sign in; Airship re-checks when you come back.", code: remedy.flatMap(commandIn))
+        }
+        if terminalSignIn {
+            return SetupRow(kind: kind, state: .pass, status: installedStatus, info: terminalLogin)
         }
         switch loggedIn {
         case .some(true): return SetupRow(kind: kind, state: .pass, status: "installed · signed in")

@@ -72,6 +72,9 @@ async fn probed(
     account: &Account,
     refresh: bool,
 ) -> Result<Identity, ErrorRecord> {
+    if !adapter.identity_probe() {
+        return Ok(Identity::default());
+    }
     let key = format!("account:{}", account.id);
     if !refresh {
         for (max_age, settled) in [(60, true), (10, false)] {
