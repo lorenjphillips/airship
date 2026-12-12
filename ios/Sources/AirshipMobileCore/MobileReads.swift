@@ -133,3 +133,21 @@ extension MobileStore {
 
     public func warmLaunchCatalog() { reads.warmLaunchCatalog() }
 }
+
+extension MobileStore {
+    struct Snapshot: Sendable {
+        let status: Result<ReadResult<StatusData>, MobileError>
+        let decisions: Result<ReadResult<DecisionsData>, MobileError>
+    }
+
+    nonisolated static func capture<T: Sendable>(_ operation: @Sendable () async throws -> T) async -> Result<T, MobileError> {
+        do { return .success(try await operation()) }
+        catch { return .failure(error as? MobileError ?? MobileError(.offline, "Server unavailable")) }
+    }
+
+    nonisolated static func snapshot(_ client: MobileClient) async -> Snapshot {
+        async let status = capture { try await client.status() }
+        async let decisions = capture { try await client.decisions() }
+        return await Snapshot(status: status, decisions: decisions)
+    }
+}

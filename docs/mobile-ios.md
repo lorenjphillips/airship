@@ -111,7 +111,7 @@ for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
-`launch-read`, `folders-read`, `framework-read`, `lane`, `live-settings`, `history-read`, `history-resume`,
+`launch-read`, `folders-read`, `framework-read`, `lane`, `start`, `live-settings`, `history-read`, `history-resume`,
 `queue-write`, `unit-commands`, `interrupt`, `transcript`, `usage` and `providers`.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
@@ -273,6 +273,27 @@ edit survives late reads. Only the fields the user chooses become explicit. For
 example, typing a prompt leaves the suggested machine and folder free to update.
 Switching machines resets the folder, account and worktree choice while keeping
 the prompt.
+
+### Review and start
+
+Enable `launch-read` and [start](mobile.md#start-a-thread). In demo, select
+Workshop and **agent**, enter a message and tap **Review start**. Review the
+host, permissions, folder, worktree and runtime choices. Cancel to keep editing
+or tap **Start thread** to open chat with that first message. Clear the message
+for **Review idle start**. Whitespace alone is rejected. Starts support the
+built-in agent and orchestrator roles. Other framework roles remain viewable
+in the picker. Use the Mac to launch them.
+
+Core freezes the request for five minutes and rechecks selection, access and
+capacity on confirmation. A single submission refreshes status. Navigation
+requires agreement on the host, derived name, role, permissions, unit ID and
+launch ID. After uncertainty inspect Sessions and the Mac before acknowledging.
+A fresh review of the same request reuses the previous uncertain request ID
+while connected. Changed input gets a new ID. Disconnect clears the draft and
+request ID. No automatic retry runs on reconnect.
+
+In Xcode, check review, cancellation, progress, failure recovery and navigation
+on compact and expanded layouts.
 
 ### History and resume
 
@@ -495,7 +516,7 @@ decisions. A number refers to the ordered implementation plan below. Only 01 is 
 | Multiline drafts, saved drafts, send sheet, send or queue, delivery inspection, slash commands, skills, interrupt and takeover (`ChatView`, `ConversationDrafts`, `UnitMessageDraft`, `ComposerCommands`) | In-memory drafts, queued text, single submission, uncertain feedback. No revision guard or takeover. | Bind to conversation, preserve unsent work and require explicit takeover in 04. Add scoped commands and interrupt in 14. Keep sensitive drafts off disk. |
 | Queue progress, kept messages, edit, cancel, reorder and dismiss (`ChatQueue`, `QueueChange`) | Receipt only. The status snapshot carries queue data. | Show server state and use revision-checked actions in 13. Never use a client retry queue. |
 | File drops, staged attachments, ranges, chips and draft ownership (`FileDrops`, `ChatAttachments`) | Text only | Accept pasted text and explicit path insertion in 14. Defer binary transfer until a scoped upload, retention and revocation contract exists. A phone URL cannot name a controller file. |
-| New thread, recent sessions and folders, host search, project index, directory browsing, inherited defaults, worktree, idle or first prompt (`NewThreadPane`, `NewThreadSuggestions`, `LaunchTarget`, `ProjectFinder`, `SessionLaunch`) | Host and folder picker, cached projects, live thread links and in-memory drafts | Add runtime and model choices in 18. Review and start one thread with a request ID in 19. |
+| New thread, recent sessions and folders, host search, project index, directory browsing, inherited defaults, worktree, idle or first prompt (`NewThreadPane`, `NewThreadSuggestions`, `LaunchTarget`, `ProjectFinder`, `SessionLaunch`) | Reviewed idle or prompted start, host and folder picker, runtime options, live thread links and in-memory drafts | Keep execution and shared-worktree overrides on Mac. |
 | Framework lane role and reference, command output, elapsed and exit status, step replies, results, commits, links and notes (`SessionLaunch`, `LaneDetail`) | Grouped rows, summary and peek | Start configured roles in 20. Show sanitized results and status in 25. Keep arbitrary execution, raw argv and local log access on Mac. |
 | Runtime, account, model, provider, custom model, effort, context window/limit and pending apply (`ComposerBar`, `LaunchOptions`, `ModelPickers`) | Session settings with reviewed live changes | Add New Thread choices in 18. |
 | Lane role selector and tier metadata (`SessionLaunch`, `Model.swift`). The Mac has no standalone tier editor in this revision. | Absent | Derive the launch tier picker in 18 from `tiers ls` and `role ls`. Preserve service order and role defaults. Send only explicit filters so the controller can select a usable option. Keep [tier administration](protocol.md#models-and-tiers) on the controller. |

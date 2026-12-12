@@ -2,12 +2,14 @@ mod body;
 mod folders;
 mod history;
 pub(super) mod lane;
+mod launch;
 mod query;
 mod queue;
 mod reports;
 mod send;
 mod session;
 mod settings;
+mod start;
 mod transcript;
 use body::flat_object;
 use query::{decode, guarded_target, lower_hex, target};
@@ -212,6 +214,7 @@ enum Operation {
     History,
     Lane,
     Resume,
+    Start,
     Peek,
     UnitCommands,
     Interrupt,
@@ -254,28 +257,6 @@ impl Endpoint {
 }
 
 const ENDPOINTS: &[Endpoint] = &[
-    Endpoint {
-        group: Some("framework-read"),
-        ..Endpoint::base("GET", "/v1/roles", Operation::Controller(CommandId::RoleLs))
-    },
-    Endpoint {
-        group: Some("framework-read"),
-        ..Endpoint::base(
-            "GET",
-            "/v1/tiers",
-            Operation::Controller(CommandId::TiersLs),
-        )
-    },
-    Endpoint::launch_read(
-        "/v1/launch-options",
-        Operation::All(CommandId::LaunchOptions),
-    ),
-    Endpoint::launch_read("/v1/projects", Operation::All(CommandId::Projects)),
-    Endpoint::launch_read("/v1/accounts", Operation::Accounts),
-    Endpoint {
-        group: Some("folders-read"),
-        ..Endpoint::base("GET", "/v1/folders", Operation::Folders)
-    },
     Endpoint::base("GET", "/v1/status", Operation::Status),
     Endpoint::base("GET", "/v1/status/stream", Operation::Stream),
     Endpoint::base(
@@ -339,6 +320,8 @@ impl Routes {
         let endpoints: Vec<_> = ENDPOINTS
             .iter()
             .chain([&lane::ENDPOINT])
+            .chain(launch::ENDPOINTS)
+            .chain(start::ENDPOINTS)
             .chain(history::ENDPOINTS)
             .chain(queue::ENDPOINTS)
             .chain(reports::ENDPOINTS)
@@ -418,6 +401,11 @@ impl Routes {
                 let (host, arguments) = lane::arguments(&request.body)?;
                 options.insert("host".into(), json!(host));
                 (CommandId::Lane, arguments, false)
+            }
+            (Operation::Start, None) => {
+                let (host, arguments) = start::arguments(&request.body)?;
+                options.insert("host".into(), json!(host));
+                (CommandId::Start, arguments, false)
             }
             (Operation::Resume, None) => {
                 let (host, arguments) = history::resume(&request.body)?;

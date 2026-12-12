@@ -14,6 +14,7 @@ public enum ConnectionPhase: Equatable, Sendable {
 public enum WriteKey: Hashable, Sendable {
     case lane
     case session(UnitReference)
+    case start
     case interrupt(UnitReference)
     case resume(host: String, session: String)
     case send(ConversationReference), answer(DecisionReference), queue(UnitReference), settings(UnitReference), dialog(UnitReference)
@@ -26,6 +27,10 @@ public enum WriteKey: Hashable, Sendable {
         if case .interrupt = self {
             return .uncertain(MobileError(.uncertainWrite, "Interrupt unconfirmed",
                 hint: "Check the current turn on the computer before interrupting again.", code: issue.code))
+        }
+        if self == .start {
+            return .uncertain(MobileError(.uncertainWrite, "Start unconfirmed",
+                hint: "Check Sessions and the operation on the Mac before reviewing again.", code: issue.code))
         }
         if case .resume = self {
             return .uncertain(MobileError(.uncertainWrite, "Resume unconfirmed",

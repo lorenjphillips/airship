@@ -9,6 +9,29 @@ struct NewThreadView: View {
 
     var body: some View {
         NavigationStack {
+            content
+                .scrollDismissesKeyboard(.interactively)
+                .navigationTitle("New Thread")
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { dismiss() }.disabled(store.startingThread)
+                    }
+                }
+        }
+        .interactiveDismissDisabled(store.startingThread)
+        .onChange(of: store.startedThread) { _, _ in
+            if let target = store.takeStartedThread() { open(target) }
+        }
+        .onDisappear {
+            store.cancelFolderRead()
+            store.cancelStart()
+        }
+    }
+
+    @ViewBuilder private var content: some View {
+        if let review = store.startReview {
+            Form { StartConfirmation(store: store, review: review) }
+        } else {
             Form {
                 if let selection = store.threadSelection {
                     let folder = selection.folder
@@ -36,7 +59,18 @@ struct NewThreadView: View {
                         get: { store.threadDraft.prompt }, set: { store.editThread(.prompt($0)) }), axis: .vertical)
                         .lineLimit(3...10)
                 } footer: {
-                    Text("Draft only. Your text stays in memory until you disconnect. Nothing is sent.")
+                    Text("Leave the message empty to start idle. Review before starting.")
+                }
+                Section {
+                    if let inspection = store.startInspection {
+                        Text(inspection).textSelection(.enabled)
+                        Button("Refresh status") { Task { await store.refresh() } }
+                    }
+                    WriteFeedback(store: store, key: .start)
+                    Button(store.threadDraft.prompt.isEmpty ? "Review idle start" : "Review start") {
+                        store.reviewStart()
+                    }
+                    .disabled(!store.maySubmit(.start) || store.warmingCatalog)
                 }
                 let sessions = store.threadSuggestions
                 if !sessions.isEmpty {
@@ -54,13 +88,33 @@ struct NewThreadView: View {
                     }
                 }
             }
-            .scrollDismissesKeyboard(.interactively)
-            .navigationTitle("New Thread")
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
-            }
+            .disabled(store.startingThread)
         }
-        .onDisappear { store.cancelFolderRead() }
+    }
+}
+
+@MainActor
+private struct StartConfirmation: View {
+    let store: MobileStore
+    let review: StartReview
+
+    var body: some View {
+        Section("Review start") {
+            LabeledContent("Host", value: review.hostLabel)
+            PermissionLabel(permissions: review.permissions)
+            Text(review.folder.path).textSelection(.enabled)
+            Text(review.worktree ? "Create a new Git worktree" : "Use this folder directly")
+            Text(review.summary)
+            Text(review.hints).font(.footnote).foregroundStyle(.secondary)
+            Text(review.name).font(.caption).textSelection(.enabled)
+        }
+        Section("First message") {
+            Text(verbatim: review.prompt ?? "Start idle").textSelection(.enabled)
+        }
+        Section {
+            Button("Start thread") { Task { await store.confirmStart(review) } }
+            Button("Cancel", role: .cancel) { store.cancelStart() }
+        }
     }
 }
 
