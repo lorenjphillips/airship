@@ -43,6 +43,7 @@ public final class MobileStore {
     let transcripts: TranscriptReader
     @ObservationIgnored private(set) var prefersTimeline = false
     public private(set) var capabilities: Set<MobileCapability> = []
+    var queueRefreshPending = false
     private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
     public private(set) var drafts: [WriteKey: String] = [:]
@@ -203,9 +204,13 @@ public final class MobileStore {
         isRefreshing = true
         let ticket = generation
         defer { if generation == ticket { isRefreshing = false } }
-        let snapshot = await Self.snapshot(client)
-        guard generation == ticket, !Task.isCancelled, isForeground else { return }
-        apply(snapshot)
+        repeat {
+            let checkingQueue = queueRefreshPending
+            let snapshot = await Self.snapshot(client)
+            guard generation == ticket, !Task.isCancelled, isForeground else { return }
+            if checkingQueue { queueRefreshPending = false }
+            if !queueRefreshPending { apply(snapshot) }
+        } while queueRefreshPending
         _ = refreshSelection(scheduled: true)
     }
 
@@ -402,7 +407,7 @@ public final class MobileStore {
         writeStates[key] = nil
     }
 
-    private func write(_ key: WriteKey, text: String, operation: (MobileClient) async throws -> String) async -> Bool {
+    func write(_ key: WriteKey, text: String?, operation: (MobileClient) async throws -> String) async -> Bool {
         guard maySubmit(key), let client else { return false }
         let ticket = generation
         writeStates[key] = .sending
@@ -413,7 +418,7 @@ public final class MobileStore {
             guard generation == ticket else { return false }
             guard !Task.isCancelled else { writeStates[key] = key.unconfirmed(); return false }
             writeStates[key] = .succeeded(message)
-            if draft(for: key).utf8.elementsEqual(text.utf8) { drafts[key] = nil }
+            if let text, draft(for: key).utf8.elementsEqual(text.utf8) { drafts[key] = nil }
             return true
         } catch {
             guard generation == ticket else { return false }
@@ -431,6 +436,7 @@ public final class MobileStore {
         client?.cancel()
         client = nil
         isRefreshing = false
+        queueRefreshPending = false
         reads.cancelAll()
         invalidateReports()
         staleOutputs = Set(outputs.keys)
@@ -541,7 +547,9 @@ public final class MobileStore {
                 self.takeover = nil
             }
             writeStates = writeStates.filter { key, state in
-                guard case .send(let source) = key, state != .sending, !state.isUncertain else { return true }
+                guard state != .sending, !state.isUncertain else { return true }
+                if case .queue(let target) = key { return unit(target) != nil }
+                guard case .send(let source) = key else { return true }
                 return drafts[key] != nil || conversation(for: source.target) == source
             }
             for case .report(let id) in reads.loading where host(id)?.acceptsWrites != true {

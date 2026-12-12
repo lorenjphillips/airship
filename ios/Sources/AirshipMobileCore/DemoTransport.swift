@@ -1,6 +1,8 @@
 import Foundation
 
 public actor DemoTransport: HTTPTransport {
+    private var queue: QueueSnapshot?
+    private var queueTarget: String?
     private var offline = false
     private var answered: Set<String> = []
     private var messages: [String: [String]] = [:]
@@ -19,7 +21,18 @@ public actor DemoTransport: HTTPTransport {
         }
         switch (request.httpMethod, path) {
         case ("GET", "/v1/status"):
-            return HTTPResult(data: try fixture("status"), response: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+            var status = try JSONDecoder().decode(Envelope<StatusData>.self, from: fixture("status"))
+            if var hosts = status.data?.hosts {
+                for h in hosts.indices {
+                    guard var units = hosts[h].units, let index = units.firstIndex(where: { $0.queue != nil }) else { continue }
+                    queueTarget = units[index].reference(on: hosts[h].id ?? "")?.id
+                    if queue == nil { queue = units[index].queue }
+                    units[index].queue = queue
+                    hosts[h].units = units
+                }
+                status.data?.hosts = hosts
+            }
+            return HTTPResult(data: try JSONEncoder().encode(status), response: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         case ("GET", "/v1/decisions"):
             return try response(request, command: command, data: ["decisions": try openDecisions()])
         case ("GET", "/v1/usage/accounts"):
@@ -49,9 +62,15 @@ public actor DemoTransport: HTTPTransport {
             let base = payload["lines"] as? [String] ?? []
             payload["lines"] = Array((base + (messages[target] ?? [])).suffix(100))
             return try response(request, command: command, data: payload)
+        case ("POST", "/v1/queue/edit"), ("POST", "/v1/queue/cancel"), ("POST", "/v1/queue/reorder"):
+            return try updateQueue(request, command)
         case ("POST", "/v1/send"):
             let body = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
             guard let target = body["target"], let text = body["text"], try targetExists(target) else { return try notFound(request, command: command) }
+            if target == queueTarget, let revision = queue?.revision, (queue?.pending.count ?? 0) < 20 {
+                queue?.messages.append(.init(id: "demo-\(revision)", text: text, status: "pending", conversation_revision: 2, attachments: []))
+                queue?.revision = revision + 1
+            }
             messages[target, default: []].append(contentsOf: ["", "> " + text, "Message queued for the next ready point."])
             return try response(request, command: command, data: ["unit": target, "result": "queued", "reason": "busy", "bytes": text.utf8.count])
         case ("POST", "/v1/answer"):
@@ -70,6 +89,28 @@ public actor DemoTransport: HTTPTransport {
         default:
             return try notFound(request, command: command)
         }
+    }
+
+    private func updateQueue(_ request: URLRequest, _ action: String) throws -> HTTPResult {
+        let command = "queue " + action
+        guard let body = try JSONSerialization.jsonObject(with: request.httpBody ?? Data()) as? [String: Any],
+              let target = body["target"] as? String, target == queueTarget,
+              var next = queue, let revision = next.revision, body["revision"] as? String == String(revision) else {
+            return try response(request, command: command, error: ["kind":"not_ready", "code":"queue_changed"])
+        }
+        if action == "reorder", let ids = body["message_ids"] as? [String],
+           ids.count == next.pending.count, Set(ids) == Set(next.pending.compactMap(\.id)) {
+            let pending = next.pending
+            next.messages = next.messages.filter { $0.status != "pending" } + ids.compactMap { id in pending.first { $0.id == id } }
+        } else if let id = body["message_id"] as? String, let index = next.messages.firstIndex(where: { $0.id == id }) {
+            let status = next.messages[index].status
+            if action == "edit", status == "pending", let text = body["text"] as? String { next.messages[index].text = text }
+            else if action == "cancel", status == "pending" || status == "delivery_unknown" { next.messages.remove(at: index) }
+            else { return try notFound(request, command: command) }
+        } else { return try notFound(request, command: command) }
+        next.revision = revision + 1
+        queue = next
+        return try response(request, command: command, data: JSONSerialization.jsonObject(with: JSONEncoder().encode(next)) as? [String: Any])
     }
 
     private func fixture(_ name: String) throws -> Data {

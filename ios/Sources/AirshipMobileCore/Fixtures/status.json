@@ -1,6 +1,6 @@
 {
   "command" : "status",
-  "mobile_capabilities" : ["usage", "providers"],
+  "mobile_capabilities" : ["queue-write", "usage", "providers"],
   "data" : {
     "hosts" : [
       {
@@ -33,8 +33,20 @@
             "activity" : "working",
             "host" : "workshop",
             "id" : "workshop:build-search",
-            "unit_id" : "u-search",
+            "unit_id" : "u-0123456789abcdef0123456789abcdef",
             "name" : "build-search",
+            "launch_id" : "0123456789abcdef0123456789abcdef",
+            "conversation_revision" : 2,
+            "queue" : {
+              "unit": "build-search", "revision": 7,
+              "messages": [
+                {"id":"m-first","status":"pending","conversation_revision":2,"text":"Check narrow layouts.","attachments":[]},
+                {"id":"m-second","status":"pending","conversation_revision":2,"text":"Summarize the results.","attachments":[]},
+                {"id":"m-previous","status":"pending","conversation_revision":1,"text":"Review the old design.","attachments":[]},
+                {"id":"m-review","status":"delivery_unknown","conversation_revision":2,"text":"Run the review.","attachments":[]},
+                {"id":"m-start","status":"delivered","conversation_revision":2,"text":"Start the checks.","attachments":[]}
+              ]
+            },
             "parent" : "workshop:planner",
             "permissions" : {
               "mode" : "ask"
@@ -52,7 +64,7 @@
             "host" : "workshop",
             "id" : "workshop:review-ui",
             "name" : "review-ui",
-            "parent" : "u-search",
+            "parent" : "u-0123456789abcdef0123456789abcdef",
             "permissions" : {
               "mode" : "ask"
             },

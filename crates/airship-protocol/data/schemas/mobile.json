@@ -44,6 +44,38 @@
       "required": ["target", "kind", "fingerprint", "choose"],
       "additionalProperties": false
     },
+    "queue_message_id": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},
+    "request_queue_edit": {
+      "type": "object",
+      "properties": {
+        "target": {"$ref": "#/$defs/request_conversation_send/properties/target"},
+        "revision": {"$ref": "#/$defs/request_conversation_send/properties/conversation_revision"},
+        "message_id": {"$ref": "#/$defs/queue_message_id"},
+        "text": {"$ref": "#/$defs/request_send/properties/text"}
+      },
+      "required": ["target", "revision", "message_id", "text"],
+      "additionalProperties": false
+    },
+    "request_queue_cancel": {
+      "type": "object",
+      "properties": {
+        "target": {"$ref": "#/$defs/request_conversation_send/properties/target"},
+        "revision": {"$ref": "#/$defs/request_conversation_send/properties/conversation_revision"},
+        "message_id": {"$ref": "#/$defs/queue_message_id"}
+      },
+      "required": ["target", "revision", "message_id"],
+      "additionalProperties": false
+    },
+    "request_queue_reorder": {
+      "type": "object",
+      "properties": {
+        "target": {"$ref": "#/$defs/request_conversation_send/properties/target"},
+        "revision": {"$ref": "#/$defs/request_conversation_send/properties/conversation_revision"},
+        "message_ids": {"type": "array", "minItems": 2, "maxItems": 20, "uniqueItems": true, "items": {"$ref": "#/$defs/queue_message_id"}}
+      },
+      "required": ["target", "revision", "message_ids"],
+      "additionalProperties": false
+    },
     "query_transcript": {
       "type": "object",
       "description": "Percent-decode UTF-8 values once. Limits count decoded bytes. No blank values, control characters or repeated keys. Use one selector at most.",
@@ -167,6 +199,7 @@
         "dialog-read",
         "dialog-reply",
         "launch-read",
+        "queue-write",
         "transcript",
         "usage",
         "providers"
@@ -593,6 +626,9 @@
       "query": "#/$defs/query_transcript",
       "data": "transcript"
     },
+    "POST /v1/queue/edit": {"group": "queue-write", "request": "#/$defs/request_queue_edit", "command": "queue edit"},
+    "POST /v1/queue/cancel": {"group": "queue-write", "request": "#/$defs/request_queue_cancel", "command": "queue cancel"},
+    "POST /v1/queue/reorder": {"group": "queue-write", "request": "#/$defs/request_queue_reorder", "command": "queue reorder"},
     "POST /v1/send": "#/$defs/request_send",
     "POST /v1/conversation/send": {
       "group": "conversation-send",

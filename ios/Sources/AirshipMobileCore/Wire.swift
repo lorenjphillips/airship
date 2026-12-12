@@ -48,6 +48,7 @@ public enum MobileCapability: String, Codable, Sendable {
     case conversationSend = "conversation-send"
     case dialogRead = "dialog-read"
     case dialogReply = "dialog-reply"
+    case queueWrite = "queue-write"
     case transcript, usage, providers
 }
 
@@ -117,6 +118,7 @@ public struct Permissions: Codable, Equatable, Sendable {
 
 public struct UnitStatus: Codable, Equatable, Sendable {
     public var id: String?
+    var queue: QueueSnapshot?
     public var unit_id: String?
     public var launch_id: String?
     public var conversation_revision: UInt64?

@@ -32,6 +32,7 @@ struct SessionDetail: View {
                 }
                 DraftRecovery(store: store, destination: store.conversation(for: target))
                 if typeSize.isAccessibilitySize { composer }
+                ServerQueue(store: store, target: target).id(target)
                 Text("Recent output").font(.headline).accessibilityAddTraits(.isHeader)
                 if let issue = store.outputErrors[target] { IssueView(issue: issue) }
                 if let output = store.outputs[target] {
@@ -171,6 +172,90 @@ struct DraftRecovery: View {
                         }
                     }
                 }
+        }
+    }
+}
+
+@MainActor
+private struct ServerQueue: View {
+    let store: MobileStore
+    let target: UnitReference
+    @State private var expanded = false
+    @State private var editing: QueueRow?
+    @State private var replacement = ""
+    @State private var saving = false
+    @State private var removal: QueueRow?
+    @State private var confirming = false
+
+    var body: some View {
+        let rows = store.queue(for: target)
+        VStack(alignment: .leading, spacing: 10) {
+            if !rows.isEmpty {
+                DisclosureGroup("Server queue (\(rows.count))", isExpanded: $expanded) {
+                    ForEach(rows) { row in
+                        Divider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text(row.label).font(.subheadline.bold())
+                            if row.hasAttachments { Label("Includes attachments", systemImage: "paperclip") }
+                            Text(row.text).textSelection(.enabled)
+                            if row.canEdit || row.canRemove {
+                                Menu("Actions", systemImage: "ellipsis.circle") {
+                                    Button("Edit", systemImage: "pencil") {
+                                        replacement = row.text
+                                        editing = row
+                                        expanded = false
+                                    }.disabled(!row.canEdit)
+                                    Button("Move earlier", systemImage: "arrow.up") {
+                                        Task { await store.changeQueue(row, .earlier) }
+                                    }.disabled(!row.canMoveEarlier)
+                                    Button("Move later", systemImage: "arrow.down") {
+                                        Task { await store.changeQueue(row, .later) }
+                                    }.disabled(!row.canMoveLater)
+                                    Button(row.uncertain ? "Dismiss" : "Cancel message", role: .destructive) {
+                                        removal = row
+                                        confirming = true
+                                    }
+                                }
+                                .frame(minHeight: 44)
+                                .accessibilityLabel("Actions for queued message \(row.index + 1)")
+                                .disabled(editing != nil)
+                            }
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                }
+            }
+            if let row = editing {
+                TextField("Edit queued message", text: $replacement, axis: .vertical)
+                    .lineLimit(2...6).textFieldStyle(.roundedBorder).disabled(saving)
+                if !store.isCurrent(row) {
+                    Text("Queue changed. Copy any edits you need, then reopen the message.")
+                }
+                HStack {
+                    Button("Cancel edit") { editing = nil; replacement = ""; expanded = true }
+                    Button("Save") {
+                        saving = true
+                        let text = replacement
+                        Task {
+                            defer { saving = false }
+                            if await store.changeQueue(row, .edit(text)) {
+                                editing = nil
+                                replacement = ""
+                                expanded = true
+                            }
+                        }
+                    }.disabled(!store.canSave(row, text: replacement))
+                }.buttonStyle(.bordered).disabled(saving || store.isWriting)
+            }
+            WriteFeedback(store: store, key: .queue(target))
+        }
+        .confirmationDialog(removal?.uncertain == true ? "Stop checking delivery?" : "Cancel queued message?",
+                            isPresented: $confirming, titleVisibility: .visible, presenting: removal) { row in
+            Button(row.uncertain ? "Dismiss" : "Cancel message", role: .destructive) {
+                Task { await store.changeQueue(row, .cancel, confirmed: true) }
+            }
+            Button("Keep", role: .cancel) {}
+        } message: { row in
+            Text(row.uncertain ? "This may already have been sent. Dismissing stops receipt checks." : row.text)
         }
     }
 }

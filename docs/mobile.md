@@ -60,6 +60,7 @@ Use `--enable usage` for account limits and token spend, and `--enable providers
 for BYOM availability and roster IDs. Each works independently.
 The independent `dialog-read` and `dialog-reply` groups grant
 [dialog review and choice](#managed-dialogs).
+The `queue-write` group lets every bearer edit, cancel, dismiss and reorder queued input.
 Unknown names and wildcards are rejected. A dry run lists each supplied name once
 under `requested_groups`. With `--json`, the `listening` event shows both the requested
 groups and the active `mobile_capabilities`. Check these flags before upgrading. Newly
@@ -154,9 +155,25 @@ The bridge drops warnings and replaces diagnostic text and details. Homes, email
 endpoint configuration, header values and credentials stay off these routes.
 The [mobile schema](../crates/airship-protocol/data/schemas/mobile.json) defines the four report envelopes.
 
+With `--enable queue-write`, these POST routes require the host-qualified `unit_id`
+as `target` and the unsigned decimal string `revision` from `unit.queue`. The queue
+revision is separate from the conversation revision.
+
+| Path | Other required fields | Command |
+|---|---|---|
+| `/v1/queue/edit` | `message_id`, `text` (nonblank, up to 16 KiB UTF-8) | `queue edit` |
+| `/v1/queue/cancel` | `message_id` | `queue cancel` |
+| `/v1/queue/reorder` | `message_ids` (array of 2–20 distinct IDs in desired order) | `queue reorder` |
+
+Message IDs are 1–64 ASCII letters, digits, underscores or hyphens, starting with a
+letter or digit. No attachment fields are accepted. The service checks the revision
+and [queue rules](protocol.md#conversation-drafts-interruption-and-queue) atomically.
+Success returns the updated queue. Read status again on conflict and review the
+current queue before another change.
+
 POST requests require Content-Type `application/json` (optionally `charset=utf-8`) and exactly
 one Content-Length. Fields are exact: no extra keys, duplicate JSON keys, pane targets, host
-fan-out parameters or alternate command flags. Both text fields pass to the CLI unchanged,
+fan-out parameters or alternate command flags. Text fields pass to the CLI unchanged,
 including Unicode, newlines and leading hyphens. Existing CLI validation still applies;
 `answer --text` currently strips trailing whitespace when storing an answer. Send a
 recommendation or option as its text, never an index or accept-all.

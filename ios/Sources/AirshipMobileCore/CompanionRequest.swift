@@ -3,6 +3,7 @@ import Foundation
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
         case status, decisions, peek, transcript, send, answer, usage, providers
+        case edit = "queue/edit", cancel = "queue/cancel", reorder = "queue/reorder"
         case conversationSend = "conversation/send"
         case accounts = "usage/accounts"
         case roster = "providers/roster"
@@ -18,19 +19,21 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         case .accounts: "accounts ls"
         case .providers: "providers ls"
         case .roster: "launch-options"
+        case .edit, .cancel, .reorder: operation.rawValue.replacingOccurrences(of: "/", with: " ")
         default: operation.rawValue
         }
     }
-    var expectedHost: String? { query.first { $0.0 == "host" }?.1 }
+    let expectedHost: String?
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
         case .status, .decisions, .peek, .transcript, .usage, .providers, .accounts, .roster: false
-        case .send, .conversationSend, .answer: true
+        case .send, .conversationSend, .answer, .edit, .cancel, .reorder: true
         }
     }
 
-    private init(_ operation: Operation, query: [(String, String)] = [], body: Data? = nil) {
+    private init(_ operation: Operation, query: [(String, String)] = [], body: Data? = nil, host: String? = nil) {
+        expectedHost = host ?? query.first { $0.0 == "host" }?.1
         self.operation = operation
         self.query = query
         self.body = body
@@ -108,7 +111,32 @@ extension CompanionRequest where Payload == MutationData {
         let body = AnswerBody(host: target.host, id: target.decisionID, text: text)
         return try Self(.answer, body: encode(body))
     }
+}
 
+extension CompanionRequest where Payload == QueueSnapshot {
+    private struct Edit: MessageBody {
+        let target, revision, message_id, text: String
+    }
+
+    private struct Order: Encodable {
+        let target, revision: String
+        let message_ids: [String]
+    }
+
+    static func edit(_ target: UnitReference, _ revision: UInt64, _ id: String, _ text: String) throws -> Self {
+        try Self(.edit, body: encode(Edit(target: target.id, revision: String(revision), message_id: id, text: text)), host: target.host)
+    }
+
+    static func cancel(_ target: UnitReference, _ revision: UInt64, _ id: String) throws -> Self {
+        try Self(.cancel, body: JSONEncoder().encode(["target": target.id, "revision": String(revision), "message_id": id]), host: target.host)
+    }
+
+    static func reorder(_ target: UnitReference, _ revision: UInt64, _ ids: [String]) throws -> Self {
+        try Self(.reorder, body: JSONEncoder().encode(Order(target: target.id, revision: String(revision), message_ids: ids)), host: target.host)
+    }
+}
+
+extension CompanionRequest {
     private static func encode(_ body: some MessageBody) throws -> Data {
         let text = body.text
         guard text.utf8.count <= 16 * 1024 else {

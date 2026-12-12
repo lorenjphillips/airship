@@ -12,9 +12,13 @@ public enum ConnectionPhase: Equatable, Sendable {
 }
 
 public enum WriteKey: Hashable, Sendable {
-    case send(ConversationReference), answer(DecisionReference)
+    case send(ConversationReference), answer(DecisionReference), queue(UnitReference)
 
     func unconfirmed(_ issue: MobileError = .uncertain) -> WriteState {
+        if case .queue = self {
+            return .uncertain(MobileError(.uncertainWrite, "Queue change unconfirmed",
+                                          hint: "Check the server queue before making another change.", code: issue.code))
+        }
         guard case .send(let conversation) = self,
               issue.hint == MobileError.uncertain.hint || issue.hint?.isEmpty != false else { return .uncertain(issue) }
         let hint = "Check Recent output and the queue on your computer for \(conversation.label) before sending again."

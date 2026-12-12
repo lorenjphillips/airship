@@ -1,4 +1,5 @@
 mod query;
+mod queue;
 mod reports;
 mod send;
 mod transcript;
@@ -214,6 +215,7 @@ enum Operation {
     Transcript,
     Send,
     ConversationSend,
+    Queue(CommandId),
     Answer,
     Report(CommandId),
 }
@@ -229,10 +231,8 @@ struct Endpoint {
 impl Endpoint {
     const fn launch_read(path: &'static str, operation: Operation) -> Self {
         Self {
-            method: "GET",
-            path,
             group: Some("launch-read"),
-            operation,
+            ..Self::base("GET", path, operation)
         }
     }
 
@@ -276,10 +276,8 @@ const ENDPOINTS: &[Endpoint] = &[
         operation: Operation::DialogReply,
     },
     Endpoint {
-        method: "GET",
-        path: "/v1/transcript",
         group: Some("transcript"),
-        operation: Operation::Transcript,
+        ..Endpoint::base("GET", "/v1/transcript", Operation::Transcript)
     },
     Endpoint {
         method: "POST",
@@ -309,6 +307,7 @@ impl Routes {
         }
         let endpoints: Vec<_> = ENDPOINTS
             .iter()
+            .chain(queue::ENDPOINTS)
             .chain(reports::ENDPOINTS)
             .copied()
             .filter(|endpoint| endpoint.group.is_none_or(|group| enabled.contains(group)))
@@ -398,6 +397,7 @@ impl Routes {
             (Operation::Transcript, Some(query)) => {
                 (CommandId::Transcript, transcript::arguments(query)?, false)
             }
+            (Operation::Queue(cmd), None) => (cmd, queue::arguments(cmd, &request.body)?, false),
             (Operation::Send | Operation::ConversationSend | Operation::Answer, None) => {
                 let mut fields = flat_object(&request.body)?;
                 let text = fields.remove("text").ok_or_else(|| Failure::refused(400))?;

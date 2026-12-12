@@ -108,7 +108,7 @@ successful hosts remain usable. If those host identities are unavailable, answer
 for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
-bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
+bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`, `queue-write`,
 `transcript`, `usage` and `providers`. Missing, malformed
 or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
@@ -165,6 +165,25 @@ and 32 KiB encoded JSON body (including escaping and field names). Null characte
 rejected before submission. Unit targets are qualified with their inventory host; tmux
 pane targets are never sent as unit names. Writes require a recognized delivery receipt;
 an empty or mismatched receipt leaves delivery unconfirmed.
+
+### Server queue
+
+Expand **Server queue** in session detail to inspect the last status snapshot.
+In demo, open **build-search**, choose **Take over**, then use **Actions** on the
+first pending message to edit it or move it later. Check VoiceOver order, cancelling
+an edit and a delivery change while editing on an Xcode host.
+
+Legacy controllers show read-only entries. Changes require [`queue-write`](mobile.md#request-contract),
+a live writable conversation, a matching queue, distinct message IDs and a server revision.
+Only pending text in the current conversation with an empty attachment list can be edited.
+Editing uses a separate field. A changed snapshot disables Save and leaves the replacement
+available to copy. Earlier and Later swap current pending messages, preserving the positions
+of messages kept from previous conversations. Reordering pauses during delivery.
+
+Confirm cancellation to remove a pending message, including a kept one. Dismissing
+uncertain delivery stops receipt checks and cannot undo delivery. Delivering and
+delivered rows are read-only. Each change submits once, then refreshes status even on
+conflict. An uncertain response requires explicit review before another queue change.
 
 ### Needs you
 
