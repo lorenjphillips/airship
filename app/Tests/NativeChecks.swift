@@ -81,6 +81,8 @@ final class NativeChecks {
         func harness(_ name: String) -> String { app.appendingPathComponent("Tests/" + name + ".swift").path }
         let protocolSources = sources(["Model", "CLI", "Feed", "CLIInstall"])
         try compile("protocol", sources: protocolSources + sources(["ModelDisplay"]) + [labels, harness("ProtocolHarness")])
+        let signIn = try write("RuntimeSignInModel.swift", "import Foundation\nimport Observation\n" + slice(text("Sources/Airship/RuntimeSignIn.swift"), from: "struct RuntimeSignInState:", to: "@MainActor extension AirshipStore"))
+        try compile("runtime-sign-in", sources: protocolSources + sources(["ModelDisplay"]) + [labels, signIn, harness("RuntimeSignInHarness")])
         try compile("title-compatibility", sources: protocolSources + [labels, harness("TitleCompatibilityHarness")])
         try compile("installer", sources: protocolSources + [labels, harness("CLIInstallHarness")])
         try compile("host-names", sources: protocolSources + sources(["HostNames"]) + [labels, harness("HostNamesHarness")])

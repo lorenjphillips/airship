@@ -28,10 +28,10 @@ struct AddHostSheet: View {
                 VStack(alignment: .leading, spacing: 12) {
                     Text("Set up with an agent").textStyle(.heading)
                     Text("Your agent connects the machine and checks it with you. You approve the final add.").textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
-                    ASegmented([ASegment("claude", "Claude Code"), ASegment("codex", "Codex")], selection: $runtime)
+                    ASegmented(RuntimeName.all.map { ASegment($0, RuntimeName.label($0)) }, selection: $runtime)
                     AField("Which machine?", text: $hint, placeholder: "Name or IP address · optional")
                     AButton(copied ? "Copied setup prompt" : "Copy setup prompt", kind: .quiet, size: .sm) { Task { await prepare(copy: true) } }.disabled(busy)
-                    Text("Paste into Claude Code or Codex on either computer. It will guide you from there.").textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
+                    Text("Paste into Claude Code, Codex or Antigravity on either computer. It will guide you from there.").textStyle(.caption).foregroundStyle(P.text3).fixedSize(horizontal: false, vertical: true)
                 }
                 ADisclosure("Connect manually", isExpanded: $manual) { manualFields }
                 if busy { Text("Preparing your setup…").textStyle(.small).foregroundStyle(P.text2) }
@@ -116,7 +116,7 @@ struct AddHostSheet: View {
     private func applyPreview() {
         guard store.mock else { return }
         switch previewState {
-        case "codex": runtime = "codex"; hint = "box-b"
+        case "codex", "antigravity": runtime = previewState; hint = "box-b"
         case "manual": manual = true; id = "box-b"; ssh = "box-b"
         case "copied": copied = true
         case "working": busy = true

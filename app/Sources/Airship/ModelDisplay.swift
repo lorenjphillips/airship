@@ -11,10 +11,10 @@ struct ModelDisplay {
         identifier = model
         let label = entry?.label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         name = model.isEmpty ? "Default model" : !label.isEmpty && label != model ? label : Self.readable(model)
-        let vendor = provider.isEmpty ? (runtime == "claude" ? "anthropic" : runtime == "codex" ? "openai" : "") : provider.lowercased()
-        brand = ["openai", "anthropic"].contains(vendor) ? vendor : nil
+        let vendor = provider.isEmpty ? (RuntimeName.brand(runtime) ?? "") : provider.lowercased()
+        brand = ["openai", "anthropic", "antigravity"].contains(vendor) ? vendor : nil
         let supplied = entry?.provider_name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        providerName = !supplied.isEmpty ? supplied : vendor == "openai" ? "OpenAI" : vendor == "anthropic" ? "Anthropic" : provider.isEmpty ? "Model" : Self.readable(provider)
+        providerName = !supplied.isEmpty ? supplied : vendor == "openai" ? "OpenAI" : vendor == "anthropic" ? "Anthropic" : vendor == "antigravity" ? "Google Antigravity" : provider.isEmpty ? "Model" : Self.readable(provider)
     }
 
     var help: String { identifier.isEmpty ? name : "\(providerName) · \(name)\nModel ID: \(identifier)" }
@@ -32,5 +32,16 @@ struct ModelDisplay {
 }
 
 enum RuntimeName {
+    static let all = ["claude", "codex", "antigravity"]
+    static func brand(_ runtime: String) -> String? {
+        switch runtime {
+        case "claude": return "anthropic"
+        case "codex": return "openai"
+        case "antigravity": return "antigravity"
+        default: return nil
+        }
+    }
+    static func terminalSignIn(_ runtime: String) -> Bool { runtime == "antigravity" }
+
     static func label(_ runtime: String) -> String { runtime == "claude" ? "Claude Code" : runtime == "codex" ? "Codex" : runtime.capitalized }
 }

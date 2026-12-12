@@ -5,6 +5,8 @@ represent Airship branding or imply endorsement.
 
 - OpenAI Blossom: inline SVG from https://developers.openai.com/ (viewBox `100 100 411 411`).
   Usage guidelines: https://openai.com/brand/.
+- Google Antigravity one-color icon: https://antigravity.google/assets/image/brand/antigravity-icon__one-color.svg.
+  Brand assets and guidelines: https://antigravity.google/press.
 - Anthropic abbreviated mark: inline `logoAbbreviated` SVG from https://www.anthropic.com/.
   Trademark guidelines: https://www.anthropic.com/legal.
 

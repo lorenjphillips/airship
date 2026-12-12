@@ -23,7 +23,7 @@ struct SetupScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
                         if !regression || row.state != .pass {
-                            if (row.kind == .claude || row.kind == .codex) && (row.state == .warn || row.state == .pass) {
+                            if row.kind.isRuntime && (row.state == .warn || row.state == .pass) {
                                 RuntimeSignInView(host: store.inventory.first(where: \.isLocal)?.id ?? "", runtime: row.kind.rawValue)
                                     .padding(.vertical, Space.x4)
                             } else {
@@ -97,7 +97,7 @@ struct SetupScreen: View {
         return model.needsInstall(step) ? "Install and check this Mac, then start your first agent." : "Check this Mac, then start your first agent."
     }
     private func primaryLabel(_ rows: [SetupRow]) -> String {
-        let noRuntime = rows.filter { $0.kind == .claude || $0.kind == .codex }.allSatisfy { $0.state == .pending }
+        let noRuntime = rows.filter { $0.kind.isRuntime }.allSatisfy { $0.state == .pending }
         if model.needsInstall(step) { return step == 2 ? "Update and set up" : "Install and set up" }
         return noRuntime ? "Set up anyway" : "Set up"
     }
@@ -142,7 +142,7 @@ private struct SetupRowView: View {
         switch (row.kind, row.state) {
         case (.tmux, .fail):
             Button("Copy Fix") { if let c = row.code { copyText(c) } }.buttonStyle(.airship(size: .sm)).help(row.code ?? "")
-        case (.claude, .warn), (.codex, .warn):
+        case (.claude, .warn), (.codex, .warn), (.antigravity, .warn):
             Button("Copy") { if let c = row.code { copyText(c) } }.buttonStyle(.airship(size: .sm)).help(row.code.map { "Copy `\($0)`" } ?? "Copy the login command")
         default: EmptyView()
         }

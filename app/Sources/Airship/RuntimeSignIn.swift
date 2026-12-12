@@ -16,6 +16,7 @@ struct RuntimeSignInState: Codable, Equatable {
     var active: Bool { ["starting", "waiting", "cancelling"].contains(state ?? "") }
     var label: String {
         switch state {
+        case "terminal": return "Use Terminal"
         case "signed_in": return "Signed in"
         case "signed_out": return "Signed out"
         case "starting": return "Starting sign-in…"
@@ -47,6 +48,8 @@ struct RuntimeSignInState: Codable, Equatable {
     var failure: Envelope?
     var busy = false
     var completedAt: Double?
+    private(set) var terminalUnit: String?
+    private(set) var terminalHost = ""
     private var observedAttempt: String?
 
     func recoveredLogin(since: Double?) -> Bool {
@@ -64,12 +67,50 @@ struct RuntimeSignInState: Codable, Equatable {
     init(host: String, runtime: String) { self.host = host; self.runtime = runtime }
 
     func read(_ cli: any CLIRunner) async {
+        if RuntimeName.terminalSignIn(runtime) {
+            guard !busy else { return }
+            busy = true
+            defer { busy = false }
+            let args = ["runtimes", "ls"]
+            let result = await cli.run(args, host: host.isEmpty ? nil : host)
+            if result.succeeded {
+                let installed = result.data?["runtimes"]?.array?.first { $0["name"]?.string == runtime }?["installed"]?.bool
+                snapshot = RuntimeSignInState(runtime: runtime, installed: installed, state: installed == false ? "not_installed" : "terminal")
+                failure = nil
+            } else { failure = result; failedCommand = args }
+            return
+        }
         await request(["runtimes", "sign-in-status", runtime], cli: cli)
     }
 
     func start(_ cli: any CLIRunner, mock: Bool) async {
         guard !busy else { return }
         completedAt = nil
+        if RuntimeName.terminalSignIn(runtime) {
+            openOnArrival = false
+            terminalUnit = nil
+            terminalHost = host
+            if mock {
+                snapshot = RuntimeSignInState(runtime: runtime, installed: true, state: "terminal")
+                return
+            }
+            busy = true
+            defer { busy = false }
+            let args = ["accounts", "sign-in", runtime + ":default"]
+            let result = await cli.run(args, host: host.isEmpty ? nil : host, timeout: 60)
+            guard result.succeeded, let unit = result.data?["unit"]?.string, !unit.isEmpty else {
+                failure = result.succeeded ? .local("sign_in_response", "The sign-in terminal did not report its name", hint: "Refresh, then open it from the sidebar.") : result
+                failedCommand = args
+                return
+            }
+            terminalUnit = unit
+            if host.isEmpty, let target = result.data?["target"]?.string {
+                terminalHost = target.split(separator: ":", maxSplits: 1).first.map(String.init) ?? host
+            }
+            snapshot = RuntimeSignInState(runtime: runtime, installed: true, state: "terminal")
+            failure = nil
+            return
+        }
         openOnArrival = !mock
         if mock {
             observedAttempt = "preview"
@@ -161,6 +202,10 @@ struct RuntimeSignInView: View {
     private func content(_ model: RuntimeSignInModel) -> some View {
         VStack(alignment: .leading, spacing: Space.x8) {
             header(model)
+            if RuntimeName.terminalSignIn(runtime) {
+                Text("The attached terminal runs agy login. Complete sign-in there; Airship cannot verify Antigravity sign-in yet.")
+                    .textStyle(.small).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
+            }
             activeFlow(model)
             if !loginBlocked, model.snapshot?.state == "signed_in", let target {
                 AButton("Restart session", kind: .secondary, size: .sm, help: "Resume this conversation with the signed-in account") {
@@ -194,7 +239,7 @@ struct RuntimeSignInView: View {
             }
         } else {
             HStack(spacing: Space.x8) {
-                Text(runtime == "claude" ? "Claude Code" : runtime.capitalized).textStyle(.bodyMedium)
+                Text(RuntimeName.label(runtime)).textStyle(.bodyMedium)
                 Spacer(minLength: 8)
                 Text(model.statusLabel(blocked: false, since: nil)).textStyle(.caption).foregroundStyle(P.text2)
                 signInAction(model)
@@ -204,7 +249,16 @@ struct RuntimeSignInView: View {
     }
 
     @ViewBuilder private func signInAction(_ model: RuntimeSignInModel) -> some View {
-        if model.snapshot?.active == true {
+        if RuntimeName.terminalSignIn(runtime) {
+            if model.snapshot?.installed != false {
+                AButton("Open sign-in terminal", kind: .primary, size: .sm, help: "Run agy login on \(host.isEmpty ? "this Mac" : store.label(host))") {
+                    Task {
+                        await model.start(store.cli, mock: store.mock)
+                        if !store.mock, let unit = model.terminalUnit { store.openSignIn(host: model.terminalHost.isEmpty ? store.inventory.first(where: \.isLocal)?.id ?? host : model.terminalHost, unit: unit) }
+                    }
+                }.disabled(model.busy)
+            }
+        } else if model.snapshot?.active == true {
             AButton("Cancel", kind: .quiet, size: .sm) { Task { await model.update(store.cli, mock: store.mock) } }.disabled(model.busy)
         } else if loginBlocked, model.recoveredLogin(since: recoverySince), let target {
             AButton("Restart session", kind: .primary, size: .sm, help: "Resume this conversation with the signed-in account") {
@@ -290,11 +344,24 @@ struct HostRuntimeSignIns: View {
 }
 
 struct RuntimeSignInPreview: View {
+    @MainActor static func seed(_ store: AirshipStore, phase: String) {
+        guard store.mock else { return }
+        for runtime in RuntimeName.all {
+            let model = store.runtimeSignIn(host: "box-a", runtime: runtime)
+            if RuntimeName.terminalSignIn(runtime) {
+                model.snapshot = RuntimeSignInState(runtime: runtime, installed: true, state: "terminal")
+            } else if let url = store.fixtures?.appendingPathComponent("sign-in-" + runtime + "-" + phase + ".json"),
+                      let data = try? Data(contentsOf: url), let envelope = try? JSONDecoder().decode(Envelope.self, from: data) {
+                model.snapshot = envelope.data(as: RuntimeSignInState.self)
+            }
+        }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: Space.x16) {
             Text("Box A").textStyle(.heading)
             RuntimeSignInView(host: "box-a", runtime: "codex")
             RuntimeSignInView(host: "box-a", runtime: "claude")
+            RuntimeSignInView(host: "box-a", runtime: "antigravity")
         }.padding(Space.x24).frame(width: 520).background(P.canvas)
     }
 }

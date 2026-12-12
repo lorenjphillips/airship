@@ -33,7 +33,7 @@ enum DefaultContextSelection {
     static func initial(runtime: String, defaults: DefaultRow?) -> (context: String, percent: String) {
         if defaults?.sources?["ctx_limit"]?.hasPrefix("config:") == true, let limit = defaults?.ctx_limit { return (String(limit), "auto") }
         if defaults?.sources?["ctx_limit"]?.hasPrefix("derived:") == true, let limit = defaults?.ctx_limit, let window = defaults?.ctx_window, window > 0 { return ("", String(format: "%.0f", Double(limit) / Double(window) * 100)) }
-        return ("", runtime == "codex" ? "auto" : "70")
+        return ("", runtime == "claude" ? "70" : "auto")
     }
     static func argv(runtime: String, context: String, percent: String) -> [String] {
         ["models", "ctx", runtime, !context.isEmpty ? context : percent == "auto" ? "auto" : "\(percent)%"]
@@ -82,7 +82,7 @@ struct ModelPopup: View {
             previousGroup = group
         }
         if !model.isEmpty, !models.contains(where: { $0.id == model && ($0.provider ?? "") == (provider?.wrappedValue ?? "") }) { out.append(AMenuItem(display.name, id: (provider?.wrappedValue ?? "") + ":" + model, modelDisplay: display) {}) }
-        if runtime == "codex" { out.append(AMenuItem(showHidden ? "Hide hidden models" : "Show hidden models", id: "hidden", separatorBefore: true) { showHidden.toggle() }) }
+        if models.contains(where: { $0.hidden == true }) { out.append(AMenuItem(showHidden ? "Hide hidden models" : "Show hidden models", id: "hidden", separatorBefore: true) { showHidden.toggle() }) }
         out.append(AMenuItem("Add model id…", id: "custom", separatorBefore: true) { custom = true })
         return out
     }
@@ -93,7 +93,7 @@ struct ModelPopup: View {
                 AButton("Done", kind: .quiet, size: .sm, key: "⏎") { custom = false }
             }
         } else {
-            APopup(value: value, items: items, selected: (provider?.wrappedValue ?? "") + ":" + model, size: size, help: display.help, modelDisplay: model.isEmpty ? nil : display)
+            APopup(value: value, items: items, selected: (provider?.wrappedValue ?? "") + ":" + model, size: size, help: display.help, modelDisplay: display)
         }
     }
 }
@@ -178,7 +178,7 @@ struct DefaultsSettings: View {
                         .disabled(saving)
                 }
                 VStack(spacing: Space.x16) {
-                    ForEach(["claude", "codex", "antigravity"], id: \.self) { rt in
+                    ForEach(RuntimeName.all, id: \.self) { rt in
                         HStack(alignment: .top, spacing: Space.x12) {
                             Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2).frame(width: Space.scaled(96), height: Space.scaled(24), alignment: .leading)
                             DefaultModelCell(runtime: rt, role: "default", host: nil, models: models(rt), defaults: row(rt, "default"), compact: true, onSaved: reloadConfig)
@@ -195,9 +195,9 @@ struct DefaultsSettings: View {
                             APopup(value: role.capitalized, items: ["orchestrator", "agent", "lane", "default"].map { r in AMenuItem(r.capitalized, id: r) { role = r } }, selected: role, size: .sm)
                         }
                         if scope.isEmpty, role != "default" {
-                            APopup(label: "Runtime", value: RuntimeName.label(config?["defaults"]?[role + "_runtime"]?.string ?? defaults.role_runtimes?[role] ?? ""), items: ["claude", "codex", "antigravity"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: [role]) } } }, size: .sm)
+                            APopup(label: "Runtime", value: RuntimeName.label(config?["defaults"]?[role + "_runtime"]?.string ?? defaults.role_runtimes?[role] ?? ""), items: RuntimeName.all.map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: [role]) } } }, size: .sm)
                         }
-                        ForEach(["claude", "codex", "antigravity"], id: \.self) { rt in
+                        ForEach(RuntimeName.all, id: \.self) { rt in
                             VStack(alignment: .leading, spacing: Space.x8) {
                                 Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2)
                                 DefaultModelCell(runtime: rt, role: role, host: scope.isEmpty ? nil : scope, models: models(rt), defaults: row(rt, role, scope: scope), compact: true, inherited: true, onSaved: reloadConfig)
@@ -235,7 +235,7 @@ struct DefaultsSettings: View {
         }
     }
     private var runtimeItems: [AMenuItem] {
-        ["claude", "codex", "antigravity"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: ["orchestrator", "agent", "lane"]) } } }
+        RuntimeName.all.map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: ["orchestrator", "agent", "lane"]) } } }
     }
     private func setRuntime(_ rt: String, roles: [String]) async {
         saving = true; failure = nil
@@ -344,21 +344,25 @@ private struct ContextDefaultRow: View {
     @State private var message = ""
     @State private var generation = 0
     var body: some View {
-        VStack(alignment: .leading, spacing: Space.x6) {
-            HStack(spacing: Space.x8) {
-                ALabel("Refresh at", info: "Refreshes a conversation when its context reaches this share of the model's window. A number above 100 is an absolute token count; “auto” lets \(RuntimeName.label(runtime)) compact on its own. ⏎ saves.")
-                AField(text: $field, placeholder: runtime == "codex" ? "auto" : "70", mono: true, trailing: trailing, onSubmit: save).frame(width: 128)
-                ASavedMark(shown: saved)
-                Spacer(minLength: 0)
+        if runtime == "antigravity" {
+            ALabel("Context", info: "Antigravity does not report context usage or support automatic refresh in Airship.")
+        } else {
+            VStack(alignment: .leading, spacing: Space.x6) {
+                HStack(spacing: Space.x8) {
+                    ALabel("Refresh at", info: "Refreshes a conversation when its context reaches this share of the model's window. A number above 100 is an absolute token count; “auto” lets \(RuntimeName.label(runtime)) compact on its own. ⏎ saves.")
+                    AField(text: $field, placeholder: runtime == "claude" ? "70" : "auto", mono: true, trailing: trailing, onSubmit: save).frame(width: 128)
+                    ASavedMark(shown: saved)
+                    Spacer(minLength: 0)
+                }
+                if !message.isEmpty { Text(message).textStyle(.caption).foregroundStyle(P.warnFg).fixedSize(horizontal: false, vertical: true) }
             }
-            if !message.isEmpty { Text(message).textStyle(.caption).foregroundStyle(P.warnFg).fixedSize(horizontal: false, vertical: true) }
+            .animation(Motion.fast, value: saved)
+            .task(id: defaults) { field = DefaultContextSelection.field(runtime: runtime, defaults: defaults) }
         }
-        .animation(Motion.fast, value: saved)
-        .task(id: defaults) { field = DefaultContextSelection.field(runtime: runtime, defaults: defaults) }
     }
     private var trailing: String? {
         let v = field.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: "%", with: "")
-        let percent = Int(v).map { $0 <= 100 } ?? (v.isEmpty && runtime != "codex")
+        let percent = Int(v).map { $0 <= 100 } ?? (v.isEmpty && runtime == "claude")
         let limit = defaults?.ctx_limit.map { "= \(Fmt.tokens($0))" }
         return [percent ? "%" : nil, limit].compactMap { $0 }.joined(separator: "  ")
     }
