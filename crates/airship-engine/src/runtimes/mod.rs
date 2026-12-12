@@ -6,6 +6,7 @@ mod activity;
 #[cfg(test)]
 mod activity_tests;
 pub mod adoption;
+pub mod antigravity;
 pub mod claude;
 pub mod codex;
 mod delivery;
@@ -226,6 +227,7 @@ pub trait RuntimeRead {
 
 #[derive(Clone, Copy)]
 pub enum ReadAdapter {
+    Antigravity,
     Claude,
     Codex,
 }
@@ -305,6 +307,7 @@ pub struct ReadTurn {
 }
 
 pub enum Reader {
+    Antigravity,
     Claude {
         reader: Box<claude::transcript::Reader>,
         path: Option<std::path::PathBuf>,

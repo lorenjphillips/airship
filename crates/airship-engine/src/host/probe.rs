@@ -37,13 +37,14 @@ pub struct Spec {
 impl Spec {
     pub fn validate(&self) -> io::Result<()> {
         if (self.argv.is_empty() && self.read_environment.is_empty())
-            || self.read_environment.len() > 5
+            || self.read_environment.len() > 6
             || self.read_environment.iter().any(|key| {
                 ![
                     "HOME",
                     "PATH",
                     "CODEX_HOME",
                     "CLAUDE_CONFIG_DIR",
+                    "GEMINI_HOME",
                     "ANTHROPIC_MODEL",
                 ]
                 .contains(&key.as_str())
@@ -67,6 +68,9 @@ impl Spec {
                     "AIRSHIP_TEST_NO_SERVICES",
                     "CODEX_HOME",
                     "CLAUDE_CONFIG_DIR",
+                    "GEMINI_HOME",
+                    "AGY_CLI_DISABLE_AUTO_UPDATE",
+                    "AGY_ACP_FORCE_FILE_STORAGE",
                 ]
                 .contains(&key.as_str())
                     || value.len() > 4096

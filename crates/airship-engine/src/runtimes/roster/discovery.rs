@@ -5,6 +5,7 @@ pub fn discovery_request(
     cwd: &std::path::Path,
 ) -> (Vec<String>, String) {
     let (argv, requests) = match adapter {
+        super::super::ReadAdapter::Antigravity => return (Vec::new(), String::new()),
         super::super::ReadAdapter::Claude => (
             vec![
                 "claude",
@@ -244,6 +245,12 @@ pub fn discovery(
         .collect::<Vec<_>>();
     let mut commands = BTreeMap::<String, Value>::new();
     match adapter {
+        super::super::ReadAdapter::Antigravity => {
+            return Err(crate::config::document::error(
+                "unsupported",
+                "Antigravity native command discovery is unavailable",
+            ));
+        }
         super::super::ReadAdapter::Claude => {
             let local = local_commands(adapter, cwd, environment);
             let native = messages

@@ -34,7 +34,7 @@ pub(crate) fn setup_prompt(
     target: &str,
     runtime: &str,
 ) -> Result<Value, ErrorRecord> {
-    if !["claude", "codex"].contains(&runtime) {
+    if roster::adapter(runtime).is_none() {
         return Err(error("invalid_value", "unsupported setup runtime"));
     }
     let hint = serde_json::to_string(target)

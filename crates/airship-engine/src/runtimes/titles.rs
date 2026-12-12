@@ -9,6 +9,7 @@ impl Reader {
     pub fn title(&self, input: &ReadInput<'_>) -> Option<String> {
         let session = input.expected_session?;
         match self {
+            Self::Antigravity => None,
             Self::Claude { reader, .. } => reader
                 .parser
                 .title
@@ -55,6 +56,7 @@ impl ReadAdapter {
         session: &str,
     ) -> Option<String> {
         match self {
+            Self::Antigravity => None,
             Self::Codex => index_title(std::path::Path::new(env.get("CODEX_HOME")?), session),
             Self::Claude => None,
         }
@@ -62,6 +64,7 @@ impl ReadAdapter {
 
     pub fn record_title(self, record: &Value, custom_seen: &mut bool) -> Option<Option<String>> {
         match self {
+            Self::Antigravity => None,
             Self::Claude => match record["type"].as_str() {
                 Some("custom-title") => {
                     *custom_seen = true;

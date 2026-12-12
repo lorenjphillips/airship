@@ -102,6 +102,7 @@ fn rollouts(config: &Path, limit: usize) -> Vec<(PathBuf, u64)> {
 impl ReadAdapter {
     pub fn project_history(self, config: &Path, limit: usize) -> Vec<(String, u64)> {
         let files = match self {
+            Self::Antigravity => Vec::new(),
             Self::Claude => folders(config, limit),
             Self::Codex => rollouts(config, limit),
         };

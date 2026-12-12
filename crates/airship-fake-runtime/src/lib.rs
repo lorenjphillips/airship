@@ -1,3 +1,4 @@
+pub mod antigravity;
 pub mod tui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

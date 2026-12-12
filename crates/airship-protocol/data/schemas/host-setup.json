@@ -9,7 +9,8 @@
         "runtime": {
           "enum": [
             "claude",
-            "codex"
+            "codex",
+            "antigravity"
           ]
         },
         "target_hint": {

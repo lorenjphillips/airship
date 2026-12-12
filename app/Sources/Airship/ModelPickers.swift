@@ -178,7 +178,7 @@ struct DefaultsSettings: View {
                         .disabled(saving)
                 }
                 VStack(spacing: Space.x16) {
-                    ForEach(["claude", "codex"], id: \.self) { rt in
+                    ForEach(["claude", "codex", "antigravity"], id: \.self) { rt in
                         HStack(alignment: .top, spacing: Space.x12) {
                             Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2).frame(width: Space.scaled(96), height: Space.scaled(24), alignment: .leading)
                             DefaultModelCell(runtime: rt, role: "default", host: nil, models: models(rt), defaults: row(rt, "default"), compact: true, onSaved: reloadConfig)
@@ -195,9 +195,9 @@ struct DefaultsSettings: View {
                             APopup(value: role.capitalized, items: ["orchestrator", "agent", "lane", "default"].map { r in AMenuItem(r.capitalized, id: r) { role = r } }, selected: role, size: .sm)
                         }
                         if scope.isEmpty, role != "default" {
-                            APopup(label: "Runtime", value: RuntimeName.label(config?["defaults"]?[role + "_runtime"]?.string ?? defaults.role_runtimes?[role] ?? ""), items: ["claude", "codex"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: [role]) } } }, size: .sm)
+                            APopup(label: "Runtime", value: RuntimeName.label(config?["defaults"]?[role + "_runtime"]?.string ?? defaults.role_runtimes?[role] ?? ""), items: ["claude", "codex", "antigravity"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: [role]) } } }, size: .sm)
                         }
-                        ForEach(["claude", "codex"], id: \.self) { rt in
+                        ForEach(["claude", "codex", "antigravity"], id: \.self) { rt in
                             VStack(alignment: .leading, spacing: Space.x8) {
                                 Text(RuntimeName.label(rt)).textStyle(.small).foregroundStyle(P.text2)
                                 DefaultModelCell(runtime: rt, role: role, host: scope.isEmpty ? nil : scope, models: models(rt), defaults: row(rt, role, scope: scope), compact: true, inherited: true, onSaved: reloadConfig)
@@ -235,7 +235,7 @@ struct DefaultsSettings: View {
         }
     }
     private var runtimeItems: [AMenuItem] {
-        ["claude", "codex"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: ["orchestrator", "agent", "lane"]) } } }
+        ["claude", "codex", "antigravity"].map { rt in AMenuItem(RuntimeName.label(rt), id: rt) { Task { await setRuntime(rt, roles: ["orchestrator", "agent", "lane"]) } } }
     }
     private func setRuntime(_ rt: String, roles: [String]) async {
         saving = true; failure = nil

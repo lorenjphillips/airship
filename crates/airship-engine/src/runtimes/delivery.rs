@@ -65,6 +65,7 @@ impl ReadAdapter {
         started: u64,
     ) -> crate::storage::Result<bool> {
         let (valid, mut directories) = match self {
+            Self::Antigravity => return Ok(false),
             Self::Claude => (
                 session.is_none_or(claude::session::valid_id),
                 vec![config.join("projects")],
@@ -120,7 +121,7 @@ impl ReadAdapter {
                         continue;
                     }
                     let unrelated = match self {
-                        Self::Claude => false,
+                        Self::Claude | Self::Antigravity => false,
                         Self::Codex => codex::session::metadata(&entry.path())
                             .and_then(|metadata| {
                                 metadata["cwd"].as_str().map(std::path::PathBuf::from)
@@ -172,6 +173,7 @@ impl ReadAdapter {
             return InputRender::Mismatch;
         }
         let collapsed = match self {
+            Self::Antigravity => false,
             Self::Claude => claude::screen::pasted_summary(composer.text.trim(), text),
             Self::Codex => codex::screen::pasted_summary(composer.text.trim(), text),
         };
@@ -189,11 +191,13 @@ impl ReadAdapter {
         match self {
             Self::Claude => claude::screen::composer_input(frame),
             Self::Codex => codex::screen::composer_input(frame),
+            Self::Antigravity => None,
         }
     }
 
     pub fn paste_render_pending(self, frame: &str) -> bool {
         match self {
+            Self::Antigravity => false,
             Self::Claude => {
                 claude::screen::input_draft(frame).is_empty()
                     && claude::screen::first_input_ready(frame)
@@ -207,6 +211,7 @@ impl ReadAdapter {
             return false;
         }
         match self {
+            Self::Antigravity => false,
             Self::Claude => {
                 observation.turn_active != Some(true)
                     && observation.activity == "idle"
@@ -324,6 +329,7 @@ impl ReadAdapter {
         session: &str,
     ) -> crate::storage::Result<Option<std::path::PathBuf>> {
         let valid = match self {
+            Self::Antigravity => return Ok(None),
             Self::Claude => claude::session::valid_id(session),
             Self::Codex => codex::session::valid_id(session),
         };
@@ -331,6 +337,7 @@ impl ReadAdapter {
             return Err(crate::storage::Error::DeliveryCode("invalid_value"));
         }
         match self {
+            Self::Antigravity => Ok(None),
             Self::Claude => Ok(claude::session::transcript(config, session, cwd, None)),
             Self::Codex => {
                 let deadline = std::time::Instant::now() + Duration::from_millis(250);
@@ -396,6 +403,9 @@ impl ReadAdapter {
         session: &str,
         window: crate::delivery::transcript::Window,
     ) -> crate::storage::Result<crate::delivery::transcript::Snapshot> {
+        if matches!(self, Self::Antigravity) {
+            return Err(crate::storage::Error::DeliveryCode("unsupported"));
+        }
         crate::delivery::transcript::read(path, session, window, || {
             let mut parser = self.index_parser(session, Vec::new());
             Box::new(move |record, offset| parser.feed(record, offset).0)
@@ -403,6 +413,9 @@ impl ReadAdapter {
     }
     pub fn attachment_support(self) -> Value {
         match self {
+            Self::Antigravity => {
+                serde_json::json!({"files":false,"images":false,"delivery":"unsupported","max_count":0})
+            }
             Self::Claude | Self::Codex => {
                 serde_json::json!({"files":true,"images":true,"delivery":"host_reference","max_file_bytes":20*1024*1024,"max_total_bytes":50*1024*1024,"max_count":10})
             }
@@ -415,18 +428,23 @@ impl ReadAdapter {
     ) -> String {
         let mut text = crate::delivery::attachments::native_text(original, attachments);
         if !attachments.is_empty() {
-            text.push_str(match self {Self::Claude=>" Use Read on these host paths.",Self::Codex if attachments.iter().any(|attachment|attachment.kind=="image")=>" Use the local-image tool for image references and native file tools for other paths.",Self::Codex=>" Use native file tools on these host paths."});
+            text.push_str(match self {Self::Claude=>" Use Read on these host paths.",Self::Codex if attachments.iter().any(|attachment|attachment.kind=="image")=>" Use the local-image tool for image references and native file tools for other paths.",Self::Antigravity=>"",Self::Codex=>" Use native file tools on these host paths."});
         }
         text
     }
     pub fn delivery_delay(self) -> Duration {
         match self {
+            Self::Antigravity => Duration::from_millis(600),
             Self::Claude => Duration::from_millis(400),
             Self::Codex => Duration::from_millis(600),
         }
     }
     pub fn delivery_screen(self, frame: &str, observation: &mut Observation, now: i64) {
         match self {
+            Self::Antigravity => {
+                observation.activity = "unknown".into();
+                observation.turn_active = None;
+            }
             Self::Claude => {
                 observation.blocked = claude::screen::detect(frame, now);
                 observation.draft = claude::screen::input_draft(frame);
@@ -442,27 +460,6 @@ impl ReadAdapter {
                     observation.turn_active = Some(true);
                 }
             }
-        }
-    }
-    pub fn dialog_position(self, frame: &str, count: usize) -> Option<usize> {
-        (1..=count.min(32)).find(|choice| self.dialog_key(frame, *choice) == Some("Enter"))
-    }
-    pub fn interrupt_complete(self, frame: &str) -> bool {
-        let (busy, marker) = match self {
-            Self::Claude => (claude::screen::busy(frame), "❯"),
-            Self::Codex => (codex::screen::busy(frame), "›"),
-        };
-        !busy
-            && frame
-                .lines()
-                .rev()
-                .take(25)
-                .any(|line| line.trim_start().starts_with(marker))
-    }
-    pub fn dialog_key(self, frame: &str, choice: usize) -> Option<&'static str> {
-        match self {
-            Self::Claude => claude::screen::dialog_key(frame, choice),
-            Self::Codex => codex::screen::dialog_key(frame, choice),
         }
     }
 }
@@ -836,6 +833,7 @@ mod receipt_tests {
             assert!(adapter.pasted_input_matches("❯ \tcode\n", "\tcode", 80));
             assert!(adapter.pasted_input_matches("› exact input\n\n  ? for shortcuts                                  94% context left\n", "exact input", 80));
             let collapsed = match adapter {
+                ReadAdapter::Antigravity => unreachable!(),
                 ReadAdapter::Claude => "❯ [Pasted text #1 +1 lines]\n",
                 ReadAdapter::Codex => "› [Pasted Content 12 chars]\n",
             };

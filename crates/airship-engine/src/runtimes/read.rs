@@ -3,18 +3,20 @@ use super::*;
 impl ReadAdapter {
     pub fn move_trust_choice(self, frame: &str, directory: &std::path::Path) -> Option<usize> {
         match self {
-            Self::Claude => None,
+            Self::Antigravity | Self::Claude => None,
             Self::Codex => codex::screen::move_trust_choice(frame, directory),
         }
     }
     pub fn refresh_mode(self) -> &'static str {
         match self {
+            Self::Antigravity => "unsupported",
             Self::Claude => "handoff",
             Self::Codex => "compact",
         }
     }
     pub fn refresh_input(self, text: &str) -> String {
         match self {
+            Self::Antigravity => String::new(),
             Self::Claude => text.into(),
             Self::Codex => "/compact".into(),
         }
@@ -44,7 +46,7 @@ impl ReadAdapter {
     pub fn clear_input(self) -> Option<&'static str> {
         match self {
             Self::Claude => Some("/clear"),
-            Self::Codex => None,
+            Self::Antigravity | Self::Codex => None,
         }
     }
 
@@ -57,6 +59,7 @@ impl ReadAdapter {
         budget: &mut ReadBudget,
     ) -> bool {
         match self {
+            Self::Antigravity => false,
             Self::Claude => {
                 let records: Vec<_> = processes
                     .iter()
@@ -78,15 +81,17 @@ impl ReadAdapter {
     }
     pub fn ready(self, observation: &Observation, state: &Value) -> bool {
         match self {
+            Self::Antigravity => false,
             Self::Claude => claude::screen::ready_reason(observation, true).is_empty(),
             Self::Codex => codex::screen::ready_reason(observation, true, state, false).is_empty(),
         }
     }
     pub fn requires_open_files(self) -> bool {
-        matches!(self, Self::Codex)
+        matches!(self, Self::Codex | Self::Antigravity)
     }
     pub fn mcp_config_files(self, config: &std::path::Path) -> Vec<std::path::PathBuf> {
         match self {
+            Self::Antigravity => Vec::new(),
             Self::Claude => vec![
                 config.join("settings.json"),
                 config.join(".claude.json"),
@@ -96,21 +101,9 @@ impl ReadAdapter {
         }
     }
 
-    pub fn config_home(self, env: &BTreeMap<String, String>) -> std::path::PathBuf {
-        let (variable, directory) = match self {
-            Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
-            Self::Codex => ("CODEX_HOME", ".codex"),
-        };
-        env.get(variable)
-            .map(std::path::PathBuf::from)
-            .unwrap_or_else(|| {
-                std::path::Path::new(env.get("HOME").map(String::as_str).unwrap_or_default())
-                    .join(directory)
-            })
-    }
-
     pub fn reader(self, session: Option<&str>) -> Reader {
         match self {
+            Self::Antigravity => Reader::Antigravity,
             Self::Claude => Reader::Claude {
                 reader: Box::new(claude::transcript::Reader::new(session.unwrap_or_default())),
                 path: None,
@@ -127,7 +120,7 @@ impl ReadAdapter {
 
     pub fn hook(self, event: &str, payload: &Value, expected: &str, now: i64) -> Option<Value> {
         match self {
-            Self::Codex => None,
+            Self::Antigravity | Self::Codex => None,
             Self::Claude => {
                 if payload["session_id"].as_str() != Some(expected) || expected.is_empty() {
                     return None;
@@ -217,6 +210,13 @@ impl ReadAdapter {
         limits: &Value,
     ) -> Result<LaunchPlan, AdapterError> {
         match self {
+            Self::Antigravity => {
+                if spec.resume_id.is_some() {
+                    runtime.resume(spec)
+                } else {
+                    runtime.launch(spec)
+                }
+            }
             Self::Claude => {
                 let mut plan = if spec.resume_id.is_some() {
                     runtime.resume(spec)?
@@ -327,6 +327,7 @@ impl Reader {
     }
     fn read_turn(&mut self, input: &ReadInput<'_>, budget: &mut ReadBudget) -> ReadTurn {
         match self {
+            Self::Antigravity => antigravity::screen::observe(input, budget),
             Self::Claude {
                 reader,
                 path,

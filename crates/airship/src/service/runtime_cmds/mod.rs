@@ -142,7 +142,10 @@ pub(super) async fn probe_argv(
     let spec = airship_engine::host::probe::Spec {
         argv,
         cwd: cwd.unwrap_or(&service.home).to_owned(),
-        environment: BTreeMap::new(),
+        environment: BTreeMap::from([
+            ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
+            ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
+        ]),
         timeout_ms: if kind == "status" { 8000 } else { 5000 },
         byte_limit: if kind == "roster" {
             2 * 1024 * 1024

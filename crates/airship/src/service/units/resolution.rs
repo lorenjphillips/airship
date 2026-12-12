@@ -444,6 +444,7 @@ pub(super) fn resolve(
         "AIRSHIP_TEST_NO_SERVICES",
         "CLAUDE_CONFIG_DIR",
         "CODEX_HOME",
+        "GEMINI_HOME",
         "XDG_CONFIG_HOME",
         "XDG_CACHE_HOME",
         "XDG_DATA_HOME",

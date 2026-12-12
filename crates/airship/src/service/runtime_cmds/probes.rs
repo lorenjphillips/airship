@@ -45,10 +45,16 @@ pub(super) async fn native_environment(
         timeout_ms: 5000,
         byte_limit: 65536,
         terminal: false,
-        read_environment: ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "ANTHROPIC_MODEL"]
-            .into_iter()
-            .map(String::from)
-            .collect(),
+        read_environment: [
+            "HOME",
+            "CODEX_HOME",
+            "CLAUDE_CONFIG_DIR",
+            "ANTHROPIC_MODEL",
+            "GEMINI_HOME",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect(),
         input: None,
     };
     let output = airship_engine::host::probe::run(

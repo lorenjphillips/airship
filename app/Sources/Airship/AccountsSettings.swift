@@ -15,7 +15,7 @@ struct AccountsSettings: View {
     private var accounts: [RuntimeAccount] { store.launchCatalog.snapshot.accounts[host] ?? [] }
     private var runtimes: [String] {
         var seen = Set<String>()
-        return (["claude", "codex"] + accounts.compactMap(\.runtime)).filter { seen.insert($0).inserted }
+        return (["claude", "codex", "antigravity"] + accounts.compactMap(\.runtime)).filter { seen.insert($0).inserted }
     }
 
     var body: some View {
@@ -49,7 +49,7 @@ struct AccountsSettings: View {
             VStack(alignment: .leading, spacing: Space.x8) {
                 Text("Add account").textStyle(.heading).foregroundStyle(P.text)
                 HStack(alignment: .center, spacing: Space.x8) {
-                    ASegmented([ASegment("claude", "Claude Code"), ASegment("codex", "Codex")], selection: $runtime, size: .sm).frame(width: Space.scaled(200))
+                    ASegmented([ASegment("claude", "Claude Code"), ASegment("codex", "Codex"), ASegment("antigravity", "Antigravity")], selection: $runtime, size: .sm).frame(width: Space.scaled(320))
                     AField(text: $name, placeholder: "name, such as work", mono: true, onSubmit: add).frame(maxWidth: Space.scaled(200))
                     AButton("Add", kind: .primary, size: .sm, loading: busy == "add", help: "Create a separate sign-in for this agent on " + store.label(host), action: add)
                         .disabled(!AccountCommands.validName(name) || busy != nil)

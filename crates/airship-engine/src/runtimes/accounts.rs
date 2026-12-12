@@ -251,6 +251,7 @@ pub fn apply(
     let Some(adapter) = adapter else {
         return;
     };
+    env.extend(adapter.login_environment());
     let variable = adapter.home_variable();
     match (&account.home, inherited) {
         (Some(home), _) => {
@@ -266,8 +267,33 @@ pub fn apply(
 }
 
 impl ReadAdapter {
+    pub fn config_home(self, env: &BTreeMap<String, String>) -> std::path::PathBuf {
+        let (variable, directory) = match self {
+            Self::Antigravity => ("GEMINI_HOME", ".gemini"),
+            Self::Claude => ("CLAUDE_CONFIG_DIR", ".claude"),
+            Self::Codex => ("CODEX_HOME", ".codex"),
+        };
+        env.get(variable)
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env.get("HOME").map(String::as_str).unwrap_or_default())
+                    .join(directory)
+            })
+    }
+
+    pub fn login_environment(self) -> BTreeMap<String, String> {
+        match self {
+            Self::Antigravity => BTreeMap::from([
+                ("AGY_ACP_FORCE_FILE_STORAGE".into(), "1".into()),
+                ("AGY_CLI_DISABLE_AUTO_UPDATE".into(), "true".into()),
+            ]),
+            _ => BTreeMap::new(),
+        }
+    }
+
     pub fn home_variable(self) -> &'static str {
         match self {
+            Self::Antigravity => "GEMINI_HOME",
             Self::Claude => "CLAUDE_CONFIG_DIR",
             Self::Codex => "CODEX_HOME",
         }
@@ -275,6 +301,7 @@ impl ReadAdapter {
 
     pub fn shared_entries(self) -> &'static [&'static str] {
         match self {
+            Self::Antigravity => &[],
             Self::Claude => &[
                 "settings.json",
                 "CLAUDE.md",
@@ -301,8 +328,16 @@ impl ReadAdapter {
         }
     }
 
+    pub fn login_home_arguments(self, home: &Path) -> Vec<String> {
+        match self {
+            Self::Antigravity => vec![format!("--gemini_dir={}", home.display())],
+            _ => Vec::new(),
+        }
+    }
+
     pub fn login_arguments(self, named: bool) -> Vec<String> {
         match self {
+            Self::Antigravity => vec!["login".into()],
             Self::Claude => vec!["auth".into(), "login".into()],
             Self::Codex if named => vec![
                 "-c".into(),
@@ -316,6 +351,7 @@ impl ReadAdapter {
 
     pub fn status_arguments(self, named: bool) -> Vec<String> {
         match self {
+            Self::Antigravity => vec!["--help".into()],
             Self::Claude => vec!["auth".into(), "status".into(), "--json".into()],
             Self::Codex if named => vec![
                 "-c".into(),
@@ -329,6 +365,7 @@ impl ReadAdapter {
 
     pub fn stored_identity(self, home: &Path) -> Option<Identity> {
         match self {
+            Self::Antigravity => Some(Identity::default()),
             Self::Claude => None,
             Self::Codex => {
                 let path = home.join("auth.json");
@@ -354,6 +391,7 @@ impl ReadAdapter {
     pub fn probed_identity(self, exit: Option<i32>, stdout: &[u8], stderr: &[u8]) -> Identity {
         let signed_in = super::signin::status(self, exit, stdout, stderr);
         match self {
+            Self::Antigravity => Identity::default(),
             Self::Claude => {
                 let value: Value = serde_json::from_slice(stdout).unwrap_or(Value::Null);
                 Identity {
@@ -372,6 +410,7 @@ impl ReadAdapter {
 
     pub fn recent_usage(self, home: &Path) -> Option<Value> {
         match self {
+            Self::Antigravity => None,
             Self::Claude => None,
             Self::Codex => {
                 let path = newest_rollout(&home.join("sessions"))?;
@@ -393,6 +432,7 @@ impl ReadAdapter {
             return Ok(true);
         }
         match self {
+            Self::Antigravity => Err(super::antigravity::unsupported()),
             Self::Claude => {
                 if !claude::session::valid_id(session) {
                     return Err(error("invalid_value", "invalid session id"));
@@ -692,3 +732,26 @@ pub fn limit(data: &Value, account: &str, now: f64) -> Option<Value> {
 #[cfg(test)]
 #[path = "accounts_tests.rs"]
 mod tests;
+
+pub fn status_args(adapter: ReadAdapter) -> &'static [&'static str] {
+    match adapter {
+        ReadAdapter::Antigravity => &["--help"],
+        ReadAdapter::Claude => &["auth", "status", "--json"],
+        ReadAdapter::Codex => &["login", "status"],
+    }
+}
+
+pub(super) fn trust_config(adapter: ReadAdapter, env: &BTreeMap<String, String>) -> PathBuf {
+    match adapter {
+        ReadAdapter::Antigravity => adapter
+            .config_home(env)
+            .join("antigravity-cli/settings.json"),
+        ReadAdapter::Claude => env
+            .get("CLAUDE_CONFIG_DIR")
+            .map(|path| Path::new(path).join(".claude.json"))
+            .unwrap_or_else(|| {
+                Path::new(env.get("HOME").map(String::as_str).unwrap_or("")).join(".claude.json")
+            }),
+        ReadAdapter::Codex => adapter.config_home(env).join("config.toml"),
+    }
+}

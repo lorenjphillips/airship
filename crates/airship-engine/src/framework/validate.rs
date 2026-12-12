@@ -67,6 +67,7 @@ pub fn dry_run(
                             | "XDG_CACHE_HOME"
                             | "CODEX_HOME"
                             | "CLAUDE_CONFIG_DIR"
+                            | "GEMINI_HOME"
                     )
                 )
             })
@@ -80,6 +81,7 @@ pub fn dry_run(
                     "XDG_CACHE_HOME",
                     "CODEX_HOME",
                     "CLAUDE_CONFIG_DIR",
+                    "GEMINI_HOME",
                 ]
                 .map(|key| (key.into(), root.as_os_str().into())),
             )

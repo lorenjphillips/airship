@@ -110,6 +110,7 @@ impl ReadAdapter {
     fn receipt_record(self, record: &Value, session: &str) -> Result<Option<Value>, ReceiptIssue> {
         let kind = record["type"].as_str().unwrap_or_default();
         match self {
+            Self::Antigravity => Err(ReceiptIssue::InvalidRecord),
             Self::Claude => {
                 if record
                     .get("sessionId")
@@ -197,6 +198,12 @@ impl ReadAdapter {
         session: &str,
         cursor: ReceiptCursor,
     ) -> io::Result<ReceiptRead> {
+        if matches!(self, Self::Antigravity) {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "Antigravity has no native delivery receipts",
+            ));
+        }
         const BYTES: u64 = 4 * 1024 * 1024;
         const LINE: u64 = 512 * 1024;
         let mut file = File::open(&source.path)?;
@@ -268,6 +275,7 @@ impl ReadAdapter {
             let events = match self {
                 Self::Claude => claude.feed(&normalized, start),
                 Self::Codex => codex.feed(&normalized, start),
+                Self::Antigravity => Vec::new(),
             };
             for event in events
                 .into_iter()
@@ -278,7 +286,7 @@ impl ReadAdapter {
                         let body = claude::transcript::native_body_v1(&event.text);
                         (body != event.text).then(|| body.to_owned())
                     }
-                    Self::Codex => None,
+                    Self::Codex | Self::Antigravity => None,
                 };
                 let mut observed = source.clone();
                 observed.offset = start;

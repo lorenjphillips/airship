@@ -102,6 +102,7 @@ impl Runtime for Stub {
         for (key, suffix) in [
             ("HOME", "home"),
             ("CODEX_HOME", "codex"),
+            ("GEMINI_HOME", "gemini"),
             ("XDG_CONFIG_HOME", "xdg/config"),
             ("XDG_CACHE_HOME", "xdg/cache"),
             ("XDG_DATA_HOME", "xdg/data"),
