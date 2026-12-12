@@ -175,6 +175,12 @@ public struct MobileClient: Sendable {
         }
         return result
     }
+    func transcript(_ binding: TranscriptBinding, _ read: TranscriptRead, session: String?) async throws -> ReadResult<TranscriptPage> {
+        let result = try await request(.transcript(binding.target, read, session: session))
+        try binding.validate(result.value, read: read, session: session)
+        return result
+    }
+
     public func send(to target: UnitReference, text: String, binding: ConversationReference? = nil) async throws -> MutationData {
         let result = try await request(.send(target, text: text, binding: binding))
         guard ["sent", "queued"].contains(result.value.result ?? ""),

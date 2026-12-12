@@ -2,7 +2,7 @@ import Foundation
 
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
-        case status, decisions, peek, send, answer, usage, providers
+        case status, decisions, peek, transcript, send, answer, usage, providers
         case conversationSend = "conversation/send"
         case accounts = "usage/accounts"
         case roster = "providers/roster"
@@ -25,7 +25,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
-        case .status, .decisions, .peek, .usage, .providers, .accounts, .roster: false
+        case .status, .decisions, .peek, .transcript, .usage, .providers, .accounts, .roster: false
         case .send, .conversationSend, .answer: true
         }
     }
@@ -142,5 +142,39 @@ extension CompanionRequest where Payload == ReportData {
         case .roster: .roster
         }
         return Self(operation, query: [("host", host)])
+    }
+}
+
+enum TranscriptRead: Equatable, Sendable {
+    case tail, before(String), after(String), around(String), full(String)
+}
+
+extension CompanionRequest where Payload == TranscriptPage {
+    static func transcript(_ target: UnitReference, _ read: TranscriptRead, session: String?) throws -> Self {
+        var query = [("target", target.id)]
+        func add(_ key: String, _ value: String, limit: Int) throws {
+            guard value.utf8.count <= limit, !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  value.rangeOfCharacter(from: .controlCharacters) == nil else {
+                throw MobileError(.invalidInput, "Invalid transcript selector.")
+            }
+            query.append((key, value))
+        }
+        if let session {
+            guard ![".", ".."].contains(session), !session.contains("/"), !session.contains("\\") else {
+                throw MobileError(.invalidInput, "Invalid transcript session.")
+            }
+            try add("session", session, limit: 256)
+        }
+        switch read {
+        case .tail: break
+        case .before(let token): try add("before", token, limit: 1024)
+        case .after(let token): try add("after", token, limit: 1024)
+        case .around(let id): try add("around", id, limit: 512)
+        case .full(let id):
+            try add("full", id, limit: 512)
+            return Self(.transcript, query: query)
+        }
+        query.append(("tail", "40"))
+        return Self(.transcript, query: query)
     }
 }

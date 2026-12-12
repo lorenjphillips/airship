@@ -40,6 +40,8 @@ public final class MobileStore {
             return nil
         })
     }
+    let transcripts: TranscriptReader
+    @ObservationIgnored private(set) var prefersTimeline = false
     public private(set) var capabilities: Set<MobileCapability> = []
     private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
@@ -52,22 +54,23 @@ public final class MobileStore {
     @ObservationIgnored private let transportFactory: @Sendable () -> any HTTPTransport
     @ObservationIgnored private let automaticallyPoll: Bool
     @ObservationIgnored private var connection: Connection?
-    @ObservationIgnored private var client: MobileClient?
+    @ObservationIgnored private(set) var client: MobileClient?
     @ObservationIgnored private var demoTransport: DemoTransport?
     @ObservationIgnored private var polling: Task<Void, Never>?
-    @ObservationIgnored private var selectedUnit: UnitReference?
+    @ObservationIgnored private(set) var selectedUnit: UnitReference?
     @ObservationIgnored private var selectedOutputOwner: UUID?
-    private enum ReadKind { case peek, report }
-    private enum Read: Hashable { case peek(UnitReference), report(String) }
+    enum ReadKind { case peek, report, transcript }
+    enum Read: Hashable { case peek(UnitReference), report(String), transcript(UnitReference) }
     public private(set) var reports: [String: UsageReport] = [:]
     @ObservationIgnored private var recentReports: [String] = []
-    private typealias Reads = ReadCoordinator<ReadKind, Read>
-    private let reads = Reads()
+    typealias Reads = ReadCoordinator<ReadKind, Read>
+    let reads = Reads()
     @ObservationIgnored private var recentOutputs: [UnitReference] = []
     @ObservationIgnored private var acknowledgedAnswers: Set<DecisionReference> = []
 
     public init(credentials: any CredentialStore, automaticallyPoll: Bool = true,
                 transportFactory: @escaping @Sendable () -> any HTTPTransport = { HTTPSession() }) {
+        transcripts = TranscriptReader(reads: reads)
         self.credentials = credentials
         self.automaticallyPoll = automaticallyPoll
         self.transportFactory = transportFactory
@@ -203,7 +206,7 @@ public final class MobileStore {
         let snapshot = await Self.snapshot(client)
         guard generation == ticket, !Task.isCancelled, isForeground else { return }
         apply(snapshot)
-        if let selectedUnit { _ = requestOutput(selectedUnit, scheduled: true) }
+        _ = refreshSelection(scheduled: true)
     }
 
     public func availability(of feature: MobileCapability, on hostID: String? = nil) -> Availability {
@@ -266,13 +269,14 @@ public final class MobileStore {
         return outputs[target] == nil ? .idle : .available
     }
 
-    public func selectUnit(_ target: UnitReference, owner: UUID) async {
+    public func selectUnit(_ target: UnitReference, owner: UUID, timeline: Bool = false) async {
         guard isEstablished, isForeground, !Task.isCancelled else { return }
-        if let old = selectedUnit, old != target { cancelOutput(old) }
+        if let old = selectedUnit, old != target || prefersTimeline != timeline { cancelOutput(old) }
         if let takeover, takeover.target != target { self.takeover = nil }
+        prefersTimeline = timeline
         selectedUnit = target
         selectedOutputOwner = owner
-        await loadOutput(target)
+        if let ticket = refreshSelection(scheduled: false) { await reads.wait(for: ticket) }
     }
 
     public func isSelected(_ conversation: ConversationReference, owner: UUID) -> Bool {
@@ -282,6 +286,7 @@ public final class MobileStore {
     public func unselectUnit(_ target: UnitReference, owner: UUID) {
         if selectedUnit == target, selectedOutputOwner == owner {
             takeover = nil
+            transcripts.activate(nil)
             selectedUnit = nil
             selectedOutputOwner = nil
             cancelOutput(target)
@@ -296,7 +301,7 @@ public final class MobileStore {
         if let ticket = requestOutput(target) { await reads.wait(for: ticket) }
     }
 
-    private func requestOutput(_ target: UnitReference, scheduled: Bool = false) -> Reads.Ticket? {
+    func requestOutput(_ target: UnitReference, scheduled: Bool = false) -> Reads.Ticket? {
         guard isEstablished, isForeground, !Task.isCancelled, unit(target) != nil else { return nil }
         guard phase == .online, let client, host(target.host)?.acceptsWrites == true else {
             if !scheduled { refusedOutput = target }
@@ -434,6 +439,8 @@ public final class MobileStore {
     }
 
     private func clearSnapshot() {
+        transcripts.clear()
+        prefersTimeline = false
         directory = SessionDirectory()
         decisions = []
         lastUpdated = nil
