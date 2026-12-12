@@ -9,6 +9,7 @@ pub const MOBILE_GROUPS: &[&str] = &[
     "conversation-send",
     "dialog-read",
     "dialog-reply",
+    "launch-read",
     "transcript",
 ];
 

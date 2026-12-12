@@ -50,11 +50,13 @@ every optional route enabled on that listener. There are no per-device scopes. E
 a group extends authority to existing token holders too. Rotate the token before widening
 access if those holders should no longer connect.
 
-By default the bridge allows only the paths in the table. An operator can repeat
-`--enable GROUP` at startup, for example `--enable transcript --enable dialog-read`.
+By default the bridge allows only the six paths in the [request contract](#request-contract).
+An operator can repeat `--enable GROUP` at startup, for example
+`--enable transcript --enable launch-read`.
 The `transcript` group grants access to conversation history, including retained
-sessions and full event text. The catalog also reserves `dialog-read` for reads
-and `conversation-send` and `dialog-reply` for writes.
+sessions and full event text. The `launch-read` group grants access to launch, project
+and account snapshots. The catalog also reserves `dialog-read` for reads and
+`conversation-send` and `dialog-reply` for writes.
 Unknown names and wildcards are rejected. A dry run lists each supplied name once
 under `requested_groups`. With `--json`, the `listening` event shows both the requested
 groups and the active `mobile_capabilities`. Check these flags before upgrading. Newly
@@ -67,6 +69,40 @@ Both `GET /v1/status` and every status stream frame include a top-level
 requested groups with implemented routes. The ordinary CLI status schema and the
 envelope's `command` and `data` stay unchanged. Treat a missing field as an empty list
 and ignore unfamiliar names. Service authorization still applies to each operation.
+
+## Launch snapshots
+
+`--enable launch-read` grants every bearer access to these additional GET requests.
+These include project paths, account names and usage. Enable the group only if that
+information can be shared with every connected device.
+
+| Request | Service read | Response data |
+|---|---|---|
+| `/v1/launch-options` | `launch-options --host all` | `hosts` with reachability, accepted roles, capacity, roster time, recent choice and agents with installation, sign-in, account, provider, model and effort choices and defaults, plus `truncated_hosts` |
+| `/v1/projects` | `projects --host all` | `projects` with host, name, path, repository, branch, last use, use count and recent choice, plus `truncated_hosts` |
+| `/v1/accounts?host=box-a` | `accounts ls --host box-a` | `accounts` with runtime, ID, name, default and sign-in state, optional plan, usage windows, observation and reset times and exhaustion time |
+
+Accounts require exactly one concrete host. Key accounts by envelope host and full
+account ID. Missing limits or sign-in state mean unknown. Invalid plan or usage
+percent values are returned as null. For fan-out reads retain
+successful rows on `partial` and check `error.details.hosts` for failures. Launch rows
+also carry per-host errors. Rows with a valid host ID and malformed fields are reported
+as `internal` errors for that host. The bridge replaces diagnostics with generic messages and
+registered codes and omits warnings, runtime homes, email, secrets, raw configuration
+and command lines. The [mobile schema](../crates/airship-protocol/data/schemas/mobile.json)
+defines all three projected envelopes.
+
+Each listener caches up to eight successful projections in memory for five seconds,
+keyed by command and host. Concurrent requests for the same key share the in-flight
+result, including partial results and failures.
+Only a request for that snapshot can trigger a read. Status polling never refreshes
+catalogs. The bridge never requests `--refresh` or starts a service. The service can
+populate its own catalog cache during normal reads.
+
+The bridge accepts up to 128 hosts per list and splits the launch and project byte
+budgets evenly among represented hosts. It keeps up to 256 projects per host in service
+order. Both responses list hosts with omitted rows in `data.truncated_hosts`. Malformed
+or oversized responses that cannot be projected within the 2 MiB limit return HTTP 502.
 
 ## Request contract
 

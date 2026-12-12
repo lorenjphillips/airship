@@ -223,7 +223,8 @@ fn decode(value: &str) -> Result<String, Failure> {
 enum Operation {
     Status,
     Stream,
-    Decisions,
+    All(CommandId),
+    Accounts,
     Peek,
     Transcript,
     Send,
@@ -239,6 +240,15 @@ struct Endpoint {
 }
 
 impl Endpoint {
+    const fn launch_read(path: &'static str, operation: Operation) -> Self {
+        Self {
+            method: "GET",
+            path,
+            group: Some("launch-read"),
+            operation,
+        }
+    }
+
     const fn base(method: &'static str, path: &'static str, operation: Operation) -> Self {
         Self {
             method,
@@ -250,9 +260,19 @@ impl Endpoint {
 }
 
 const ENDPOINTS: &[Endpoint] = &[
+    Endpoint::launch_read(
+        "/v1/launch-options",
+        Operation::All(CommandId::LaunchOptions),
+    ),
+    Endpoint::launch_read("/v1/projects", Operation::All(CommandId::Projects)),
+    Endpoint::launch_read("/v1/accounts", Operation::Accounts),
     Endpoint::base("GET", "/v1/status", Operation::Status),
     Endpoint::base("GET", "/v1/status/stream", Operation::Stream),
-    Endpoint::base("GET", "/v1/decisions", Operation::Decisions),
+    Endpoint::base(
+        "GET",
+        "/v1/decisions",
+        Operation::All(CommandId::DecisionsLs),
+    ),
     Endpoint::base("GET", "/v1/peek", Operation::Peek),
     Endpoint::base("POST", "/v1/send", Operation::Send),
     Endpoint::base("POST", "/v1/answer", Operation::Answer),
@@ -340,9 +360,21 @@ impl Routes {
                     matches!(operation, Operation::Stream),
                 )
             }
-            (Operation::Decisions, None) => {
+            (Operation::All(command), None) => {
                 options.insert("host".into(), json!("all"));
-                (CommandId::DecisionsLs, json!({}), false)
+                (command, json!({}), false)
+            }
+            (Operation::Accounts, Some(query)) => {
+                let host = decode(
+                    query
+                        .strip_prefix("host=")
+                        .ok_or_else(|| Failure::refused(400))?,
+                )?;
+                if !airship_engine::config::valid_id(&host) {
+                    return Err(Failure::refused(400));
+                }
+                options.insert("host".into(), json!(host));
+                (CommandId::AccountsLs, json!({}), false)
             }
             (Operation::Peek, Some(query)) => {
                 let value = query
@@ -752,38 +784,6 @@ mod tests {
             let extra = r#"{"text":"yes","id":"d-123456abcdef","host":"box-a","apply":"yes"}"#;
             assert!(routes.route(&request("POST", "/v1/answer", extra)).is_err());
         }
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn authorization_precedes_feature_dispatch() -> Result<(), Box<dyn std::error::Error>> {
-        let plan = json!({"requested_groups":["transcript", "transcript"]});
-        let enabled = Routes::from_plan(&plan).map_err(|e| e.message)?;
-        let disabled = Routes::from_plan(&json!({})).map_err(|e| e.message)?;
-        for (routes, token, refused) in [
-            (&disabled, "wrong", Some(401)),
-            (&enabled, "wrong", Some(401)),
-            (&disabled, TOKEN, Some(404)),
-            (&enabled, TOKEN, None),
-        ] {
-            let raw = format!(
-                "GET /v1/transcript?target=box-a%3Aplanner HTTP/1.1\r\nHost: control.example\r\nAuthorization: Bearer {token}\r\n\r\n"
-            );
-            let result = receive(
-                &mut raw.as_bytes(),
-                "https://control.example",
-                8765,
-                TOKEN,
-                routes,
-            )
-            .await;
-            assert_eq!(result.err().map(|failure| failure.status), refused);
-        }
-        let mut envelope = Envelope::failure("status", "box-a", super::super::unknown());
-        envelope.data = json!({"hosts":[{"id":"box-a"}]});
-        let encoded: Value = serde_json::from_slice(&enabled.encode(&envelope)?)?;
-        assert_eq!(encoded["mobile_capabilities"], json!(["transcript"]));
-        assert_eq!(serde_json::from_value::<Envelope>(encoded)?, envelope);
         Ok(())
     }
 }

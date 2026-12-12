@@ -119,8 +119,212 @@
         "conversation-send",
         "dialog-read",
         "dialog-reply",
+        "launch-read",
         "transcript"
       ]
+    },
+    "snapshot_host_id": {
+      "$ref": "#/$defs/request_answer/properties/host"
+    },
+    "snapshot_truncated_hosts": {
+      "type": "array",
+      "maxItems": 128,
+      "uniqueItems": true,
+      "items": {"$ref": "#/$defs/snapshot_host_id"}
+    },
+    "snapshot_envelope": {
+      "allOf": [{"$ref": "envelope"}],
+      "type": "object",
+      "required": ["data"],
+      "properties": {
+        "host": {"$ref": "#/$defs/snapshot_host_id"},
+        "warnings": {"maxItems": 0},
+        "error": {
+          "properties": {
+            "details": {
+              "properties": {
+                "hosts": {
+                  "type": "object",
+                  "maxProperties": 128,
+                  "propertyNames": {"$ref": "#/$defs/snapshot_host_id"},
+                  "additionalProperties": {"$ref": "envelope#/$defs/error"}
+                }
+              }
+            }
+          }
+        }
+      },
+      "if": {
+        "anyOf": [
+          {"properties": {"ok": {"const": true}}},
+          {
+            "required": ["error"],
+            "properties": {
+              "command": {"enum": ["launch-options", "projects"]},
+              "error": {"properties": {"code": {"const": "partial"}}}
+            }
+          }
+        ]
+      },
+      "then": {"properties": {"data": {"type": "object"}}},
+      "else": {"properties": {"data": {"type": "null"}}}
+    },
+    "snapshot_last": {
+      "type": ["object", "null"],
+      "properties": {
+        "cwd": {"type": ["string", "null"]},
+        "runtime": {"type": "string"},
+        "account": {"type": "string"},
+        "model": {"type": ["string", "null"]},
+        "effort": {"type": ["string", "null"]}
+      },
+      "required": ["cwd", "runtime", "account", "model", "effort"],
+      "additionalProperties": false
+    },
+    "snapshot_model": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "label": {"type": ["string", "null"]},
+        "provider": {"type": ["string", "null"]},
+        "provider_name": {"type": ["string", "null"]},
+        "efforts": {"type": "array", "items": {"type": "string"}},
+        "default_effort": {"type": ["string", "null"]},
+        "hidden": {"type": "boolean"}
+      },
+      "required": ["id", "label", "provider", "provider_name", "efforts", "default_effort", "hidden"],
+      "additionalProperties": false
+    },
+    "snapshot_agent": {
+      "type": "object",
+      "properties": {
+        "runtime": {"type": "string"},
+        "account": {"type": "string"},
+        "label": {"type": ["string", "null"]},
+        "default": {"type": ["boolean", "null"]},
+        "installed": {"type": ["boolean", "null"]},
+        "signed_in": {"type": ["boolean", "null"]},
+        "default_model": {"type": ["string", "null"]},
+        "default_provider": {"type": ["string", "null"]},
+        "default_effort": {"type": ["string", "null"]},
+        "models": {"type": "array", "items": {"$ref": "#/$defs/snapshot_model"}}
+      },
+      "required": ["runtime", "account", "label", "default", "installed", "signed_in",
+        "default_model", "default_provider", "default_effort", "models"],
+      "additionalProperties": false
+    },
+    "snapshot_launch_host": {
+      "type": "object",
+      "properties": {
+        "host": {"$ref": "#/$defs/snapshot_host_id"},
+        "reachable": {"type": "boolean"},
+        "accepts": {"type": "array", "items": {"type": "string"}},
+        "capacity": {
+          "type": "object",
+          "properties": {
+            "slots": {"type": "integer", "minimum": 0},
+            "used": {"type": "integer", "minimum": 0}
+          },
+          "required": ["slots", "used"],
+          "additionalProperties": false
+        },
+        "agents": {"type": "array", "items": {"$ref": "#/$defs/snapshot_agent"}},
+        "last": {"$ref": "#/$defs/snapshot_last"},
+        "roster_at": {"type": ["integer", "null"]},
+        "error": {"$ref": "envelope#/$defs/error"}
+      },
+      "required": ["host", "reachable"],
+      "additionalProperties": false,
+      "oneOf": [
+        {"required": ["accepts", "capacity", "agents", "last", "roster_at"],
+          "not": {"required": ["error"]}},
+        {"required": ["error"], "maxProperties": 3}
+      ]
+    },
+    "snapshot_project": {
+      "type": "object",
+      "properties": {
+        "host": {"$ref": "#/$defs/snapshot_host_id"},
+        "path": {"type": "string"},
+        "name": {"type": "string"},
+        "branch": {"type": ["string", "null"]},
+        "repository": {"type": "boolean"},
+        "last_used": {"type": ["integer", "null"]},
+        "uses": {"type": "integer", "minimum": 0},
+        "last": {"$ref": "#/$defs/snapshot_last"}
+      },
+      "required": ["host", "path", "name", "branch", "repository", "last_used", "uses", "last"],
+      "additionalProperties": false
+    },
+    "snapshot_window": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "used_percent": {"type": ["number", "null"]},
+        "resets_at": {"type": ["integer", "null"]},
+        "observed_at": {"type": ["integer", "null"]},
+        "window_minutes": {"type": ["integer", "null"], "minimum": 0},
+        "state": {"type": ["string", "null"]}
+      },
+      "required": ["id", "used_percent", "resets_at", "observed_at", "window_minutes", "state"],
+      "additionalProperties": false
+    },
+    "snapshot_account": {
+      "type": "object",
+      "properties": {
+        "id": {"type": "string"},
+        "runtime": {"type": "string"},
+        "name": {"type": "string"},
+        "default": {"type": "boolean"},
+        "signed_in": {"type": ["boolean", "null"]},
+        "plan": {"type": ["string", "null"]},
+        "windows": {"type": ["array", "null"], "items": {"$ref": "#/$defs/snapshot_window"}},
+        "exhausted_until": {"type": ["integer", "null"]}
+      },
+      "required": ["id", "runtime", "name", "default", "signed_in", "plan", "windows",
+        "exhausted_until"],
+      "additionalProperties": false
+    },
+    "launch_options_envelope": {
+      "$ref": "#/$defs/snapshot_envelope",
+      "properties": {
+        "command": {"const": "launch-options"},
+        "data": {
+          "properties": {
+            "hosts": {"type": "array", "maxItems": 128, "items": {"$ref": "#/$defs/snapshot_launch_host"}},
+            "truncated_hosts": {"$ref": "#/$defs/snapshot_truncated_hosts"}
+          },
+          "required": ["hosts", "truncated_hosts"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "projects_envelope": {
+      "$ref": "#/$defs/snapshot_envelope",
+      "properties": {
+        "command": {"const": "projects"},
+        "data": {
+          "properties": {
+            "projects": {"type": "array", "items": {"$ref": "#/$defs/snapshot_project"}},
+            "truncated_hosts": {"$ref": "#/$defs/snapshot_truncated_hosts"}
+          },
+          "required": ["projects", "truncated_hosts"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "accounts_envelope": {
+      "$ref": "#/$defs/snapshot_envelope",
+      "properties": {
+        "command": {"const": "accounts ls"},
+        "data": {
+          "properties": {
+            "accounts": {"type": "array", "items": {"$ref": "#/$defs/snapshot_account"}}
+          },
+          "required": ["accounts"],
+          "additionalProperties": false
+        }
+      }
     },
     "status_envelope": {
       "allOf": [
@@ -152,6 +356,21 @@
     "GET /v1/status": {
       "command": "status --host all --json",
       "response": "#/$defs/status_envelope"
+    },
+    "GET /v1/launch-options": {
+      "group": "launch-read",
+      "command": "launch-options --host all --json",
+      "response": "#/$defs/launch_options_envelope"
+    },
+    "GET /v1/projects": {
+      "group": "launch-read",
+      "command": "projects --host all --json",
+      "response": "#/$defs/projects_envelope"
+    },
+    "GET /v1/accounts?host=host-id": {
+      "group": "launch-read",
+      "command": "accounts ls --host host-id --json",
+      "response": "#/$defs/accounts_envelope"
     },
     "GET /v1/decisions": "decisions ls --host all --json",
     "GET /v1/peek?target=host%3Aunit": "peek host:unit --lines 100 --json",

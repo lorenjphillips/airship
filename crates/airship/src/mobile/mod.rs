@@ -1,4 +1,5 @@
 mod http;
+mod snapshots;
 #[cfg(test)]
 mod transcript_tests;
 
@@ -26,6 +27,8 @@ use tokio::{
     task::JoinSet,
 };
 
+const MAX_RESPONSE: usize = 2 * 1024 * 1024;
+
 struct Context {
     home: PathBuf,
     host: String,
@@ -34,6 +37,7 @@ struct Context {
     uid: u32,
     active: Arc<Semaphore>,
     routes: http::Routes,
+    snapshots: snapshots::Cache,
 }
 fn unknown() -> ErrorRecord {
     let mut failure = error(
@@ -197,7 +201,7 @@ async fn connection(
                 _=shutdown.changed()=>break,
             };
             let mut bytes = context.routes.encode(&envelope)?;
-            if bytes.len() > 2 * 1024 * 1024 {
+            if bytes.len() > MAX_RESPONSE {
                 break;
             }
             bytes.push(b'\n');
@@ -211,6 +215,14 @@ async fn connection(
         }
         return stream.shutdown().await;
     }
+    if snapshots::supports(route.invocation.command) {
+        let command = route.invocation.command.wire();
+        if let Some(bytes) = snapshot_bytes(&context, route.invocation).await {
+            return response(&mut stream, 200, &bytes).await;
+        }
+        let failed = Envelope::failure(command, &context.host, unknown());
+        return response(&mut stream, 502, &context.routes.encode(&failed)?).await;
+    }
     let envelope = operation(&context, &route.invocation).await;
     let (status, bytes) = single_response(&context.routes, &context.host, &envelope)?;
     response(&mut stream, status, &bytes).await
@@ -221,22 +233,34 @@ fn single_response(
     host: &str,
     envelope: &Envelope,
 ) -> io::Result<(u16, Vec<u8>)> {
-    let unavailable = envelope.error.as_ref().is_some_and(|failure| {
-        [
-            "mobile_outcome_unknown",
-            "operation_outcome_unknown",
-            "service_unavailable",
-        ]
-        .contains(&failure.code.as_str())
-    });
-    if !unavailable
+    if !unavailable(envelope)
         && let Ok(bytes) = routes.encode(envelope)
-        && bytes.len() <= 2 * 1024 * 1024
+        && bytes.len() <= MAX_RESPONSE
     {
         return Ok((200, bytes));
     }
     let failed = Envelope::failure(&envelope.command, host, unknown());
     Ok((502, routes.encode(&failed)?))
+}
+
+fn unavailable(envelope: &Envelope) -> bool {
+    envelope.error.as_ref().is_some_and(|failure| {
+        matches!(
+            failure.code.as_str(),
+            "mobile_outcome_unknown" | "operation_outcome_unknown" | "service_unavailable"
+        )
+    })
+}
+
+async fn snapshot_bytes(context: &Context, invocation: Invocation) -> Option<Arc<[u8]>> {
+    tokio::time::timeout(
+        Duration::from_secs(45),
+        context
+            .snapshots
+            .read(invocation.clone(), operation(context, &invocation)),
+    )
+    .await
+    .ok()?
 }
 
 pub async fn serve(home: &Path, host: &str, plan: Value) -> Result<Value, ErrorRecord> {
@@ -274,6 +298,7 @@ pub async fn serve(home: &Path, host: &str, plan: Value) -> Result<Value, ErrorR
         uid,
         active: Arc::new(Semaphore::new(4)),
         routes,
+        snapshots: snapshots::Cache::default(),
     });
     let json_mode = std::env::var("AIRSHIP_JSON").as_deref() == Ok("1")
         || std::env::args().any(|arg| arg == "--json");
