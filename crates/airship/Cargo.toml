@@ -11,6 +11,7 @@ airship-fake-runtime = { path = "../airship-fake-runtime" }
 airship-framework-default = { path = "../airship-framework-default" }
 airship-engine = { path = "../airship-engine" }
 airship-protocol = { path = "../airship-protocol" }
+regex = { version = "=1.8.4", default-features = false, features = ["std", "unicode-perl"] }
 clap.workspace = true
 nix = { version = "=0.31.3", default-features = false, features = ["signal", "user"] }
 serde.workspace = true

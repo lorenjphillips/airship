@@ -5,6 +5,7 @@ public actor DemoTransport: HTTPTransport {
     private var queue: QueueSnapshot?
     private var queueTarget: String?
     private var resumed: [UnitStatus] = []
+    private var lanes: [UnitStatus] = []
     private var archived: RecentArchive?
     private var changed: UnitStatus?
     private var offline = false
@@ -73,9 +74,25 @@ public actor DemoTransport: HTTPTransport {
                 "chose": Int(choice) ?? 0, "result": "chosen", "cleared": true])
         case ("GET", "/v1/history"), ("POST", "/v1/history/resume"):
             return try history(request)
+        case ("POST", "/v1/lane"):
+            let fields = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+            guard fields["host"] == "workshop", fields["role"] == "inspect", let ref = fields["ref"],
+                  fields["tier"] == "review", ref.range(of: #"^[0-9]+\z"#, options: .regularExpression) != nil,
+                  lanes.count < 3 else { return try notFound(request, command: command) }
+            let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            var lane = UnitStatus(unit_id: "u-" + id, launch_id: id, process_kind: "runner",
+                                  name: "inspect-" + id.prefix(8), title: "Inspect PR #" + ref, host: "workshop",
+                                  tags: ["role": "inspect"], role: "lane", runtime: "stub", activity: "working",
+                                  reason: fields["prompt"], permissions: Permissions(mode: "ask"))
+            lane.model = fields["model"]
+            lanes.append(lane)
+            return try response(request, command: command, data: ["unit": JSONSerialization.jsonObject(with: JSONEncoder().encode(lane))])
         case ("GET", "/v1/roles"):
             return try response(request, command: "role ls", data: ["roles": [
-                ["name": "planner", "kind": "orchestrator", "default_tier": "review", "runtime": "stub"]
+                ["name": "planner", "kind": "orchestrator", "default_tier": "review", "runtime": "stub"],
+                ["name": "inspect", "kind": "lane", "summary": "Check a change and publish review findings.",
+                 "ref": ["type": "pr", "help": "PR number", "pattern": "^[0-9]+$"], "flags": [],
+                 "default_tier": "review", "runtime": "stub"] as [String: Any]
             ]])
         case ("GET", "/v1/tiers"):
             let options = [["runtime": "stub", "model": "sample-large", "provider": "lab"],
@@ -93,7 +110,7 @@ public actor DemoTransport: HTTPTransport {
                 ["runtime": "stub", "account": account, "default": account == "stub:team",
                  "installed": true, "signed_in": true, "default_model": "sample-large", "models": models]
             }
-            let host: [String: Any] = ["host": "workshop", "reachable": true, "accepts": ["agent", "orchestrator"],
+            let host: [String: Any] = ["host": "workshop", "reachable": true, "accepts": ["agent", "orchestrator", "lane"],
                                        "roster_at": Date().timeIntervalSince1970,
                                        "capacity": ["slots": 6, "used": 3], "agents": agents]
             return try response(request, command: command, data: ["hosts": [host], "truncated_hosts": []])
@@ -269,6 +286,8 @@ public actor DemoTransport: HTTPTransport {
             hosts[index].units?[row] = changed
         }
         hosts[index].units?.append(contentsOf: resumed)
+        hosts[index].units?.append(contentsOf: lanes)
+        hosts[index].capacity?.used = 3 + lanes.count
         status.data?.hosts = hosts
         return status
     }

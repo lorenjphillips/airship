@@ -12,12 +12,17 @@ public enum ConnectionPhase: Equatable, Sendable {
 }
 
 public enum WriteKey: Hashable, Sendable {
+    case lane
     case session(UnitReference)
     case interrupt(UnitReference)
     case resume(host: String, session: String)
     case send(ConversationReference), answer(DecisionReference), queue(UnitReference), settings(UnitReference), dialog(UnitReference)
 
     func unconfirmed(_ issue: MobileError = .uncertain) -> WriteState {
+        if case .lane = self {
+            return .uncertain(MobileError(.uncertainWrite, "Lane launch unconfirmed",
+                hint: "Check Lanes and the operation on the computer before launching again.", code: issue.code))
+        }
         if case .interrupt = self {
             return .uncertain(MobileError(.uncertainWrite, "Interrupt unconfirmed",
                 hint: "Check the current turn on the computer before interrupting again.", code: issue.code))
@@ -57,6 +62,8 @@ public enum WriteState: Equatable, Sendable {
 }
 
 extension MobileStore {
+    public func draft(for key: WriteKey) -> String { drafts[key] ?? "" }
+
     public func availability(of feature: MobileCapability, on hostID: String? = nil) -> Availability {
         if phase == .connecting { return .loading }
         guard capabilities.contains(feature) else { return .unsupported }

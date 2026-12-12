@@ -4,6 +4,20 @@
   "title": "Optional foreground mobile bridge",
   "description": "Authenticated companion routes. HTTP status responses and stream frames include mobile_capabilities.",
   "$defs": {
+    "request_lane": {
+      "type": "object", "additionalProperties": false, "required": ["host", "role"],
+      "description": "Configured lane only. A reference is required unless its type is none. Limits count UTF-8 bytes. Model and provider must match a listed tier option.",
+      "properties": {
+        "host": {"$ref":"#/$defs/snapshot_host_id"},
+        "role": {"type":"string","pattern":"^(?!(?:lane|run|ls|stop|reap)$)[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"},
+        "ref": {"type":"string","minLength":1,"maxLength":256,"pattern":"^(?![-\\s])(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$"},
+        "prompt": {"$ref":"#/$defs/request_send/properties/text"},
+        "tier": {"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},
+        "model": {"type":"string","minLength":1,"maxLength":1024,"pattern":"^(?![-\\s])(?!.*\\s$)[^\\u0000-\\u001f\\u007f-\\u009f\\u2028\\u2029]+$"},
+        "provider": {"type":"string","pattern":"^[a-z0-9-]{0,32}$"}
+      },
+      "dependentRequired": {"model":["tier","provider"],"provider":["model"]}
+    },
     "request_send": {
       "type": "object",
       "properties": {
@@ -310,6 +324,7 @@
         "launch-read",
         "folders-read",
         "framework-read",
+        "lane",
         "queue-write",
         "live-settings",
         "session-title",
@@ -718,6 +733,7 @@
       "query": "#/$defs/query_folders",
       "data": "folders"
     },
+    "POST /v1/lane": {"group":"lane","request":"#/$defs/request_lane","command":"lane"},
     "GET /v1/roles": {"group":"framework-read","command":"role ls","data":"roles"},
     "GET /v1/tiers": {"group":"framework-read","command":"tiers ls","data":"tiers"},
     "GET /v1/launch-options": {

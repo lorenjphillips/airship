@@ -111,7 +111,7 @@ for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
-`launch-read`, `folders-read`, `framework-read`, `live-settings`, `history-read`, `history-resume`,
+`launch-read`, `folders-read`, `framework-read`, `lane`, `live-settings`, `history-read`, `history-resume`,
 `queue-write`, `unit-commands`, `interrupt`, `transcript`, `usage` and `providers`.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
@@ -123,6 +123,7 @@ and reconnection. Changing connections clears the advertised set.
 | `GET /v1/status` | `status --host all` |
 | `GET /v1/decisions` | `decisions ls --host all` |
 | `GET /v1/launch-options` | `launch-options --host all` |
+| `POST /v1/lane` | `lane inspect 42 --host box-a --tier review` |
 | `GET /v1/projects` | `projects --host all` |
 | `GET /v1/folders?host=box-a&path=~&prefix=&limit=40` | `folders --host box-a --path ~ --prefix "" --limit 40` |
 | `GET /v1/accounts?host=box-a` | `accounts ls --host box-a` |
@@ -317,6 +318,21 @@ A missing roster timestamp, one over ten minutes old or more than a minute ahead
 blocks model and effort overrides. Refresh models on the host, then tap **Refresh
 options**. The phone never probes runtimes. In Xcode, verify long labels, search,
 defaults, VoiceOver and the exact **Review selection** text.
+
+### Framework lanes
+
+Enable `launch-read`, `framework-read` and [`lane`](mobile.md#framework-lanes).
+In the demo choose **Workshop → New Lane**, select **inspect** and enter PR number
+**42**. Optionally add task text and choose an ordered tier model. Review the host,
+permissions, role, reference and possible effects before tapping **Launch lane**.
+A lane uses the host's configured framework and workspace. The phone has no shell,
+script, flag or permission controls.
+
+Core checks the host, capacity, framework snapshot (up to five minutes old) and
+choices again on confirmation. A matching receipt and fresh status open the lane
+in Sessions and expand **Lanes**. If the result is uncertain, check the host before
+acknowledging. Refresh and reconnect never submit a draft. In Xcode, check invalid
+references, cancellation, confirmation and navigation from a collapsed group.
 
 ### Needs you
 

@@ -117,11 +117,21 @@ fn matches_dialog(invocation: &Invocation, envelope: &Envelope) -> bool {
 }
 
 async fn operation(context: &Context, invocation: &Invocation) -> Envelope {
-    bounded_reply(
-        &context.host,
-        invocation,
-        client::request_envelope(&context.home, invocation.clone()),
-    )
+    bounded_reply(&context.host, invocation, async {
+        if invocation.command == CommandId::Lane
+            && !http::lane::advertised(&context.home, invocation).await
+        {
+            return Ok(Envelope::failure(
+                "lane",
+                &context.host,
+                error(
+                    "invalid_value",
+                    "Check the configured lane role, reference and tier. Refresh launch options.",
+                ),
+            ));
+        }
+        client::request_envelope(&context.home, invocation.clone()).await
+    })
     .await
 }
 

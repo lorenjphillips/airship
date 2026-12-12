@@ -1,6 +1,7 @@
 mod body;
 mod folders;
 mod history;
+pub(super) mod lane;
 mod query;
 mod queue;
 mod reports;
@@ -209,6 +210,7 @@ enum Operation {
     Accounts,
     Folders,
     History,
+    Lane,
     Resume,
     Peek,
     UnitCommands,
@@ -336,6 +338,7 @@ impl Routes {
         }
         let endpoints: Vec<_> = ENDPOINTS
             .iter()
+            .chain([&lane::ENDPOINT])
             .chain(history::ENDPOINTS)
             .chain(queue::ENDPOINTS)
             .chain(reports::ENDPOINTS)
@@ -404,20 +407,17 @@ impl Routes {
                 (CommandId::Folders, arguments, false)
             }
             (Operation::Accounts, Some(query)) => {
-                let host = decode(
-                    query
-                        .strip_prefix("host=")
-                        .ok_or_else(|| Failure::refused(400))?,
-                )?;
-                if !airship_engine::config::valid_id(&host) {
-                    return Err(Failure::refused(400));
-                }
-                options.insert("host".into(), json!(host));
+                options.insert("host".into(), json!(query::account_host(query)?));
                 (CommandId::AccountsLs, json!({}), false)
             }
             (Operation::History, Some(query)) => {
                 options.insert("host".into(), json!(reports::host(query)?));
                 (CommandId::HistoryLs, json!({"limit":"100"}), false)
+            }
+            (Operation::Lane, None) => {
+                let (host, arguments) = lane::arguments(&request.body)?;
+                options.insert("host".into(), json!(host));
+                (CommandId::Lane, arguments, false)
             }
             (Operation::Resume, None) => {
                 let (host, arguments) = history::resume(&request.body)?;

@@ -1,6 +1,6 @@
 {
   "command" : "status",
-  "mobile_capabilities" : ["session-title", "session-restart", "session-stop", "session-close", "transcript", "queue-write", "usage", "providers", "launch-read", "folders-read", "framework-read", "live-settings", "dialog-read", "dialog-reply", "unit-commands", "interrupt", "history-read", "history-resume"],
+  "mobile_capabilities" : ["session-title", "session-restart", "session-stop", "session-close", "transcript", "queue-write", "usage", "providers", "launch-read", "folders-read", "framework-read", "lane", "live-settings", "dialog-read", "dialog-reply", "unit-commands", "interrupt", "history-read", "history-resume"],
   "data" : {
     "hosts" : [
       {

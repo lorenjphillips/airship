@@ -2,7 +2,10 @@ import Foundation
 
 struct LaunchRoles: Codable, Sendable {
     struct Role: Codable, Sendable {
-        struct Reference: Codable, Sendable { let type: String }
+        struct Reference: Codable, Sendable {
+            let type: String
+            let help, pattern: String?
+        }
         struct Flag: Codable, Sendable { let name: String }
         let name, kind: String
         let summary, runtime, default_tier, requires_unattended: String?
@@ -45,6 +48,7 @@ struct LaunchTiers: Codable, Sendable {
 }
 
 struct LaunchFramework: Sendable {
+    let received = ContinuousClock.now
     let roles: [LaunchRoles.Role]
     let listing: LaunchTiers
     let ordered: [LaunchTiers.Tier]
