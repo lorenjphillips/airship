@@ -299,9 +299,9 @@ private let pickerOptions = """
 {"hosts":[{"host":"workshop","reachable":true,"accepts":["agent","orchestrator"],
  "capacity":{"slots":4,"used":1},"roster_at":100,"agents":[
  {"runtime":"sample","account":"sample:work","installed":true,"default":true,
-  "default_model":"same","default_provider":"west","models":[
+  "default_model":"same","default_provider":"west","default_effort":"high","models":[
    {"id":"same","provider":"west","efforts":["low","high"],"hidden":false,"window":120000},
-   {"id":"same","provider":"east","efforts":["low"],"hidden":false},
+   {"id":"same","provider":"east","default_effort":"low","efforts":["low"],"hidden":false},
    {"id":"same","efforts":["high"],"hidden":false},
    {"id":"secret-model","provider":"east","efforts":[],"hidden":true}]},
  {"runtime":"absent","account":"absent:work","installed":false,"models":[]}
@@ -350,11 +350,12 @@ extension LaunchTests {
         edit(.model(.listed(options.models[1])))
         try expectEqual(draft.choices.effort, "")
         try expectEqual(try picker().filters?["provider"], "east")
+        try expectTrue(try picker().hints.contains("Default effort · low"))
         edit(.model(.listed(options.models[2])))
         try expectEqual(try picker().filters?["provider"], "")
         edit(.model(.custom))
         edit(.provider("east"))
-        for invalid in [" ", "secret-model", "line\nbreak", String(repeating: "é", count: 513)] {
+        for invalid in [" ", " demo", "demo ", "secret-model", "line\nbreak", String(repeating: "é", count: 513)] {
             edit(.custom(invalid))
             try expectNil(try picker().filters)
         }
@@ -398,6 +399,14 @@ extension LaunchTests {
         try expectTrue(options.hints.contains("review (override)"))
         try expectTrue(options.hints.contains("Check tier count\nRemove old tiers"))
         try expectTrue(options.hints.contains("1. absent · first · Native · effort default\n2. sample · same · east · effort low\n3. sample · same · west · effort high"))
+        edit(.runtime("sample"))
+        edit(.model(.listed(ModelChoice(model: "same", provider: ""))))
+        try expectNil(try picker().filters)
+        try expectEqual(draft.resolve(in: catalog, at: 100)?.canStart, false)
+        edit(.model(.listed(ModelChoice(model: "same", provider: "east"))))
+        try expectEqual(try picker().filters, ["runtime":"sample", "model":"same", "provider":"east"])
+        try expectEqual(draft.resolve(in: catalog, at: 100)?.canStart, true)
+        edit(.runtime(""))
         edit(.tier("basic"))
         try expectEqual(try picker().filters, ["tier":"basic"])
         try expectTrue(try picker().hints.contains("basic (framework)"))
@@ -411,6 +420,29 @@ extension LaunchTests {
         try expectEqual(try picker().filters, ["tier":"review"])
         edit(.tier("gone"))
         try expectNil(try picker().filters)
+    }
+
+    func testTierAvailability() throws {
+        var catalog = try pickerCatalog()
+        var draft = NewThreadDraft(host: "workshop")
+        draft.edit(.role("planner"), in: catalog, at: 100)
+        func selection(at time: Double = 100) throws -> NewThreadDraft.Selection {
+            try require(draft.resolve(in: catalog, at: time))
+        }
+        let other = pickerRoles.replacingOccurrences(of: #""runtime":"sample""#, with: #""runtime":"other""#)
+        catalog.framework = try LaunchFramework(snapshot(other), snapshot(pickerTiers))
+        try expectNil(try selection().picker.filters)
+        try expectFalse(try selection().canStart)
+
+        catalog.framework = try LaunchFramework(snapshot(pickerRoles), snapshot(pickerTiers))
+        let missing = #"{"providers":[{"id":"east","key_present":false},{"id":"west","key_present":false}]}"#
+        try catalog.merge(snapshot(accounts()), on: "workshop", providers: snapshot(missing))
+        try expectFalse(try selection().canStart)
+        let native = pickerTiers.replacingOccurrences(of: #""runtime":"absent""#, with: #""runtime":"sample""#)
+        catalog.framework = try LaunchFramework(snapshot(pickerRoles), snapshot(native))
+        try catalog.merge(snapshot(accounts(until: 200)), on: "workshop", providers: snapshot(missing))
+        try expectFalse(try selection().canStart)
+        try expectTrue(try selection(at: 200).canStart)
     }
 
     func testPickerAvailability() throws {
@@ -469,6 +501,9 @@ extension LaunchTests {
         store.editThread(.tier("review"))
         try expectEqual(store.threadSelection?.picker.providers, ["west"])
         try expectEqual(store.threadSelection?.picker.filters, ["tier":"review", "runtime":"sample"])
+        store.reads.sync(store.directory, client: store.client, features: [.launchRead, .frameworkRead])
+        try expectEqual(store.threadSelection?.picker.filters, ["tier":"review", "runtime":"sample"])
+        try await eventually { !store.warmingCatalog }
         enabled.set(false)
         await store.refresh()
         try await eventually { !store.warmingCatalog }
@@ -477,7 +512,7 @@ extension LaunchTests {
         try expectTrue(store.threadSelection?.picker.tiers.isEmpty == true)
         let requests = await transport.requests
         for path in ["/v1/roles", "/v1/tiers", "/v1/providers"] {
-            try expectEqual(requests.filter { $0.url?.path == path }.count, 1)
+            try expectEqual(requests.filter { $0.url?.path == path }.count, path == "/v1/providers" ? 1 : 2)
         }
         try expectTrue(requests.allSatisfy { $0.httpMethod == "GET" && $0.httpBody == nil })
     }

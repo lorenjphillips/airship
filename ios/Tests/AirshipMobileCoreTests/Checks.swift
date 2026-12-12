@@ -137,6 +137,7 @@ struct MobileChecks {
         let launch = LaunchTests()
         await run("launch model and provider identity", launch.testModelIdentity)
         await run("launch role defaults and ordered fallback", launch.testTierFilters)
+        await run("launch tier runtime, provider and account availability", launch.testTierAvailability)
         await run("launch catalog degradation", launch.testPickerAvailability)
         await run("launch metadata permissions", launch.testPickerPermissions)
         await run("framework routes and demo review", launch.testPickerDemo)

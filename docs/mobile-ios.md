@@ -287,11 +287,15 @@ to exclude providers with a reported missing key. The host still checks availabi
 Without framework metadata, use the built-in interactive roles accepted by the host.
 
 In the demo, choose Workshop and **planner**. Check the inherited review tier and
-its fallback order. Selecting the tier alone leaves runtime and model selection
-to the host. Choose **stub** to select an account, search for **sample-large**,
+its fallback order. When an inherited or explicit tier lists ordered options,
+at least one must match the role runtime and your filters and have a usable
+account or provider.
+Selecting the tier alone leaves runtime and model selection to the host.
+Choose **stub** to select an account, search for **sample-large**,
 and compare Native and lab. An explicit native model clears any default provider.
-Custom IDs use a single line of up to 1,024 UTF-8 bytes. Changing models clears
-incompatible effort. Context sizes are roster estimates.
+Custom IDs use a single line of up to 1,024 UTF-8 bytes without leading or
+trailing whitespace. Changing models clears incompatible effort. Context sizes
+are roster estimates.
 
 A missing roster timestamp, one over ten minutes old or more than a minute ahead
 blocks model and effort overrides. Refresh models on the host, then tap **Refresh

@@ -156,7 +156,9 @@ private struct ThreadOptions: View {
 
     var body: some View {
         Section("Launch options") {
-            menu("Role", picker.roles, picker.role, nil, NewThreadDraft.Edit.role)
+            if !picker.role.isEmpty {
+                menu("Role", picker.roles, picker.role, nil, NewThreadDraft.Edit.role)
+            }
             if !picker.tiers.isEmpty || !choice.tier.isEmpty {
                 menu("Tier", picker.tiers, choice.tier, picker.tierLabel, NewThreadDraft.Edit.tier)
             }
@@ -193,7 +195,7 @@ private struct ThreadOptions: View {
                       _ edit: @escaping (String) -> NewThreadDraft.Edit) -> some View {
         Picker(title, selection: Binding(get: { value }, set: { store.editThread(edit($0)) })) {
             if let automatic { Text(automatic).tag("") }
-            if !items.contains(value) && (!value.isEmpty || automatic == nil) {
+            if !value.isEmpty && !items.contains(value) {
                 Text("Unavailable · \(value)").tag(value).disabled(true)
             }
             ForEach(items, id: \.self) { item in Text(item).tag(item) }

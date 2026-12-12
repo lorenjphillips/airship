@@ -8,7 +8,7 @@ mod send;
 mod settings;
 mod transcript;
 use body::flat_object;
-use query::{decode, guarded_target, target};
+use query::{decode, guarded_target, lower_hex, target};
 
 use airship_protocol::{
     CommandId,
@@ -197,19 +197,6 @@ pub(super) struct Route {
     pub invocation: Invocation,
     pub stream: bool,
     pub report: bool,
-}
-
-fn lower_hex(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-}
-
-fn has_unit_id(value: &str) -> bool {
-    value
-        .split_once(":u-")
-        .is_some_and(|(_, id)| lower_hex(id, 32))
 }
 
 #[derive(Clone, Copy)]

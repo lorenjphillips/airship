@@ -132,7 +132,8 @@ private struct LaunchModels {
                 return
             }
             if choice.model == .custom {
-                guard model.model.utf8.count <= 1024, !model.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                guard !model.model.isEmpty, model.model.utf8.count <= 1024,
+                      model.model == model.model.trimmingCharacters(in: .whitespacesAndNewlines),
                       model.model.rangeOfCharacter(from: .controlCharacters) == nil,
                       model.provider.isEmpty || providers.contains(model.provider),
                       !roster.contains(where: { $0.hidden && $0.choice == model }) else {
@@ -221,7 +222,10 @@ public struct LaunchPicker: Sendable {
                 lines.append("Missing provider keys · " + machine.unavailableProviders.sorted().joined(separator: ", "))
             }
             if let window = menu.metadata?.window, window > 0 { lines.append("Reported context · \(window.formatted()) tokens") }
-            if ordered.isEmpty, let level = (tier?.effort[runtime] ?? nil) ?? agent.default_effort ?? menu.metadata?.default_effort {
+            let defaultEffort = choice.override == nil
+                ? agent.default_effort ?? menu.metadata?.default_effort
+                : menu.metadata?.default_effort ?? agent.default_effort
+            if ordered.isEmpty, let level = (tier?.effort[runtime] ?? nil) ?? defaultEffort {
                 lines.append("Default effort · " + level)
             }
         } else if runtime.isEmpty { lines.append("Choose a runtime to filter accounts and models.") }
@@ -240,9 +244,15 @@ public struct LaunchPicker: Sendable {
             if stale && (choice.override != nil || !choice.effort.isEmpty) { return "Refresh the roster or use defaults." }
             if let problem = menu.problem { return problem }
             if !ordered.isEmpty {
-                guard choice.tier.isEmpty || ordered.contains(where: {
-                    (runtime.isEmpty || $0.runtime == runtime) && (choice.override == nil || $0.choice == choice.override)
-                }) else { return "These filters don’t match the tier. Clear filters or change tier." }
+                let matches = ordered.filter { option in
+                    (definition?.runtime.map { $0 == option.runtime } ?? true)
+                        && (runtime.isEmpty || option.runtime == runtime)
+                        && (choice.override == nil || option.choice == choice.override)
+                }
+                guard !matches.isEmpty else { return "These filters don’t match the tier. Clear filters or change tier." }
+                guard matches.contains(where: { option in
+                    candidates.contains { $0.runtime == option.runtime && available(option.provider ?? "", on: $0) }
+                }) else { return "No matching tier option has an available account or provider." }
             } else if !candidates.contains(where: { row in
                 available(choice.override?.provider ?? row.default_provider ?? "", on: row)
             }) { return "Choose another account or provider." }

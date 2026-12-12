@@ -73,8 +73,10 @@ final class MobileReads {
         let changed = next.features != groups
         guard next.sync(directory, enabled: client != nil) || changed else { return }
         if changed {
+            if next.features.contains(.frameworkRead) != groups.contains(.frameworkRead) {
+                next.framework = nil
+            }
             next.features = groups
-            next.framework = nil
         }
         let membershipChanged = changed || next.active != launchCatalog.active
         launchCatalog = next
