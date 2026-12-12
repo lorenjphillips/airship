@@ -26,7 +26,7 @@ to restore the collapsed tree. The separate **Lanes** section on Build box conta
 a session whose orchestrator is on another host. Send a message to a Workshop session,
 answer the flag question, and search **Needs you** for **storage** to see a read-only
 machine proposal. Open **review-ui → Review dialog** to inspect a screenshot replacement,
-expand **Screen context** and confirm a single choice. Use **Connection → Offline demo** to
+expand **Screen context** and confirm a single choice. Use **Settings → Offline demo** to
 inspect stale data and disabled writes. Demo launch and previews do not access Keychain,
 start services, or run the CLI.
 
@@ -92,10 +92,33 @@ After the first successful status read, both origin and token are stored in one
 non-synchronizing Keychain item with
 [`kSecAttrAccessibleWhenUnlockedThisDeviceOnly`](https://developer.apple.com/documentation/security/ksecattraccessiblewhenunlockedthisdeviceonly).
 There is no defaults, file, cookie, credential-cache or logging fallback. A save failure
-closes the attempted connection. **Connection → Disconnect** cancels requests, clears
+closes the attempted connection. **Settings → Disconnect** cancels requests, clears
 in-memory host/output/action state, and deletes that Keychain item. If deletion fails,
 the connection is still closed and **Forget saved connection** remains available with
 an explanation. The demo leaves any previously saved connection alone.
+
+### Phone settings and recovery
+
+Open the gear in Sessions or Needs you for **Settings**. Appearance follows the system
+until you choose Light or Dark. Only this choice goes into app defaults. Foreground
+alerts start off for each connection. **Try demo** from Settings asks before clearing
+drafts and closing the current connection. Demo settings reset when you leave. Use
+**Reconnect saved connection** to return to a previously saved controller.
+
+**Bridge access** lists optional features advertised by the controller. An older bridge
+and one with all optional features disabled can look identical. An enabled feature can
+still be unavailable on a particular host or session. When offline, check your private
+network and the bridge, then use **Refresh connection**. If a token has expired,
+disconnect and enter the current details. If no hosts appear, check the controller’s
+inventory and refresh.
+
+Expand **Redacted diagnostics** in Settings or after a failed connection to review the
+text before copying it. The report uses the app version, protocol, connection state,
+counts, error categories and recognized capability names. It omits addresses, tokens,
+host names, paths, messages and server-provided explanations.
+
+In Xcode, check the gear, connection help, theme changes, Reduce Motion, VoiceOver at
+large text sizes and the app switcher cover with Settings open.
 
 ## Wire contract and delivery
 
@@ -610,7 +633,7 @@ decisions. A number refers to the ordered implementation plan below. Only 01 is 
 | Host add/check/rename/remove, slots, permissions preview and apply, Doctor, reap, move preflight, drag, progress, retry, rollback and evacuation (`HostsSettings`, `PermissionsSheet`, `Moves`, `Evacuate`) | Host label, slots, permissions, errors and moving state | Read health, move destination and recovery hints in 25. Leave machine configuration, power monitoring and cross-host recovery on Mac because they affect other sessions and machines. |
 | Ghostty attach, surface reuse, shell, other terminals, pane details, adoption and reparenting (`TerminalSurfaces`, `TerminalGate`, `Sidebar`) | No terminal | Keep these on Mac. They require interactive TTY ownership and unstructured keystrokes beyond the managed-session API. |
 | Local explorer, watches, preview/pinned tabs, text, Markdown, images, PDF, find, external open and Finder (`Explorer`, `ViewerStore`, `FileViewerPane`) | No file browser | Copy host paths in 25. Folder suggestions do not grant file access. Even the [Mac viewer](file-viewer.md) lacks remote content transport. |
-| General, appearance, themes, icon, zoom, title policy, defaults, framework settings/validation, About (`SettingsView`, `FrameworkSettings`, `TitleSettings`) | Connection sheet, adaptive colors, Dynamic Type, Reduce Motion and privacy cover | Add local appearance, alerts, version and help in 28. OS accessibility replaces app zoom. Dock icon, login, tmux hosting, CLI install and host policy remain desktop concerns. |
+| General, appearance, themes, icon, zoom, title policy, defaults, framework settings/validation, About (`SettingsView`, `FrameworkSettings`, `TitleSettings`) | Phone settings, appearance, alerts, version, help, diagnostics and privacy cover | Dynamic Type and Reduce Motion follow system settings. Dock icon, login, tmux hosting, CLI install and host policy remain desktop concerns. |
 | Notification authorization, event deduplication, lane completion, low memory, outage and click-to-focus (`Notifier`) | In-app Needs you badge only | Use opt-in foreground notices and typed destinations in 27. Background push needs separate infrastructure and device enrollment. |
 
 ### Connection and module ownership

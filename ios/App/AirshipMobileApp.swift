@@ -3,10 +3,37 @@ import SwiftUI
 
 @main @MainActor
 struct AirshipMobileApp: App {
-    @State private var store = MobileStore(credentials: KeychainCredentialStore())
+    @State private var store = MobileStore(credentials: KeychainCredentialStore(), preferences: PhonePreferences(defaults: .standard))
 
     var body: some Scene {
         WindowGroup { RootView(store: store) }
+    }
+}
+
+@MainActor
+struct PhonePresentation: ViewModifier {
+    let preferences: PhonePreferences
+    @Environment(\.scenePhase) private var scenePhase
+
+    private var scheme: ColorScheme? {
+        switch preferences.appearance {
+        case .system: nil
+        case .light: .light
+        case .dark: .dark
+        }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .privacySensitive()
+            .accessibilityHidden(scenePhase != .active)
+            .overlay {
+                if scenePhase != .active {
+                    MobilePalette.canvas.ignoresSafeArea()
+                        .overlay { AirshipLockup().accessibilityLabel("airship") }
+                }
+            }
+            .preferredColorScheme(scheme)
     }
 }
 
@@ -19,18 +46,12 @@ struct RootView: View {
 
     var body: some View {
         Group {
-            if store.isEstablished { ConnectedHome(store: store) }
+            if store.isEstablished { ConnectedHome(store: store).id(store.isDemo) }
             else { ConnectView(store: store) }
         }
         .tint(MobilePalette.accent)
         .background(MobilePalette.canvas)
-        .privacySensitive()
-        .overlay {
-            if scenePhase != .active {
-                MobilePalette.canvas.ignoresSafeArea()
-                    .overlay { AirshipLockup().accessibilityLabel("airship") }
-            }
-        }
+        .modifier(PhonePresentation(preferences: store.preferences))
         .onChange(of: scenePhase, initial: true) { _, phase in
             store.setForeground(phase == .active)
         }
