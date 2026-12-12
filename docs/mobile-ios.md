@@ -30,41 +30,68 @@ expand **Screen context** and confirm a single choice. Use **Settings → Offlin
 inspect stale data and disabled writes. Demo launch and previews do not access Keychain,
 start services, or run the CLI.
 
-The Foundation, Observation and Security package has no downloaded dependencies. Its
-regression runner works with command line Swift 6, including Command Line Tools installations
-without XCTest:
+### Headless checks
+
+From the repository root on a Mac with Swift 6 Command Line Tools, run
 
 ```sh
-AIRSHIP_TEST_NO_SERVICES=1 sh ios/Scripts/check.sh </dev/null
+export AIRSHIP_TEST_NO_SERVICES=1
+PATH=$HOME/.cargo/bin:/usr/local/bin:$PATH CARGO_BUILD_JOBS=4 make check </dev/null
+make lint </dev/null
+ios/Scripts/check.sh </dev/null
+(cd ios && swift build --jobs 2 </dev/null)
 ```
 
-The script creates throwaway `HOME` and `AIRSHIP_HOME`, sets
-`AIRSHIP_TEST_NO_SERVICES=1`, closes stdin, applies subprocess timeouts, and limits Swift
-to two compiler jobs. It compiles and runs the networking, model, Keychain-adapter and
-connection-state checks, parses the SwiftUI sources, and validates project metadata.
-Keychain checks use an injected fake; they never open a real Keychain. No test starts an
-HTTP listener, runtime, native service, installed app or simulator.
+The package has no downloaded dependencies or XCTest requirement. The script uses
+disposable homes, a network-denying sandbox, closed stdin, timeouts and two compiler
+jobs. It runs `AirshipMobileChecks` with in-memory transports and fake credential
+stores, then parses the SwiftUI sources. It checks app source and resource membership,
+local Core linkage, both build configurations, the shared scheme, the icon and accent
+assets, transport settings and the privacy manifest. The manifest declares no tracking
+or data collection and lists app-only UserDefaults access for appearance.
 
-An earlier build verified unsigned simulator compilation including the asset catalog.
-The grouped session and Needs you changes still need Xcode compilation. Check long
-questions, error recovery, VoiceOver reading order and focus after an answer. Device compilation,
-signing and device UI validation remain unverified. Swift source
-parsing and project validation alone do not replace an iOS build. A machine with the
-required Xcode can perform an unsigned device compilation with:
+The integrated checks run one store through each of the following bridge modes.
+
+| Bridge status | Expected workflow |
+|---|---|
+| All recognized groups advertised | Review and start New Thread, read 600 transcript events in 40-event pages, follow a guarded send, edit its queue entry, interrupt the turn, load usage and provider reports, browse history and resume. |
+| Legacy status without `mobile_capabilities` | Use status, decisions, peek, send and answer only. Show the last 100 output lines, read-only queue and recent history from status. Disable launch, interrupt, resume and report requests. |
+
+Both runs search nested sessions with a partial host, route a foreground alert,
+answer an ask and check eviction of old output and alerts. Each pauses during a
+write, attempts reads and writes while paused, reconnects and receives a late
+receipt. The draft stays unconfirmed and the request log must show no background
+traffic or replay. A replacement connection must reject the previous status reply
+and clear cached content before disconnect. The checks inspect bearer isolation
+and diagnostic redaction with synthetic tokens.
+
+### Outstanding release evidence
+
+**Pending for the integrated tree.** An earlier unsigned simulator build predates
+the completed phone workflow. SwiftPM builds Core and the checks. SwiftUI type
+checking, asset compilation and signing still need separate evidence. On the
+designated Xcode 27.1 or newer host, record the commit, Xcode and SDK versions,
+destinations and results of both unsigned builds.
 
 ```sh
-xcodebuild -project ios/AirshipMobile.xcodeproj -scheme AirshipMobile \
-  -configuration Debug -destination 'generic/platform=iOS' \
-  -derivedDataPath /tmp/airship-ios-derived -jobs 2 CODE_SIGNING_ALLOWED=NO build
+derived=$(mktemp -d)
+for destination in 'generic/platform=iOS Simulator' 'generic/platform=iOS'; do
+  xcodebuild -project ios/AirshipMobile.xcodeproj -scheme AirshipMobile \
+    -configuration Release -destination "$destination" -derivedDataPath "$derived" \
+    -jobs 2 CODE_SIGNING_ALLOWED=NO build </dev/null || exit 1
+done
 ```
 
-That command is a follow-up check, not part of the local check script. It does not run
-the app. Before distribution, verify the demo on narrow and expanded Duo layouts and
-ordinary iPhone widths, both appearances, all supported orientations, large accessibility
-text, VoiceOver, hardware keyboard navigation, and Reduce Motion. Check folding while a
-session or answer draft is open, keyboard avoidance, offline recovery and disconnect
-during a pending write. An operator-configured bridge integration also needs a separate
-device check; local tests use synthetic responses only.
+Keep GUI checks off contributor hosts. Record the following separately before release.
+
+- **Demo on the Xcode host** — Check ordinary iPhone and compact and expanded Duo
+  layouts, folding and rotation with a draft open, both appearances, accessibility
+  Dynamic Type, VoiceOver order and focus, software and hardware keyboards and
+  Reduce Motion. Include long questions, offline recovery and disconnect during a write.
+- **Signed device integration** — Use a dedicated test controller and test account.
+  Record device and OS, bridge revision and enabled groups, connection and Keychain
+  restore, guarded delivery, partial-host behavior, foreground recovery and disconnect.
+  Keep credentials, addresses, conversation content and private paths out of evidence.
 
 ## Connection
 
@@ -102,7 +129,8 @@ an explanation. The demo leaves any previously saved connection alone.
 Open the gear in Sessions or Needs you for **Settings**. Appearance follows the system
 until you choose Light or Dark. Only this choice goes into app defaults. Foreground
 alerts start off for each connection. **Try demo** from Settings asks before clearing
-drafts and closing the current connection. Demo settings reset when you leave. Use
+drafts and closing the current connection. Demo starts with the current appearance.
+Changes made in demo reset when you leave. Use
 **Reconnect saved connection** to return to a previously saved controller.
 
 **Bridge access** lists optional features advertised by the controller. An older bridge
@@ -122,6 +150,8 @@ large text sizes and the app switcher cover with Settings open.
 
 ## Wire contract and delivery
 
+### Bridge compatibility
+
 All results reuse the `airship/v1` envelope and optional-tolerant data fields from
 [`protocol.md`](protocol.md) and `app/Sources/Airship/Model.swift`. The app requires a
 valid envelope schema, success flag and matching command. It keeps useful partial read
@@ -135,7 +165,11 @@ for the whole inbox until a complete read succeeds.
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
 `launch-read`, `folders-read`, `framework-read`, `lane`, `start`, `live-settings`, `history-read`, `history-resume`,
-`queue-write`, `unit-commands`, `interrupt`, `refresh`, `auto`, `transcript`, `search`, `usage`, `inspect` and `providers`.
+`queue-write`, `unit-commands`, `interrupt`, `refresh`, `auto`, `transcript`, `search`, `usage`, `inspect`,
+`session-title`, `session-restart`, `session-stop`, `session-close` and `providers`.
+The [bridge](mobile.md) requires explicit `--enable GROUP` flags. An empty array and
+a missing array both select basic access. The phone polls status while active. The
+sixth default bridge route, `/v1/status/stream`, is unused by the phone.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -604,10 +638,11 @@ informs the pending device checks above.
 
 This audit compares the Mac sources at `6f67a4dd` in [Airship](../app/Sources/Airship)
 with [the phone views](../ios/App) and [Core](../ios/Sources/AirshipMobileCore).
-The middle column describes the phone after slice 01. The right column records product
-decisions. A number refers to the ordered implementation plan below. Only 01 is in this change.
+This table preserves planning notes from across the slices. Numbers refer to the
+ordered implementation plan below. See [bridge compatibility](#bridge-compatibility)
+and the feature sections above for current behavior.
 
-| Mac capability and source | iOS today | Phone decision |
+| Mac capability and source | iOS during planning | Phone decision |
 |---|---|---|
 | Setup, dependency checks, runtime sign-in, demo, guided tour and self-test (`Onboarding`, `SetupScreen`, `GuidedTour`, `SelfTest`) | HTTPS setup, connection help, Keychain restore/forget, interactive offline demo | Guide connection and recovery in 28. Install dependencies, authenticate runtimes and diagnose the host on the computer that owns them. |
 | Per-host feed, cached startup, reconnect, partial errors, last seen, notices, command copy (`Feed`, `HostFrames`, `SnapshotCache`, `ConnectionStatus`) | Active polling, pull to refresh, memory cache, error hints and stale rows | Keep last good per-host reads in memory to limit sensitive data at rest. Add capability-aware reads in 02–03 and redacted diagnostics in 25 and 28. |
@@ -651,7 +686,7 @@ The phone never opens SSH, a service socket or a PTY. The optional
 `GET /v1/status/stream` repeats authenticated status snapshots as NDJSON. The app
 uses the request/response operations above.
 
-Keep the existing Swift package and app target. Add feature files as their behavior lands.
+The Swift package and native app target share the following responsibilities.
 
 | Owner | Responsibilities |
 |---|---|
@@ -717,7 +752,7 @@ No provider is configured or purchased by the app.
 A hosted Airship relay would also need device enrollment, token rotation/revocation,
 tenant isolation, abuse limits, clear data retention, and a delivery protocol that can
 resolve uncertain writes. Those requirements should be designed before selling access.
-The first slice has no terminal emulation, host administration, remote runtime startup,
+The phone has no terminal emulation, host administration, runtime installation,
 background polling, push notification service or subscription implementation. Trust,
 login and persistent permission changes remain tasks for the operator's computer.
 

@@ -19,7 +19,7 @@ pub(super) fn arguments(query: &str) -> Result<Value, Failure> {
         };
         let value = decode(encoded)?;
         if value.len() > limit {
-            return Err(Failure::refused(413));
+            return Err(Failure::refused(if key == "tail" { 400 } else { 413 }));
         }
         if value.trim().is_empty() || value.chars().any(char::is_control) {
             return Err(invalid());

@@ -146,7 +146,10 @@ private struct DecisionDetail: View {
                     if let action = decision.action { proposal(action) }
                     if let inspection = card.inspection {
                         Text(inspection).foregroundStyle(MobilePalette.warning).textSelection(.enabled)
-                        if let answer = decision.answer { Text(answer).textSelection(.enabled) }
+                        if let answer = decision.answer {
+                            Text("Previous answer").font(.headline)
+                            Text(answer).textSelection(.enabled)
+                        }
                         if !store.draft(for: key).isEmpty {
                             Text("Saved draft").font(.headline)
                             Text(store.draft(for: key)).textSelection(.enabled)

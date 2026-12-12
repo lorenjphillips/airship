@@ -53,7 +53,7 @@ struct InboxTests {
         try expectTrue(proposal.attribution.contains("1h ago"))
         let change = try require(proposal.decision.action)
         try expectEqual(change.summary, "  config set python example  ")
-        try expectTrue(change.scope.contains("every host"))
+        try expectEqual(change.scope, "Affects studio.")
         try expectTrue(change.warning.contains("studio"))
         try expectEqual(store.inbox(matching: " HELPER ").proposals.first?.reference, other)
         try expectEqual(store.inbox(matching: "design room").proposals.count, 1)

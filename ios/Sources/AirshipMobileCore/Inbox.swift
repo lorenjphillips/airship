@@ -27,7 +27,9 @@ public extension DecisionAction {
     var scope: String {
         switch kind {
         case "host.add": "Install Airship on \(host_id ?? "an unknown host") via SSH alias \(ssh ?? "unknown")."
-        case "settings.change": "Apply on the controller and push to every host."
+        case "settings.change":
+            if let runs, !runs.isEmpty { "Affects \(runs)." }
+            else { "Review the affected hosts on the controller." }
         default: "The impact of this action is unknown."
         }
     }

@@ -459,4 +459,6 @@ the overall 2 KiB request target.
 The [transcript envelope](protocol.md#81-structured-transcripts) preserves event IDs,
 truncation flags, warnings, partial failures and unavailable reasons. A mismatched
 reply host or explicitly selected session, timeout or response over 2 MiB produces
-HTTP 502 without page data. Use smaller pages for large histories.
+HTTP 502 without page data. Reduce `tail` for large pages. If a single
+`full` response exceeds 2 MiB, read that event on the computer. The bridge cannot
+split an individual event.
