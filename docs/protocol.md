@@ -767,9 +767,11 @@ connection; the token never constructs a local operator identity.
 The HTTP status envelope and each stream frame add a top-level `mobile_capabilities`
 array of enabled, implemented [feature groups](mobile.md#operator-authority-and-feature-groups).
 Absent or empty means only the six default paths above. Other transports omit this field.
-Responses reuse the `airship/v1` envelope and existing status, decision, peek, send and answer
-data shapes without remapping. A completed CLI operation uses HTTP 200, including `ok:false`
-and partial results. Bridge errors also have envelopes, with a suitable HTTP 4xx or 502.
+The `transcript` group enables [one bounded transcript read](mobile.md#transcript-pages)
+at `GET /v1/transcript` with a qualified target and optional page or event selector.
+Responses reuse the `airship/v1` envelope and existing command data shapes without remapping.
+A completed CLI operation uses HTTP 200, including `ok:false` and partial results.
+Bridge errors also have envelopes, with a suitable HTTP 4xx or 502.
 `command` names the existing CLI operation; errors before route validation use `mobile serve`.
 No token/header/body is reflected in bridge errors.
 

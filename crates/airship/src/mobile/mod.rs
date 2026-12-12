@@ -1,4 +1,6 @@
 mod http;
+#[cfg(test)]
+mod transcript_tests;
 
 use crate::{
     client,
@@ -6,6 +8,7 @@ use crate::{
 };
 use airship_engine::server::mobile::read_token;
 use airship_protocol::{
+    CommandId,
     ipc::Invocation,
     public::{Envelope, ErrorRecord},
 };
@@ -40,18 +43,49 @@ fn unknown() -> ErrorRecord {
     failure.details = json!({"outcome":"unknown","retry":false});
     failure
 }
-async fn operation(context: &Context, invocation: Invocation) -> Envelope {
-    let command = invocation.command.wire();
-    match tokio::time::timeout(
-        Duration::from_secs(45),
-        client::request_envelope(&context.home, invocation),
+fn matches_transcript(invocation: &Invocation, envelope: &Envelope) -> bool {
+    let Some((host, _)) = invocation
+        .arguments
+        .get("target")
+        .and_then(Value::as_str)
+        .and_then(|target| target.split_once(':'))
+    else {
+        return false;
+    };
+    envelope.host == host
+        && ((!envelope.ok && envelope.data.is_null())
+            || (envelope.data["host"] == host
+                && invocation
+                    .arguments
+                    .get("session")
+                    .is_none_or(|session| envelope.data["session_id"] == *session)))
+}
+
+async fn operation(context: &Context, invocation: &Invocation) -> Envelope {
+    bounded_reply(
+        &context.host,
+        invocation,
+        client::request_envelope(&context.home, invocation.clone()),
     )
     .await
-    {
-        Ok(Ok(envelope)) if envelope.schema == "airship/v1" && envelope.command == command => {
+}
+
+async fn bounded_reply(
+    host: &str,
+    invocation: &Invocation,
+    reply: impl Future<Output = Result<Envelope, ErrorRecord>>,
+) -> Envelope {
+    let command = invocation.command.wire();
+    match tokio::time::timeout(Duration::from_secs(45), reply).await {
+        Ok(Ok(envelope))
+            if envelope.schema == "airship/v1"
+                && envelope.command == command
+                && (invocation.command != CommandId::Transcript
+                    || matches_transcript(invocation, &envelope)) =>
+        {
             envelope
         }
-        _ => Envelope::failure(command, &context.host, unknown()),
+        _ => Envelope::failure(command, host, unknown()),
     }
 }
 async fn refusal(
@@ -159,7 +193,7 @@ async fn connection(
                 break;
             }
             let envelope = tokio::select! {
-                result=operation(&context,route.invocation.clone())=>result,
+                result=operation(&context,&route.invocation)=>result,
                 _=shutdown.changed()=>break,
             };
             let mut bytes = context.routes.encode(&envelope)?;
@@ -177,7 +211,16 @@ async fn connection(
         }
         return stream.shutdown().await;
     }
-    let envelope = operation(&context, route.invocation).await;
+    let envelope = operation(&context, &route.invocation).await;
+    let (status, bytes) = single_response(&context.routes, &context.host, &envelope)?;
+    response(&mut stream, status, &bytes).await
+}
+
+fn single_response(
+    routes: &http::Routes,
+    host: &str,
+    envelope: &Envelope,
+) -> io::Result<(u16, Vec<u8>)> {
     let unavailable = envelope.error.as_ref().is_some_and(|failure| {
         [
             "mobile_outcome_unknown",
@@ -187,13 +230,13 @@ async fn connection(
         .contains(&failure.code.as_str())
     });
     if !unavailable
-        && let Ok(bytes) = context.routes.encode(&envelope)
+        && let Ok(bytes) = routes.encode(envelope)
         && bytes.len() <= 2 * 1024 * 1024
     {
-        return response(&mut stream, 200, &bytes).await;
+        return Ok((200, bytes));
     }
-    let failed = Envelope::failure(&envelope.command, &context.host, unknown());
-    response(&mut stream, 502, &context.routes.encode(&failed)?).await
+    let failed = Envelope::failure(&envelope.command, host, unknown());
+    Ok((502, routes.encode(&failed)?))
 }
 
 pub async fn serve(home: &Path, host: &str, plan: Value) -> Result<Value, ErrorRecord> {

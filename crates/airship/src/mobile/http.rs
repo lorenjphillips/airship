@@ -1,3 +1,5 @@
+mod transcript;
+
 use airship_protocol::{
     CommandId,
     catalog::MOBILE_GROUPS,
@@ -211,7 +213,6 @@ fn decode(value: &str) -> Result<String, Failure> {
                     .ok_or_else(|| Failure::refused(400))?;
                 result.push((high * 16 + low) as u8);
             }
-            b'+' => result.push(b' '),
             byte => result.push(byte),
         }
     }
@@ -224,6 +225,7 @@ enum Operation {
     Stream,
     Decisions,
     Peek,
+    Transcript,
     Send,
     Answer,
 }
@@ -254,6 +256,12 @@ const ENDPOINTS: &[Endpoint] = &[
     Endpoint::base("GET", "/v1/peek", Operation::Peek),
     Endpoint::base("POST", "/v1/send", Operation::Send),
     Endpoint::base("POST", "/v1/answer", Operation::Answer),
+    Endpoint {
+        method: "GET",
+        path: "/v1/transcript",
+        group: Some("transcript"),
+        operation: Operation::Transcript,
+    },
 ];
 
 pub(super) struct Routes {
@@ -350,6 +358,9 @@ impl Routes {
                     json!({"target":value,"lines":"100"}),
                     false,
                 )
+            }
+            (Operation::Transcript, Some(query)) => {
+                (CommandId::Transcript, transcript::arguments(query)?, false)
             }
             (Operation::Send | Operation::Answer, None) => {
                 let mut fields = flat_object(&request.body)?;
@@ -628,12 +639,8 @@ mod tests {
             plan["requested_groups"],
             json!(["dialog-reply", "transcript"])
         );
-        assert!(
-            Routes::from_plan(&plan)
-                .map_err(|e| e.message)?
-                .capabilities()
-                .is_empty()
-        );
+        let routes = Routes::from_plan(&plan).map_err(|e| e.message)?;
+        assert!(routes.capabilities().contains("transcript"));
         for invalid in [
             "",
             "all",
@@ -704,8 +711,16 @@ mod tests {
                 &json!({"host":"box-a","client":"app"}),
             ),
         ];
-        for plan in [json!({}), json!({"requested_groups":MOBILE_GROUPS})] {
-            let routes = Routes::from_plan(&plan).map_err(|e| e.message)?;
+        let base: Vec<_> = ENDPOINTS
+            .iter()
+            .copied()
+            .filter(|e| e.group.is_none())
+            .collect();
+        for routes in [
+            Routes::from_plan(&json!({})),
+            Routes::select(&base, Some(&json!(MOBILE_GROUPS))),
+        ] {
+            let routes = routes.map_err(|e| e.message)?;
             assert_eq!(routes.endpoints.len(), cases.len());
             for (method, path, body, command, args, options) in &cases {
                 let route = routes
@@ -742,15 +757,9 @@ mod tests {
 
     #[tokio::test]
     async fn authorization_precedes_feature_dispatch() -> Result<(), Box<dyn std::error::Error>> {
-        let endpoints = [Endpoint {
-            method: "GET",
-            path: "/v1/fixture",
-            group: Some("transcript"),
-            operation: Operation::Status,
-        }];
-        let groups = json!(["dialog-read", "transcript", "transcript"]);
-        let enabled = Routes::select(&endpoints, Some(&groups)).map_err(|e| e.message)?;
-        let disabled = Routes::select(&endpoints, None).map_err(|e| e.message)?;
+        let plan = json!({"requested_groups":["transcript", "transcript"]});
+        let enabled = Routes::from_plan(&plan).map_err(|e| e.message)?;
+        let disabled = Routes::from_plan(&json!({})).map_err(|e| e.message)?;
         for (routes, token, refused) in [
             (&disabled, "wrong", Some(401)),
             (&enabled, "wrong", Some(401)),
@@ -758,7 +767,7 @@ mod tests {
             (&enabled, TOKEN, None),
         ] {
             let raw = format!(
-                "GET /v1/fixture HTTP/1.1\r\nHost: control.example\r\nAuthorization: Bearer {token}\r\n\r\n"
+                "GET /v1/transcript?target=box-a%3Aplanner HTTP/1.1\r\nHost: control.example\r\nAuthorization: Bearer {token}\r\n\r\n"
             );
             let result = receive(
                 &mut raw.as_bytes(),
