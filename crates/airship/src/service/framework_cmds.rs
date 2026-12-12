@@ -259,12 +259,21 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
                 inputs["unit"]["handoff_path"] = json!(home.join("units/preview/handoff.md"));
                 inputs["unit"]["caps"] = json!({"refresh":role.kind=="orchestrator","inbox":role.kind=="orchestrator","restart":role.kind=="orchestrator"});
                 inputs["runtime"][runtime] = json!(true);
-                let brief = airship_engine::units::brief::compose(
-                    &framework, role_name, &role.kind, &inputs,
+                let mut tier_section = None;
+                let brief = airship_engine::units::brief::compose_with_sections(
+                    &framework,
+                    role_name,
+                    &role.kind,
+                    &inputs,
+                    |id, text| {
+                        if id == "tiers" {
+                            tier_section = Some(text.to_owned());
+                        }
+                    },
                 )
                 .map_err(failure)?;
                 return Ok(
-                    json!({"identity":framework.identity,"role":role_name,"host":host,"brief":brief,"inputs":{"name":"preview","cwd":cwd,"runtime":runtime,"ref":"","vars":inputs["vars"],"resolver":"skipped"}}),
+                    json!({"identity":framework.identity,"role":role_name,"host":host,"brief":brief,"tier_section":tier_section,"inputs":{"name":"preview","cwd":cwd,"runtime":runtime,"ref":"","vars":inputs["vars"],"resolver":"skipped"}}),
                 );
             }
             let resolved = if text(invocation, "block").is_empty() {
@@ -1063,12 +1072,18 @@ mod tests {
             .map_err(io_error)?;
         assert_eq!(preview["inputs"]["name"], "preview");
         assert_eq!(preview["inputs"]["resolver"], "skipped");
-        assert!(
-            preview["brief"]
-                .as_str()
-                .ok_or("brief")?
-                .contains("preview")
-        );
+        let section = preview["tier_section"].as_str().ok_or("tier section")?;
+        assert!(section.starts_with("Role defaults "));
+        assert!(section.ends_with("product question.\n"));
+        let brief = preview["brief"].as_str().ok_or("brief")?;
+        assert!(brief.contains("preview") && brief.contains(section));
+        let lane = fixture
+            .read(
+                CommandId::FrameworkShow,
+                json!({"name":"default","render":"build"}),
+            )
+            .map_err(io_error)?;
+        assert!(lane["tier_section"].is_null());
         assert!(!fixture.0.join("units").exists());
         assert!(!fixture.0.join("lib").exists());
         Ok(())

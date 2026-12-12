@@ -183,6 +183,12 @@
         "brief": {
           "type": "string"
         },
+        "tier_section": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "inputs": {
           "type": "object",
           "properties": {

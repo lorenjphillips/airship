@@ -1,6 +1,6 @@
 import Foundation
 
-@MainActor private final class LaunchRunner: CLIRunner {
+@MainActor final class LaunchRunner: CLIRunner {
     nonisolated let path: String? = nil
     var calls: [[String]] = []
     var responses: [String: Envelope] = [:]
@@ -56,7 +56,8 @@ import Foundation
         return snapshot
     }
 
-    @MainActor static func main() async {
+    @MainActor static func main() async throws {
+        try await checkTiers()
         var checks = 0
         func check(_ value: @autoclosure () -> Bool, _ message: String) { precondition(value(), message); checks += 1 }
 
