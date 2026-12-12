@@ -125,6 +125,11 @@ public struct SessionListState: Sendable {
         if !collapsed.insert(group).inserted { collapsed.remove(group) }
     }
 
+    public mutating func revealLane(_ target: UnitReference) {
+        query = ""
+        collapsed.remove(.lanes(.host(target.host)))
+    }
+
     public mutating func reconcile(with directory: SessionDirectory) {
         collapsed = collapsed.filter { group in
             switch group {

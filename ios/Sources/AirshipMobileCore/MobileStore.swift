@@ -36,6 +36,10 @@ public final class MobileStore {
     }
     public var loadingOutputs: Set<UnitReference> { reads.loadingOutputs }
     public internal(set) var threadDraft = NewThreadDraft()
+    public var laneDraft = LaneDraft()
+    public internal(set) var laneReview: LaneReview?
+    public internal(set) var launchedLane: UnitReference?
+    var laneReceipt: (LaneReview, UnitStatus)?
     public internal(set) var folders = FolderBrowser()
     let transcripts: TranscriptReader
     @ObservationIgnored private(set) var prefersTimeline = false
@@ -327,32 +331,15 @@ public final class MobileStore {
         }
     }
 
-    public func draft(for key: WriteKey) -> String { drafts[key] ?? "" }
     public func setDraft(_ text: String, for key: WriteKey) {
         guard isEstablished else { return }
         if case .send = key, !Self.validDraft(text) { return }
         drafts[key] = text.isEmpty ? nil : text
     }
 
-    public func canTakeOver(_ conversation: ConversationReference) -> Bool {
-        isLive(conversation.target) && composerMode(for: conversation) == .takeoverRequired
-    }
-
     public func takeOver(_ conversation: ConversationReference) {
         guard canTakeOver(conversation) else { return }
         takeover = conversation
-    }
-
-    @discardableResult
-    public func send(to conversation: ConversationReference, text: String) async -> Bool {
-        guard isLive(conversation.target), composerMode(for: conversation) == .editable,
-              !requiresTerminal(text, for: conversation),
-              let current = self.conversation(for: conversation.target) else { return false }
-        let guarded = capabilities.contains(.conversationSend)
-        return await write(.send(current), text: text) { client in
-            let receipt = try await client.send(to: current.target, text: text, binding: guarded ? current : nil)
-            return receipt.result == "queued" ? "Queued" : "Sent"
-        }
     }
 
     @discardableResult
@@ -401,6 +388,10 @@ public final class MobileStore {
     }
 
     private func retire() {
+        laneReview = nil
+        launchedLane = nil
+        if laneReceipt != nil { writeStates[.lane] = WriteKey.lane.unconfirmed() }
+        laneReceipt = nil
         resetHistory()
         sessionReview = nil
         stoppedSession = nil
@@ -423,6 +414,7 @@ public final class MobileStore {
     }
 
     private func clearSnapshot() {
+        laneDraft = LaneDraft()
         threadDraft = NewThreadDraft()
         folders = FolderBrowser()
         transcripts.clear()
@@ -568,6 +560,14 @@ public final class MobileStore {
         reconcileSessionReview()
         reads.sync(directory, client: availability(of: .launchRead) == .available ? client : nil, features: capabilities)
         reconcileFolders()
+        if let pending = laneReceipt {
+            laneReceipt = nil
+            if let target = verifiedLane(pending.0, receipt: pending.1) {
+                launchedLane = target
+                laneDraft = LaneDraft()
+                writeStates[.lane] = nil
+            } else { writeStates[.lane] = WriteKey.lane.unconfirmed() }
+        }
         switch snapshot.decisions {
         case .success(let result):
             var next = result.value.decisions ?? []

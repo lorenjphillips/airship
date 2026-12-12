@@ -140,6 +140,26 @@ Every bearer can see the listed role and model metadata. The bridge projects the
 fields without controller settings, runtime homes or credentials. Options keep their
 service order. Edit tiers and provider configuration on the controller.
 
+## Framework lanes
+
+`--enable lane` grants each bearer permission to start a configured framework lane.
+The role can run programs, change files or publish results under the host's policy.
+Enable it only for trusted operators. The catalog read permissions alone grant no launches.
+
+`POST /v1/lane` accepts a flat JSON object of strings such as
+`{"host":"box-a","role":"inspect","ref":"42","tier":"review","prompt":"Check spacing"}`.
+Provide one explicit host and an advertised lane role with no custom flags. Include
+a single-line `ref` (1–256 UTF-8 bytes, no surrounding whitespace or leading dash)
+for issue, PR and text roles. Omit it for roles with reference type `none`.
+Optional nonblank `prompt` text is limited to 16 KiB. Supply the effective `tier`
+when the role has a default. Optional `model` and `provider` must appear together
+and match an ordered option in that tier. An empty provider selects native models.
+
+Within the operation deadline the bridge reads the current role and tier lists,
+checks the reference pattern and selections, then submits only `lane` through the
+normal service. There is no `lane run`, arbitrary argv, script or permission override.
+A timeout can mean a launch succeeded. Inspect status before any new request.
+
 ## Folder browsing
 
 `--enable folders-read` lets every bearer list directories accessible to the service

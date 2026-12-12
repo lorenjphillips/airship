@@ -12,6 +12,7 @@ pub const MOBILE_GROUPS: &[&str] = &[
     "launch-read",
     "folders-read",
     "framework-read",
+    "lane",
     "queue-write",
     "live-settings",
     "session-title",

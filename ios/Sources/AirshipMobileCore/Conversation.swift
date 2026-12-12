@@ -134,4 +134,20 @@ extension MobileStore {
         guard canDiscard(source) else { return }
         setDraft("", for: .send(source))
     }
+
+    public func canTakeOver(_ conversation: ConversationReference) -> Bool {
+        isLive(conversation.target) && composerMode(for: conversation) == .takeoverRequired
+    }
+
+    @discardableResult
+    public func send(to conversation: ConversationReference, text: String) async -> Bool {
+        guard isLive(conversation.target), composerMode(for: conversation) == .editable,
+              !requiresTerminal(text, for: conversation),
+              let current = self.conversation(for: conversation.target) else { return false }
+        let guarded = capabilities.contains(.conversationSend)
+        return await write(.send(current), text: text) { client in
+            let receipt = try await client.send(to: current.target, text: text, binding: guarded ? current : nil)
+            return receipt.result == "queued" ? "Queued" : "Sent"
+        }
+    }
 }

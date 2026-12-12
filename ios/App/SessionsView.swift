@@ -7,6 +7,7 @@ struct SessionsView: View {
     let showConnection: () -> Void
     @State private var review: SessionReview?
     @State private var selection: UnitReference?
+    @State private var creatingLane = false
     @State private var composing = false
     @State private var compactColumn = NavigationSplitViewColumn.sidebar
     @State private var list = SessionListState()
@@ -50,6 +51,14 @@ struct SessionsView: View {
                                 composing = true
                             } label: { Label("New Thread", systemImage: "square.and.pencil") }
                             .accessibilityLabel("New thread on \(store.threadHostLabel(id))")
+                            if store.capabilities.contains(.lane) {
+                                Button {
+                                    store.openLaneDraft(on: id)
+                                    creatingLane = true
+                                } label: { Label("New Lane", systemImage: "arrow.triangle.branch") }
+                                .accessibilityLabel("New lane on \(store.threadHostLabel(id))")
+                                .disabled(!host.acceptsWrites || store.launchingLane)
+                            }
                         }
                         rows(section.sessions, host: host)
                         if !section.lanes.isEmpty {
@@ -115,6 +124,16 @@ struct SessionsView: View {
                 compactColumn = .detail
                 composing = false
             }
+        }
+        .sheet(isPresented: $creatingLane) {
+            NewLaneView(store: store)
+                .onChange(of: store.launchedLane) { _, target in
+                    guard let target else { return }
+                    list.revealLane(target)
+                    selection = target
+                    compactColumn = .detail
+                    creatingLane = false
+                }
         }
         .sheet(item: $review) { SessionConfirmation(store: store, review: $0) }
     }
@@ -230,5 +249,79 @@ struct SessionConfirmation: View {
         .onAppear { title = review.title }
         .interactiveDismissDisabled(submitting)
         .onDisappear { store.cancelSession(review) }
+    }
+}
+
+@MainActor
+private struct NewLaneView: View {
+    @Bindable var store: MobileStore
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let review = store.laneReview {
+                    Section("Review lane") {
+                        LabeledContent("Host", value: review.hostLabel)
+                        PermissionLabel(permissions: review.permissions)
+                        Text(verbatim: review.summary)
+                        if !review.draft.reference.isEmpty { LabeledContent("Reference", value: review.draft.reference) }
+                        if !review.draft.task.isEmpty { Text(verbatim: review.draft.task).textSelection(.enabled) }
+                    }
+                    Section {
+                        Button("Launch lane") { Task { await store.confirmLane(review) } }
+                        Button("Back to draft") { store.cancelLaneReview() }
+                    }
+                } else {
+                    let options = store.laneOptions
+                    fields(options)
+                    Section {
+                        WriteFeedback(store: store, key: .lane)
+                        Button("Review lane") { store.reviewLane() }
+                            .disabled(store.warmingCatalog || !store.maySubmit(.lane) || options.problem != nil)
+                    }
+                }
+            }
+            .disabled(store.launchingLane)
+            .scrollDismissesKeyboard(.interactively)
+            .navigationTitle("New Lane")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }.disabled(store.launchingLane)
+                }
+            }
+        }
+        .interactiveDismissDisabled(store.launchingLane)
+        .onDisappear { store.cancelLaneReview() }
+    }
+
+    @ViewBuilder private func fields(_ options: LaneOptions) -> some View {
+        Section(store.threadHostLabel(store.laneDraft.host)) {
+            Picker("Role", selection: $store.laneDraft.role) {
+                Text("Choose a lane").tag("")
+                ForEach(options.roles, id: \.self) { Text($0).tag($0) }
+            }
+            if !options.referenceLabel.isEmpty {
+                TextField(options.referenceLabel, text: $store.laneDraft.reference)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            }
+            TextField("Extra task (optional)", text: $store.laneDraft.task, axis: .vertical).lineLimit(2...8)
+            Picker("Tier", selection: $store.laneDraft.tier) {
+                Text(options.tierLabel).tag("")
+                ForEach(options.tiers, id: \.self) { Text($0).tag($0) }
+            }
+            if !options.models.isEmpty || store.laneDraft.model != nil {
+                Picker("Model", selection: $store.laneDraft.model) {
+                    Text("Tier order").tag(nil as ModelChoice?)
+                    ForEach(options.models, id: \.self) { Text($0.label).tag(Optional($0)) }
+                }
+            }
+            if !options.details.isEmpty { Text(options.details).font(.footnote) }
+            if store.warmingCatalog { ProgressView("Updating options…") }
+            else {
+                if let problem = options.problem { Text(problem).foregroundStyle(MobilePalette.warning) }
+                Button("Refresh options") { store.warmLaunchCatalog() }
+            }
+        }
     }
 }

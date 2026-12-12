@@ -106,6 +106,18 @@ pub(super) fn dialog_reply(body: &[u8]) -> Result<Value, Failure> {
     )
 }
 
+pub(super) fn account_host(query: &str) -> Result<String, Failure> {
+    let host = decode(
+        query
+            .strip_prefix("host=")
+            .ok_or_else(|| Failure::refused(400))?,
+    )?;
+    if !airship_engine::config::valid_id(&host) {
+        return Err(Failure::refused(400));
+    }
+    Ok(host)
+}
+
 #[cfg(test)]
 mod tests {
     use crate::mobile::http::{Routes, tests::request};

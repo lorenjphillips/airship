@@ -1,7 +1,7 @@
 import Foundation
 
 struct HistoryList: Codable, Sendable { let records: [RecentArchive] }
-struct ResumeReceipt: Codable, Sendable { let unit: UnitStatus }
+struct LaunchReceipt: Codable, Sendable { let unit: UnitStatus }
 
 struct HistoryPage {
     let host: String
