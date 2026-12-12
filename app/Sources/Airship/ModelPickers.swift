@@ -93,7 +93,7 @@ struct ModelPopup: View {
                 AButton("Done", kind: .quiet, size: .sm, key: "⏎") { custom = false }
             }
         } else {
-            APopup(value: value, items: items, selected: (provider?.wrappedValue ?? "") + ":" + model, size: size, help: display.help, modelDisplay: display)
+            APopup(value: value, items: items, selected: (provider?.wrappedValue ?? "") + ":" + model, size: size, help: display.help, modelDisplay: model.isEmpty ? nil : display)
         }
     }
 }

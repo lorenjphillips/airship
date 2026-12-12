@@ -23,7 +23,7 @@ struct SetupScreen: View {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(rows) { row in
                         if !regression || row.state != .pass {
-                            if row.kind.isRuntime && (row.state == .warn || row.state == .pass) {
+                            if row.offersBrowserSignIn {
                                 RuntimeSignInView(host: store.inventory.first(where: \.isLocal)?.id ?? "", runtime: row.kind.rawValue)
                                     .padding(.vertical, Space.x4)
                             } else {
@@ -142,7 +142,7 @@ private struct SetupRowView: View {
         switch (row.kind, row.state) {
         case (.tmux, .fail):
             Button("Copy Fix") { if let c = row.code { copyText(c) } }.buttonStyle(.airship(size: .sm)).help(row.code ?? "")
-        case (.claude, .warn), (.codex, .warn), (.antigravity, .warn):
+        case (.claude, .warn), (.codex, .warn):
             Button("Copy") { if let c = row.code { copyText(c) } }.buttonStyle(.airship(size: .sm)).help(row.code.map { "Copy `\($0)`" } ?? "Copy the login command")
         default: EmptyView()
         }

@@ -110,7 +110,6 @@ async fn probed(
             .home
             .iter()
             .map(|home| (adapter.home_variable().into(), home.display().to_string()))
-            .chain(adapter.login_environment())
             .collect(),
         timeout_ms: 8000,
         byte_limit: 65536,

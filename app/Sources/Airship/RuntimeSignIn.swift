@@ -74,7 +74,7 @@ struct RuntimeSignInState: Codable, Equatable {
             let args = ["runtimes", "ls"]
             let result = await cli.run(args, host: host.isEmpty ? nil : host)
             if result.succeeded {
-                let installed = result.data?["runtimes"]?.array?.first { $0["name"]?.string == runtime }?["installed"]?.bool
+                let installed = result.data(as: RuntimeList.self)?.runtimes?.first { $0.name == runtime }?.installed
                 snapshot = RuntimeSignInState(runtime: runtime, installed: installed, state: installed == false ? "not_installed" : "terminal")
                 failure = nil
             } else { failure = result; failedCommand = args }

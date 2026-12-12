@@ -30,6 +30,15 @@ private final class SignInRunner: CLIRunner {
 
 @main struct RuntimeSignInHarness {
     @MainActor static func main() async throws {
+        for state in [SetupRowState.pass, .warn] {
+            precondition(!SetupRow(kind: .antigravity, state: state, status: "installed").offersBrowserSignIn,
+                         "Setup must use an informational row for Antigravity")
+            for runtime in [SetupRow.Kind.claude, .codex] {
+                precondition(SetupRow(kind: runtime, state: state, status: "installed").offersBrowserSignIn,
+                             "Setup must keep browser sign-in for Claude and Codex")
+            }
+        }
+
         let runner = SignInRunner()
         let model = RuntimeSignInModel(host: "box-a", runtime: "antigravity")
         await model.read(runner)
@@ -54,6 +63,6 @@ private final class SignInRunner: CLIRunner {
         let browser = RuntimeSignInModel(host: "box-b", runtime: "claude")
         await browser.start(runner, mock: false)
         precondition(browser.snapshot?.active == true && browser.terminalUnit == nil)
-        print("Runtime sign-in routes Antigravity to an account terminal without browser or credential probes; mock and malformed responses stay contained.")
+        print("Setup keeps browser sign-in for Claude and Codex and defers Antigravity sign-in. Host sign-in routes Antigravity to an account terminal, and mock and malformed responses stay contained.")
     }
 }
