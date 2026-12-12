@@ -262,24 +262,24 @@ pub async fn dispatch(
         )
         .map_err(storage_error)?;
     }
-    if invocation.command == CommandId::Dialog && number(invocation, "choose").is_none() {
+    if invocation.command == CommandId::Dialog {
         let unit = unit
             .as_ref()
             .ok_or_else(|| error("unit_not_found", "target unavailable"))?;
-        let (_, frame, mut observed, _) = control_frame(service, unit).await?;
-        adapter(service, unit)?.delivery_screen(&frame, &mut observed, now() as i64);
-        let tail: String = frame
-            .chars()
-            .rev()
-            .take(4000)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .rev()
-            .collect();
-        return Ok((
-            json!({"unit":unit.name,"blocked":observed.blocked,"screen_tail":tail}),
-            None,
-        ));
+        if !text(invocation, "review").is_empty() {
+            review::target(invocation, &service.host, &unit.id)?;
+        }
+        if number(invocation, "choose").is_none() {
+            let (_, frame, observed, _) = control_frame(service, unit).await?;
+            let data = review::inspect(
+                invocation,
+                &unit.id,
+                &unit.name,
+                observed.blocked.as_ref(),
+                &frame,
+            )?;
+            return Ok((data, None));
+        }
     }
     if invocation.command == CommandId::QueueEdit {
         let unit = unit
@@ -475,6 +475,15 @@ pub async fn dispatch(
                 }
                 if number(invocation, "choose").is_none_or(|choice| choice == 0) {
                     return Err(error("invalid_value", "dialog choice must be positive"));
+                }
+                if !text(invocation, "review").is_empty() {
+                    review::inspect(
+                        invocation,
+                        &unit.id,
+                        &unit.name,
+                        observed.blocked.as_ref(),
+                        &frame,
+                    )?;
                 }
                 let previous = request(
                     service,

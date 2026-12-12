@@ -15,6 +15,23 @@ pub(super) async fn control_frame(
     Box::pin(control_frame_scoped(service, unit, None)).await
 }
 
+async fn current_control_unit(service: &Service, unit: &Unit) -> Result<Unit, ErrorRecord> {
+    let current = find_unit(service, &unit.id).await?;
+    if current.id != unit.id
+        || current.launch_id != unit.launch_id
+        || current.pane != unit.pane
+        || current.spec.runtime != unit.spec.runtime
+        || current.conversation_revision != unit.conversation_revision
+        || unit
+            .session_id
+            .as_ref()
+            .is_some_and(|session| current.session_id.as_ref() != Some(session))
+    {
+        return Err(error("not_running", "control conversation changed"));
+    }
+    Ok(current)
+}
+
 pub(super) async fn control_frame_scoped(
     service: &Service,
     unit: &Unit,
@@ -28,18 +45,7 @@ pub(super) async fn control_frame_scoped(
     ),
     ErrorRecord,
 > {
-    let current = find_unit(service, &unit.id).await?;
-    if current.launch_id != unit.launch_id
-        || current.pane != unit.pane
-        || current.spec.runtime != unit.spec.runtime
-        || current.conversation_revision != unit.conversation_revision
-        || unit
-            .session_id
-            .as_ref()
-            .is_some_and(|session| current.session_id.as_ref() != Some(session))
-    {
-        return Err(error("not_running", "control conversation changed"));
-    }
+    let current = current_control_unit(service, unit).await?;
     let unit = &current;
     let projection = observations::projection(service, unit).await?;
     if let Some(trust) = move_trust {
@@ -152,7 +158,7 @@ pub(super) async fn run_control_scoped(
         .as_ref()
         .ok_or_else(|| error("not_running", "unit context unavailable"))?;
     let guard = context.gate.lock().await;
-    let unit = find_unit(service, &unit.id).await?;
+    let unit = current_control_unit(service, unit).await?;
     let Reply::Result(prior) = request(
         service,
         Request::Control(if let Some(trust) = move_trust {

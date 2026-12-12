@@ -212,15 +212,15 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
             }
         }
         Action::Control {
-            unit,
+            unit: id,
             launch,
             session,
             kind,
             choice,
             fingerprint,
         } => {
-            let unit = find_unit(service, &unit).await?;
-            if unit.launch_id != launch || unit.session_id != session {
+            let unit = find_unit(service, &id).await?;
+            if unit.id != id || unit.launch_id != launch || unit.session_id != session {
                 return Err(error(
                     "not_running",
                     "control target launch or session changed",
@@ -235,6 +235,10 @@ pub async fn run_job(service: &Service, operation: &str) -> Result<Value, ErrorR
                 fingerprint.as_deref().unwrap_or_default(),
             )
             .await?;
+            if kind == "dialog" {
+                result["unit_id"] = json!(unit.id);
+                result["fingerprint"] = json!(fingerprint);
+            }
         }
         _ => {}
     }

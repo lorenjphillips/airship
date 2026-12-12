@@ -1,3 +1,5 @@
+#[cfg(test)]
+mod dialog_tests;
 mod http;
 mod reports;
 mod snapshots;
@@ -66,6 +68,54 @@ fn matches_transcript(invocation: &Invocation, envelope: &Envelope) -> bool {
                     .is_none_or(|session| envelope.data["session_id"] == *session)))
 }
 
+fn matches_dialog(invocation: &Invocation, envelope: &Envelope) -> bool {
+    let Some((host, unit)) = invocation
+        .arguments
+        .get("target")
+        .and_then(Value::as_str)
+        .and_then(|s| s.split_once(':'))
+    else {
+        return false;
+    };
+    if envelope.host != host {
+        return false;
+    }
+    let current = |data: &Value| {
+        let prompt = &data["blocked"];
+        data["unit_id"] == unit
+            && data["choices"].is_array()
+            && (data.get("blocked").is_some_and(Value::is_null)
+                || matches!(prompt["kind"].as_str(), Some("permission" | "question"))
+                    && prompt["source"] == "screen"
+                    && prompt["fingerprint"]
+                        .as_str()
+                        .is_some_and(|fp| !fp.is_empty())
+                    && prompt["options"].is_array())
+    };
+    if !envelope.ok {
+        return envelope.data.is_null()
+            && envelope
+                .error
+                .as_ref()
+                .is_some_and(|failure| failure.details.get("current").is_none_or(current));
+    }
+    if envelope.error.is_some() {
+        return false;
+    }
+    let data = &envelope.data;
+    if let Some(choice) = invocation.arguments.get("choose") {
+        data["unit_id"] == unit
+            && data["result"] == "chosen"
+            && data["cleared"] == true
+            && data["fingerprint"] == invocation.arguments["fingerprint"]
+            && data["chose"]
+                .as_u64()
+                .is_some_and(|index| choice == &index.to_string())
+    } else {
+        current(data)
+    }
+}
+
 async fn operation(context: &Context, invocation: &Invocation) -> Envelope {
     bounded_reply(
         &context.host,
@@ -85,6 +135,8 @@ async fn bounded_reply(
         Ok(Ok(envelope))
             if envelope.schema == "airship/v1"
                 && envelope.command == command
+                && (invocation.command != CommandId::Dialog
+                    || matches_dialog(invocation, &envelope))
                 && (invocation.command != CommandId::Transcript
                     || matches_transcript(invocation, &envelope)) =>
         {
@@ -228,17 +280,33 @@ async fn connection(
     if route.report {
         reports::project(route.invocation.command, &mut envelope);
     }
-    let (status, bytes) = single_response(&context.routes, &context.host, &envelope)?;
+    let (status, bytes) = single_response(&context.routes, &context.host, envelope)?;
     response(&mut stream, status, &bytes).await
 }
 
 fn single_response(
     routes: &http::Routes,
     host: &str,
-    envelope: &Envelope,
+    mut envelope: Envelope,
 ) -> io::Result<(u16, Vec<u8>)> {
-    if !unavailable(envelope)
-        && let Ok(bytes) = routes.encode(envelope)
+    if envelope.command == CommandId::Dialog.wire()
+        && let Some(failure) = &mut envelope.error
+    {
+        if !failure.details.is_object() {
+            failure.details = json!({});
+        }
+        if !routes.capabilities().contains("dialog-read")
+            && let Some(details) = failure.details.as_object_mut()
+        {
+            details.remove("current");
+        }
+        if failure.code == "dialog_unconfirmed" || failure.details["operation_id"].is_string() {
+            failure.details["outcome"] = json!("unknown");
+            failure.details["retry"] = json!(false);
+        }
+    }
+    if !unavailable(&envelope)
+        && let Ok(bytes) = routes.encode(&envelope)
         && bytes.len() <= MAX_RESPONSE
     {
         return Ok((200, bytes));

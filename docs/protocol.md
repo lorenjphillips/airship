@@ -769,6 +769,11 @@ array of enabled, implemented [feature groups](mobile.md#operator-authority-and-
 Absent or empty means only the six default paths above. Other transports omit this field.
 The `transcript` group enables [one bounded transcript read](mobile.md#transcript-pages)
 at `GET /v1/transcript` with a qualified target and optional page or event selector.
+The `dialog-read` and `dialog-reply` groups separately enable [managed dialog review](mobile.md#managed-dialogs)
+at `GET /v1/dialog` and `POST /v1/dialog/reply`. Both use `dialog` with a qualified stable
+unit ID. The catalog guard `--review read` projects supported options. For replies,
+`--review permission|question` requires the current kind alongside `--operator`,
+`--fingerprint` and `--choose`. Services without the guard reject the invocation.
 Responses reuse the `airship/v1` envelope and existing command data shapes without remapping.
 A completed CLI operation uses HTTP 200, including `ok:false` and partial results.
 Bridge errors also have envelopes, with a suitable HTTP 4xx or 502.
@@ -783,7 +788,7 @@ JSON keys, duplicate keys, arbitrary argv or alternate flags are accepted.
 
 A request executes at most once. Neither bridge nor client retries or replays writes. A lost
 connection or `mobile_outcome_unknown` (kind `unreachable`, details
-`{"outcome":"unknown","retry":false}`) can follow an applied send or answer. Inspect current
+`{"outcome":"unknown","retry":false}`) can follow an applied send, answer or dialog choice. Inspect current
 status/decisions before a new deliberate operator action. The CLI exit-code retry guidance
 elsewhere in this document does not authorize automatic mobile write retries.
 

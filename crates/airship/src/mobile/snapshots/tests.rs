@@ -75,7 +75,11 @@ async fn authorization_precedes_feature_dispatch() -> TestResult {
     let mut status = Envelope::failure("status", "box-a", super::super::unknown());
     status.data = json!({"hosts":[{"id":"box-a"}]});
     let encoded: Value = serde_json::from_slice(&enabled.encode(&status)?)?;
-    assert_eq!(encoded["mobile_capabilities"], json!(["launch-read"]));
+    assert_eq!(
+        encoded["mobile_capabilities"],
+        json!(["dialog-read", "launch-read"])
+    );
+    assert!(!supports(CommandId::Dialog));
     assert_eq!(serde_json::from_value::<Envelope>(encoded)?, status);
     Ok(())
 }

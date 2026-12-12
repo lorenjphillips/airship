@@ -63,6 +63,14 @@
             }
           ]
         },
+        "unit_id": {"type": "string"},
+        "fingerprint": {"type": "string"},
+        "choices": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {"type": "integer", "minimum": 1, "maximum": 32},
+          "description": "One-based option indices available for a reviewed reply."
+        },
         "chose": {
           "type": [
             "integer",

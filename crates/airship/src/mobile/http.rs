@@ -1,6 +1,8 @@
+mod query;
 mod reports;
 mod send;
 mod transcript;
+use query::decode;
 
 use airship_protocol::{
     CommandId,
@@ -200,28 +202,6 @@ fn target(value: &str) -> Result<(), Failure> {
     }
     Ok(())
 }
-fn decode(value: &str) -> Result<String, Failure> {
-    let mut result = Vec::new();
-    let mut input = value.bytes();
-    while let Some(byte) = input.next() {
-        match byte {
-            b'%' => {
-                let high = input
-                    .next()
-                    .and_then(|byte| (byte as char).to_digit(16))
-                    .ok_or_else(|| Failure::refused(400))?;
-                let low = input
-                    .next()
-                    .and_then(|byte| (byte as char).to_digit(16))
-                    .ok_or_else(|| Failure::refused(400))?;
-                result.push((high * 16 + low) as u8);
-            }
-            byte => result.push(byte),
-        }
-    }
-    String::from_utf8(result).map_err(|_| Failure::refused(400))
-}
-
 #[derive(Clone, Copy)]
 enum Operation {
     Status,
@@ -229,6 +209,8 @@ enum Operation {
     All(CommandId),
     Accounts,
     Peek,
+    DialogRead,
+    DialogReply,
     Transcript,
     Send,
     ConversationSend,
@@ -281,6 +263,18 @@ const ENDPOINTS: &[Endpoint] = &[
     Endpoint::base("GET", "/v1/peek", Operation::Peek),
     Endpoint::base("POST", "/v1/send", Operation::Send),
     Endpoint::base("POST", "/v1/answer", Operation::Answer),
+    Endpoint {
+        method: "GET",
+        path: "/v1/dialog",
+        group: Some("dialog-read"),
+        operation: Operation::DialogRead,
+    },
+    Endpoint {
+        method: "POST",
+        path: "/v1/dialog/reply",
+        group: Some("dialog-reply"),
+        operation: Operation::DialogReply,
+    },
     Endpoint {
         method: "GET",
         path: "/v1/transcript",
@@ -388,21 +382,19 @@ impl Routes {
                 options.insert("host".into(), json!(reports::host(query)?));
                 (command, json!({}), false)
             }
-            (Operation::Peek, Some(query)) => {
-                let value = query
-                    .strip_prefix("target=")
-                    .ok_or_else(|| Failure::refused(400))?;
-                if value.contains(['&', '#', '?']) {
-                    return Err(Failure::refused(400));
-                }
-                let value = decode(value)?;
-                target(&value)?;
-                (
-                    CommandId::Peek,
-                    json!({"target":value,"lines":"100"}),
-                    false,
-                )
+            (Operation::Peek, Some(query)) => (
+                CommandId::Peek,
+                json!({"target":query::target_only(query)?,"lines":"100"}),
+                false,
+            ),
+            (Operation::DialogRead, Some(query)) => {
+                (CommandId::Dialog, query::dialog_read(query)?, false)
             }
+            (Operation::DialogReply, None) => (
+                CommandId::Dialog,
+                query::dialog_reply(&request.body)?,
+                false,
+            ),
             (Operation::Transcript, Some(query)) => {
                 (CommandId::Transcript, transcript::arguments(query)?, false)
             }
@@ -753,8 +745,8 @@ mod tests {
             (json!({}), json!([]), 0),
             (
                 json!({"requested_groups":["dialog-read","dialog-reply"]}),
-                json!([]),
-                0,
+                json!(["dialog-read", "dialog-reply"]),
+                2,
             ),
             (
                 json!({"requested_groups":["conversation-send"]}),

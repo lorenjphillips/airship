@@ -199,7 +199,7 @@ async fn respond(
     reply: Envelope,
 ) -> TestResult<(u16, Envelope)> {
     let envelope = bounded_reply("controller", invocation, async { Ok(reply) }).await;
-    let (status, bytes) = single_response(routes, "controller", &envelope)?;
+    let (status, bytes) = single_response(routes, "controller", envelope)?;
     Ok((status, serde_json::from_slice(&bytes)?))
 }
 
@@ -291,7 +291,7 @@ async fn transcript_deadline_ends_a_stalled_service_read() -> TestResult {
     let start = tokio::time::Instant::now();
     let reply = bounded_reply("controller", &invocation, std::future::pending()).await;
     assert_eq!(start.elapsed(), Duration::from_secs(45));
-    assert_eq!(single_response(&routes, "controller", &reply)?.0, 502);
+    assert_eq!(single_response(&routes, "controller", reply)?.0, 502);
     Ok(())
 }
 
