@@ -6,11 +6,13 @@ struct SessionsView: View {
     let store: MobileStore
     let showConnection: () -> Void
     @State private var selection: UnitReference?
+    @State private var composing = false
+    @State private var compactColumn = NavigationSplitViewColumn.sidebar
     @State private var list = SessionListState()
 
     var body: some View {
         let sections = list.sections(in: store.directory)
-        NavigationSplitView {
+        NavigationSplitView(preferredCompactColumn: $compactColumn) {
             List(selection: $selection) {
                 Section {
                     HStack {
@@ -37,6 +39,13 @@ struct SessionsView: View {
                         if !host.acceptsWrites {
                             Text(host.error?.message ?? "Host unavailable")
                                 .font(.subheadline).foregroundStyle(MobilePalette.warning)
+                        }
+                        if case .host(let id) = section.id, store.launchCatalog.machines[id] != nil {
+                            Button {
+                                store.openThreadDraft(on: id)
+                                composing = true
+                            } label: { Label("New Thread", systemImage: "square.and.pencil") }
+                            .accessibilityLabel("New thread on \(store.threadHostLabel(id))")
                         }
                         rows(section.sessions, host: host)
                         if !section.lanes.isEmpty {
@@ -77,6 +86,12 @@ struct SessionsView: View {
             .onChange(of: store.hosts) { _, _ in list.reconcile(with: store.directory) }
             .refreshable { await store.refresh() }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("New Thread", systemImage: "square.and.pencil") {
+                        store.openThreadDraft()
+                        composing = true
+                    }
+                }
                 ToolbarItem(placement: .topBarTrailing) { ConnectionButton(action: showConnection) }
             }
         } detail: {
@@ -86,6 +101,14 @@ struct SessionsView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .sheet(isPresented: $composing) {
+            NewThreadView(store: store) { target in
+                list.query = ""
+                selection = target
+                compactColumn = .detail
+                composing = false
+            }
+        }
     }
 
     private func rows(_ items: [SessionItem], host: HostStatus) -> some View {

@@ -7,13 +7,7 @@ pub(super) async fn folders(service: &Service, invocation: &Invocation) -> Dispa
         .map_err(|failure| error("invalid_value", failure.to_string()))?;
     let requested = text(invocation, "path").to_owned();
     let prefix = text(invocation, "prefix").to_owned();
-    let limit = invocation
-        .arguments
-        .get("limit")
-        .and_then(Value::as_i64)
-        .unwrap_or(200);
-    let limit = usize::try_from(limit)
-        .map_err(|_| error("invalid_value", "Folder page limit is too large"))?;
+    let limit = positive(invocation, "limit", 200)?;
     let page = tokio::task::spawn_blocking(move || {
         airship_engine::folders::browse(&host, &home, &requested, &prefix, limit)
     })

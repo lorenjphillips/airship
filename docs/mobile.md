@@ -55,7 +55,8 @@ An operator can repeat `--enable GROUP` at startup, for example
 `--enable transcript --enable launch-read`.
 The `transcript` group grants access to conversation history, including retained
 sessions and full event text. The `launch-read` group grants access to launch, project
-and account snapshots. The `conversation-send` group grants access to guarded sends.
+and account snapshots. Directory listing has a separate [folders-read](#folder-browsing) permission.
+The `conversation-send` group grants access to guarded sends.
 Use `--enable usage` for account limits and token spend, and `--enable providers`
 for BYOM availability and roster IDs. Each works independently.
 The independent `dialog-read` and `dialog-reply` groups grant
@@ -124,6 +125,21 @@ The bridge accepts up to 128 hosts per list and splits the launch and project by
 budgets evenly among represented hosts. It keeps up to 256 projects per host in service
 order. Both responses list hosts with omitted rows in `data.truncated_hosts`. Malformed
 or oversized responses that cannot be projected within the 2 MiB limit return HTTP 502.
+
+## Folder browsing
+
+`--enable folders-read` lets every bearer list directories accessible to the service
+account on a selected machine, including paths outside its home. The bridge returns
+folder names and paths, repository and symlink flags, home, canonical path and parent.
+It reads no file contents. The existing operator-only `folders` command checks authority.
+
+`GET /v1/folders?host=box-a&path=~&prefix=&limit=40` requires exactly these four
+fields. Supply one concrete host, an absolute path or home shortcut (`~` or `~/…`,
+512 UTF-8 bytes maximum), a case-insensitive name prefix (empty allowed, no slash,
+128 bytes maximum) and a decimal count from 1 to 100. Percent-encode values once.
+Control characters are refused. The service stops scanning after 20,000 entries or
+two seconds. Check `data.truncated` and partial errors before treating a list as
+complete. Narrow the prefix to find omitted names.
 
 ## Request contract
 

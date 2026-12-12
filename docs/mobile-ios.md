@@ -111,7 +111,7 @@ for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
-`launch-read`, `live-settings`, `history-read`, `history-resume`, `queue-write`, `unit-commands`, `interrupt`,
+`launch-read`, `folders-read`, `live-settings`, `history-read`, `history-resume`, `queue-write`, `unit-commands`, `interrupt`,
 `transcript`, `usage` and `providers`.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
@@ -124,6 +124,7 @@ and reconnection. Changing connections clears the advertised set.
 | `GET /v1/decisions` | `decisions ls --host all` |
 | `GET /v1/launch-options` | `launch-options --host all` |
 | `GET /v1/projects` | `projects --host all` |
+| `GET /v1/folders?host=box-a&path=~&prefix=&limit=40` | `folders --host box-a --path ~ --prefix "" --limit 40` |
 | `GET /v1/accounts?host=box-a` | `accounts ls --host box-a` |
 | `GET /v1/transcript?target=host%3Aunit&tail=40` | `transcript host:unit --tail 40` |
 | `GET /v1/peek?target=host%3Aunit` | `peek host:unit --lines 100` |
@@ -224,13 +225,27 @@ uncertain delivery stops receipt checks and cannot undo delivery. Delivering and
 delivered rows are read-only. Each change submits once, then refreshes status even on
 conflict. An uncertain response requires explicit review before another queue change.
 
-### New Thread suggestions
+### New Thread
+
+In Sessions, open **New Thread** from the toolbar to continue a draft or under a
+host to select that machine. Tap the destination to search cached projects and
+recent folders, enter a remote path or choose Home. **Browse on host** uses
+[folders-read](mobile.md#folder-browsing) to fetch up to 40 children. Search filters
+the current page locally. Submit a prefix to request a narrower list. Changing
+hosts cancels the previous read. Only the remote machine resolves paths.
+
+In demo, choose Workshop, then Home and search for **gar**. Compare `Garden` and
+`garden` and the two projects named Garden by their full paths. Enter a prompt,
+enable a worktree and switch to **Search experience**. Reopen the draft in
+**Offline demo** to check the text, folder and cached navigation. Disconnect clears
+the draft. Check compact navigation, VoiceOver path labels, keyboard dismissal
+and restoration on an Xcode host.
 
 With `launch-read`, Core warms an in-memory catalog when the foreground connection
 gains eligible machines. Catalog reads share two slots with Recent output, transcripts,
 commands, dialog reviews and usage reports. User requests take priority. Scheduled polls leave ongoing catalog
 reads alone. A failed, truncated or offline section keeps its last rows for browsing
-and blocks launch readiness on that machine. When New Thread opens, call
+and blocks launch readiness on that machine. Opening New Thread calls
 `warmLaunchCatalog()` to retry incomplete reads even if the eligible machines haven't
 changed. Accounts use the responding host and full account ID. The draft checks
 exhaustion against the supplied time and respects both launch and status capacity.
@@ -425,7 +440,7 @@ decisions. A number refers to the ordered implementation plan below. Only 01 is 
 | Multiline drafts, saved drafts, send sheet, send or queue, delivery inspection, slash commands, skills, interrupt and takeover (`ChatView`, `ConversationDrafts`, `UnitMessageDraft`, `ComposerCommands`) | In-memory drafts, queued text, single submission, uncertain feedback. No revision guard or takeover. | Bind to conversation, preserve unsent work and require explicit takeover in 04. Add scoped commands and interrupt in 14. Keep sensitive drafts off disk. |
 | Queue progress, kept messages, edit, cancel, reorder and dismiss (`ChatQueue`, `QueueChange`) | Receipt only. The status snapshot carries queue data. | Show server state and use revision-checked actions in 13. Never use a client retry queue. |
 | File drops, staged attachments, ranges, chips and draft ownership (`FileDrops`, `ChatAttachments`) | Text only | Accept pasted text and explicit path insertion in 14. Defer binary transfer until a scoped upload, retention and revocation contract exists. A phone URL cannot name a controller file. |
-| New thread, recent sessions and folders, host search, project index, directory browsing, inherited defaults, worktree, idle or first prompt (`NewThreadPane`, `NewThreadSuggestions`, `LaunchTarget`, `ProjectFinder`, `SessionLaunch`) | Absent | Use cached catalogs, host-scoped paths and capacity checks in 15–17. Review and start one thread with a request ID in 19. |
+| New thread, recent sessions and folders, host search, project index, directory browsing, inherited defaults, worktree, idle or first prompt (`NewThreadPane`, `NewThreadSuggestions`, `LaunchTarget`, `ProjectFinder`, `SessionLaunch`) | Host and folder picker, cached projects, live thread links and in-memory drafts | Add runtime and model choices in 18. Review and start one thread with a request ID in 19. |
 | Framework lane role and reference, command output, elapsed and exit status, step replies, results, commits, links and notes (`SessionLaunch`, `LaneDetail`) | Grouped rows, summary and peek | Start configured roles in 20. Show sanitized results and status in 25. Keep arbitrary execution, raw argv and local log access on Mac. |
 | Runtime, account, model, provider, custom model, effort, context window/limit and pending apply (`ComposerBar`, `LaunchOptions`, `ModelPickers`) | Session settings with reviewed live changes | Add New Thread choices in 18. |
 | Lane role selector and tier metadata (`SessionLaunch`, `Model.swift`). The Mac has no standalone tier editor in this revision. | Absent | Derive the launch tier picker in 18 from `tiers ls` and `role ls`. Preserve service order and role defaults. Send only explicit filters so the controller can select a usable option. Keep [tier administration](protocol.md#models-and-tiers) on the controller. |

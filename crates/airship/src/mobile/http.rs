@@ -1,4 +1,5 @@
 mod body;
+mod folders;
 mod history;
 mod query;
 mod queue;
@@ -197,6 +198,7 @@ pub(super) struct Route {
     pub stream: bool,
     pub report: bool,
 }
+
 fn target(value: &str) -> Result<(), Failure> {
     let (host, name) = value.split_once(':').ok_or_else(|| Failure::refused(400))?;
     if !airship_engine::config::valid_id(host)
@@ -227,6 +229,7 @@ enum Operation {
     Stream,
     All(CommandId),
     Accounts,
+    Folders,
     History,
     Resume,
     Peek,
@@ -276,6 +279,10 @@ const ENDPOINTS: &[Endpoint] = &[
     ),
     Endpoint::launch_read("/v1/projects", Operation::All(CommandId::Projects)),
     Endpoint::launch_read("/v1/accounts", Operation::Accounts),
+    Endpoint {
+        group: Some("folders-read"),
+        ..Endpoint::base("GET", "/v1/folders", Operation::Folders)
+    },
     Endpoint::base("GET", "/v1/status", Operation::Status),
     Endpoint::base("GET", "/v1/status/stream", Operation::Stream),
     Endpoint::base(
@@ -397,6 +404,11 @@ impl Routes {
             (Operation::All(command), None) => {
                 options.insert("host".into(), json!("all"));
                 (command, json!({}), false)
+            }
+            (Operation::Folders, Some(query)) => {
+                let (host, arguments) = folders::arguments(query)?;
+                options.insert("host".into(), json!(host));
+                (CommandId::Folders, arguments, false)
             }
             (Operation::Accounts, Some(query)) => {
                 let host = decode(

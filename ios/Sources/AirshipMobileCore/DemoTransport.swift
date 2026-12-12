@@ -91,9 +91,32 @@ public actor DemoTransport: HTTPTransport {
             let host: [String: Any] = ["host": "workshop", "reachable": true, "accepts": ["agent"],
                                        "capacity": ["slots": 6, "used": 3], "agents": agents]
             return try response(request, command: command, data: ["hosts": [host], "truncated_hosts": []])
+        case ("GET", "/v1/folders"):
+            guard let url = request.url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
+                  items.first(where: { $0.name == "host" })?.value == "workshop",
+                  let path = items.first(where: { $0.name == "path" })?.value,
+                  let prefix = items.first(where: { $0.name == "prefix" })?.value,
+                  let count = items.first(where: { $0.name == "limit" })?.value.flatMap(Int.init), count > 0
+            else { return try notFound(request, command: command) }
+            let directory = path == "~" ? "/demo" : path.replacingOccurrences(of: "~/", with: "/demo/", options: .anchored)
+            let tree = ["/": ["demo"], "/demo": ["Garden", "Studio", "garden"], "/demo/Studio": ["Garden"],
+                        "/demo/Garden": ["Sources"], "/demo/Garden/Sources": [], "/demo/Studio/Garden": [], "/demo/garden": []]
+            guard let names = tree[directory] else { return try notFound(request, command: command) }
+            let matches = names.filter { $0.lowercased().hasPrefix(prefix.lowercased()) }
+            let entries: [[String: Any]] = matches.prefix(count).map { name in
+                ["name": name, "path": (directory == "/" ? "" : directory) + "/" + name,
+                 "repository": name == "Garden", "symlink": false]
+            }
+            var page: [String: Any] = ["host":"workshop", "home":"/demo", "path":directory,
+                                       "entries":entries, "truncated":matches.count > count]
+            if directory != "/", let slash = directory.lastIndex(of: "/") {
+                page["parent"] = slash == directory.startIndex ? "/" : String(directory[..<slash])
+            }
+            return try response(request, command: command, data: page)
         case ("GET", "/v1/projects"):
             let project: [String: Any] = ["host": "workshop", "name": "Garden", "path": "/demo/Garden", "last_used": 100]
-            return try response(request, command: command, data: ["projects": [project], "truncated_hosts": []])
+            let other = ["host": "workshop", "name": "Garden", "path": "/demo/Studio/Garden"]
+            return try response(request, command: command, data: ["projects": [project, other], "truncated_hosts": []])
         case ("GET", "/v1/decisions"):
             return try response(request, command: command, data: ["decisions": try openDecisions()])
         case ("POST", "/v1/set"), ("POST", "/v1/restart"):

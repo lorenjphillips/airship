@@ -24,10 +24,10 @@ public struct RecentSession: Identifiable, Sendable {
         a.time != b.time ? a.time > b.time : (a.host, a.key) < (b.host, b.key)
     }
 
-    public static func suggestions(in directory: SessionDirectory, limit: Int = 5) -> [Self] {
+    public static func suggestions(in directory: SessionDirectory, limit: Int = 5, liveOn machine: String? = nil) -> [Self] {
         var rows: [Self] = []
         for section in directory.sections {
-            guard case .host(let host) = section.id, validHost(host) else { continue }
+            guard case .host(let host) = section.id, validHost(host), machine == nil || machine == host else { continue }
             let live = section.sessions.compactMap { item -> Self? in
                 let unit = item.unit
                 guard !unit.programmatic, unit.readOnlyReason == nil else { return nil }
@@ -39,6 +39,7 @@ public struct RecentSession: Identifiable, Sendable {
                 if let session = row.session, !session.isEmpty, !seen.insert(session).inserted { continue }
                 rows.append(row)
             }
+            if machine != nil { continue }
             seen.formUnion((section.host.units ?? []).compactMap(\.session_id))
             let closed = (section.host.history ?? []).compactMap { archive -> Self? in
                 guard archive.host == nil || archive.host == host, !archive.id.isEmpty, archive.moved_to == nil,
@@ -90,9 +91,9 @@ public struct NewThreadDraft: Sendable {
             host = next
         case .folder(let folder):
             if folder.host != (host ?? catalog.suggestedHost(at: now)) { account = nil }
+            if worktree && resolve(in: catalog, at: now)?.folder != folder { worktree = false }
             host = folder.host
             path = folder.path
-            worktree = false
         case .account(let id): account = id
         case .worktree(let enabled): worktree = enabled
         case .prompt(let text): prompt = text
@@ -129,6 +130,6 @@ public struct NewThreadDraft: Sendable {
         }
         let previous = prior?.account == agent?.account && prior?.runtime == agent?.runtime ? prior : nil
         return Selection(folder: folder, agent: agent, previous: previous,
-                         canStart: !cwd.isEmpty && agent != nil && machine?.canStart(at: now) == true)
+                         canStart: folder.validPath && agent != nil && machine?.canStart(at: now) == true)
     }
 }
