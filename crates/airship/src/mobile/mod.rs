@@ -30,6 +30,7 @@ struct Context {
     port: u16,
     uid: u32,
     active: Arc<Semaphore>,
+    routes: http::Routes,
 }
 fn unknown() -> ErrorRecord {
     let mut failure = error(
@@ -53,8 +54,17 @@ async fn operation(context: &Context, invocation: Invocation) -> Envelope {
         _ => Envelope::failure(command, &context.host, unknown()),
     }
 }
-async fn response(stream: &mut TcpStream, status: u16, envelope: &Envelope) -> io::Result<()> {
-    let bytes = serde_json::to_vec(envelope).map_err(io::Error::other)?;
+async fn refusal(
+    stream: &mut TcpStream,
+    status: u16,
+    host: &str,
+    failure: ErrorRecord,
+) -> io::Result<()> {
+    let envelope = Envelope::failure("mobile serve", host, failure);
+    let bytes = serde_json::to_vec(&envelope).map_err(io::Error::other)?;
+    response(stream, status, &bytes).await
+}
+async fn response(stream: &mut TcpStream, status: u16, bytes: &[u8]) -> io::Result<()> {
     let head = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nConnection: close\r\nX-Content-Type-Options: nosniff\r\nContent-Length: {}\r\n\r\n",
         if status == 200 {
@@ -66,7 +76,7 @@ async fn response(stream: &mut TcpStream, status: u16, envelope: &Envelope) -> i
     );
     tokio::time::timeout(Duration::from_secs(5), async {
         stream.write_all(head.as_bytes()).await?;
-        stream.write_all(&bytes).await?;
+        stream.write_all(bytes).await?;
         stream.shutdown().await
     })
     .await
@@ -104,63 +114,41 @@ async fn connection(
     }
     let token = match current_token(&context).await {
         Ok(token) => token,
-        Err(failure) => {
-            return response(
-                &mut stream,
-                403,
-                &Envelope::failure("mobile serve", &context.host, failure),
-            )
-            .await;
-        }
+        Err(failure) => return refusal(&mut stream, 403, &context.host, failure).await,
     };
-    let request = match tokio::time::timeout(
+    let route = match tokio::time::timeout(
         Duration::from_secs(5),
-        http::receive(&mut stream, &context.origin, context.port, &token),
+        http::receive(
+            &mut stream,
+            &context.origin,
+            context.port,
+            &token,
+            &context.routes,
+        ),
     )
     .await
     {
-        Ok(Ok(request)) => request,
+        Ok(Ok(route)) => route,
         result => {
             let failure = match result {
                 Ok(Err(failure)) => failure,
                 _ => http::Failure::refused(400),
             };
-            return response(
+            return refusal(
                 &mut stream,
                 failure.status,
-                &Envelope::failure(
-                    "mobile serve",
-                    &context.host,
-                    error(failure.code, "mobile request refused"),
-                ),
-            )
-            .await;
-        }
-    };
-    let route = match http::route(&request) {
-        Ok(route) => route,
-        Err(failure) => {
-            return response(
-                &mut stream,
-                failure.status,
-                &Envelope::failure(
-                    "mobile serve",
-                    &context.host,
-                    error(failure.code, "mobile route refused"),
-                ),
+                &context.host,
+                error(failure.code, "mobile request refused"),
             )
             .await;
         }
     };
     if !authenticated(&context, &token).await || *shutdown.borrow() {
-        return response(
+        return refusal(
             &mut stream,
             401,
-            &Envelope::failure(
-                "mobile serve",
-                &context.host,
-                error("mobile_unauthorized", "mobile credential revoked"),
-            ),
+            &context.host,
+            error("mobile_unauthorized", "mobile credential revoked"),
         )
         .await;
     }
@@ -174,7 +162,7 @@ async fn connection(
                 result=operation(&context,route.invocation.clone())=>result,
                 _=shutdown.changed()=>break,
             };
-            let mut bytes = serde_json::to_vec(&envelope).map_err(io::Error::other)?;
+            let mut bytes = context.routes.encode(&envelope)?;
             if bytes.len() > 2 * 1024 * 1024 {
                 break;
             }
@@ -189,29 +177,27 @@ async fn connection(
         }
         return stream.shutdown().await;
     }
-    let mut envelope = operation(&context, route.invocation).await;
-    let mut status = if envelope.error.as_ref().is_some_and(|failure| {
+    let envelope = operation(&context, route.invocation).await;
+    let unavailable = envelope.error.as_ref().is_some_and(|failure| {
         [
             "mobile_outcome_unknown",
             "operation_outcome_unknown",
             "service_unavailable",
         ]
         .contains(&failure.code.as_str())
-    }) {
-        502
-    } else {
-        200
-    };
-    if serde_json::to_vec(&envelope).map_or(true, |bytes| bytes.len() > 2 * 1024 * 1024)
-        || status == 502
+    });
+    if !unavailable
+        && let Ok(bytes) = context.routes.encode(&envelope)
+        && bytes.len() <= 2 * 1024 * 1024
     {
-        envelope = Envelope::failure(&envelope.command, &context.host, unknown());
-        status = 502;
+        return response(&mut stream, 200, &bytes).await;
     }
-    response(&mut stream, status, &envelope).await
+    let failed = Envelope::failure(&envelope.command, &context.host, unknown());
+    response(&mut stream, 502, &context.routes.encode(&failed)?).await
 }
 
 pub async fn serve(home: &Path, host: &str, plan: Value) -> Result<Value, ErrorRecord> {
+    let routes = http::Routes::from_plan(&plan)?;
     let port = plan["port"]
         .as_u64()
         .and_then(|port| u16::try_from(port).ok())
@@ -244,6 +230,7 @@ pub async fn serve(home: &Path, host: &str, plan: Value) -> Result<Value, ErrorR
         port,
         uid,
         active: Arc::new(Semaphore::new(4)),
+        routes,
     });
     let event = json!({"schema":"airship/v1","command":"mobile serve","host":host,"event":{"ts":now(),"type":"listening","bind":"127.0.0.1","port":port,"https_origin":origin,"token_file":home.join("mobile.token")}});
     let json_mode = std::env::var("AIRSHIP_JSON").as_deref() == Ok("1")

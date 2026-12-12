@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "airship/v1/mobile",
   "title": "Optional foreground mobile bridge",
-  "description": "Five fixed authenticated HTTP routes over the existing CLI; responses use the envelope schema.",
+  "description": "Authenticated companion routes. Only HTTP status envelopes and stream frames include mobile_capabilities.",
   "$defs": {
     "request_send": {
       "type": "object",
@@ -71,6 +71,12 @@
         },
         "foreground": {
           "const": true
+        },
+        "requested_groups": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/feature_group"
+          }
         }
       },
       "required": [
@@ -80,6 +86,39 @@
         "token_file",
         "foreground"
       ]
+    },
+    "feature_group": {
+      "enum": [
+        "conversation-send",
+        "dialog-read",
+        "dialog-reply",
+        "transcript"
+      ]
+    },
+    "status_envelope": {
+      "allOf": [
+        {
+          "$ref": "envelope"
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {
+              "const": "status"
+            },
+            "mobile_capabilities": {
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "$ref": "#/$defs/feature_group"
+              }
+            }
+          },
+          "required": [
+            "mobile_capabilities"
+          ]
+        }
+      ]
     }
   },
   "x-routes": {
@@ -87,6 +126,11 @@
     "GET /v1/decisions": "decisions ls --host all --json",
     "GET /v1/peek?target=host%3Aunit": "peek host:unit --lines 100 --json",
     "POST /v1/send": "#/$defs/request_send",
-    "POST /v1/answer": "#/$defs/request_answer"
+    "POST /v1/answer": "#/$defs/request_answer",
+    "GET /v1/status/stream": {
+      "command": "status --host all --json",
+      "content_type": "application/x-ndjson",
+      "frame": "#/$defs/status_envelope"
+    }
   }
 }

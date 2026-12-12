@@ -738,7 +738,7 @@ Both ticks, status, decision reads and submit hooks reconcile late confirmation 
 
 ## Optional mobile HTTP transport
 
-The operator explicitly starts `mobile serve --operator --https-origin URL [--port N]` on the
+The operator starts `mobile serve --operator --https-origin URL [--port N] [--enable GROUP]...` on the
 controller. It binds only to `127.0.0.1` (default port 8765), behind an operator-configured
 trusted HTTPS reverse proxy, and never installs a service. The native client requires HTTPS,
 rejects redirects, saves URL/token in Keychain and supports explicit disconnect. Foreground
@@ -764,6 +764,9 @@ frame and closes on credential removal/replacement, shutdown or stalled output. 
 replays mutations. Each read uses the foreground bridge's freshly authenticated private IPC
 connection; the token never constructs a local operator identity.
 
+The HTTP status envelope and each stream frame add a top-level `mobile_capabilities`
+array of enabled, implemented [feature groups](mobile.md#operator-authority-and-feature-groups).
+Absent or empty means only the six default paths above. Other transports omit this field.
 Responses reuse the `airship/v1` envelope and existing status, decision, peek, send and answer
 data shapes without remapping. A completed CLI operation uses HTTP 200, including `ok:false`
 and partial results. Bridge errors also have envelopes, with a suitable HTTP 4xx or 502.

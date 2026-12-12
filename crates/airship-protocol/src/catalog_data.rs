@@ -806,11 +806,12 @@ pub static COMMANDS: &[CommandSpec] = &[
         MobileServe, ["mobile", "serve"], "setup", Write, Local,
         "Serve the mobile companion through a trusted HTTPS proxy (foreground)";
         args: &[
-            arg!(
-                "https_origin", ["--https-origin"], String, "trusted HTTPS origin (no path)", required: true,
-                metavar: Some("URL"),
-            ),
+            arg!("https_origin", ["--https-origin"], String, "trusted HTTPS origin (no path)", required: true, metavar: Some("URL")),
             arg!("port", ["--port"], Int, "loopback HTTP port", default: DefaultValue::Integer(8765), metavar: Some("N")),
+            arg!(
+                "enable", ["--enable"], Enum, "allow implemented routes in one mobile feature group (repeatable, default none)",
+                choices: Some(super::MOBILE_GROUPS), repeatable: true, operator_only: true, agent_safe: false,
+            ),
             arg!("operator", ["--operator"], Bool, "confirm an operator action from an external caller"),
         ],
         host_flag: HostFlag::None,

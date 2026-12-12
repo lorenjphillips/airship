@@ -227,7 +227,11 @@ pub(super) async fn dispatch(
             let port = text(invocation, "port")
                 .parse::<u64>()
                 .map_err(|_| error("invalid_value", "port must be between 1 and 65535"))?;
-            let plan = server::mobile::plan(&service.home, text(invocation, "https_origin"), port)?;
+            let mut plan =
+                server::mobile::plan(&service.home, text(invocation, "https_origin"), port)?;
+            if let Some(groups) = invocation.arguments.get("enable") {
+                plan["requested_groups"] = groups.clone();
+            }
             if !dry_run(invocation) {
                 request(
                     service,
