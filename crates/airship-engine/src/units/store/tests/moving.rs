@@ -506,3 +506,31 @@ fn guarded_changes_preserve_pending_settings() -> Result<()> {
     assert!(matches!(begin(&mut db, restart, 1003)?, Reply::Validated));
     Ok(())
 }
+
+#[test]
+fn lifecycle_review_matches_phase_and_native_session_at_admission() -> Result<()> {
+    let (mut db, unit) = established()?;
+    let mut request = begin_request(&unit.name)?;
+    request.dry_run = true;
+    request.heavy_slots = 2;
+    for phase in ["live", "stopped"] {
+        db.execute("UPDATE units SET phase=?1", [phase])?;
+        for command in ["stop", "restart", "close"] {
+            request.command = command.into();
+            for (seen, session) in [
+                ("live", "current-session"),
+                ("stopped", "current-session"),
+                (phase, "other"),
+            ] {
+                request.payload = json!({"arguments":{"target":unit.id,"launch_id":unit.launch_id,"conversation_revision":"1","expected_phase":seen,"expected_session":session}});
+                let result = begin(&mut db, request.clone(), 1003);
+                if seen == phase && session == "current-session" {
+                    assert!(matches!(result?, Reply::Validated));
+                } else {
+                    assert!(matches!(result, Err(Error::RevisionChanged)));
+                }
+            }
+        }
+    }
+    Ok(())
+}

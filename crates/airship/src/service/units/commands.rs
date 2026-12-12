@@ -286,10 +286,25 @@ pub async fn dispatch(
         name
     } else {
         let requested = target(service, text(invocation, "target"))?;
-        units::resolve_target(&snapshot(service).await?.units, requested)
+        let state = snapshot(service).await?;
+        let unit = units::resolve_target(&state.units, requested)
             .filter(|unit| unit.closed.is_none())
-            .map(|unit| unit.name.clone())
-            .ok_or_else(|| error("unit_not_found", "unit was not found"))?
+            .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+        if units::change_is_guarded(&invocation.arguments)
+            && (unit.spec.oneshot
+                || unit.spec.role == "lane"
+                || unit.spec.runner.is_some()
+                || units::plain::is_plain(&unit.spec)
+                || (command == "restart"
+                    && invocation.arguments.contains_key("expected_phase")
+                    && !unit.spec.capabilities.contains("restart")))
+        {
+            return Err(error(
+                "invalid_value",
+                "This session does not support reviewed lifecycle changes",
+            ));
+        }
+        unit.name.clone()
     };
     if !units::valid_name(&name) {
         return Err(error("invalid_value", "invalid unit name"));
@@ -384,6 +399,9 @@ pub async fn dispatch(
             .map_err(unit_error)?
             .unused_launch()
         {
+            if invocation.arguments.contains_key("expected_session") {
+                return Err(error("invalid_value", "No saved conversation to restart"));
+            }
             unused_native_session(service, &current).await?;
         }
         let origin = super::accounts::Origin {

@@ -169,7 +169,7 @@ extension MobileStore {
               let unit = unit(source.target), unit.process_kind == "session", unit.caps?.restart == true,
               unit.permissions?.read_only != true, host(source.target.host)?.permissions?.read_only != true,
               ["working", "asked", "needs_you", "idle"].contains(unit.activity ?? "") else { return false }
-        return unit.pending == nil && maySubmit(.settings(source.target))
+        return unit.pending == nil && maySubmit(.settings(source.target)) && maySubmit(.session(source.target))
     }
 
     public func loadSettings(_ source: ConversationReference, owner: UUID) async {

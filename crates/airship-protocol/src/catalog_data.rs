@@ -1600,12 +1600,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     command! {
         Stop, ["stop"], "sessions", Write, Remote,
         "Kill a unit's process tree (the unit stays; restart resumes it)";
-        args: &[
-            arg!(
-                "target", [], Target, "[host:]name, or a pane ([host:]server:%pane)", required: true,
-                dynamic_choices: Some("units"),
-            ),
-        ],
+        args: titles::STOP_OR_CLOSE,
         dry_run: true,
         exits: &[0, 4, 5, 6, 7, 9],
     },
@@ -1617,7 +1612,9 @@ pub static COMMANDS: &[CommandSpec] = &[
                 "target", [], Target, "[host:]name, or a pane ([host:]server:%pane)", required: true,
                 dynamic_choices: Some("units"),
             ),
-            arg!("launch_id", ["--launch-id"], String, "require this live launch", metavar: Some("ID")),
+            arg!("expected_session", ["--expected-session"], String, "require this native session"),
+            arg!("expected_phase", ["--expected-phase"], Enum, "require this session phase", choices: Some(&["live", "stopped"])),
+            arg!("launch_id", ["--launch-id"], String, "require this launch", metavar: Some("ID")),
             arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision", metavar: Some("N")),
             arg!("message", ["--message"], String, "send this once ready", metavar: Some("T")),
             arg!("fresh", ["--fresh"], Bool, "start a new session instead"),
@@ -1642,12 +1639,7 @@ pub static COMMANDS: &[CommandSpec] = &[
     command! {
         Close, ["close"], "sessions", Write, Remote,
         "Archive a unit to history and remove it";
-        args: &[
-            arg!(
-                "target", [], Target, "[host:]name, or a pane ([host:]server:%pane)", required: true,
-                dynamic_choices: Some("units"),
-            ),
-        ],
+        args: titles::STOP_OR_CLOSE,
         dry_run: true,
         output_schema: Some("history"),
         exits: &[0, 4, 5, 6, 7, 9],

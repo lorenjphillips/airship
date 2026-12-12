@@ -5,6 +5,7 @@ import SwiftUI
 struct SessionDetail: View {
     let store: MobileStore
     let target: UnitReference
+    @State private var sessionReview: SessionReview?
     @State private var detail: SessionDetailState
     @State private var position = ScrollPosition(idType: String.self)
     private var outputOwner: UUID { detail.owner }
@@ -45,6 +46,7 @@ struct SessionDetail: View {
                     }
                 }
                 WriteFeedback(store: store, key: .dialog(target))
+                WriteFeedback(store: store, key: .session(target))
                 if let source = store.conversation(for: target), let unit, unit.runtime != nil {
                     Text(unit.settingsSummary).font(.subheadline)
                     SettingsButton(store: store, source: source, owner: outputOwner)
@@ -109,6 +111,7 @@ struct SessionDetail: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("Session view", systemImage: "ellipsis.circle") {
+                    SessionButtons(store: store, target: target, review: $sessionReview)
                     if detail.supportsChat {
                         Button(detail.timeline == nil ? "Chat" : "Recent output") { detail.switchMode() }
                     }
@@ -137,6 +140,7 @@ struct SessionDetail: View {
                 }
             }
         }
+        .sheet(item: $sessionReview) { SessionConfirmation(store: store, review: $0) }
         .onAppear { detail.open() }
         .onDisappear { detail.close() }
         .refreshable { await detail.refresh() }

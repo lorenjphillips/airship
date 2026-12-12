@@ -126,7 +126,7 @@ fn catalog_and_all_arguments_parse() {
             );
         }
     }
-    assert_eq!(tested, 436);
+    assert_eq!(tested, 446);
 }
 
 #[test]

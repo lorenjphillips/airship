@@ -179,6 +179,21 @@ require explicit interruption consent. A restart keeps the old composer draft av
 through draft recovery. In Xcode, check restart warnings, exhausted account recovery,
 large text and stale or read-only sessions.
 
+### Conversation titles and session actions
+
+Long-press a session or open its **Session view** menu. Enable each action separately
+with [the companion groups](mobile.md#request-contract). A manual title can be reset to
+automatic naming. Reviews expire after five minutes. Changes to the launch, revision,
+session or activity invalidate the review. Lanes stay protected even while idle.
+
+In demo, use **review-ui**. Confirm **Stop**, then review **Undo stop by restarting**
+after status confirms the same stopped session. Cancel or confirm the restart.
+**Close to history** removes the unit and preserves its history. Old drafts remain
+available for explicit recovery. If the receipt is uncertain, verify on Mac before
+acknowledging it. The phone never retries or undoes a session change automatically.
+
+In Xcode, check both menus, cancellation, selection after close and retained drafts.
+
 ### Requests and delivery
 
 Every request carries `Authorization: Bearer …`. Requests use an ephemeral session with

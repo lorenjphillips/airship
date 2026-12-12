@@ -53,6 +53,8 @@ public enum MobileCapability: String, Codable, Sendable {
     case frameworkRead = "framework-read"
     case launchRead = "launch-read"
     case historyRead = "history-read", historyResume = "history-resume"
+    case sessionTitle = "session-title", sessionRestart = "session-restart"
+    case sessionStop = "session-stop", sessionClose = "session-close"
     case liveSettings = "live-settings"
     case unitCommands = "unit-commands"
     case interrupt, transcript, usage, providers
@@ -143,6 +145,7 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     public var owns_worktree: Bool?
     public var since: Double?
     public var name: String?
+    var title_source: String?
     public var title: String?
     public var parent: String?
     public var host: String?
@@ -158,7 +161,7 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     var caps: Caps?
     var pending: Pending?
 
-    struct Caps: Codable, Equatable, Sendable { let restart, refresh: Bool? }
+    struct Caps: Codable, Equatable, Sendable { let restart, refresh, oneshot: Bool? }
     struct Pending: Codable, Equatable, Sendable {
         let model, provider, effort, apply, ctx_limit_source: String?
         let ctx_limit: Int?

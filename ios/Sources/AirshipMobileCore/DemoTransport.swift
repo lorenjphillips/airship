@@ -5,6 +5,7 @@ public actor DemoTransport: HTTPTransport {
     private var queue: QueueSnapshot?
     private var queueTarget: String?
     private var resumed: [UnitStatus] = []
+    private var archived: RecentArchive?
     private var changed: UnitStatus?
     private var offline = false
     private let dialogID = "u-abcdef0123456789abcdef0123456789"
@@ -48,9 +49,13 @@ public actor DemoTransport: HTTPTransport {
                 if let index = hosts.firstIndex(where: { $0.id == "workshop" }) {
                     hosts[index].units?.append(contentsOf: resumed)
                 }
+                if let archived, let index = hosts.firstIndex(where: { $0.id == archived.host }) {
+                    hosts[index].units?.removeAll { $0.unit_id == dialogID }
+                    hosts[index].history = [archived] + (hosts[index].history ?? [])
+                }
                 status.data?.hosts = hosts
             }
-            if dialogClosed, let index = status.data?.hosts?.first?.units?.firstIndex(where: { $0.unit_id == dialogID }) {
+            if dialogClosed, let index = status.data?.hosts?.first?.units?.firstIndex(where: { $0.unit_id == dialogID && $0.blocked != nil }) {
                 status.data?.hosts?[0].units?[index].blocked = nil
                 status.data?.hosts?[0].units?[index].activity = "working"
                 status.data?.hosts?[0].units?[index].reason = "Reviewing screenshots"
@@ -131,13 +136,45 @@ public actor DemoTransport: HTTPTransport {
             return try response(request, command: command, data: ["projects": [project, other], "truncated_hosts": []])
         case ("GET", "/v1/decisions"):
             return try response(request, command: command, data: ["decisions": try openDecisions()])
-        case ("POST", "/v1/set"), ("POST", "/v1/restart"):
+        case ("POST", "/v1/set"), ("POST", "/v1/restart"), ("POST", "/v1/session/restart"),
+             ("POST", "/v1/session/title"), ("POST", "/v1/session/stop"), ("POST", "/v1/session/close"):
             let fields = try JSONDecoder().decode([String:String].self, from: request.httpBody ?? Data())
             let status = try JSONDecoder().decode(Envelope<StatusData>.self, from: fixture("status"))
             let workshop = status.data?.hosts?.first { $0.id == "workshop" }
-            guard var unit = changed ?? workshop?.units?.first(where: { $0.name == "review-ui" }),
+            guard archived == nil, var unit = changed ?? workshop?.units?.first(where: { $0.name == "review-ui" }),
                   fields["launch_id"] == unit.launch_id,
                   fields["target"] == unit.reference(on: "workshop")?.id else { return try notFound(request, command: command) }
+            if path.hasPrefix("/v1/session/") {
+                guard fields["expected_session"] == unit.session_id, fields["conversation_revision"] == "0" else {
+                    return try notFound(request, command: command)
+                }
+                if command == "title" {
+                    unit.title = fields["text"]
+                    unit.title_source = unit.title == nil ? nil : "manual"
+                    changed = unit
+                    let row: [String: String?] = ["unit_id": dialogID, "host": "workshop", "title": unit.title, "title_source": unit.title_source]
+                    return try response(request, command: command, data: ["unit": row])
+                }
+                guard fields["confirm"] == command, fields["expected_phase"] == (unit.activity == "stopped" ? "stopped" : "live") else {
+                    return try notFound(request, command: command)
+                }
+                unit.blocked = nil
+                unit.reason = nil
+                if command == "stop" {
+                    unit.activity = "stopped"
+                    changed = unit
+                    return try response(request, command: command, data: ["unit":"workshop:review-ui", "history_id":"h-111111111111"])
+                }
+                if command == "close" {
+                    var row: [String: Any] = ["id":"h-222222222222", "name":"review-ui", "host":"workshop",
+                        "unit_id":dialogID, "session_id":"demo-session", "resumable":true, "closed":Date().timeIntervalSince1970]
+                    row["launch_id"] = unit.launch_id
+                    row["title"] = unit.title
+                    archived = try JSONDecoder().decode(RecentArchive.self, from: JSONSerialization.data(withJSONObject: row))
+                    return try response(request, command: command, data: ["history": row])
+                }
+                unit.activity = "idle"
+            }
             unit.launch_id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
             unit.model = fields["model"] ?? unit.model
             unit.provider = fields["provider"] ?? unit.provider
