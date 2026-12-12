@@ -1,7 +1,7 @@
 # Airship for iOS
 
 `ios/AirshipMobile.xcodeproj` is a small native SwiftUI client for an existing Airship
-controller. It supports connecting, grouped session search, host status, structured chat, conversation search, recent output, queued messages,
+controller. It supports connecting, grouped session search, host and session inspection, structured chat, conversation search, recent output, queued messages,
 individual decision answers, runtime dialog review, host usage, BYOM availability, live thread settings,
 archive browsing, resume and disconnect. It includes an interactive, service-free demo.
 The [parity audit](#phone-parity-and-scope) and [ordered plan](#ordered-implementation-plan)
@@ -112,7 +112,7 @@ for the whole inbox until a complete read succeeds.
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
 `launch-read`, `folders-read`, `framework-read`, `lane`, `start`, `live-settings`, `history-read`, `history-resume`,
-`queue-write`, `unit-commands`, `interrupt`, `transcript`, `search`, `usage` and `providers`.
+`queue-write`, `unit-commands`, `interrupt`, `transcript`, `search`, `usage`, `inspect` and `providers`.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -144,6 +144,27 @@ Commands, finished sessions and active moves are read-only. Select **Take over**
 before composing in a live lane, runner or child session. This unlocks the composer
 for that conversation only. It does not stop automation. Leaving the session,
 losing connectivity or backgrounding the app resets takeover.
+
+### Host, session and lane inspection
+
+In Sessions, tap a host heading to inspect capacity, health, policy drift and recent
+events. Session links use the shared directory. Open **Inspect session** to copy
+IDs or the working folder, check framework chips and review move progress.
+In demo, inspect **Build box → build-docs** for a completed command, recorded
+link and move history on an unreachable machine. A reachable host with a status
+error also shows last known data. Missing values display as unavailable.
+Diagnostic copy includes host and managed target IDs, health and error codes.
+It omits server addresses, free-form errors, folders and result text.
+
+Status provides the initial details. Enable [inspect](mobile.md#inspection) to
+refresh one host or load one managed lane result when its sheet opens.
+Core uses one shared read slot and checks host, unit, launch and connection
+identity. Host retries affect only the sheet until the next status poll, so a
+retry cannot enable writes. The phone skips transcript and output requests
+for command lanes. Recover moves and inspect logs on Mac.
+
+In Xcode, verify stale headers, long paths, session navigation and read-only
+result links with large text and VoiceOver.
 
 ### Usage and BYOM
 

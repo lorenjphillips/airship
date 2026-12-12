@@ -53,7 +53,12 @@ pub async fn dispatch(
                 let unit = units::resolve_target(&snapshot.units, name)
                     .filter(|unit| unit.closed.is_none())
                     .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
-                let observed = super::super::observations::public_unit(service, unit).await?;
+                let mut observed = super::super::observations::public_unit(service, unit).await?;
+                if observed["process_kind"] == "runner"
+                    && let Some(result) = super::super::runners::completion(service, unit).await?
+                {
+                    observed["result"] = result;
+                }
                 let dir = context.launcher.paths.home().join("units").join(&unit.name);
                 let mut spec = serde_json::to_value(&unit.spec.launch)
                     .map_err(|failure| error("internal", failure.to_string()))?;

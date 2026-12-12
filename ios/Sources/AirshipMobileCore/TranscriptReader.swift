@@ -107,6 +107,11 @@ extension MobileStore {
 
     func refreshSelection(scheduled: Bool) -> Reads.Ticket? {
         guard let target = selectedUnit else { return nil }
+        if unit(target)?.isCommand == true {
+            transcripts.activate(nil)
+            cancelOutput(target)
+            return nil
+        }
         guard prefersTimeline, capabilities.contains(.transcript), let status = unit(target),
               let current = status.reference(on: target.host) else {
             transcripts.activate(nil)

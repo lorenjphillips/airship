@@ -144,6 +144,7 @@ public struct MobileClient: Sendable {
     }
 
     public func cancel() { transport.cancel() }
+    func redacted(_ value: String) -> String { connection.redacting(value) ?? "" }
 
     public func status() async throws -> ReadResult<StatusData> {
         let result = try await request(.status)

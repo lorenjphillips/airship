@@ -43,8 +43,7 @@ public enum ComposerMode: Equatable, Sendable {
 }
 
 extension UnitStatus {
-    struct Completion: Codable, Equatable, Sendable {}
-    struct Move: Codable, Equatable, Sendable { var state: String? }
+    public var isCommand: Bool { process_kind == "command" }
 
     var readOnlyReason: String? {
         if process_kind == "command" || (role == "lane" && runtime?.isEmpty != false) {

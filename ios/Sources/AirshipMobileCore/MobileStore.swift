@@ -295,7 +295,7 @@ public final class MobileStore {
     }
 
     func requestOutput(_ target: UnitReference, scheduled: Bool = false) -> Reads.Ticket? {
-        guard isEstablished, isForeground, !Task.isCancelled, unit(target) != nil else { return nil }
+        guard isEstablished, isForeground, !Task.isCancelled, unit(target)?.isCommand == false else { return nil }
         guard phase == .online, let client, host(target.host)?.acceptsWrites == true else {
             if !scheduled { refusedOutput = target }
             return nil

@@ -84,6 +84,18 @@ async fn authorization(
         .map_err(step_error)?
         .at_policy(framework::policy(service).await?))
 }
+pub(super) async fn completion(
+    service: &Service,
+    unit: &Unit,
+) -> Result<Option<Value>, ErrorRecord> {
+    Ok(read(service, unit, "_finish")
+        .await?
+        .filter(|step| step.launch_id == unit.launch_id && step.phase == "finished")
+        .and_then(|step| step.result)
+        .filter(|receipt| receipt["finished"] == true)
+        .and_then(|mut receipt| receipt.get_mut("result").map(Value::take)))
+}
+
 async fn read(service: &Service, unit: &Unit, key: &str) -> Result<Option<Step>, ErrorRecord> {
     steps::request(
         &service.writer,

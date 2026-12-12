@@ -71,9 +71,11 @@ service dispatch.
 
 Both `GET /v1/status` and every status stream frame include a top-level
 `"mobile_capabilities":[]` on the `airship/v1` envelope. The array contains only
-requested groups with implemented routes. The ordinary CLI status schema and the
-envelope's `command` and `data` stay unchanged. Treat a missing field as an empty list
-and ignore unfamiliar names. Service authorization still applies to each operation.
+requested groups with implemented routes. Treat missing `mobile_capabilities` as
+an empty list and ignore unfamiliar names. Mobile status keeps the CLI status
+schema and command. Even when inspection is disabled, the bridge filters each
+unit’s `result` as described under [Inspection](#inspection) and removes
+`error.details.data`. Service authorization still applies to each operation.
 
 ## Conversation search
 
@@ -91,6 +93,23 @@ The bridge passes the literal query to
 through the service. Only `before` advances the snapshot. An incomplete page
 can report indexing progress or partial host failures. Opening a hit also
 requires [transcript access](#transcript-pages).
+
+## Inspection
+
+With `--enable inspect`, `GET /v1/host-status?host=ID` reads status for one
+inventory host. `GET /v1/lane-result?target=HOST%3AUNIT_ID` uses the authorized
+`show` read for one managed lane. Status can lack a framework runner’s finish
+receipt. The service checks the current launch’s recorded `_finish` step on
+demand. The bridge rebuilds the response with unit and launch IDs, exit code,
+finish time and a limited result. It discards execution inputs, paths, logs,
+arbitrary data, warnings and raw errors.
+
+Mobile status and lane reads limit each result list to 16 entries. They retain
+status, summary, hexadecimal commits, plain HTTPS links without credentials,
+query or fragment, and blocked, assumed and denied notes. Text fields allow
+512 characters per part. Path-like text, common credential markers and command
+options are suppressed. Raw denial commands become a Mac review hint.
+Treat recorded prose as sensitive even after filtering.
 
 ## Archived sessions
 

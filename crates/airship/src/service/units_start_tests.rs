@@ -391,3 +391,164 @@ fn delegated_unit_start_rejects_forged_request_identity() {
 
 #[path = "units/accounts_tests.rs"]
 mod accounts;
+
+#[test]
+fn show_only_returns_finished_receipts_for_the_current_runner_launch() -> TestResult {
+    use units::steps::{self, Step};
+
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = service(&fixture.0).await?;
+        let context = service.units.as_mut().ok_or("missing unit context")?;
+        let adapter = context.runtimes["stub"].read_adapter();
+        context.read_adapters.insert("stub".into(), adapter);
+        let inspector = super::super::status_tests::Inspector(service.uid);
+        let mut caller = identity::verify_local(
+            PeerCredentials {
+                uid: service.uid,
+                gid: service.uid,
+                pid: Some(42),
+            },
+            &inspector,
+            &scope(&service.host, service.uid, &[]),
+        )?;
+        let mut begin = Begin {
+            authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
+            generation: service.generation.clone(),
+            key: RequestKey::generate(now())?,
+            command: "start".into(),
+            payload: json!({"name":"review"}),
+            name: "review".into(),
+            spec: Some(Box::new(serde_json::from_value(json!({
+                "role":"lane","runtime":"stub","cwd":fixture.0,"permissions":"ask","framework":"none",
+                "tags":{},"capabilities":[],"oneshot":true,
+                "runner":{"argv":["/fixture/runner"],"directory":fixture.0,"specification":{}},
+                "launch":{"unit":"review","cwd":fixture.0,"unit_dir":fixture.0,"mode":"tui",
+                    "permission":"ask","allow":[],"extra_dirs":[],"env":{(adapter.home_variable()):fixture.0}}
+            }))?)),
+            launch_id: units::new_launch_id()?,
+            slots: 2,
+            heavy_slots: 2,
+            dry_run: false,
+        };
+        let writer = &service.writer;
+        let Reply::Accepted { unit, .. } =
+            units::request(writer, Request::Begin(Box::new(begin.clone()))).await?
+        else {
+            return Err("runner not accepted".into());
+        };
+        let root = ManagedRoot {
+            process: inspector.inspect(42)?.identity,
+            unit_id: unit.id.clone(),
+            launch_id: unit.launch_id.clone(),
+            restrictions: Default::default(),
+            known_descendants: vec![],
+        };
+        units::request(
+            writer,
+            Request::Receipt {
+                launch: unit.launch_id.clone(),
+                pane: "%1".into(),
+                root: storage::LaunchRoot::from_managed(&root, service.uid, now()),
+            },
+        )
+        .await?;
+        let runner = local(service.uid, &service.host, &unit.id, &unit.launch_id)?;
+        let authorization = Authorization::for_caller(&runner, false, None)?;
+        let show = Invocation {
+            command: CommandId::Show,
+            arguments: serde_json::Map::from_iter([("target".into(), json!(unit.id))]),
+            options: Default::default(),
+        };
+        let result = json!({"status":"ok","summary":"Checks passed"});
+        for finished in [false, true] {
+            let mut step = steps::request(
+                writer,
+                steps::Request::Begin {
+                    authorization: authorization.clone(),
+                    step: Box::new(Step {
+                        policy_revision: 0,
+                        revision: 0,
+                        unit_id: unit.id.clone(),
+                        launch_id: unit.launch_id.clone(),
+                        key: "_finish".into(),
+                        session_id: String::new(),
+                        runtime: "stub".into(),
+                        provider: None,
+                        phase: "intent".into(),
+                        result: None,
+                        execution: None,
+                    }),
+                    again: finished,
+                },
+            )
+            .await?
+            .ok_or("missing intent")?;
+            for phase in ["running", "finished"] {
+                step = steps::request(
+                    writer,
+                    steps::Request::Transition {
+                        authorization: authorization.clone(),
+                        unit: unit.id.clone(),
+                        launch: unit.launch_id.clone(),
+                        key: step.key,
+                        revision: step.revision,
+                        phase: phase.into(),
+                        result: (phase == "finished")
+                            .then(|| json!({"finished":finished,"result":result})),
+                    },
+                )
+                .await?
+                .ok_or("missing step")?;
+            }
+            let (data, _) = dispatch(&service, &mut caller, &show, None)
+                .await
+                .map_err(failure)?;
+            assert_eq!(
+                data["result"],
+                if finished {
+                    result.clone()
+                } else {
+                    Value::Null
+                }
+            );
+            assert_eq!(data["unit"]["result"], data["result"]);
+        }
+        begin.command = "restart".into();
+        begin.key = RequestKey::generate(now())?;
+        begin.launch_id = units::new_launch_id()?;
+        let launch = begin.launch_id.clone();
+        let Reply::Accepted { unit: pending, .. } =
+            units::request(writer, Request::Begin(Box::new(begin))).await?
+        else {
+            return Err("restart not accepted".into());
+        };
+        units::request(
+            writer,
+            Request::Transition {
+                unit: unit.id.clone(),
+                operation: pending.operation_id.clone(),
+                phase: "stopped".into(),
+                diagnostic: None,
+            },
+        )
+        .await?;
+        units::request(
+            writer,
+            Request::Replace {
+                unit: unit.id,
+                operation: pending.operation_id,
+                launch: launch.clone(),
+                permissions: "ask".into(),
+            },
+        )
+        .await?;
+        let (data, _) = dispatch(&service, &mut caller, &show, None)
+            .await
+            .map_err(failure)?;
+        assert_eq!(data["unit"]["launch_id"], launch);
+        assert_eq!(data["result"], Value::Null);
+        assert_eq!(data["unit"]["result"], Value::Null);
+        Ok(())
+    })
+}

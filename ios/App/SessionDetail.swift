@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct SessionDetail: View {
     let store: MobileStore
+    @State private var inspection: Inspection?
     let target: UnitReference
     @State private var sessionReview: SessionReview?
     @State private var finding = false
@@ -29,6 +30,11 @@ struct SessionDetail: View {
                     Text(target.host).font(.subheadline).foregroundStyle(MobilePalette.secondary)
                     if let unit {
                         ActivityLabel(unit: unit)
+                        if let source = store.conversation(for: target) {
+                            Button("Inspect session", systemImage: "info.circle") {
+                                inspection = Inspection(store: store, host: target.host, session: source)
+                            }
+                        }
                         PermissionLabel(permissions: unit.permissions ?? store.host(target.host)?.permissions)
                         if let blocked = unit.blocked {
                             Text(blocked.title).font(.headline).accessibilityAddTraits(.isHeader)
@@ -57,7 +63,9 @@ struct SessionDetail: View {
                 DraftRecovery(store: store, destination: store.conversation(for: target))
                 if typeSize.isAccessibilitySize { composer }
                 ServerQueue(store: store, target: target).id(target)
-                if let timeline = detail.timeline {
+                if unit?.isCommand == true {
+                    Text("Inspect session for the command result. Logs stay on Mac.").foregroundStyle(MobilePalette.secondary)
+                } else if let timeline = detail.timeline {
                     ChatTimeline(detail: detail, timeline: timeline)
                 } else {
                     Text("Recent output").font(.headline).accessibilityAddTraits(.isHeader)
@@ -155,6 +163,7 @@ struct SessionDetail: View {
             }
         }
         .sheet(item: $sessionReview) { SessionConfirmation(store: store, review: $0) }
+        .sheet(item: $inspection) { InspectionSheet(inspection: $0) }
         .onAppear { detail.open() }
         .onDisappear { detail.close() }
         .refreshable { await detail.refresh() }
@@ -271,48 +280,6 @@ struct SessionDetail: View {
         .padding(.horizontal, 16).padding(.bottom, 8)
         .frame(maxWidth: 820)
         .background(MobilePalette.surface)
-    }
-}
-
-@MainActor
-struct DraftRecovery: View {
-    let store: MobileStore
-    let destination: ConversationReference?
-    @State private var showing = false
-
-    var body: some View {
-        let drafts = store.recoverableDrafts
-        if !drafts.isEmpty {
-            Button("Recover drafts (\(drafts.count))", systemImage: "doc.text") { showing = true }
-                .sheet(isPresented: $showing) {
-                    NavigationStack {
-                        List {
-                            Text("Drafts stay in memory until you disconnect. Open an empty composer on the same host to restore one. Review it before sending.")
-                            ForEach(drafts, id: \.self) { source in
-                                Section(source.label) {
-                                    Text(store.draft(for: .send(source))).textSelection(.enabled)
-                                    WriteFeedback(store: store, key: .send(source))
-                                    if let destination {
-                                        Button("Restore to \(destination.label)") {
-                                            if store.recover(source, into: destination) { showing = false }
-                                        }.disabled(!store.canRecover(source, into: destination))
-                                    }
-                                    Button("Discard", role: .destructive) {
-                                        store.discard(source)
-                                        if store.recoverableDrafts.isEmpty { showing = false }
-                                    }.disabled(!store.canDiscard(source))
-                                }
-                            }
-                        }
-                        .navigationTitle("Recover drafts")
-                        .toolbar {
-                            ToolbarItem(placement: .confirmationAction) {
-                                Button("Done") { showing = false }
-                            }
-                        }
-                    }
-                }
-        }
     }
 }
 

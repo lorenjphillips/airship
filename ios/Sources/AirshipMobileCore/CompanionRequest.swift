@@ -3,6 +3,7 @@ import Foundation
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
         case roles, tiers, status, decisions, peek, dialog, transcript, send, answer, usage, providers, projects
+        case hostStatus = "host-status", laneResult = "lane-result"
         case folders, start
         case search, history, resume = "history/resume"
         case launchOptions = "launch-options"
@@ -23,6 +24,8 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private let body: Data?
     var command: String {
         switch operation {
+        case .hostStatus: "status"
+        case .laneResult: "show"
         case .history: "history ls"
         case .resume: "history resume"
         case .roles: "role ls"
@@ -45,6 +48,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         switch operation {
         case .search, .unitCommands, .folders, .history: false
         case .roles, .tiers, .launchOptions, .projects, .launchAccounts: false
+        case .hostStatus, .laneResult: false
         case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
         case .interrupt, .resume, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
         case .start, .lane, .sessionTitle, .sessionRestart, .sessionStop, .sessionClose: true
@@ -91,6 +95,16 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
 
 extension CompanionRequest where Payload == StatusData {
     static var status: Self { Self(.status) }
+    static func hostStatus(_ id: String) throws -> Self {
+        guard validHost(id) else { throw MobileError(.invalidInput, "Choose one machine.") }
+        return Self(.hostStatus, query: [("host", id)])
+    }
+}
+
+extension CompanionRequest where Payload == LaneRead {
+    static func laneResult(_ target: UnitReference) -> Self {
+        Self(.laneResult, query: [("target", target.id)], host: target.host)
+    }
 }
 
 extension CompanionRequest where Payload == DecisionsData {
