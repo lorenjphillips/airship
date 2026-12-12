@@ -49,19 +49,13 @@ private struct ConnectedHome: View {
     let store: MobileStore
     @State private var showConnection = false
 
-    private var needsCount: Int {
-        store.decisions.count + store.hosts.reduce(0) { count, host in
-            count + (host.units ?? []).filter { $0.activity == "needs_you" }.count
-        }
-    }
-
     var body: some View {
         TabView {
             SessionsView(store: store, showConnection: { showConnection = true })
                 .tabItem { Label("Sessions", systemImage: "square.stack.3d.up") }
             NeedsYouView(store: store, showConnection: { showConnection = true })
                 .tabItem { Label("Needs you", systemImage: "tray") }
-                .badge(needsCount)
+                .badge(store.needsCount)
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.phase != .online { ConnectionBanner(store: store) }

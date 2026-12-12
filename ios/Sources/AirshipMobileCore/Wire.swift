@@ -104,7 +104,10 @@ public struct Permissions: Codable, Equatable, Sendable {
 
 public struct UnitStatus: Codable, Equatable, Sendable {
     public var id: String?
+    public var unit_id: String?
     public var name: String?
+    public var title: String?
+    public var parent: String?
     public var host: String?
     public var role: String?
     public var runtime: String?
@@ -115,6 +118,24 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     public var blocked: Blocked?
 
     public var displayName: String { name ?? id?.split(separator: ":").last.map(String.init) ?? "Unknown session" }
+    public var visibleTitle: String {
+        guard let title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return displayName }
+        return title
+    }
+    public var summary: String? {
+        [reason, last_message].compactMap { $0 }.first { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+    public var roleLabel: String {
+        switch role {
+        case "orchestrator": "Orchestrator"
+        case "lane": "Lane"
+        case "agent": "Agent"
+        default: role ?? "Session"
+        }
+    }
+    public func subtitle(on host: String?) -> String {
+        [roleLabel, visibleTitle == displayName ? nil : displayName, host].compactMap { $0 }.joined(separator: " · ")
+    }
     public var activityLabel: String {
         switch activity {
         case "needs_you", "asked": return "Needs you"
@@ -134,14 +155,8 @@ public struct UnitStatus: Codable, Equatable, Sendable {
 
     public func reference(on hostID: String) -> UnitReference? {
         if let host, host != hostID { return nil }
-        if let name {
-            guard let reference = try? UnitReference(host: hostID, unit: name), id == nil || id == reference.id else { return nil }
-            return reference
-        }
-        guard let id else { return nil }
-        let parts = id.split(separator: ":", omittingEmptySubsequences: false)
-        guard parts.count == 2, parts[0] == hostID else { return nil }
-        return try? UnitReference(host: hostID, unit: String(parts[1]))
+        guard name != nil || id != nil, id == nil || id == "\(hostID):\(displayName)" else { return nil }
+        return try? UnitReference(host: hostID, unit: displayName, unitID: unit_id)
     }
 }
 
@@ -210,16 +225,45 @@ public struct MutationData: Codable, Equatable, Sendable {
 public struct UnitReference: Hashable, Sendable, Identifiable {
     public let host: String
     public let unit: String
-    public var id: String { "\(host):\(unit)" }
+    public let unitID: String?
+    public var id: String { "\(host):\(unitID ?? unit)" }
 
-    public init(host: String, unit: String) throws {
-        guard validHost(host), matches(unit, "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"),
-              !["all", "auto", "local", "check", "ls", "show", "wait", "resume", "cancel", "rollback", "run", "stop", "reap"].contains(unit) else {
+    public init(host: String, unit: String, unitID: String? = nil) throws {
+        guard validHost(host), validTarget(unit), unitID.map(validTarget) ?? true else {
             throw MobileError(.invalidInput, "Choose a managed session.")
         }
         self.host = host
         self.unit = unit
+        self.unitID = unitID
     }
+
+    public static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.host == rhs.host && lhs.unitID == rhs.unitID && (lhs.unitID != nil || lhs.unit == rhs.unit)
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(host)
+        hasher.combine(unitID)
+        if unitID == nil { hasher.combine(unit) }
+    }
+
+    func matchesPeekResponse(unit returned: String?, host source: String?) -> Bool {
+        if matchesResponse(unit: returned, host: source, allowName: false) { return true }
+        guard unitID == nil, source == host, let returned else { return false }
+        return matches(returned, "^u-[0-9a-f]{32}$")
+    }
+
+    func matchesResponse(unit returned: String?, host source: String?, allowName: Bool) -> Bool {
+        guard source == nil || source == host else { return false }
+        guard let returned else { return unitID == nil }
+        if returned == id || returned == (unitID ?? unit) { return true }
+        return allowName && (returned == unit || returned == "\(host):\(unit)")
+    }
+}
+
+private func validTarget(_ value: String) -> Bool {
+    matches(value, "^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$") &&
+        !["all", "auto", "local", "check", "ls", "show", "wait", "resume", "cancel", "rollback", "run", "stop", "reap"].contains(value)
 }
 
 public struct DecisionReference: Hashable, Sendable, Identifiable {

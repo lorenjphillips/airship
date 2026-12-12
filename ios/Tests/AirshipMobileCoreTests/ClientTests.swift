@@ -224,6 +224,39 @@ final class ClientTests {
         }
     }
 
+    func testPeekAcceptsNameAndInternalIDForNameOnlyStatusRow() async throws {
+        let status = #"{"hosts":[{"id":"workshop","units":[{"id":"workshop:planner","name":"planner"}]}]}"#
+        let internalID = "u-0123456789abcdef0123456789abcdef"
+        for unit in ["planner", "workshop:planner", internalID] {
+            let transport = RecordingTransport { request in
+                if request.url?.lastPathComponent == "status" { return reply(request, payload: status) }
+                return reply(request, payload: #"{"host":"workshop","unit":"\#(unit)","target":"planner:0","lines":["Hello"]}"#)
+            }
+            let client = try client(transport)
+            let snapshot = try await client.status().value
+            let target = try require(SessionDirectory(snapshot.hosts ?? []).sections.first?.sessions.first?.id)
+            try expectNil(target.unitID)
+            let output = try await client.peek(target)
+            try expectEqual(output.value.lines, ["Hello"])
+            try expectEqual(await transport.requests.last?.url?.query, "target=workshop%3Aplanner")
+        }
+        let target = try UnitReference(host: "workshop", unit: "planner")
+        let stableTarget = try UnitReference(host: "workshop", unit: "planner", unitID: "u-fedcba9876543210fedcba9876543210")
+        for (target, payload) in [
+            (target, #"{"host":"build-box","unit":"planner"}"#),
+            (target, #"{"host":"build-box","unit":"\#(internalID)"}"#),
+            (target, #"{"unit":"\#(internalID)"}"#),
+            (target, #"{"host":"workshop","unit":"u-other"}"#),
+            (stableTarget, #"{"host":"workshop","unit":"\#(internalID)"}"#),
+        ] {
+            let transport = RecordingTransport { reply($0, payload: payload) }
+            do {
+                _ = try await client(transport).peek(target)
+                try fail("Expected a session mismatch")
+            } catch let error as MobileError { try expectEqual(error.kind, .invalidResponse) }
+        }
+    }
+
     func testNativeSendReceiptAcceptsScopedUnitName() async throws {
         let target = try UnitReference(host: "workshop", unit: "planner")
         let transport = RecordingTransport { reply($0, payload: #"{"unit":"planner","host":"workshop","result":"queued"}"#) }

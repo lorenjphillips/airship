@@ -21,6 +21,7 @@
             "id" : "workshop:planner",
             "last_message" : "Ready for your review",
             "name" : "planner",
+            "title" : "Search experience",
             "permissions" : {
               "mode" : "ask"
             },
@@ -31,12 +32,14 @@
             "activity" : "working",
             "host" : "workshop",
             "id" : "workshop:build-search",
+            "unit_id" : "u-search",
             "name" : "build-search",
+            "parent" : "workshop:planner",
             "permissions" : {
               "mode" : "ask"
             },
             "reason" : "Checking the search changes",
-            "role" : "agent",
+            "role" : "lane",
             "runtime" : "stub"
           },
           {
@@ -48,6 +51,7 @@
             "host" : "workshop",
             "id" : "workshop:review-ui",
             "name" : "review-ui",
+            "parent" : "u-search",
             "permissions" : {
               "mode" : "ask"
             },
@@ -76,7 +80,9 @@
             "host" : "build-box",
             "id" : "build-box:build-docs",
             "last_message" : "Documentation checks passed",
-            "name" : "build-docs"
+            "name" : "build-docs",
+            "role" : "lane",
+            "parent" : "workshop:planner"
           }
         ]
       }

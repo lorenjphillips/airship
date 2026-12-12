@@ -6,8 +6,10 @@ struct SessionsView: View {
     let store: MobileStore
     let showConnection: () -> Void
     @State private var selection: UnitReference?
+    @State private var list = SessionListState()
 
     var body: some View {
+        let sections = list.sections(in: store.directory)
         NavigationSplitView {
             List(selection: $selection) {
                 Section {
@@ -28,20 +30,26 @@ struct SessionsView: View {
                 }
                 .listRowBackground(MobilePalette.surface)
 
-                ForEach(Array(store.hosts.enumerated()), id: \.offset) { _, host in
+                ForEach(sections) { section in
+                    let host = section.host
                     Section {
-                        if !host.isReachable {
+                        if !host.acceptsWrites {
                             Text(host.error?.message ?? "Host unavailable")
                                 .font(.subheadline).foregroundStyle(MobilePalette.warning)
                         }
-                        ForEach(Array((host.units ?? []).enumerated()), id: \.offset) { _, unit in
-                            if let reference = unit.reference(on: host.id ?? "") {
-                                NavigationLink(value: reference) { SessionRow(unit: unit, stale: !host.isReachable) }
-                            } else {
-                                SessionRow(unit: unit, stale: true)
+                        rows(section.sessions, host: host)
+                        if !section.lanes.isEmpty {
+                            let group = SessionListState.Group.lanes(section.id)
+                            HStack {
+                                disclosure(group, label: "Lanes")
+                                Text("Lanes").font(.headline).accessibilityAddTraits(.isHeader)
                             }
+                            if list.expanded(group) { rows(section.lanes, host: host) }
                         }
-                        if host.isReachable, let units = host.units, units.isEmpty { Text("No sessions").foregroundStyle(MobilePalette.secondary) }
+                        ForEach(Array(section.unavailable.enumerated()), id: \.offset) { _, unit in
+                            SessionRow(unit: unit, stale: true)
+                        }
+                        if host.acceptsWrites, host.units?.isEmpty == true { Text("No sessions").foregroundStyle(MobilePalette.secondary) }
                     } header: {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(host.displayName).font(.headline).foregroundStyle(MobilePalette.text)
@@ -57,11 +65,15 @@ struct SessionsView: View {
                 }
                 if store.hosts.isEmpty {
                     ContentUnavailableView("No hosts reported", systemImage: "square.stack.3d.up", description: Text("Refresh when the server is ready."))
+                } else if sections.isEmpty {
+                    ContentUnavailableView.search(text: list.query)
                 }
             }
             .scrollContentBackground(.hidden)
             .background(MobilePalette.sidebar)
             .navigationTitle("Sessions")
+            .searchable(text: $list.query, prompt: "Host, session, or role")
+            .onChange(of: store.hosts) { _, _ in list.reconcile(with: store.directory) }
             .refreshable { await store.refresh() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) { ConnectionButton(action: showConnection) }
@@ -74,17 +86,47 @@ struct SessionsView: View {
         }
         .navigationSplitViewStyle(.balanced)
     }
+
+    private func rows(_ items: [SessionItem], host: HostStatus) -> some View {
+        ForEach(list.visible(items)) { item in
+            HStack(spacing: 4) {
+                if item.childCount > 0 {
+                    disclosure(.session(item.id), label: item.unit.visibleTitle)
+                }
+                NavigationLink(value: item.id) {
+                    SessionRow(unit: item.unit, stale: store.phase != .online || !host.acceptsWrites)
+                }
+            }
+            .padding(.leading, CGFloat(min(item.depth, 4)) * 16)
+        }
+    }
+
+    private func disclosure(_ group: SessionListState.Group, label: String) -> some View {
+        let expanded = list.expanded(group)
+        return Button { list.toggle(group) } label: {
+            Image(systemName: expanded ? "chevron.down" : "chevron.forward")
+                .font(.subheadline.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .disabled(list.isFiltering)
+        .accessibilityLabel(expanded ? "Collapse \(label)" : "Expand \(label)")
+    }
 }
 
 struct SessionRow: View {
     let unit: UnitStatus
+    var host: String?
     var stale = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(unit.displayName).font(.headline).foregroundStyle(stale ? MobilePalette.secondary : MobilePalette.text)
+            Text(unit.visibleTitle).font(.headline).foregroundStyle(stale ? MobilePalette.secondary : MobilePalette.text)
+            Text(unit.subtitle(on: host))
+                .font(.caption).foregroundStyle(MobilePalette.secondary)
             ActivityLabel(unit: unit)
-            if let message = unit.reason ?? unit.last_message, !message.isEmpty {
+            if let message = unit.summary {
                 Text(message).font(.subheadline).foregroundStyle(MobilePalette.secondary).lineLimit(2)
             }
             if stale { Text("Last known state").font(.caption).foregroundStyle(MobilePalette.warning) }
