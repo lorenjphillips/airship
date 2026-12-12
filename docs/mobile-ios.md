@@ -110,7 +110,8 @@ bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply
 `transcript`. The app currently sends only the five requests below. Missing, malformed
 or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Core marks availability stale while offline,
-paused or missing a current host, and clears the set when changing connections.
+paused or missing a current host. It reports loading during connection and reconnection,
+and clears the set when changing connections.
 
 | Request | Existing command behind the bridge |
 |---|---|
@@ -148,11 +149,11 @@ Core allows two on-demand reads at once, leaving room for status and decisions o
 four-connection session. A host has one slot per read kind. Identical requests share work,
 and a new target in that slot cancels the old read. The last eight output results or
 errors stay in memory. A failed read retains the previous output and marks it stale.
-Backgrounding cancels polling and
-in-flight networking, marks pending writes unconfirmed, and covers the UI for the app
-switcher. Foregrounding creates a new session and refreshes reads. Connection generations
-prevent late completions from crossing disconnect/reconnect boundaries. A read begun
-before an acknowledged answer cannot restore that decision to the inbox.
+Backgrounding cancels polling and in-flight networking, marks pending writes unconfirmed,
+and covers the UI for the app switcher. Foregrounding creates a new session and refreshes
+reads. Connection generations prevent late completions from crossing disconnect/reconnect
+boundaries. A read begun before an acknowledged answer cannot restore that decision
+to the inbox.
 
 ## Native layout and brand
 

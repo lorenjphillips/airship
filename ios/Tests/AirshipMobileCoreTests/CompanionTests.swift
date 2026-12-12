@@ -26,6 +26,9 @@ final class CompanionTests {
         offline.set(true)
         await store.refresh()
         try expectEqual(store.availability(of: .dialogRead), .stale)
+        let target = try UnitReference(host: "workshop", unit: "planner")
+        await store.loadOutput(target)
+        try expectEqual(store.outputErrors[target]?.kind, .offline)
         offline.set(false)
         for value in [nil, "{}", "null", #"["future"]"#, "[]"] {
             groups.set(value)
@@ -143,6 +146,21 @@ final class CompanionTests {
         await selection.value
         try expectEqual(store.outputs[first]?.lines, ["First host"])
         try expectEqual(store.outputs[second]?.lines, ["Recent output"])
+
+        await gate.hold("peek")
+        await store.refresh()
+        await gate.waitFor("peek")
+        joined.set(false)
+        let manual = Task {
+            joined.set(true)
+            await store.loadOutput(first)
+        }
+        try await eventually { joined.get() }
+        manual.cancel()
+        await manual.value
+        try expectEqual(store.loadingOutputs, [first])
+        try await gate.release("peek", payload: #"{"lines":["Polled"]}"#)
+        try await eventually { store.outputs[first]?.lines == ["Polled"] }
         store.disconnect()
     }
 
@@ -164,13 +182,18 @@ final class CompanionTests {
 
     func testOutputRetention() async throws {
         let failing = LockedBox(false)
+        let left = GatedTransport(), right = GatedTransport()
         let transport = RecordingTransport { request in
             if request.url?.lastPathComponent == "status" {
                 let units = (0..<9).map { #"{"name":"unit-\#($0)"}"# }.joined(separator: ",")
-                return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true,"units":[\#(units)]}]}"#)
+                let hosts = ["workshop", "box-b", "box-c"].map {
+                    #"{"id":"\#($0)","reachable":true,"units":[\#(units)]}"#
+                }.joined(separator: ",")
+                return reply(request, payload: #"{"hosts":[\#(hosts)]}"#)
             }
             if failing.get() { throw URLError(.timedOut) }
-            return statusReply(request)
+            if request.url?.query?.contains("box-b") == true { return try await right.data(for: request) }
+            return try await left.data(for: request)
         }
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
         await store.connect(serverURL: origin, token: token)
@@ -178,6 +201,23 @@ final class CompanionTests {
         for unit in units { await store.loadOutput(unit) }
         try expectEqual(store.outputs.count, 8)
         try expectNil(store.outputs[units[0]])
+        await left.hold("peek")
+        await right.hold("peek")
+        let other = try UnitReference(host: "box-b", unit: "unit-1")
+        let refused = try UnitReference(host: "box-c", unit: "unit-1")
+        let first = Task { await store.loadOutput(units[1]) }
+        let second = Task { await store.loadOutput(other) }
+        await left.waitFor("peek")
+        await right.waitFor("peek")
+        let retained = store.outputs
+        await store.loadOutput(refused)
+        try expectEqual(store.outputs, retained)
+        try expectEqual(store.outputErrors[refused]?.kind, .server)
+        try await left.release("peek")
+        await first.value
+        try expectNil(store.outputErrors[refused])
+        try await right.release("peek")
+        await second.value
         failing.set(true)
         await store.loadOutput(units[8])
         try expectEqual(store.outputs[units[8]]?.lines, ["Recent output"])

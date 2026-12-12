@@ -21,26 +21,32 @@ final class ReadCoordinator<Kind: Hashable & Sendable, Request: Hashable & Senda
         let ticket: Ticket
         let request: Request
         let task: Task<Void, Never>
+        var scheduled: Bool
         var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     }
 
     private var flights: [Slot: Flight] = [:]
     var loading: Set<Request> { Set(flights.values.map(\.request)) }
 
-    func start(host: String, kind: Kind, request: Request,
+    var isFull: Bool { flights.count >= 2 }
+
+    func start(host: String, kind: Kind, request: Request, scheduled: Bool = false,
                operation: @escaping @MainActor () async -> Void) -> Ticket? {
         let slot = Slot(host: host, kind: kind)
         if let current = flights[slot] {
-            if current.request == request { return current.ticket }
+            if current.request == request {
+                if scheduled { flights[slot]?.scheduled = true }
+                return current.ticket
+            }
             finish(current.ticket, cancel: true)
         }
-        guard flights.count < 2 else { return nil }
+        guard !isFull else { return nil }
         let ticket = Ticket(slot: slot)
         let task = Task { [weak self] in
             if !Task.isCancelled { await operation() }
             self?.finish(ticket, cancel: false)
         }
-        flights[slot] = Flight(ticket: ticket, request: request, task: task)
+        flights[slot] = Flight(ticket: ticket, request: request, task: task, scheduled: scheduled)
         return ticket
     }
 
@@ -72,7 +78,9 @@ final class ReadCoordinator<Kind: Hashable & Sendable, Request: Hashable & Senda
     private func cancelWaiter(_ id: UUID, for ticket: Ticket) {
         guard flights[ticket.slot]?.ticket == ticket else { return }
         flights[ticket.slot]?.waiters.removeValue(forKey: id)?.resume()
-        if flights[ticket.slot]?.waiters.isEmpty == true { finish(ticket, cancel: true) }
+        if let flight = flights[ticket.slot], flight.waiters.isEmpty, !flight.scheduled {
+            finish(ticket, cancel: true)
+        }
     }
 
     private func finish(_ ticket: Ticket, cancel: Bool) {

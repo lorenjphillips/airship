@@ -47,7 +47,18 @@ public final class MobileStore {
     public private(set) var inboxHostErrors: [String: MobileError] = [:]
     public private(set) var notices: [String] = []
     public private(set) var outputs: [UnitReference: PeekData] = [:]
-    public private(set) var outputErrors: [UnitReference: MobileError] = [:]
+    private var cachedOutputErrors: [UnitReference: MobileError] = [:]
+    private var refusedOutput: UnitReference?
+    public var outputErrors: [UnitReference: MobileError] {
+        guard let target = refusedOutput else { return cachedOutputErrors }
+        var errors = cachedOutputErrors
+        if phase != .online || host(target.host)?.acceptsWrites != true {
+            errors[target] = MobileError(.offline, "Output unavailable", hint: "Refresh after the host reconnects.")
+        } else if reads.isFull {
+            errors[target] = MobileError(.server, "Other reads are in progress. Refresh again shortly.")
+        }
+        return errors
+    }
     public var loadingOutputs: Set<UnitReference> { reads.loading }
     public private(set) var capabilities: Set<MobileCapability> = []
     private var staleOutputs: Set<UnitReference> = []
@@ -208,7 +219,7 @@ public final class MobileStore {
         let snapshot = await Self.snapshot(client)
         guard generation == ticket, !Task.isCancelled, isForeground else { return }
         apply(snapshot)
-        if let selectedUnit { _ = requestOutput(selectedUnit) }
+        if let selectedUnit { _ = requestOutput(selectedUnit, scheduled: true) }
     }
 
     public func availability(of feature: MobileCapability, on hostID: String? = nil) -> Availability {
@@ -251,29 +262,31 @@ public final class MobileStore {
         if let ticket = requestOutput(target) { await reads.wait(for: ticket) }
     }
 
-    private func requestOutput(_ target: UnitReference) -> Reads.Ticket? {
-        guard isEstablished, isForeground, phase == .online, let client, !Task.isCancelled,
-              host(target.host)?.acceptsWrites == true, unit(target) != nil else { return nil }
+    private func requestOutput(_ target: UnitReference, scheduled: Bool = false) -> Reads.Ticket? {
+        guard isEstablished, isForeground, !Task.isCancelled, unit(target) != nil else { return nil }
+        guard phase == .online, let client, host(target.host)?.acceptsWrites == true else {
+            if !scheduled { refusedOutput = target }
+            return nil
+        }
         let current = generation
-        let ticket = reads.start(host: target.host, kind: .peek, request: target) { [weak self] in
+        let ticket = reads.start(host: target.host, kind: .peek, request: target, scheduled: scheduled) { [weak self] in
             let result = await Self.capture { try await client.peek(target) }
             guard let self, !Task.isCancelled, self.generation == current, self.unit(target) != nil else { return }
+            self.refusedOutput = nil
             self.retainOutput(target)
             switch result {
             case .success(let output):
                 self.outputs[target] = output.value
                 self.staleOutputs.remove(target)
-                self.outputErrors[target] = output.partial.map {
+                self.cachedOutputErrors[target] = output.partial.map {
                     MobileError(.server, $0.message ?? "Output is incomplete", hint: $0.hint, code: $0.code)
                 }
             case .failure(let error):
-                self.outputErrors[target] = error
+                self.cachedOutputErrors[target] = error
             }
         }
-        if ticket == nil {
-            retainOutput(target)
-            outputErrors[target] = MobileError(.server, "Other reads are in progress. Refresh again shortly.")
-        }
+        if ticket == nil { refusedOutput = target }
+        else if refusedOutput == target { refusedOutput = nil }
         return ticket
     }
 
@@ -283,7 +296,7 @@ public final class MobileStore {
         if recentOutputs.count > 8 {
             let oldest = recentOutputs.removeFirst()
             outputs[oldest] = nil
-            outputErrors[oldest] = nil
+            cachedOutputErrors[oldest] = nil
             staleOutputs.remove(oldest)
         }
     }
@@ -382,7 +395,8 @@ public final class MobileStore {
         recentOutputs = []
         staleOutputs = []
         outputs = [:]
-        outputErrors = [:]
+        cachedOutputErrors = [:]
+        refusedOutput = nil
         writeStates = [:]
         drafts = [:]
         acknowledgedAnswers = []
@@ -422,6 +436,7 @@ public final class MobileStore {
 
     private func apply(_ snapshot: Snapshot) {
         notices = []
+        refusedOutput = nil
         switch snapshot.status {
         case .success(let result):
             capabilities = result.capabilities
