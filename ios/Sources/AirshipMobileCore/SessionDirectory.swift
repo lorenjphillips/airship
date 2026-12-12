@@ -5,6 +5,7 @@ public struct SessionDirectory: Sendable {
     public let sections: [SessionSection]
     public let blocked: [SessionItem]
     private let units: [UnitReference: UnitStatus]
+    private let aliases: [String: UnitReference]
     private let inventory: [String: HostStatus]
 
     init(_ hosts: [HostStatus] = []) {
@@ -17,6 +18,12 @@ public struct SessionDirectory: Sendable {
         let rows = sections.flatMap { $0.sessions + $0.lanes }
         blocked = rows.filter { $0.unit.blocked != nil || $0.unit.activity == "needs_you" }
         units = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.unit) })
+        var aliases: [String: UnitReference] = [:]
+        for row in rows {
+            aliases[row.id.id] = row.id
+            aliases["\(row.id.host):\(row.id.unit)"] = row.id
+        }
+        self.aliases = aliases
         inventory = Dictionary(uniqueKeysWithValues: sections.compactMap {
             guard case .host(let id) = $0.id else { return nil }
             return (id, $0.host)
@@ -25,6 +32,11 @@ public struct SessionDirectory: Sendable {
 
     public func host(_ id: String) -> HostStatus? { inventory[id] }
     public func unit(_ target: UnitReference) -> UnitStatus? { units[target] }
+    func session(named name: String, on host: String) -> UnitReference? {
+        let key = name.hasPrefix(host + ":") ? name : "\(host):\(name)"
+        guard let ref = aliases[key], ref.host == host else { return nil }
+        return ref
+    }
 }
 
 public struct SessionItem: Identifiable, Sendable {

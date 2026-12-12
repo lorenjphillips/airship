@@ -1,6 +1,11 @@
 import Foundation
 
 extension KeyedDecodingContainer {
+    func decodeIfPresent(_ type: DecisionAction.Type, forKey key: Key) throws -> DecisionAction? {
+        guard contains(key), (try? decodeNil(forKey: key)) != true else { return nil }
+        return (try? decode(type, forKey: key)) ?? DecisionAction()
+    }
+
     func decodeIfPresent<T: Decodable>(_ type: T.Type, forKey key: Key) throws -> T? {
         try? decode(type, forKey: key)
     }
@@ -171,20 +176,49 @@ public struct UnitStatus: Codable, Equatable, Sendable {
 public struct Blocked: Codable, Equatable, Sendable {
     public var kind: String?
     public var text: String?
+    public var account: String?
+    public var until: Double?
+    public var since: Double?
 }
 
 public struct Asker: Codable, Equatable, Sendable {
     public var kind: String?
     public var unit: String?
     public var label: String?
+    public var caller_host: String?
+    public var via_unit: String?
     public var displayName: String { unit ?? label ?? "Unknown asker" }
+}
+
+public struct DecisionAction: Codable, Equatable, Sendable {
+    struct Report: Codable, Equatable, Sendable {
+        struct Check: Codable, Equatable, Sendable {
+            var id: String?
+            var level: String?
+            var title: String?
+            var detail: String?
+            var remedy: String?
+        }
+        var verdict: String?
+        var checks: [Check]?
+    }
+    var kind: String?
+    var host_id: String?
+    var ssh: String?
+    var runs: String?
+    var check: Report?
+    public var summary: String?
+    public var error: WireError?
 }
 
 public struct Decision: Codable, Equatable, Sendable {
     public var id: String?
     public var host: String?
     public var asker: Asker?
+    public var asker_live: Bool?
     public var created: Double?
+    public var age_s: Double?
+    public var action: DecisionAction?
     public var status: String?
     public var question: String?
     public var recommendation: String?
@@ -192,6 +226,7 @@ public struct Decision: Codable, Equatable, Sendable {
     public var context: String?
     public var answer: String?
     public var moving_to: String?
+    public var moving_from_status: String?
     public var delivery_pending: Bool?
     public var delivery_hint: String?
 
@@ -199,12 +234,16 @@ public struct Decision: Codable, Equatable, Sendable {
         guard let host, let id else { return nil }
         return try? DecisionReference(host: host, decisionID: id)
     }
-    public var isOpen: Bool { status == "open" }
+    public var deliveryUnknown: Bool {
+        delivery_pending == true || status == "delivery_unknown" || moving_from_status == "delivery_unknown"
+    }
+    public var isOpen: Bool { status == "open" && !deliveryUnknown && moving_to == nil }
+    public var acceptsText: Bool { isOpen && action == nil }
     public var deliveryLabel: String {
-        if status == "delivery_unknown" {
+        if deliveryUnknown {
             return delivery_pending == true ? "Confirming answer…" : "Check Terminal"
         }
-        return status == "moving" ? "Moving · answer after arrival" : "Unavailable"
+        return status == "moving" || moving_to != nil ? "Moving · wait for arrival" : "Unavailable"
     }
 }
 

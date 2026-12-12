@@ -95,7 +95,7 @@ struct SessionDirectoryTests {
         try expectFalse(state.expanded(.lanes(second.id)))
         try expectEqual(state.visible(first.sessions).map(\.id), [root])
         try expectEqual(directory.blocked.map(\.id), [child])
-        try expectEqual(store.needsCount, 3)
+        try expectEqual(store.needsCount, 4)
         let task = try require(first.sessions.first { $0.id.unit == "build-search" })
         try expectTrue(await store.send(to: task.id, text: "Please continue"))
         await store.loadOutput(task.id)
