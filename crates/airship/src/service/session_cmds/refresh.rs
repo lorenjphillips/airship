@@ -85,8 +85,11 @@ pub(super) async fn refresh(
         if current.in_place {
             return Err(error("no_refresh_cap", "In-place sessions cannot refresh"));
         }
-        if current.refresh.is_some() || current.cooldown_until > now() {
-            return Err(error("busy", "Refresh in progress or cooling down"));
+        if current.refresh.is_some() {
+            return Err(failure(storage::Error::InvalidRequest("refresh_active")));
+        }
+        if current.cooldown_until > now() {
+            return Err(failure(storage::Error::InvalidRequest("refresh_cooling")));
         }
     }
     let context = service
@@ -194,6 +197,21 @@ pub(super) async fn refresh(
             None,
         ));
     }
+    let operation = match reply {
+        Reply::Intent(operation) => operation,
+        Reply::Complete { operation, result } => {
+            return Ok((result, Some(units::receipt(service, operation).await?)));
+        }
+        _ => return Err(error("internal", "refresh admission unavailable")),
+    };
+    let uncertain = |cause: ErrorRecord| {
+        let mut failure = error(
+            "operation_outcome_unknown",
+            "Refresh was recorded but handoff delivery is unconfirmed",
+        );
+        failure.details = json!({"operation_id":operation,"cause":cause.code,"inspect":format!("airship operation show {operation}")});
+        failure
+    };
     let send = input(&request, true);
     let (result, receipt) = delivery::dispatch(
         service,
@@ -204,13 +222,16 @@ pub(super) async fn refresh(
             issued_at: key.issued_at,
         }),
     )
-    .await?;
+    .await
+    .map_err(uncertain)?;
     let mut next = cycle.clone();
     next.phase = "handoff".into();
     next.operation = receipt
         .as_ref()
         .and_then(|receipt| receipt.delivery.clone());
-    transition_refresh(service, &saved, &cycle, Some(next), 0).await?;
+    transition_refresh(service, &saved, &cycle, Some(next), 0)
+        .await
+        .map_err(uncertain)?;
     Ok((
         json!({"unit":format!("{}:{}",saved.host,saved.name),"mode":"handoff","phase":"handoff","delivery":result}),
         receipt,

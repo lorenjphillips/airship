@@ -444,12 +444,20 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                         if current.in_place || !unit.spec.capabilities.contains("refresh") {
                             return Err(Error::InvalidRequest("no_refresh_cap"));
                         }
-                        if !unit.accepts_change(args)
-                            || current.refresh.is_some()
-                            || matches!(mutation.action, Action::Refresh(_) if current.cooldown_until > now)
-                            || matches!(mutation.action, Action::Auto(enabled) if enabled != current.disabled)
-                        {
+                        if !unit.accepts_change(args) {
                             return Err(Error::RevisionChanged);
+                        }
+                        if current.refresh.is_some() {
+                            return Err(Error::InvalidRequest("refresh_active"));
+                        }
+                        match mutation.action {
+                            Action::Refresh(_) if current.cooldown_until > now => {
+                                return Err(Error::InvalidRequest("refresh_cooling"));
+                            }
+                            Action::Auto(enabled) if enabled != current.disabled => {
+                                return Err(Error::InvalidRequest("auto_unchanged"));
+                            }
+                            _ => {}
                         }
                     }
                     prior_phase = Some(unit.phase.clone());

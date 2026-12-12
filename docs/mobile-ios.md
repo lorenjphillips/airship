@@ -226,10 +226,14 @@ handoff pending. In Xcode, inspect the current token count, limit, cooldown, dis
 reasons, confirmation and cancellation on a narrow display and with VoiceOver.
 
 The [refresh and auto permissions](mobile.md#request-contract) work independently.
-Both controls require a current idle session. A refresh cooldown blocks manual refresh
-while leaving nudge settings available. A queued or sent request does not establish
-completion. Check the status phase and queue. If delivery is uncertain, inspect the
-Mac before acknowledging the result. The phone never retries the change automatically.
+The phone requires an idle session for both controls. The service checks idleness
+for manual refresh. A cooldown blocks refresh while leaving nudge settings available.
+In Xcode, test with the phone clock ahead of and behind the Mac. The phone compares
+the deadline with its own clock, and the Mac enforces the actual cooldown.
+
+A queued or sent request does not establish completion. Check the status phase and
+queue. If delivery is uncertain, inspect the Mac before acknowledging the result.
+The phone never retries the change automatically.
 
 ### Requests and delivery
 

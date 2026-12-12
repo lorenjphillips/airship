@@ -70,6 +70,16 @@ fn failure(failure: storage::Error) -> ErrorRecord {
         storage::Error::InvalidRequest("no_refresh_cap") => {
             error("no_refresh_cap", "Session does not support context changes")
         }
+        storage::Error::InvalidRequest("auto_unchanged") => error(
+            "busy",
+            "Automatic nudges are already in the requested state",
+        ),
+        storage::Error::InvalidRequest("refresh_active") => {
+            error("busy", "A context refresh is already in progress")
+        }
+        storage::Error::InvalidRequest("refresh_cooling") => {
+            error("busy", "Context refresh is cooling down")
+        }
         storage::Error::InvalidRequest("unit_exists") => {
             error("already_exists", "unit name is already in use")
         }

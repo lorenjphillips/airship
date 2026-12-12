@@ -102,7 +102,7 @@ extension MobileStore {
         case .context(let target), .settings(let target), .interrupt(let target), .queue(let target):
             return unit(target) != nil
         case .send(let source): return drafts[key] != nil || conversation(for: source.target) == source
-        case .answer, .dialog: return true
+        case .answer, .dialog, .lane, .start: return true
         }
     }
 

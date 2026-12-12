@@ -238,11 +238,64 @@ fn guarded_auto_checks_the_current_launch_capability_and_state() -> Result<()> {
     identical.action = Action::Auto(true);
     assert!(matches!(
         submit(&mut db, &identical),
-        Err(Error::RevisionChanged)
+        Err(Error::InvalidRequest("auto_unchanged"))
     ));
     assert!(!state(&db, &unit.id)?.disabled);
     assert!(matches!(submit(&mut db, &change)?, Reply::Complete { .. }));
     assert!(state(&db, &unit.id)?.disabled);
+    Ok(())
+}
+
+#[test]
+fn guarded_refresh_rejects_cooldown_and_active_cycles() -> Result<()> {
+    let (mut db, mut unit) = database()?;
+    unit.spec.capabilities.insert("refresh".into());
+    db.execute(
+        "UPDATE units SET spec=?1",
+        [serde_json::to_string(&unit.spec)?],
+    )?;
+    apply(
+        &mut db,
+        Request::Refresh {
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            expected: None,
+            cycle: None,
+            cooldown_until: 1001,
+        },
+        1000,
+    )?;
+    let submit = |db: &mut Connection, now| {
+        let saved = super::super::store::snapshot(db)?.units.remove(0);
+        let mut change = mutation(
+            &saved,
+            Action::Refresh(Cycle {
+                id: "fixture".into(),
+                launch: saved.launch_id.clone(),
+                session: saved.session_id.clone(),
+                phase: "handoff_intent".into(),
+                started: now,
+                operation: None,
+                handoff: String::new(),
+                handoff_before: None,
+                asks: 0,
+            }),
+        )?;
+        change.command = "refresh".into();
+        change.payload = serde_json::json!({"arguments":{"target":saved.id,"launch_id":saved.launch_id,
+            "conversation_revision":saved.conversation_revision.to_string()}});
+        apply(db, Request::Mutate(Box::new(change)), now)
+    };
+    assert!(matches!(
+        submit(&mut db, 1000),
+        Err(Error::InvalidRequest("refresh_cooling"))
+    ));
+    assert!(state(&db, &unit.id)?.refresh.is_none());
+    assert!(matches!(submit(&mut db, 1001)?, Reply::Intent(_)));
+    assert!(matches!(
+        submit(&mut db, 1002),
+        Err(Error::InvalidRequest("refresh_active"))
+    ));
     Ok(())
 }
 
