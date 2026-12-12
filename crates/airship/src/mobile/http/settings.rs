@@ -44,11 +44,11 @@ pub(super) fn arguments(
             if !provider.is_empty() && !secrets::valid_id(&provider) {
                 return Err(invalid());
             }
-            args["model"] = choice(model)?;
+            args["model"] = choice(model, 256)?;
             args["provider"] = json!(provider);
         }
         if let Some(effort) = fields.remove("effort") {
-            args["effort"] = choice(effort)?;
+            args["effort"] = choice(effort, 256)?;
         }
         if let Some(limit) = fields.remove("ctx_limit") {
             config::models::Limit::parse(&limit).map_err(|_| invalid())?;
@@ -62,8 +62,12 @@ pub(super) fn arguments(
     Ok(args)
 }
 
-fn choice(value: String) -> Result<Value, Failure> {
-    if value.trim().is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
+pub(super) fn choice(value: String, limit: usize) -> Result<Value, Failure> {
+    if value.trim().is_empty()
+        || value.trim_start().starts_with('-')
+        || value.len() > limit
+        || value.chars().any(char::is_control)
+    {
         return Err(Failure::refused(400));
     }
     Ok(json!(value))
@@ -122,6 +126,8 @@ mod tests {
                 ("interrupt", "no"),
                 ("account", "other"),
                 ("ctx_limit", "0"),
+                ("model", "--x"),
+                ("effort", "-x"),
             ] {
                 let mut bad = body.clone();
                 bad[key] = json!(value);

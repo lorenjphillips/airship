@@ -51,6 +51,7 @@ public enum MobileCapability: String, Codable, Sendable {
     case queueWrite = "queue-write"
     case foldersRead = "folders-read"
     case frameworkRead = "framework-read"
+    case start
     case launchRead = "launch-read"
     case historyRead = "history-read", historyResume = "history-resume"
     case sessionTitle = "session-title", sessionRestart = "session-restart"

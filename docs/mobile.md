@@ -92,6 +92,30 @@ the service's normal authorization, deadline and response size limits.
 
 The bridge has no history deletion route.
 
+## Start a thread
+
+`--enable start` lets every bearer launch interactive sessions on a selected host,
+including with Full Access when that is the host policy. Read groups grant no
+start permission. Each `POST /v1/start` submits one `start` through the service.
+The service checks authorization, runtime settings, folder and capacity.
+
+```json
+{"host":"box-a","role":"agent","cwd":"~/Garden","idle":"yes","request_id":"0123456789abcdef0123456789abcdef"}
+```
+
+Use one inventory host, `agent` or `orchestrator`, and the same path syntax and
+byte limit as [folder browsing](#folder-browsing). Supply exactly one of
+`"idle":"yes"` or a nonblank `prompt` of up to 16 KiB, sent verbatim. Optional
+strings are `worktree` (only `yes`), `runtime`, matching `runtime:name` in `account`,
+`tier`, `model`, `provider` with a model (empty for native) and `effort`.
+The [schema](../crates/airship-protocol/data/schemas/mobile.json) lists limits.
+No other fields or query parameters are accepted.
+
+Generate 32 lowercase hex digits per request. The bridge derives the unit name
+`thread-<request_id>`. The service can return the original unit for a repeated ID
+even if arguments change. Never reuse an ID for a different launch or retry
+automatically. Check status and the host after an uncertain result.
+
 ## Launch snapshots
 
 `--enable launch-read` grants every bearer access to these additional GET requests.

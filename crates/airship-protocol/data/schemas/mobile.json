@@ -167,6 +167,27 @@
       ],
       "additionalProperties": false
     },
+    "request_start": {
+      "type": "object", "additionalProperties": false,
+      "description": "Limits count UTF-8 bytes. No controls outside the prompt. Account must match runtime. The bridge names the unit thread- followed by request_id.",
+      "required": ["host","role","cwd","request_id"],
+      "oneOf": [{"required":["idle"]},{"required":["prompt"]}],
+      "dependentRequired": {"account":["runtime"],"provider":["model"]},
+      "properties": {
+        "host": {"$ref":"#/$defs/snapshot_host_id"},
+        "role": {"enum":["agent","orchestrator"]},
+        "cwd": {"$ref":"#/$defs/query_folders/properties/path"},
+        "request_id": {"type":"string","pattern":"^[0-9a-f]{32}$"},
+        "idle": {"const":"yes"}, "worktree": {"const":"yes"},
+        "prompt": {"$ref":"#/$defs/request_answer/properties/text"},
+        "runtime": {"type":"string","pattern":"^(?!(?:none|auto|all)$)[a-z0-9][a-z0-9-]{0,31}$"},
+        "account": {"type":"string","pattern":"^[a-z0-9][a-z0-9-]{0,31}:[a-z0-9][a-z0-9-]{0,23}$"},
+        "tier": {"type":"string","pattern":"^[A-Za-z0-9_-]{1,64}$"},
+        "model": {"type":"string","minLength":1,"maxLength":1024,"pattern":"^(?!\\s*-)(?=[\\s\\S]*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"},
+        "provider": {"type":"string","pattern":"^[a-z0-9-]{0,32}$"},
+        "effort": {"type":"string","minLength":1,"maxLength":64,"pattern":"^(?!\\s*-)(?=[\\s\\S]*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"}
+      }
+    },
     "request_resume": {
       "type": "object", "additionalProperties": false, "required": ["host", "id", "name"],
       "properties": {
@@ -245,9 +266,9 @@
         "target": {"$ref":"#/$defs/request_conversation_send/properties/target"},
         "launch_id": {"$ref":"#/$defs/request_conversation_send/properties/launch_id"},
         "conversation_revision": {"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"},
-        "model": {"type":"string","minLength":1,"maxLength":256},
+        "model": {"type":"string","minLength":1,"maxLength":256,"pattern":"^(?!\\s*-)(?=[\\s\\S]*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"},
         "provider": {"type":"string","pattern":"^[a-z0-9-]{0,32}$"},
-        "effort": {"type":"string","minLength":1,"maxLength":256},
+        "effort": {"type":"string","minLength":1,"maxLength":256,"pattern":"^(?!\\s*-)(?=[\\s\\S]*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"},
         "ctx_limit": {"type":"string","description":"Valid service context limit."},
         "apply": {"enum":["idle","now"]}, "interrupt": {"const":"yes"}
       },
@@ -325,6 +346,7 @@
         "folders-read",
         "framework-read",
         "lane",
+        "start",
         "queue-write",
         "live-settings",
         "session-title",
@@ -783,6 +805,7 @@
       "command": "send"
     },
     "GET /v1/history?host=ID": {"group":"history-read","command":"history ls --host ID --limit 100 --json"},
+    "POST /v1/start": {"group":"start","request":"#/$defs/request_start","command":"start"},
     "POST /v1/history/resume": {"group":"history-resume","request":"#/$defs/request_resume","command":"history resume"},
     "POST /v1/set": {"group":"live-settings","request":"#/$defs/request_set","command":"set"},
     "POST /v1/restart": {"group":"live-settings","request":"#/$defs/request_restart","command":"restart"},

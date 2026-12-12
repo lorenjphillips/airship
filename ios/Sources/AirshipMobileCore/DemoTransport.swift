@@ -4,9 +4,11 @@ public actor DemoTransport: HTTPTransport {
     private var interrupted = false
     private var queue: QueueSnapshot?
     private var queueTarget: String?
-    private var resumed: [UnitStatus] = []
     private var lanes: [UnitStatus] = []
+    private var usedSlots: Int { 3 + lanes.count + starts.count }
     private var archived: RecentArchive?
+    private var added: [UnitStatus] = []
+    private var starts: [String: UnitStatus] = [:]
     private var changed: UnitStatus?
     private var offline = false
     private let dialogID = "u-abcdef0123456789abcdef0123456789"
@@ -78,7 +80,7 @@ public actor DemoTransport: HTTPTransport {
             let fields = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
             guard fields["host"] == "workshop", fields["role"] == "inspect", let ref = fields["ref"],
                   fields["tier"] == "review", ref.range(of: #"^[0-9]+\z"#, options: .regularExpression) != nil,
-                  lanes.count < 3 else { return try notFound(request, command: command) }
+                  usedSlots < 6 else { return try notFound(request, command: command) }
             let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
             var lane = UnitStatus(unit_id: "u-" + id, launch_id: id, process_kind: "runner",
                                   name: "inspect-" + id.prefix(8), title: "Inspect PR #" + ref, host: "workshop",
@@ -87,6 +89,8 @@ public actor DemoTransport: HTTPTransport {
             lane.model = fields["model"]
             lanes.append(lane)
             return try response(request, command: command, data: ["unit": JSONSerialization.jsonObject(with: JSONEncoder().encode(lane))])
+        case ("POST", "/v1/start"):
+            return try start(request)
         case ("GET", "/v1/roles"):
             return try response(request, command: "role ls", data: ["roles": [
                 ["name": "planner", "kind": "orchestrator", "default_tier": "review", "runtime": "stub"],
@@ -112,7 +116,7 @@ public actor DemoTransport: HTTPTransport {
             }
             let host: [String: Any] = ["host": "workshop", "reachable": true, "accepts": ["agent", "orchestrator", "lane"],
                                        "roster_at": Date().timeIntervalSince1970,
-                                       "capacity": ["slots": 6, "used": 3], "agents": agents]
+                                       "capacity": ["slots": 6, "used": usedSlots], "agents": agents]
             return try response(request, command: command, data: ["hosts": [host], "truncated_hosts": []])
         case ("GET", "/v1/folders"):
             guard let url = request.url, let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems,
@@ -285,9 +289,9 @@ public actor DemoTransport: HTTPTransport {
         } else if let changed, let row = hosts[index].units?.firstIndex(where: { $0.unit_id == dialogID }) {
             hosts[index].units?[row] = changed
         }
-        hosts[index].units?.append(contentsOf: resumed)
+        hosts[index].units?.append(contentsOf: added)
         hosts[index].units?.append(contentsOf: lanes)
-        hosts[index].capacity?.used = 3 + lanes.count
+        hosts[index].capacity?.used = usedSlots
         status.data?.hosts = hosts
         return status
     }
@@ -324,7 +328,11 @@ public actor DemoTransport: HTTPTransport {
             ]
         } else {
             let after = field("after").flatMap(Int.init)
-            if after == nil {
+            if after == nil, let id = unit.session_id, starts[id] != nil {
+                if let prompt = unit.last_message {
+                    page.events = [.init(id: "first", kind: "user", text: prompt)]
+                }
+            } else if after == nil {
                 let tool = TranscriptTool(title: "Edit garden filter", input: .string("Garden.swift"), status: "ok",
                                           result: .init(text: "Saved", diff: "-name.contains(query)\n+name.localizedCaseInsensitiveContains(query)", exit: 0))
                 page.before = "start"
@@ -341,6 +349,30 @@ public actor DemoTransport: HTTPTransport {
         }
         let data = try JSONSerialization.jsonObject(with: JSONEncoder().encode(page)) as? [String: Any]
         return try response(request, command: "transcript", data: data)
+    }
+
+    private func start(_ request: URLRequest) throws -> HTTPResult {
+        let fields = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+        guard let key = fields["request_id"], let role = fields["role"], fields["host"] == "workshop",
+              ["agent", "orchestrator"].contains(role), let path = fields["cwd"] else {
+            return try notFound(request, command: "start")
+        }
+        if starts[key] == nil {
+            guard usedSlots < 6 else {
+                return try response(request, command: "start", error: ["kind":"no_capacity","message":"No slots available"])
+            }
+            let id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            let unit = UnitStatus(unit_id: "u-" + id, launch_id: id, conversation_revision: 0, session_id: key,
+                                  process_kind: "session", dir: path, owns_worktree: fields["worktree"] == "yes",
+                                  name: "thread-" + key, host: "workshop", role: role, runtime: "stub",
+                                  activity: fields["prompt"] == nil ? "idle" : "working", last_message: fields["prompt"],
+                                  permissions: Permissions(mode: "ask"), model: fields["model"], provider: fields["provider"],
+                                  effort: fields["effort"], account: fields["account"])
+            starts[key] = unit
+            added.append(unit)
+        }
+        let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(starts[key]))
+        return try response(request, command: "start", data: ["unit": object])
     }
 
     private func history(_ request: URLRequest) throws -> HTTPResult {
@@ -366,7 +398,7 @@ public actor DemoTransport: HTTPTransport {
         let unit = UnitStatus(unit_id: "u-" + id, launch_id: id, conversation_revision: 0, session_id: session,
                               process_kind: "session", dir: record.cwd, name: name, title: record.title,
                               host: "workshop", role: "agent", runtime: "stub", activity: "idle")
-        resumed.append(unit)
+        added.append(unit)
         return try response(request, command: command, data: ["unit": try JSONSerialization.jsonObject(with: JSONEncoder().encode(unit))])
     }
 

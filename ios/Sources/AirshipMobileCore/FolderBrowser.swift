@@ -86,6 +86,8 @@ extension MobileStore {
     }
 
     public func editThread(_ edit: NewThreadDraft.Edit) {
+        guard !startingThread else { return }
+        cancelStart()
         let now = Date().timeIntervalSince1970
         switch edit {
         case .host, .folder:

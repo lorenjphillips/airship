@@ -3,7 +3,7 @@ import Foundation
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
         case roles, tiers, status, decisions, peek, dialog, transcript, send, answer, usage, providers, projects
-        case folders
+        case folders, start
         case history, resume = "history/resume"
         case launchOptions = "launch-options"
         case launchAccounts = "accounts"
@@ -39,7 +39,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         }
     }
     let expectedHost: String?
-    var startsSession: Bool { operation == .resume || operation == .lane }
+    var startsSession: Bool { operation == .resume || operation == .lane || operation == .start }
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
@@ -47,7 +47,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         case .roles, .tiers, .launchOptions, .projects, .launchAccounts: false
         case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
         case .interrupt, .resume, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
-        case .lane, .sessionTitle, .sessionRestart, .sessionStop, .sessionClose: true
+        case .start, .lane, .sessionTitle, .sessionRestart, .sessionStop, .sessionClose: true
         }
     }
 
@@ -305,6 +305,10 @@ extension CompanionRequest where Payload == HistoryList {
 }
 
 extension CompanionRequest where Payload == LaunchReceipt {
+    static func start(_ review: StartReview) -> Self {
+        Self(.start, body: review.body, host: review.folder.host)
+    }
+
     static func lane(_ review: LaneReview) -> Self {
         Self(.lane, body: review.body, host: review.draft.host)
     }

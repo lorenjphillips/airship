@@ -35,6 +35,10 @@ public final class MobileStore {
         return errors
     }
     public var loadingOutputs: Set<UnitReference> { reads.loadingOutputs }
+    public internal(set) var startReview: StartReview?
+    public internal(set) var startedThread: UnitReference?
+    var startAttempt: StartReview?
+    var startReceipt: UnitStatus?
     public internal(set) var threadDraft = NewThreadDraft()
     public var laneDraft = LaneDraft()
     public internal(set) var laneReview: LaneReview?
@@ -387,6 +391,10 @@ public final class MobileStore {
         }
     }
 
+    func finishStart(confirmed: Bool) {
+        writeStates[.start] = confirmed ? nil : WriteKey.start.unconfirmed()
+    }
+
     private func retire() {
         laneReview = nil
         launchedLane = nil
@@ -397,6 +405,7 @@ public final class MobileStore {
         stoppedSession = nil
         settings = nil
         dismissDialog()
+        retireStart()
         takeover = nil
         invalidateComposer(reset: true)
         generation = UUID()
@@ -415,6 +424,7 @@ public final class MobileStore {
 
     private func clearSnapshot() {
         laneDraft = LaneDraft()
+        startAttempt = nil
         threadDraft = NewThreadDraft()
         folders = FolderBrowser()
         transcripts.clear()
@@ -455,22 +465,6 @@ public final class MobileStore {
                 await self?.refresh()
             }
         }
-    }
-
-    private struct Snapshot: Sendable {
-        let status: Result<ReadResult<StatusData>, MobileError>
-        let decisions: Result<ReadResult<DecisionsData>, MobileError>
-    }
-
-    nonisolated private static func capture<T: Sendable>(_ operation: @Sendable () async throws -> T) async -> Result<T, MobileError> {
-        do { return .success(try await operation()) }
-        catch { return .failure(error as? MobileError ?? MobileError(.offline, "Server unavailable")) }
-    }
-
-    nonisolated private static func snapshot(_ client: MobileClient) async -> Snapshot {
-        async let status = capture { try await client.status() }
-        async let decisions = capture { try await client.decisions() }
-        return await Snapshot(status: status, decisions: decisions)
     }
 
     private func apply(_ snapshot: Snapshot) {
@@ -568,6 +562,7 @@ public final class MobileStore {
                 writeStates[.lane] = nil
             } else { writeStates[.lane] = WriteKey.lane.unconfirmed() }
         }
+        reconcileStart()
         switch snapshot.decisions {
         case .success(let result):
             var next = result.value.decisions ?? []
