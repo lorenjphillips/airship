@@ -10,10 +10,10 @@ struct NeedsYouView: View {
     let store: MobileStore
     let showConnection: () -> Void
     @State private var selection: NeedsSelection?
-
-    private var blocked: [SessionItem] { store.directory.blocked }
+    @State private var query = ""
 
     var body: some View {
+        let inbox = store.inbox(matching: query)
         NavigationSplitView {
             List(selection: $selection) {
                 if let issue = store.inboxError {
@@ -27,44 +27,33 @@ struct NeedsYouView: View {
                         }
                     }
                 }
-                if !store.decisions.isEmpty {
-                    Section("Decisions") {
-                        ForEach(Array(store.decisions.enumerated()), id: \.offset) { _, decision in
-                            if let reference = decision.reference {
-                                NavigationLink(value: NeedsSelection.decision(reference)) {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Text(decision.question ?? "Decision").font(.headline)
-                                        Text("\(decision.asker?.displayName ?? "Unknown asker") · \(reference.host)")
-                                            .font(.caption).foregroundStyle(MobilePalette.secondary)
-                                        if !decision.isOpen {
-                                            Text(decision.deliveryLabel)
-                                                .font(.caption).foregroundStyle(MobilePalette.warning)
-                                        }
-                                    }.padding(.vertical, 6)
-                                }
-                            } else {
-                                Text(decision.question ?? "Decision unavailable").foregroundStyle(MobilePalette.secondary)
-                            }
-                        }
-                    }
-                    .listRowBackground(MobilePalette.surface)
-                }
-                if !blocked.isEmpty {
-                    Section("Sessions") {
-                        ForEach(blocked) { item in
+                cards(inbox.asks, title: "Operator asks")
+                cards(inbox.proposals, title: "Proposals · Review on Mac")
+                if !inbox.blocked.isEmpty {
+                    Section("Runtime blockers") {
+                        ForEach(inbox.blocked) { item in
                             NavigationLink(value: NeedsSelection.session(item.id)) {
-                                SessionRow(unit: item.unit, host: item.id.host, stale: store.phase != .online || store.host(item.id.host)?.acceptsWrites != true)
+                                VStack(alignment: .leading) {
+                                    SessionRow(unit: item.unit, host: item.id.host, stale: store.phase != .online || store.host(item.id.host)?.acceptsWrites != true)
+                                    if let blocked = item.unit.blocked {
+                                        Text(blocked.title).font(.subheadline).foregroundStyle(MobilePalette.warning)
+                                        if let age = blocked.age() { Text(age).font(.caption) }
+                                    }
+                                }
                             }
                         }
                     }
                     .listRowBackground(MobilePalette.surface)
                 }
-                if store.decisions.isEmpty, blocked.isEmpty, store.inboxError == nil, store.inboxHostErrors.isEmpty {
+                if inbox.isEmpty, store.needsCount > 0 {
+                    ContentUnavailableView.search(text: query)
+                } else if store.needsCount == 0, store.inboxError == nil, store.inboxHostErrors.isEmpty {
                     ContentUnavailableView("Nothing needs you", systemImage: "checkmark.circle", description: Text("Decisions appear here when your sessions need an answer."))
                 }
             }
             .scrollContentBackground(.hidden).background(MobilePalette.sidebar)
             .navigationTitle("Needs you")
+            .searchable(text: $query, prompt: "Search Needs you")
             .refreshable { await store.refresh() }
             .toolbar { ToolbarItem(placement: .topBarTrailing) { ConnectionButton(action: showConnection) } }
         } detail: {
@@ -77,6 +66,33 @@ struct NeedsYouView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+    }
+
+    @ViewBuilder
+    private func cards(_ items: [DecisionCard], title: String) -> some View {
+        if !items.isEmpty {
+            Section {
+                ForEach(items) { card in
+                    let decision = card.decision
+                    if let reference = card.reference {
+                        NavigationLink(value: NeedsSelection.decision(reference)) {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text(decision.question ?? decision.action?.title ?? "Decision").font(.headline)
+                                Text(card.attribution).font(.caption).foregroundStyle(MobilePalette.secondary)
+                                if !decision.isOpen {
+                                    Text(decision.deliveryLabel).font(.caption).foregroundStyle(MobilePalette.warning)
+                                } else if store.writeStates[.answer(reference)]?.isUncertain == true {
+                                    Text("Check delivery").font(.caption).foregroundStyle(MobilePalette.warning)
+                                }
+                            }.padding(.vertical, 6)
+                        }
+                    } else {
+                        Text(decision.question ?? "Decision unavailable").foregroundStyle(MobilePalette.secondary)
+                    }
+                }
+            } header: { Text(title) }
+            .listRowBackground(MobilePalette.surface)
+        }
     }
 }
 
@@ -93,78 +109,42 @@ private struct DecisionDetail: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
-                if let decision = store.decision(target) {
+                if let card = store.card(for: target) {
+                    let decision = card.decision
                     VStack(alignment: .leading, spacing: 8) {
-                        Text(decision.question ?? "Decision").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
-                        Text("\(decision.asker?.displayName ?? "Unknown asker") · \(target.host)")
-                            .font(.subheadline).foregroundStyle(MobilePalette.secondary)
+                        Text(decision.question ?? "Decision").font(.title2.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader).textSelection(.enabled)
+                        Text(card.attribution).font(.subheadline).foregroundStyle(MobilePalette.secondary)
+                        Text(target.id).font(.caption).textSelection(.enabled)
+                        if let session = card.session {
+                            NavigationLink("Open session · \(session.host):\(session.unit)") {
+                                SessionDetail(store: store, target: session).id(session)
+                            }.frame(minHeight: 44)
+                        }
                         PermissionLabel(permissions: store.host(target.host)?.permissions)
                         if let issue = store.inboxIssue(on: target.host) { IssueView(issue: issue) }
-                        if store.host(target.host)?.isReachable != true {
+                        if store.host(target.host)?.acceptsWrites != true {
                             Text("Host unavailable · answers paused").font(.subheadline).foregroundStyle(MobilePalette.warning)
                         }
                     }
                     if let context = decision.context, !context.isEmpty {
                         DisclosureGroup("Context") { Text(context).textSelection(.enabled).padding(.top, 8) }
                     }
-                    if let recommendation = decision.recommendation, !recommendation.isEmpty {
-                        VStack(alignment: .leading, spacing: 12) {
-                            Text("Recommendation").font(.subheadline).foregroundStyle(MobilePalette.secondary)
-                            Text(recommendation).textSelection(.enabled)
-                            Button("Use recommendation") { store.setDraft(recommendation, for: key); composing = true }
-                                .frame(minHeight: 44).disabled(!store.canAnswer(target) || store.isWriting)
-                        }
-                        .padding(16).frame(maxWidth: .infinity, alignment: .leading)
-                        .background(MobilePalette.inset, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    if let options = decision.options, !options.isEmpty {
-                        DisclosureGroup("Other answers") {
-                            VStack(alignment: .leading, spacing: 8) {
-                                ForEach(Array(options.enumerated()), id: \.offset) { _, option in
-                                    Button { store.setDraft(option, for: key); composing = true } label: {
-                                        Text(option).multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                                    }
-                                    .disabled(!store.canAnswer(target) || store.isWriting)
-                                }
-                            }
-                            .padding(.top, 8)
+                    if let action = decision.action { proposal(action) }
+                    if let inspection = card.inspection {
+                        Text(inspection).foregroundStyle(MobilePalette.warning).textSelection(.enabled)
+                        if let answer = decision.answer { Text(answer).textSelection(.enabled) }
+                        if !store.draft(for: key).isEmpty {
+                            Text("Saved draft").font(.headline)
+                            Text(store.draft(for: key)).textSelection(.enabled)
                         }
                     }
-                    if decision.status == "delivery_unknown" {
-                        Text(decision.deliveryLabel).foregroundStyle(MobilePalette.warning)
-                        if let hint = decision.delivery_hint { Text(hint).font(.subheadline).textSelection(.enabled) }
-                    }
-                    if decision.status == "moving" {
-                        Text("Answer after the move finishes.").foregroundStyle(MobilePalette.warning)
-                    }
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text("Your answer").font(.headline)
-                        TextField("Answer…", text: draft, axis: .vertical)
-                            .lineLimit(3...8).textFieldStyle(.roundedBorder).focused($composing)
-                            .accessibilityLabel("Your answer")
-                            .disabled(store.writeStates[key] == .sending)
-                        WriteFeedback(store: store, key: key)
-                        Button {
-                            let text = store.draft(for: key), generation = store.generation
-                            Task {
-                                guard store.generation == generation else { return }
-                                if await store.answer(target, text: text), store.generation == generation {
-                                    if store.draft(for: key).isEmpty { composing = false }
-                                }
-                            }
-                        } label: {
-                            Text("Send answer").frame(maxWidth: .infinity, minHeight: 44)
-                        }
-                        .buttonStyle(.borderedProminent).foregroundStyle(MobilePalette.onAccent)
-                        .disabled(!store.canAnswer(target) || !store.maySubmit(key) || store.draft(for: key).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    }
+                    if decision.acceptsText { answerForm(decision) }
+                } else if case .succeeded(let message)? = store.writeStates[key] {
+                    ContentUnavailableView(message, systemImage: "checkmark.circle")
                 } else {
-                    if case .succeeded(let message)? = store.writeStates[key] {
-                        ContentUnavailableView(message, systemImage: "checkmark.circle")
-                    } else {
-                        ContentUnavailableView("No longer listed", systemImage: "tray", description: Text("Refresh to check this decision’s status."))
-                        WriteFeedback(store: store, key: key)
-                    }
+                    ContentUnavailableView("No longer listed", systemImage: "tray", description: Text("Refresh to check this decision’s status."))
+                    WriteFeedback(store: store, key: key)
                 }
             }
             .padding(20).frame(maxWidth: 680, alignment: .leading).frame(maxWidth: .infinity)
@@ -179,5 +159,70 @@ private struct DecisionDetail: View {
             }
         }
         .refreshable { await store.refresh() }
+    }
+
+    private func proposal(_ action: DecisionAction) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(action.title).font(.headline).accessibilityAddTraits(.isHeader)
+            Text(action.scope)
+            if let summary = action.summary { Text(summary).font(.body.monospaced()) }
+            Text(action.warning).foregroundStyle(MobilePalette.warning)
+            ForEach(Array(action.checks.enumerated()), id: \.offset) { _, check in Text(check) }
+            if let issue = action.error {
+                Text(issue.message ?? issue.code ?? "Proposal failed").foregroundStyle(MobilePalette.bad)
+                if let hint = issue.hint { Text(hint) }
+            }
+            Label("Review this proposal in Needs you on the Mac.", systemImage: "desktopcomputer")
+                .font(.subheadline)
+        }
+        .textSelection(.enabled)
+    }
+
+    @ViewBuilder
+    private func answerForm(_ decision: Decision) -> some View {
+        if let recommendation = decision.recommendation, !recommendation.isEmpty {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Recommendation").font(.subheadline).foregroundStyle(MobilePalette.secondary)
+                Text(recommendation).textSelection(.enabled)
+                Button("Use recommendation") { store.setDraft(recommendation, for: key); composing = true }
+                    .frame(minHeight: 44).disabled(!store.canAnswer(target) || store.isWriting)
+            }
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(MobilePalette.inset, in: RoundedRectangle(cornerRadius: 12))
+        }
+        if let options = decision.options, !options.isEmpty {
+            DisclosureGroup("Other answers") {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(Array(options.enumerated()), id: \.offset) { _, option in
+                        Button { store.setDraft(option, for: key); composing = true } label: {
+                            Text(option).multilineTextAlignment(.leading).frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        }
+                        .disabled(!store.canAnswer(target) || store.isWriting)
+                    }
+                }
+                .padding(.top, 8)
+            }
+        }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Your answer").font(.headline)
+            TextField("Answer…", text: draft, axis: .vertical)
+                .lineLimit(3...8).textFieldStyle(.roundedBorder).focused($composing)
+                .accessibilityLabel("Your answer")
+                .disabled(store.writeStates[key] == .sending)
+            WriteFeedback(store: store, key: key)
+            Button {
+                let text = store.draft(for: key), generation = store.generation
+                Task {
+                    guard store.generation == generation else { return }
+                    if await store.answer(target, text: text), store.generation == generation {
+                        if store.draft(for: key).isEmpty { composing = false }
+                    }
+                }
+            } label: {
+                Text("Send answer").frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .buttonStyle(.borderedProminent).foregroundStyle(MobilePalette.onAccent)
+            .disabled(!store.canAnswer(target) || !store.maySubmit(key) || store.draft(for: key).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        }
     }
 }

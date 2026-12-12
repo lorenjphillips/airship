@@ -23,7 +23,8 @@ arguments. The demo uses the same requests and decoding as a connection, with an
 transport. Collapse **Search experience**, search for **review-ui** and clear the search
 to restore the collapsed tree. The separate **Lanes** section on Build box contains
 a session whose orchestrator is on another host. Send a message to a Workshop session,
-answer a decision, and use **Connection → Offline demo** to
+answer the flag question, and search **Needs you** for **storage** to see a read-only
+machine proposal. Use **Connection → Offline demo** to
 inspect stale data and disabled writes. Demo launch and previews do not access Keychain,
 start services, or run the CLI.
 
@@ -43,7 +44,8 @@ Keychain checks use an injected fake; they never open a real Keychain. No test s
 HTTP listener, runtime, native service, installed app or simulator.
 
 An earlier build verified unsigned simulator compilation including the asset catalog.
-The grouped session UI still needs Xcode compilation. Device compilation,
+The grouped session and Needs you changes still need Xcode compilation. Check long
+questions, error recovery, VoiceOver reading order and focus after an answer. Device compilation,
 signing and device UI validation remain unverified. Swift source
 parsing and project validation alone do not replace an iOS build. A machine with the
 required Xcode can perform an unsigned device compilation with:
@@ -129,6 +131,25 @@ rejected before submission. Unit targets are qualified with their inventory host
 pane targets are never sent as unit names. Writes require a recognized delivery receipt;
 an empty or mismatched receipt leaves delivery unconfirmed.
 
+### Needs you
+
+Search filters operator asks, proposals and runtime blockers without changing the badge.
+Decisions use the inventory host and decision ID together. A repeated pair is ambiguous
+and disables answers. Asker links use the session directory on the decision host, or the
+reported caller host for an external request via a session. A missing, ambiguous or
+inactive asker has no link. Ages use the reported seconds or the creation time.
+
+Only open asks with an absent or null `action` accept text. Every other action value,
+including malformed and unfamiliar records, requires Mac review. Machine proposals show
+the destination, SSH alias and check results. Settings proposals show the command, rollout
+scope and any warning about programs launched on affected hosts. Moving decisions stay
+read-only until arrival. If delivery was uncertain before the move, inspect Terminal
+on the Mac before resolving it. The phone never queues an answer for a move.
+
+A session with a `blocked` record appears even if its activity is still working or idle.
+The session detail explains how to wait for an account reset, switch accounts, sign in,
+review folder trust or permission bypass, or select a conversation on the computer.
+
 Recommendation and option controls copy the exact source text into the answer field.
 **Send answer** submits that text without client-side trimming or paraphrasing. The existing
 CLI's `answer --text` strips trailing whitespace when storing the answer, including when
@@ -141,7 +162,9 @@ new write still requires pressing Send. Drafts stay in connection-scoped memory,
 session or decision and host, across selection changes and foreground transitions. A confirmed
 write clears a draft only if its UTF-8 bytes still match the submitted text. Failures and
 unconfirmed writes preserve it. Disconnect or connection replacement discards drafts and
-feedback; drafts are never saved to disk.
+feedback. Drafts are never saved to disk.
+
+### Refresh and connection lifetime
 
 Status and decisions are polled about every five seconds while active. Refresh schedules
 the visible session's recent output independently so a slow peek cannot stall polling.

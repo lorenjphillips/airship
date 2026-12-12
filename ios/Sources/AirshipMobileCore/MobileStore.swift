@@ -306,7 +306,10 @@ public final class MobileStore {
 
     public func host(_ id: String) -> HostStatus? { directory.host(id) }
     public func unit(_ target: UnitReference) -> UnitStatus? { directory.unit(target) }
-    public func decision(_ target: DecisionReference) -> Decision? { decisions.first { $0.reference == target } }
+    public func decision(_ target: DecisionReference) -> Decision? {
+        let matches = decisions.filter { $0.host == target.host && $0.id == target.decisionID }
+        return matches.count == 1 ? matches.first : nil
+    }
     public func inboxIssue(on host: String) -> MobileError? { inboxError ?? inboxHostErrors[host] }
 
     public func draft(for key: WriteKey) -> String { drafts[key] ?? "" }
@@ -320,7 +323,8 @@ public final class MobileStore {
         return !["moving", "stopped", "done", "failed"].contains(unit.activity ?? "")
     }
     public func canAnswer(_ target: DecisionReference) -> Bool {
-        phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true && decision(target)?.isOpen == true
+        phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true
+            && decision(target)?.acceptsText == true && writeStates[.answer(target)]?.isUncertain != true
     }
     public func maySubmit(_ key: WriteKey) -> Bool { !isWriting && writeStates[key]?.isUncertain != true }
 
@@ -495,7 +499,10 @@ public final class MobileStore {
                     inboxHostErrors = failures.mapValues {
                         MobileError(.server, $0.message ?? "Host inbox unavailable", hint: $0.hint, code: $0.code)
                     }
-                    next += decisions.filter { inboxHostErrors[$0.host ?? ""] != nil }
+                    let retained = decisions.filter { inboxHostErrors[$0.host ?? ""] != nil }
+                    let cached = Set(retained.compactMap(\.reference))
+                    next.removeAll { $0.reference.map(cached.contains) == true }
+                    next += retained
                 } else {
                     inboxError = MobileError(.server, partial.message ?? "Inbox is incomplete. Refresh before answering.")
                     let received = Set(next.compactMap(\.reference))
@@ -503,7 +510,7 @@ public final class MobileStore {
                 }
             }
             decisions = next.filter { decision in
-                decision.status == "delivery_unknown" || (decision.reference.map { !acknowledgedAnswers.contains($0) } ?? true)
+                decision.deliveryUnknown || (decision.reference.map { !acknowledgedAnswers.contains($0) } ?? true)
             }
             notices += result.warnings.compactMap(\.message)
             if let partial = result.partial { notices.append(partial.message ?? "Some decisions are unavailable.") }

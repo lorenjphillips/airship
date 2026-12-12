@@ -354,7 +354,8 @@ final class ClientTests {
         let receipt = try await client.answer(decision, text: recommendation)
         try expectEqual(receipt.decision?.answer, recommendation)
         let remaining = try await client.decisions().value.decisions
-        try expectEqual(remaining?.count, 1)
+        try expectEqual(remaining?.count, 2)
+        try expectEqual(remaining?.last?.action?.title, "Add machine")
         await transport.setOffline(true)
         do { _ = try await client.status(); try fail("Expected offline") }
         catch let error as MobileError { try expectEqual(error.kind, .offline) }

@@ -23,9 +23,10 @@ struct SessionDetail: View {
                     if let unit {
                         ActivityLabel(unit: unit)
                         PermissionLabel(permissions: unit.permissions ?? store.host(target.host)?.permissions)
-                        if let blocked = unit.blocked?.text, !blocked.isEmpty {
-                            Text(blocked).font(.body)
-                            Text("Review this session on your computer.").font(.subheadline).foregroundStyle(MobilePalette.warning)
+                        if let blocked = unit.blocked {
+                            Text(blocked.title).font(.headline).accessibilityAddTraits(.isHeader)
+                            if let text = blocked.text, !text.isEmpty { Text(text).textSelection(.enabled) }
+                            Text(blocked.guidance).font(.subheadline).foregroundStyle(MobilePalette.warning)
                         }
                     } else {
                         Text("Session no longer listed").foregroundStyle(MobilePalette.warning)

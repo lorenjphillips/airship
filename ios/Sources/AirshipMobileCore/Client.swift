@@ -157,8 +157,15 @@ public struct MobileClient: Sendable {
     }
     public func decisions() async throws -> ReadResult<DecisionsData> {
         let result = try await request(.decisions)
-        guard result.value.decisions != nil else { throw MobileError(.invalidResponse, "Missing decision list.") }
-        return result
+        guard var decisions = result.value.decisions else { throw MobileError(.invalidResponse, "Missing decision list.") }
+        for index in decisions.indices {
+            decisions[index].delivery_hint = connection.redacting(decisions[index].delivery_hint)
+            if let error = decisions[index].action?.error {
+                decisions[index].action?.error = connection.sanitized(error)
+            }
+        }
+        return ReadResult(value: DecisionsData(decisions: decisions), warnings: result.warnings,
+                          partial: result.partial, capabilities: result.capabilities)
     }
     public func peek(_ target: UnitReference) async throws -> ReadResult<PeekData> {
         let result = try await request(.peek(target))

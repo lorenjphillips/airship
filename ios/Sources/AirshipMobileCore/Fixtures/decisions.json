@@ -3,6 +3,7 @@
   "data" : {
     "decisions" : [
       {
+        "age_s" : 180,
         "asker" : {
           "kind" : "unit",
           "unit" : "planner"
@@ -33,6 +34,25 @@
         "question" : "Keep the larger cache?",
         "recommendation" : "Keep the existing limit.",
         "status" : "moving"
+      },
+      {
+        "action" : {
+          "kind" : "host.add",
+          "host_id" : "test-box",
+          "ssh" : "test-box",
+          "check" : {
+            "verdict" : "warn",
+            "checks" : [
+              { "level" : "warn", "title" : "Low disk space", "remedy" : "Review available storage." }
+            ]
+          }
+        },
+        "asker" : { "kind" : "unit", "unit" : "planner" },
+        "host" : "workshop",
+        "id" : "d-100000000001",
+        "age_s" : 420,
+        "question" : "Add the test machine?",
+        "status" : "open"
       }
     ]
   },
