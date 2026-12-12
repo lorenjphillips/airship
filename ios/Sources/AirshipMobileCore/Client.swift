@@ -241,7 +241,7 @@ public struct MobileClient: Sendable {
             let definite = ["usage", "refused", "not_found", "no_capacity", "ambiguous", "not_ready"]
             let uncertain = ["not_submitted", "decision_delivery_unknown", "operation_outcome_unknown",
                              "mobile_outcome_unknown", "terminal_delivery_unknown", "dialog_unconfirmed", "interrupt_timeout"]
-            if isWrite, (route.startsSession && error.details?.operation_id != nil) ||
+            if isWrite, (route.inspectAdmittedFailure && error.details?.operation_id != nil) ||
                 !definite.contains(error.kind ?? "") || uncertain.contains(error.code ?? "") ||
                 error.details?.outcome == "unknown" || result.response.statusCode >= 500 {
                 throw MobileError(.uncertainWrite, connection.redacting(error.message) ?? MobileError.uncertain.message,

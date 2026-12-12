@@ -13,6 +13,7 @@ public enum ConnectionPhase: Equatable, Sendable {
 
 public enum WriteKey: Hashable, Sendable {
     case lane
+    case context(UnitReference)
     case session(UnitReference)
     case start
     case interrupt(UnitReference)
@@ -35,6 +36,10 @@ public enum WriteKey: Hashable, Sendable {
         if case .resume = self {
             return .uncertain(MobileError(.uncertainWrite, "Resume unconfirmed",
                 hint: "Check Sessions and the operation on the Mac before trying again.", code: issue.code))
+        }
+        if case .context = self {
+            return .uncertain(MobileError(.uncertainWrite, "Context change unconfirmed",
+                hint: "Check refresh, the queue and automatic nudges on the Mac before trying again.", code: issue.code))
         }
         if case .session = self {
             return .uncertain(MobileError(.uncertainWrite, "Session change unconfirmed",
@@ -89,5 +94,17 @@ extension MobileStore {
         phase == .online && isForeground && inboxIssue(on: target.host) == nil && host(target.host)?.acceptsWrites == true
             && decision(target)?.acceptsText == true && writeStates[.answer(target)]?.isUncertain != true
     }
+    func retainWrite(_ key: WriteKey, _ state: WriteState) -> Bool {
+        guard state != .sending, !state.isUncertain else { return true }
+        switch key {
+        case .resume(let id, let session): return retainResume(state, on: id, session: session)
+        case .session(let target): return unit(target) != nil || lastSessionChange == target
+        case .context(let target), .settings(let target), .interrupt(let target), .queue(let target):
+            return unit(target) != nil
+        case .send(let source): return drafts[key] != nil || conversation(for: source.target) == source
+        case .answer, .dialog, .lane, .start: return true
+        }
+    }
+
     public func maySubmit(_ key: WriteKey) -> Bool { !isWriting && writeStates[key]?.isUncertain != true }
 }

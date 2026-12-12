@@ -57,6 +57,7 @@ struct SessionDetail: View {
                 WriteFeedback(store: store, key: .session(target))
                 if let source = store.conversation(for: target), let unit, unit.runtime != nil {
                     Text(unit.settingsSummary).font(.subheadline)
+                    ContextControls(store: store, source: source, owner: outputOwner)
                     SettingsButton(store: store, source: source, owner: outputOwner)
                     WriteFeedback(store: store, key: .settings(target))
                 }

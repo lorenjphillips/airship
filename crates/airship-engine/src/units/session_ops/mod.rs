@@ -436,6 +436,30 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
                     {
                         return Err(Error::RevisionChanged);
                     }
+                    if matches!(mutation.action, Action::Auto(_) | Action::Refresh(_))
+                        && let Some(args) = mutation.payload["arguments"].as_object()
+                        && change_is_guarded(args)
+                    {
+                        let current = state(&transaction, id)?;
+                        if current.in_place || !unit.spec.capabilities.contains("refresh") {
+                            return Err(Error::InvalidRequest("no_refresh_cap"));
+                        }
+                        if !unit.accepts_change(args) {
+                            return Err(Error::RevisionChanged);
+                        }
+                        if current.refresh.is_some() {
+                            return Err(Error::InvalidRequest("refresh_active"));
+                        }
+                        match mutation.action {
+                            Action::Refresh(_) if current.cooldown_until > now => {
+                                return Err(Error::InvalidRequest("refresh_cooling"));
+                            }
+                            Action::Auto(enabled) if enabled != current.disabled => {
+                                return Err(Error::InvalidRequest("auto_unchanged"));
+                            }
+                            _ => {}
+                        }
+                    }
                     prior_phase = Some(unit.phase.clone());
                     let pending: bool = transaction.query_row("SELECT EXISTS(SELECT 1 FROM unit_session_intents i JOIN operations o ON o.id=i.operation WHERE i.unit=?1 AND o.phase<>'succeeded')", [id], |row| row.get(0))?;
                     if pending {

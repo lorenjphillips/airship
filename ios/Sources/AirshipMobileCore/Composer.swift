@@ -175,6 +175,7 @@ extension MobileStore {
     }
 
     func invalidateComposer(reset: Bool = false) {
+        if let review = contextReview, reset || !canConfirm(review) { contextReview = nil }
         if reset { dismissDialog(); settings = nil; interruptReview = nil }
         if let index = commandIndex, reset || !current(index.scope) { commandIndex = nil }
         for case .commands(let scope) in reads.loading where reset || !current(scope) {

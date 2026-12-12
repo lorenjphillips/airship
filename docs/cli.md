@@ -1351,6 +1351,8 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--launch-id` | false | require this live launch |
+| `--conversation-revision` | false | require this conversation revision |
 | `--queue` | false | if the gate is closed, refresh at the next ready point |
 
 ## close
@@ -1402,6 +1404,8 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--launch-id` | false | require this live launch |
+| `--conversation-revision` | false | require this conversation revision |
 | `state` | true | on or off |
 
 ## set

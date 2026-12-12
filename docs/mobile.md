@@ -282,6 +282,17 @@ The service checks the conversation and working state. The result is
 requires inspection before a new request. Neither group provides file transfer,
 draft placement in Terminal or arbitrary keystrokes.
 
+Enable each context change independently. Both require the same three strings
+`target`, `launch_id` and `conversation_revision` as a guarded send and a live
+managed session with `caps.refresh`. In-place adoptions are ineligible.
+
+* `--enable refresh` permits `POST /v1/refresh` with only those fields. This requests
+  compaction or a handoff and context replacement. The service checks cooldown and
+  refresh phase. A delivery receipt can still indicate queued input.
+* `--enable auto` permits `POST /v1/auto` with an additional `state` string of
+  `on` or `off`. This also affects automatic restarts and refreshes. The service
+  refuses a guarded request if that state is already set.
+
 With `--enable live-settings`, every bearer can change live sessions and interrupt work.
 Both POST routes require the same string `target`, `launch_id` and `conversation_revision`
 as guarded sends. The owning service checks these at admission. Guarded changes require

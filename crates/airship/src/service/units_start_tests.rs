@@ -552,3 +552,91 @@ fn show_only_returns_finished_receipts_for_the_current_runner_launch() -> TestRe
         Ok(())
     })
 }
+
+#[test]
+fn guarded_refresh_refuses_busy_and_cooling_sessions() -> TestResult {
+    use crate::service::{session_cmds, settings};
+    use airship_engine::units::session_ops;
+
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = service(&fixture.0).await?;
+        let mut caller = settings::service_caller(&service).await.map_err(failure)?;
+        let mut start = invocation(&fixture.0);
+        start.arguments.insert("cap".into(), json!("+refresh"));
+        dispatch(&service, &mut caller, &start, Some(request_key()?))
+            .await
+            .map_err(failure)?;
+        let saved = snapshot(&service).await.map_err(failure)?;
+        let unit = saved.units.first().ok_or("child missing")?;
+        let context = service.units.as_mut().ok_or("missing unit context")?;
+        context
+            .read_adapters
+            .insert("stub".into(), airship_engine::runtimes::ReadAdapter::Codex);
+        let root = ManagedRoot {
+            process: super::super::status_tests::Inspector(service.uid)
+                .inspect(42)?
+                .identity,
+            unit_id: unit.id.clone(),
+            launch_id: unit.launch_id.clone(),
+            restrictions: Default::default(),
+            known_descendants: vec![],
+        };
+        units::request(
+            &service.writer,
+            Request::Receipt {
+                launch: unit.launch_id.clone(),
+                pane: "%1".into(),
+                root: storage::LaunchRoot::from_managed(&root, service.uid, now()),
+            },
+        )
+        .await?;
+        units::request(
+            &service.writer,
+            Request::Transition {
+                unit: unit.id.clone(),
+                operation: unit.operation_id.clone(),
+                phase: "live".into(),
+                diagnostic: Some("busy".into()),
+            },
+        )
+        .await?;
+        let refresh = Invocation {
+            command: CommandId::Refresh,
+            arguments: serde_json::from_value(json!({"target":unit.id,"launch_id":unit.launch_id,
+                "conversation_revision":unit.conversation_revision.to_string()}))?,
+            options: Default::default(),
+        };
+        let refused = session_cmds::dispatch(&service, &mut caller, &refresh, Some(request_key()?))
+            .await
+            .err()
+            .ok_or("busy session accepted")?;
+        assert_eq!(refused.code, "busy");
+        assert_eq!(refused.message, "input gate closed");
+        session_ops::request(
+            &service.writer,
+            session_ops::Request::Refresh {
+                unit: unit.id.clone(),
+                launch: unit.launch_id.clone(),
+                expected: None,
+                cycle: None,
+                cooldown_until: now() + 60,
+            },
+        )
+        .await?;
+        let refused = session_cmds::dispatch(&service, &mut caller, &refresh, Some(request_key()?))
+            .await
+            .err()
+            .ok_or("cooling session accepted")?;
+        assert_eq!(refused.code, "busy");
+        assert!(refused.message.contains("cooling down"));
+        assert!(
+            session_cmds::state(&service, &unit.id)
+                .await
+                .map_err(failure)?
+                .refresh
+                .is_none()
+        );
+        Ok(())
+    })
+}

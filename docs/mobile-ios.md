@@ -112,7 +112,7 @@ for the whole inbox until a complete read succeeds.
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
 `launch-read`, `folders-read`, `framework-read`, `lane`, `start`, `live-settings`, `history-read`, `history-resume`,
-`queue-write`, `unit-commands`, `interrupt`, `transcript`, `search`, `usage`, `inspect` and `providers`.
+`queue-write`, `unit-commands`, `interrupt`, `refresh`, `auto`, `transcript`, `search`, `usage`, `inspect` and `providers`.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -217,6 +217,23 @@ available for explicit recovery. If the receipt is uncertain, verify on Mac befo
 acknowledging it. The phone never retries or undoes a session change automatically.
 
 In Xcode, check both menus, cancellation, selection after close and retained drafts.
+
+### Context and nudges
+
+In demo, answer the **review-ui** dialog and take over the session. Expand **Context
+and nudges**, review turning nudges off, then request a refresh. The demo keeps the
+handoff pending. In Xcode, inspect the current token count, limit, cooldown, disabled
+reasons, confirmation and cancellation on a narrow display and with VoiceOver.
+
+The [refresh and auto permissions](mobile.md#request-contract) work independently.
+The phone requires an idle session for both controls. The service checks idleness
+for manual refresh. A cooldown blocks refresh while leaving nudge settings available.
+In Xcode, test with the phone clock ahead of and behind the Mac. The phone compares
+the deadline with its own clock, and the Mac enforces the actual cooldown.
+
+A queued or sent request does not establish completion. Check the status phase and
+queue. If delivery is uncertain, inspect the Mac before acknowledging the result.
+The phone never retries the change automatically.
 
 ### Requests and delivery
 
@@ -569,7 +586,7 @@ decisions. A number refers to the ordered implementation plan below. Only 01 is 
 | Host enrollment and settings proposals, affected scope, checks and approval (`DecisionCard`, `HostSetup`) | No action-specific handling. Plain text cannot express an explicit apply. | Show the impact and hand off in 05. Machine deployment and executable configuration require full controller review. |
 | Managed blocking dialogs, screen tail, fingerprinted choice, permission, question, trust, login, picker, bypass and adoption (`DialogCard`, `ThreadActions`) | Blocked sessions, explanatory text and computer handoff | Add reviewed single permission/question choices in 06–07. Keep trust and bypass changes, credentials, conversation pickers and unmanaged panes on the computer. |
 | Title/reset, session details, copy name, stop, restart, close, undo, history, resume and forget (`UnitSheets`, `UnitActions`, `DetailPanes`) | Titles, state, archive browsing and resume | Add reviewed lifecycle actions in 24 and copy/details in 25. Keep permanent deletion on Mac. |
-| Manual context refresh, automatic nudges and cooldown (`ShellActions`, `Sidebar`) | Activity only | Offer capability-checked controls in 26. |
+| Manual context refresh, automatic nudges and cooldown (`ShellActions`, `Sidebar`) | Reviewed refresh and automatic nudge controls | Require separate controller permissions and a current managed session. |
 | Host add/check/rename/remove, slots, permissions preview and apply, Doctor, reap, move preflight, drag, progress, retry, rollback and evacuation (`HostsSettings`, `PermissionsSheet`, `Moves`, `Evacuate`) | Host label, slots, permissions, errors and moving state | Read health, move destination and recovery hints in 25. Leave machine configuration, power monitoring and cross-host recovery on Mac because they affect other sessions and machines. |
 | Ghostty attach, surface reuse, shell, other terminals, pane details, adoption and reparenting (`TerminalSurfaces`, `TerminalGate`, `Sidebar`) | No terminal | Keep these on Mac. They require interactive TTY ownership and unstructured keystrokes beyond the managed-session API. |
 | Local explorer, watches, preview/pinned tabs, text, Markdown, images, PDF, find, external open and Finder (`Explorer`, `ViewerStore`, `FileViewerPane`) | No file browser | Copy host paths in 25. Folder suggestions do not grant file access. Even the [Mac viewer](file-viewer.md) lacks remote content transport. |

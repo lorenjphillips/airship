@@ -58,6 +58,25 @@
         "conversation_revision": {"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"}
       }
     },
+    "request_refresh": {
+      "type":"object","additionalProperties":false,
+      "required":["target","launch_id","conversation_revision"],
+      "properties":{
+        "target":{"$ref":"#/$defs/request_set/properties/target"},
+        "launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},
+        "conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"}
+      }
+    },
+    "request_auto": {
+      "type":"object","additionalProperties":false,
+      "required":["target","launch_id","conversation_revision","state"],
+      "properties":{
+        "target":{"$ref":"#/$defs/request_set/properties/target"},
+        "launch_id":{"$ref":"#/$defs/request_set/properties/launch_id"},
+        "conversation_revision":{"$ref":"#/$defs/request_set/properties/conversation_revision"},
+        "state":{"enum":["on","off"]}
+      }
+    },
     "request_dialog_reply": {
       "type": "object",
       "properties": {
@@ -367,6 +386,8 @@
         "providers",
         "unit-commands",
         "interrupt",
+        "refresh",
+        "auto",
         "history-read",
         "history-resume",
         "search",
@@ -788,6 +809,8 @@
     "GET /v1/peek?target=host%3Aunit": "peek host:unit --lines 100 --json",
     "GET /v1/unit-commands": {"group":"unit-commands","query":"#/$defs/query_dialog","command":"unit-commands"},
     "POST /v1/interrupt": {"group":"interrupt","request":"#/$defs/request_interrupt","command":"interrupt"},
+    "POST /v1/refresh": {"group":"refresh","request":"#/$defs/request_refresh","command":"refresh"},
+    "POST /v1/auto": {"group":"auto","request":"#/$defs/request_auto","command":"auto"},
     "GET /v1/dialog": {
       "group": "dialog-read",
       "command": "dialog",

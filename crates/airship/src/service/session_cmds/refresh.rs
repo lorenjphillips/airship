@@ -76,6 +76,22 @@ pub(super) async fn refresh(
     if !saved.spec.capabilities.contains("refresh") {
         return Err(error("no_refresh_cap", "unit has no refresh capability"));
     }
+    let guarded = engine_units::change_is_guarded(&invocation.arguments);
+    if guarded {
+        if !saved.accepts_change(&invocation.arguments) {
+            return Err(error("busy", "The conversation changed before refresh"));
+        }
+        let current = state(service, &saved.id).await?;
+        if current.in_place {
+            return Err(error("no_refresh_cap", "In-place sessions cannot refresh"));
+        }
+        if current.refresh.is_some() {
+            return Err(failure(storage::Error::InvalidRequest("refresh_active")));
+        }
+        if current.cooldown_until > now() {
+            return Err(failure(storage::Error::InvalidRequest("refresh_cooling")));
+        }
+    }
     let context = service
         .units
         .as_ref()
@@ -84,12 +100,20 @@ pub(super) async fn refresh(
         .read_adapters
         .get(&saved.spec.runtime)
         .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
+    let input = |text: &str, queue| {
+        let mut send = send_invocation(&saved, &adapter.refresh_input(text), queue);
+        if guarded {
+            send.arguments
+                .insert("launch_id".into(), json!(saved.launch_id));
+            send.arguments.insert(
+                "conversation_revision".into(),
+                json!(saved.conversation_revision.to_string()),
+            );
+        }
+        send
+    };
     if adapter.refresh_mode() == "compact" {
-        let mut send = send_invocation(
-            &saved,
-            &adapter.refresh_input(""),
-            flag(invocation, "queue"),
-        );
+        let mut send = input("", flag(invocation, "queue"));
         send.options = invocation.options.clone();
         let (result, receipt) = delivery::dispatch(service, caller, &send, key).await?;
         return Ok((
@@ -102,6 +126,12 @@ pub(super) async fn refresh(
             "busy",
             "Automatic conversation replacement is unavailable before a verified input boundary for the new conversation; refresh stopped before clearing and preserves all work",
         ));
+    }
+    if guarded && !flag(invocation, "queue") {
+        let (reason, _) = delivery::gate(service, &saved).await?;
+        if !reason.is_empty() {
+            return Err(error(&reason, "Refresh requires an idle session"));
+        }
     }
     let previous = state(service, &saved.id).await?;
     if let Some(cycle) = previous.refresh {
@@ -167,7 +197,22 @@ pub(super) async fn refresh(
             None,
         ));
     }
-    let send = send_invocation(&saved, &adapter.refresh_input(&request), true);
+    let operation = match reply {
+        Reply::Intent(operation) => operation,
+        Reply::Complete { operation, result } => {
+            return Ok((result, Some(units::receipt(service, operation).await?)));
+        }
+        _ => return Err(error("internal", "refresh admission unavailable")),
+    };
+    let uncertain = |cause: ErrorRecord| {
+        let mut failure = error(
+            "operation_outcome_unknown",
+            "Refresh was recorded but handoff delivery is unconfirmed",
+        );
+        failure.details = json!({"operation_id":operation,"cause":cause.code,"inspect":format!("airship operation show {operation}")});
+        failure
+    };
+    let send = input(&request, true);
     let (result, receipt) = delivery::dispatch(
         service,
         caller,
@@ -177,13 +222,16 @@ pub(super) async fn refresh(
             issued_at: key.issued_at,
         }),
     )
-    .await?;
+    .await
+    .map_err(uncertain)?;
     let mut next = cycle.clone();
     next.phase = "handoff".into();
     next.operation = receipt
         .as_ref()
         .and_then(|receipt| receipt.delivery.clone());
-    transition_refresh(service, &saved, &cycle, Some(next), 0).await?;
+    transition_refresh(service, &saved, &cycle, Some(next), 0)
+        .await
+        .map_err(uncertain)?;
     Ok((
         json!({"unit":format!("{}:{}",saved.host,saved.name),"mode":"handoff","phase":"handoff","delivery":result}),
         receipt,
