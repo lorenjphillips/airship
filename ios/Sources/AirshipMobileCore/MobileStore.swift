@@ -34,12 +34,10 @@ public final class MobileStore {
         }
         return errors
     }
-    public var loadingOutputs: Set<UnitReference> {
-        Set(reads.loading.compactMap {
-            if case .peek(let target) = $0 { return target }
-            return nil
-        })
-    }
+    public var loadingOutputs: Set<UnitReference> { reads.loadingOutputs }
+    public var launchCatalog: LaunchCatalog { reads.launchCatalog }
+    public var warmingCatalog: Bool { reads.warmingCatalog }
+    public func warmLaunchCatalog() { reads.warmLaunchCatalog() }
     let transcripts: TranscriptReader
     @ObservationIgnored private(set) var prefersTimeline = false
     public private(set) var capabilities: Set<MobileCapability> = []
@@ -60,11 +58,9 @@ public final class MobileStore {
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private(set) var selectedUnit: UnitReference?
     @ObservationIgnored private var selectedOutputOwner: UUID?
-    enum ReadKind { case peek, report, transcript }
-    enum Read: Hashable { case peek(UnitReference), report(String), transcript(UnitReference) }
     public private(set) var reports: [String: UsageReport] = [:]
     @ObservationIgnored private var recentReports: [String] = []
-    typealias Reads = ReadCoordinator<ReadKind, Read>
+    typealias Reads = MobileReads
     let reads = Reads()
     @ObservationIgnored private var recentOutputs: [UnitReference] = []
     @ObservationIgnored private var acknowledgedAnswers: Set<DecisionReference> = []
@@ -424,7 +420,7 @@ public final class MobileStore {
         client = nil
         isRefreshing = false
         queueRefreshPending = false
-        reads.cancelAll()
+        reads.cancelAll(in: directory)
         invalidateReports()
         staleOutputs = Set(outputs.keys)
         for (key, value) in writeStates where value == .sending { writeStates[key] = key.unconfirmed() }
@@ -435,6 +431,7 @@ public final class MobileStore {
         transcripts.clear()
         prefersTimeline = false
         directory = SessionDirectory()
+        reads.sync(directory, client: nil)
         decisions = []
         lastUpdated = nil
         statusError = nil
@@ -555,13 +552,14 @@ public final class MobileStore {
             notices += result.warnings.compactMap(\.message)
             if let partial = result.partial { notices.append(partial.message ?? "Some hosts are unavailable.") }
         case .failure(let issue):
-            reads.cancelAll()
+            reads.cancelAll(in: directory)
             invalidateReports()
             staleOutputs = Set(outputs.keys)
             takeover = nil
             phase = .offline
             statusError = issue
         }
+        reads.sync(directory, client: availability(of: .launchRead) == .available ? client : nil)
         switch snapshot.decisions {
         case .success(let result):
             var next = result.value.decisions ?? []

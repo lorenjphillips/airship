@@ -25,6 +25,7 @@ final class ReadCoordinator<Kind: Hashable & Sendable, Request: Hashable & Senda
         var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
     }
 
+    @ObservationIgnored var didFinish: (() -> Void)?
     private var flights: [Slot: Flight] = [:]
     var loading: Set<Request> { Set(flights.values.map(\.request)) }
 
@@ -87,5 +88,6 @@ final class ReadCoordinator<Kind: Hashable & Sendable, Request: Hashable & Senda
         guard flights[ticket.slot]?.ticket == ticket, let flight = flights.removeValue(forKey: ticket.slot) else { return }
         if cancel { flight.task.cancel() }
         for waiter in flight.waiters.values { waiter.resume() }
+        if !cancel { didFinish?() }
     }
 }

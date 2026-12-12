@@ -34,14 +34,23 @@ public actor DemoTransport: HTTPTransport {
                 status.data?.hosts = hosts
             }
             return HTTPResult(data: try JSONEncoder().encode(status), response: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        case ("GET", "/v1/launch-options"):
+            let agent: [String: Any] = ["runtime": "stub", "account": "stub:team", "installed": true,
+                                        "signed_in": true, "models": []]
+            let host: [String: Any] = ["host": "workshop", "reachable": true, "accepts": ["agent"],
+                                       "capacity": ["slots": 6, "used": 3], "agents": [agent]]
+            return try response(request, command: command, data: ["hosts": [host], "truncated_hosts": []])
+        case ("GET", "/v1/projects"):
+            let project: [String: Any] = ["host": "workshop", "name": "Garden", "path": "/demo/Garden", "last_used": 100]
+            return try response(request, command: command, data: ["projects": [project], "truncated_hosts": []])
         case ("GET", "/v1/decisions"):
             return try response(request, command: command, data: ["decisions": try openDecisions()])
-        case ("GET", "/v1/usage/accounts"):
+        case ("GET", "/v1/usage/accounts"), ("GET", "/v1/accounts"):
             let now = Date().timeIntervalSince1970
             let window: [String: Any] = ["id": "5h", "observed_at": now, "resets_at": now + 3600, "used_percent": 86]
             let accounts: [[String: Any]] = [
-                ["id": "stub:team", "name": "Team", "runtime": "stub", "signed_in": true, "plan": "Studio", "windows": [window]],
-                ["id": "stub:guest", "name": "Guest", "runtime": "stub", "signed_in": false]
+                ["id": "stub:team", "name": "Team", "default": true, "runtime": "stub", "signed_in": true, "plan": "Studio", "windows": [window]],
+                ["id": "stub:guest", "name": "Guest", "default": false, "runtime": "stub", "signed_in": false]
             ]
             return try response(request, command: "accounts ls", data: ["accounts": accounts])
         case ("GET", "/v1/usage"):

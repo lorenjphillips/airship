@@ -49,6 +49,7 @@ public enum MobileCapability: String, Codable, Sendable {
     case dialogRead = "dialog-read"
     case dialogReply = "dialog-reply"
     case queueWrite = "queue-write"
+    case launchRead = "launch-read"
     case transcript, usage, providers
 }
 
@@ -76,6 +77,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
     public var permissions: Permissions?
     public var capacity: Capacity?
     public var units: [UnitStatus]?
+    public var history: [RecentArchive]?
     public var decisions: [Decision]?
     public var error: WireError?
 
@@ -90,6 +92,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
         merged.permissions = permissions ?? cached.permissions
         merged.capacity = capacity ?? cached.capacity
         merged.units = units ?? cached.units
+        merged.history = history ?? cached.history
         merged.decisions = decisions ?? cached.decisions
         return merged
     }
@@ -98,6 +101,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
 public struct Capacity: Codable, Equatable, Sendable {
     public var slots: Int?
     public var used: Int?
+    public var available: Int?
 }
 
 public struct Permissions: Codable, Equatable, Sendable {
@@ -127,6 +131,9 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     public var process_kind: String?
     var result: Completion?
     var move: Move?
+    public var dir: String?
+    public var owns_worktree: Bool?
+    public var since: Double?
     public var name: String?
     public var title: String?
     public var parent: String?
