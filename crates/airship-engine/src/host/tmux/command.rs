@@ -50,6 +50,13 @@ pub(super) fn run_input(client: &Client, args: &[String], input: &[u8]) -> Resul
     run_with(client, args, None, Some(input))
 }
 
+fn pipe_error(error: mpsc::RecvTimeoutError, disconnected: &'static str) -> Error {
+    match error {
+        mpsc::RecvTimeoutError::Timeout => Error::Deadline,
+        mpsc::RecvTimeoutError::Disconnected => Error::Invalid(disconnected),
+    }
+}
+
 fn run_with(
     client: &Client,
     args: &[String],
@@ -162,24 +169,30 @@ fn run_with(
     }
     drop(tx);
     let mut outputs: [Option<Vec<u8>>; 2] = [None, None];
-    let result = 'poll: loop {
-        if input_result.is_none() {
-            input_result = input_rx.try_recv().ok();
-        }
-        while let Ok((index, bytes)) = rx.try_recv() {
+    let remaining = || client.deadline.saturating_sub(start.elapsed());
+    let result = loop {
+        if outputs.iter().any(Option::is_none) {
+            let (index, bytes) = match rx.recv_timeout(remaining()) {
+                Ok(output) => output,
+                Err(e) => break Err(pipe_error(e, "tmux output reader disconnected")),
+            };
             let bytes = match bytes {
                 Ok(bytes) => bytes,
-                Err(e) => break 'poll Err(e.into()),
+                Err(e) => break Err(e.into()),
             };
             if bytes.len() > client.output_limit {
-                break 'poll Err(Error::OutputLimit);
+                break Err(Error::OutputLimit);
             }
             outputs[index] = Some(bytes);
+            continue;
         }
-        if input_result.is_some()
-            && outputs.iter().all(Option::is_some)
-            && let Some(status) = child.try_wait()?
-        {
+        if input_result.is_none() {
+            match input_rx.recv_timeout(remaining()) {
+                Ok(written) => input_result = Some(written),
+                Err(e) => break Err(pipe_error(e, "tmux input writer disconnected")),
+            }
+        }
+        if let Some(status) = child.try_wait()? {
             break Ok(status);
         }
         if start.elapsed() >= client.deadline {

@@ -32,6 +32,7 @@ fn watch_root(path: &Path) -> Option<&Path> {
 }
 
 pub struct Observers {
+    pub(super) transcripts: tokio::sync::broadcast::Sender<String>,
     readers: tokio::sync::Mutex<BTreeMap<String, Reader>>,
     next: std::sync::atomic::AtomicUsize,
     discovery: Arc<std::sync::Mutex<Option<Discovery>>>,
@@ -133,6 +134,7 @@ impl Default for Observers {
     fn default() -> Self {
         let changed = Arc::new(tokio::sync::Notify::new());
         Self {
+            transcripts: tokio::sync::broadcast::channel(64).0,
             files: std::sync::Mutex::new(FileWatches::new(changed.clone())),
             changed,
             idle: std::sync::atomic::AtomicBool::new(false),

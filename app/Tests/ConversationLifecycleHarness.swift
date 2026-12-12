@@ -481,10 +481,17 @@ import Foundation
             generationStore.apply(.host(id: target.host, status: HostStatus(id: target.host, reachable: true, units: [generationUnit]), ts: nil))
             await generationStore.chat.open(target, store: generationStore, restarting: false)
             check(generationRunner.callsOnDisk().count == 1 && generationStore.chat.inputs.last?.id == generationInputID && generationStore.chat.projectionIdentity(target, store: generationStore) == beforeBinding && generationStore.chat.draft == "Next generation draft\t  ", "First native ID leaves revision, follower, accepted identity and next edits stable")
+            check(generationStore.chat.visibleInputs(generationUnit).map(\.id) == [generationInputID] && generationStore.chat.visibleQueueMessages(generationUnit).isEmpty, "A single acknowledged queue item stays in its original bubble")
+            generationStore.chat.editingMessage = generationStore.chat.inlineMessage(generationUnit)
+            check(generationStore.chat.visibleInputs(generationUnit).isEmpty && generationStore.chat.visibleQueueMessages(generationUnit).count == 1, "Editing a queued bubble exposes the queue controls once")
+            generationStore.chat.editingMessage = nil
             let generationPage: [String: Any] = ["unit_id": generationRunner.unitID, "launch_id": generationRunner.launchID, "conversation_revision": 0, "session_id": generationRunner.session, "events": [["id": "generation-reply", "kind": "assistant", "text": "Original reply"]]]
             let generationBytes = try JSONSerialization.data(withJSONObject: generationPage)
             try generationBytes.write(to: generationRunner.transcript)
             try await until("Generation zero binds real history", { generationStore.chat.history.items.contains { $0.id == "generation-reply" } })
+            if runtime == "codex" {
+                check(generationRunner.callsOnDisk().count == 1, "First native session binding keeps the original transcript reader")
+            }
             let heldGenerationPage = Task { await generationStore.chat.full(TranscriptEvent(id: "held-read"), target: target, store: generationStore) }
             try await until("Generation page is held across authenticated clear", { generationRunner.transcriptPending != nil })
             generationStore.chat.send(target, store: generationStore)

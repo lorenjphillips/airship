@@ -1,6 +1,21 @@
 use super::*;
 
 impl ManagedServer {
+    fn checked_pane(&self, pane: &str, unit: &str, launch: &str) -> Result<Pane> {
+        let rows = if self.4.is_some() {
+            self.read().panes()?
+        } else {
+            let (rows, receipts) = self.audit_panes(&[unit])?;
+            if receipts.get(unit).map(String::as_str) != Some(launch) {
+                return Err(Error::IdentityChanged);
+            }
+            rows
+        };
+        rows.into_iter()
+            .find(|row| row.id == pane)
+            .ok_or(Error::IdentityChanged)
+    }
+
     pub fn own(
         &self,
         pane: &str,
@@ -11,12 +26,7 @@ impl ManagedServer {
         pane_id(pane)?;
         token(unit)?;
         token(launch)?;
-        let row = self
-            .read()
-            .panes()?
-            .into_iter()
-            .find(|row| row.id == pane)
-            .ok_or(Error::IdentityChanged)?;
+        let row = self.checked_pane(pane, unit, launch)?;
         if self.4.is_some() {
             if row.unit != unit || row.launch != launch || !self.process_matches(&row, &identity) {
                 return Err(Error::IdentityChanged);
@@ -31,7 +41,6 @@ impl ManagedServer {
         }
         if row.pid != identity.pid
             || row.session != unit
-            || self.launch_receipt(unit)? != launch
             || NativeProcessInspector
                 .inspect_metadata(identity.pid)?
                 .identity
@@ -39,23 +48,23 @@ impl ManagedServer {
         {
             return Err(Error::IdentityChanged);
         }
-        if super::super::supervisor::pane_unit(pane).is_some() {
-            return Ok(OwnedPane {
-                pane: pane.into(),
-                unit: unit.into(),
-                launch: launch.into(),
-                identity,
-                socket: self.0.socket.clone(),
-            });
-        }
-        for (key, value) in [("@airship_unit", unit), ("@airship_launch", launch)] {
+        if super::super::supervisor::pane_unit(pane).is_none()
+            && (row.unit != unit || row.launch != launch)
+        {
             self.0.invoke(vec![
                 "set-option".into(),
                 "-p".into(),
                 "-t".into(),
                 pane.into(),
-                key.into(),
-                value.into(),
+                "@airship_unit".into(),
+                unit.into(),
+                ";".into(),
+                "set-option".into(),
+                "-p".into(),
+                "-t".into(),
+                pane.into(),
+                "@airship_launch".into(),
+                launch.into(),
             ])?;
         }
         Ok(OwnedPane {
@@ -70,12 +79,7 @@ impl ManagedServer {
         if owned.socket != self.0.socket {
             return Err(Error::IdentityChanged);
         }
-        let row = self
-            .read()
-            .panes()?
-            .into_iter()
-            .find(|row| row.id == owned.pane)
-            .ok_or(Error::IdentityChanged)?;
+        let row = self.checked_pane(&owned.pane, &owned.unit, &owned.launch)?;
         if self.4.is_some() {
             if row.unit == owned.unit
                 && row.launch == owned.launch
@@ -89,7 +93,6 @@ impl ManagedServer {
             || row.unit != owned.unit
             || row.launch != owned.launch
             || row.session != owned.unit
-            || self.launch_receipt(&owned.unit)? != owned.launch
             || NativeProcessInspector.inspect_metadata(row.pid)?.identity != owned.identity
         {
             return Err(Error::IdentityChanged);

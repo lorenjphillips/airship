@@ -46,7 +46,7 @@ struct TurnActivityLine: View {
     let activity: String?
     let blocked: String?
     let started: Date?
-    private var waiting: Bool { activity == "needs_you" || activity == "asked" }
+    private var waiting: Bool { blocked != nil || activity == "needs_you" || activity == "asked" }
     private var label: String {
         if waiting { return blocked == "permission" ? "Waiting for approval" : "Waiting for input" }
         return activity == "starting" ? "Starting" : activity == "refreshing" ? "Refreshing context" : "Working"

@@ -39,13 +39,27 @@ pub(super) fn call(mode: &str, request: &Value, host: &mut impl Host) -> Result<
     }
     Ok(reply)
 }
+fn role_defaults(data: &Value) -> Value {
+    let mut result = json!({"vars":{"title":string(&data["ref"])}});
+    parent(&mut result, &data["caller"]);
+    result
+}
+
+pub fn static_reply(mode: &str, request: &Value) -> Option<Value> {
+    (mode == "default.roles"
+        && request["hook"] == "role.resolve"
+        && request["dry_run"] != true
+        && request["input"]["role"] == "orchestrator")
+        .then(|| json!({"api":1,"ok":true,"result":role_defaults(&request["input"])}))
+}
+
 fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
     let data = &request["input"];
     let settings = &request["settings"];
     let reference = string(&data["ref"]);
     let role = text(data, "role", "");
     let spec = json!({"cwd":data["caller"]["cwd"],"repo":data["caller"].get("repo").cloned().unwrap_or(json!({}))});
-    let mut result = json!({"vars":{"title":reference}});
+    let mut result = role_defaults(data);
     let light = text(settings, "labels.light", "airship:light");
     if role == "build" && digits(&reference) {
         let issue = forge::call(host, "issue-get", &spec, json!({"ref":reference}))?;
@@ -102,7 +116,6 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
         result["needs"] =
             json!({"host_tags":settings.get("gate.host_tags").cloned().unwrap_or(json!([]))});
     }
-    parent(&mut result, &data["caller"]);
     Ok(result)
 }
 pub(super) fn prs(value: &Value) -> Vec<Value> {

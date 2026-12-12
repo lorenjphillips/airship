@@ -23,7 +23,7 @@
     "app/Sources/Airship/TerminalPane.swift": 1
   },
   "file-size": {
-    "app/Sources/Airship/ChatSession.swift": 730,
+    "app/Sources/Airship/ChatSession.swift": 719,
     "app/Sources/Airship/Model.swift": 911,
     "app/Sources/Airship/PreviewWindow.swift": 1023,
     "app/Sources/Airship/Store.swift": 757,

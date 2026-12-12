@@ -193,7 +193,7 @@ import AppKit
             DispatchQueue.main.async { NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil) }
         case .interruptTurn: if let target = s.terminal, enabled(id, s) { s.chat.interrupt(target, store: s) }
         case .chatSend:
-            if let draft = s.pendingSession, draftOpen(s) { Task { await s.launchDraft(draft) }; return }
+            if let draft = s.pendingSession, draftOpen(s) { s.beginLaunch(draft); return }
             if let target = s.terminal, enabled(id, s) { s.chat.send(target, store: s) }
         case .copyLastReply: if chatLive(s), let text = lastReply(s) { copyText(text) }
         case .chatLatest, .chatEarlier, .toolToggle:

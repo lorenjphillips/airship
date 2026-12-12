@@ -111,14 +111,24 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
     }
     let mut idle = 0u32;
     let mut failures = 0u32;
+    let mut last = None;
     loop {
-        if matches!(
-            race(&mut closed, tokio::time::sleep(pause(idle))).await,
-            Left(_)
-        ) {
-            return Ok(Value::Null);
+        if let Some(started) = last {
+            let interval = if failures == 0 && (data["follow_waited"] == true || idle == 0) {
+                Duration::from_millis(40)
+            } else {
+                pause(idle)
+            };
+            if matches!(
+                race(&mut closed, tokio::time::sleep_until(started + interval)).await,
+                Left(_)
+            ) {
+                return Ok(Value::Null);
+            }
         }
+        last = Some(tokio::time::Instant::now());
         let mut next = invocation.clone();
+        next.arguments.insert("follow".into(), json!(true));
         if let Some(cursor) = data["cursor"].as_str() {
             next.arguments.insert("after".into(), json!(cursor));
         }
@@ -158,8 +168,19 @@ async fn follow<F: Future<Output = Result<Value, ErrorRecord>>>(
                 event: json!({"type":kind,"unit":next["unit"],"host":host,"data":event}),
             })
         };
-        if replaced && !write(line("transcript_reset", identity(&next)))? {
-            return Ok(Value::Null);
+        if replaced {
+            let mut reset = identity(&next);
+            if data["reason"] == "session_unknown"
+                && data["cursor"].is_null()
+                && next["reset"] != true
+            {
+                reset["before"] = next["before"].clone();
+                reset["reason"] = next["reason"].clone();
+                reset["events"] = json!([]);
+            }
+            if !write(line("transcript_reset", reset))? {
+                return Ok(Value::Null);
+            }
         }
         for event in events {
             if !write(line("transcript", event.clone()))? {
@@ -211,6 +232,35 @@ mod tests {
             data[key] = value.clone();
         }
         Ok(data)
+    }
+
+    #[tokio::test]
+    async fn first_session_supplies_binding_before_deltas() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let (_open, closed) = tokio::sync::oneshot::channel();
+        let invocation = Invocation {
+            command: CommandId::Transcript,
+            arguments: serde_json::from_value(json!({"target":"planner","follow":true}))?,
+            options: Default::default(),
+        };
+        let mut lines = Vec::new();
+        follow(invocation, closed, |request| {
+            let page = if request.arguments.contains_key("follow") {
+                json!({"unit_id":"unit","launch_id":"launch","conversation_revision":0,"session_id":SESSION,"before":"token","events":[{"id":"first","kind":"user"}]})
+            } else {
+                json!({"unit_id":"unit","launch_id":"launch","conversation_revision":0,"reason":"session_unknown","events":[]})
+            };
+            async move { Ok(page) }
+        }, |line| {
+            lines.push(line.map_err(|failure| error("internal", failure.to_string()))?);
+            Ok(lines.len() < 3)
+        }).await.map_err(|failure| failure.message)?;
+        assert_eq!(lines[1]["event"]["type"], "transcript_reset");
+        assert_eq!(lines[1]["event"]["data"]["session_id"], SESSION);
+        assert_eq!(lines[1]["event"]["data"]["events"], json!([]));
+        assert_eq!(lines[1]["event"]["data"]["before"], "token");
+        assert_eq!(lines[2]["event"]["data"]["id"], "first");
+        Ok(())
     }
 
     #[tokio::test]
@@ -286,6 +336,7 @@ mod tests {
         let cursor = lines[0]["data"]["cursor"].clone();
         assert!(requests[0].get("after").is_none() && requests[0].get("follow").is_none());
         assert_eq!(requests[1]["after"], cursor);
+        assert_eq!(requests[1]["follow"], true);
         assert_eq!(requests[1]["target"], "studio:unit-fixture");
         assert_eq!(requests[2]["after"], cursor);
         assert_ne!(requests[3]["after"], cursor);
@@ -303,6 +354,7 @@ mod tests {
             assert!(line["event"]["data"].get("session_id").is_none());
         }
         assert_eq!(lines[3]["event"]["type"], "transcript_reset");
+        assert!(lines[3]["event"]["data"].get("events").is_none());
         assert_eq!(lines[3]["event"]["data"]["launch_id"], "launch-next");
         invocation.arguments.insert("full".into(), json!("event"));
         let (_open, closed) = tokio::sync::oneshot::channel();

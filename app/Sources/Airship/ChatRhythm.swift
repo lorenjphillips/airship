@@ -1,25 +1,75 @@
 import SwiftUI
 
+struct UserBubble<Attachments: View>: View {
+    let text: String
+    var query = ""
+    var active: Int?
+    @ViewBuilder let attachments: () -> Attachments
+
+    var body: some View {
+        HStack {
+            Spacer(minLength: 64)
+            VStack(alignment: .leading, spacing: 6) {
+                if !text.isEmpty { MessageText(text: MessageRender.plain(text), query: query, active: active, hugs: true) }
+                attachments()
+            }.padding(.horizontal, 14).padding(.vertical, 10)
+                .background(P.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        }
+    }
+}
+
 struct PendingInputRow: View {
     let text: String
     let attachments: [String]
     let label: String
+    var edit: (() -> Void)?
+    var remove: (() -> Void)?
     var body: some View {
         VStack(alignment: .trailing, spacing: Space.x6) {
-            VStack(alignment: .leading, spacing: Space.x6) {
-                Text(text).font(.appSystem(size: 14)).lineSpacing(Space.scaled(4)).foregroundStyle(P.text2).textSelection(.enabled)
+            UserBubble(text: text) {
                 if !attachments.isEmpty {
                     Text(attachments.joined(separator: ", ")).textStyle(.caption).foregroundStyle(P.text3).lineLimit(2)
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .overlay {
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(P.borderStrong, style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-            }
-            Text(label).textStyle(.caption).foregroundStyle(P.text3)
+            HStack(spacing: Space.x4) {
+                Text(label).textStyle(.caption).foregroundStyle(P.text3)
+                if let edit { AIconButton("pencil", size: .sm, help: "Edit queued message", action: edit) }
+                if let remove { AIconButton("xmark", size: .sm, help: "Remove queued message", action: remove) }
+            }.frame(minHeight: Space.scaled(24))
         }
-        .padding(.leading, 64)
-        .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+}
+
+struct PendingMessage: View {
+    @Environment(AirshipStore.self) private var store
+    let term: TermTarget
+    let unit: Unit?
+    let chat: ChatSession
+    let input: ConversationInput
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 6) {
+            let inline = chat.inlineMessage(unit).flatMap { input.matches($0) ? $0 : nil }
+            let pending = inline?.status == "pending" ? inline : nil
+            PendingInputRow(text: input.queuedText ?? input.text, attachments: input.attachments.map(\.name), label: chat.inputLabel(input),
+                            edit: pending.map { message in {
+                                chat.editingMessage = message; chat.queueEditText = message.text; chat.queueEditRevision = chat.queue(unit).revision
+                            } }, remove: pending.map { message in {
+                                chat.changeQueue("cancel", message: message, target: term, store: store)
+                            } })
+                .disabled(chat.queueBusy || !store.canCompose(term))
+            if let failure = input.failure {
+                let args = input.fenced ? chat.inspectionArguments() : input.id == chat.inputs.last?.id ? chat.failedSendCommand : input.command
+                ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: input.fenced), command: "airship " + Shell.join(CLIArgs.full(args, host: term.host)))
+            }
+            if inline == nil && input.fenced && input.phase != .submitting {
+                HStack {
+                    AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {
+                        Task { await chat.inspectInput(input, target: term, store: store) }
+                    }.disabled(chat.inspecting)
+                    AButton("Check Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
+                }
+            }
+        }
     }
 }

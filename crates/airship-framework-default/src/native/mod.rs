@@ -3,6 +3,7 @@ mod hooks;
 mod runners;
 mod time;
 
+pub use hooks::static_reply;
 use serde_json::{Value, json};
 use std::path::Path;
 

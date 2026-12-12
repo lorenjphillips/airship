@@ -38,13 +38,12 @@ impl ManagedServer {
             return Err(Error::Invalid("invalid launch"));
         }
         self.ensure()?;
-        self.0.invoke(vec![
+        let mut args = vec![
             "set-option".into(),
             "-g".into(),
             "remain-on-exit".into(),
             "on".into(),
-        ])?;
-        let mut args = vec![
+            ";".into(),
             "new-session".into(),
             "-d".into(),
             "-s".into(),

@@ -90,9 +90,9 @@ struct ChatPane: View {
                             AButton(chat.paging ? "Loading earlier…" : "Earlier messages", kind: .quiet, size: .sm, help: Shortcuts.help("Earlier history", .chatEarlier)) { page() }
                                 .frame(maxWidth: .infinity)
                         }
-                        if chat.loading && chat.history.items.isEmpty {
+                        if starting == nil && chat.loading && chat.inputs.isEmpty && chat.history.items.isEmpty {
                             ChatWaiting(title: store.displayTitle(term)).id(term.id)
-                        } else if store.canCompose(term) && chat.inputs.isEmpty && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
+                        } else if starting == nil && store.canCompose(term) && chat.inputs.isEmpty && chat.history.items.isEmpty && chat.failure == nil && chat.unavailable == nil {
                             VStack(alignment: .leading, spacing: 8) {
                                 Text("What shall we work on?").font(.appSystem(size: 22, weight: .medium)).foregroundStyle(P.text)
                                 Text("Send a message to get started.").textStyle(.body).foregroundStyle(P.text3)
@@ -111,15 +111,11 @@ struct ChatPane: View {
                         if let notice = chat.interruptNotice {
                             ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice")
                         }
+                        if let starting {
+                            PendingInputRow(text: starting.text, attachments: [], label: launchGrace ? "Starting…" : "Awaiting confirmation").padding(.bottom, Space.x16)
+                        }
                         ForEach(chat.visibleInputs(unit)) { input in
-                            VStack(alignment: .trailing, spacing: 6) {
-                                PendingInputRow(text: input.queuedText ?? input.text, attachments: input.attachments.map(\.name), label: chat.inputLabel(input))
-                                if input.fenced && input.phase != .submitting {
-                                    AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) {
-                                        Task { await chat.inspectInput(input, target: term, store: store) }
-                                    }.disabled(chat.inspecting)
-                                }
-                            }.padding(.bottom, Space.x16)
+                            PendingMessage(term: term, unit: unit, chat: chat, input: input).padding(.bottom, Space.x16)
                         }
                     }
                     .scrollTargetLayout()
@@ -197,10 +193,27 @@ struct ChatPane: View {
             commands.invalidate(commandIdentity)
             if store.canCompose(term) && slashRequested { await commands.load(term, identity: commandIdentity, store: store) }
         }
+        .task(id: starting?.deadline) {
+            guard let deadline = starting?.deadline else { return }
+            do { try await Task.sleep(until: deadline, clock: .continuous) } catch { return }
+            expiredLaunch = deadline
+        }
         .onChange(of: unit?.session_id) { _, _ in chat.selectDraft(term, store: store) }
         .onChange(of: commands.selected) { _, _ in chat.persistDraft() }
         .onChange(of: commands.dismissed) { _, _ in chat.persistDraft() }
     }
+    @State private var expiredLaunch: ContinuousClock.Instant?
+    private var starting: LaunchPrompt? { chat.startingPrompt(unit) }
+    private var blocked: String? { store.activityForDisplay(term.host, term.target)?.blocked ?? unit?.blocked?.kind }
+    private var launchGrace: Bool {
+        guard let starting, !chat.ended, chat.failure == nil, starting.deadline != expiredLaunch else { return false }
+        return starting.inGracePeriod(activity: activity, blocked: blocked, now: .now)
+    }
+    private var inlineFailure: Bool {
+        guard let last = chat.inputs.last, last.failure != nil else { return false }
+        return chat.visibleInputs(unit).contains { $0.id == last.id }
+    }
+
     private func restorePosition() {
         if chat.history.browsing, let anchor = chat.history.scrollAnchor {
             position.scrollTo(id: anchor, anchor: .top)
@@ -257,8 +270,8 @@ struct ChatPane: View {
         if let failure = chat.queueFailure {
             ErrorBlock(message: failure.sentence("Could not change the queue"), hint: failure.error?.hint ?? "Reload the queue and try again.", command: "airship " + Shell.join(CLIArgs.full(chat.queueCommand, host: term.host)))
         }
-        if let failure = chat.sendFailure {
-            ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.error?.hint ?? "Your draft is preserved. Try again when the unit is ready.", command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))
+        if let failure = chat.sendFailure, !inlineFailure {
+            ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: chat.sendUncertain), command: "airship " + Shell.join(CLIArgs.full(chat.sendUncertain ? chat.inspectionArguments() : chat.failedSendCommand, host: term.host)))
             if chat.sendUncertain {
                 if let input = chat.inputs.last(where: { $0.fenced && $0.phase != .submitting }) {
                     AButton("Check delivery", kind: .quiet, size: .sm, loading: chat.inspecting) { Task { await chat.inspectInput(input, target: term, store: store) } }
@@ -271,9 +284,9 @@ struct ChatPane: View {
             ErrorBlock(message: failure.sentence("Attachment failed"), hint: failure.error?.hint,
                        command: "airship " + Shell.join(CLIArgs.full(chat.attachmentCommand, host: term.host)))
         }
-        if chat.awaitingFirstTranscript {
+        if chat.failure == nil && (chat.awaitingFirstTranscript || (starting != nil && chat.unavailable == nil)) {
             HStack {
-                Text("Waiting for conversation history").textStyle(.caption).foregroundStyle(P.text3)
+                if !launchGrace { Text("Waiting for conversation history").textStyle(.caption).foregroundStyle(P.text3) }
                 Spacer()
                 if chat.ended { AButton("Reconnect", kind: .quiet, size: .sm) { Task { await chat.open(term, store: store) } } }
                 AButton("Open Terminal", kind: .link, size: .sm) { store.terminalModes[term.id] = true }
@@ -332,7 +345,7 @@ struct ChatPane: View {
     private func dock(prompt: CGFloat, noticeLimit: CGFloat, popupLimit: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             FileTransferFeedback(target: term)
-            if !proposals.isEmpty || unit?.blocked?.kind == "limit" || chat.dialog != nil || chat.dialogFailure != nil || chat.sendFailure != nil || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.unavailable != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
+            if !proposals.isEmpty || unit?.blocked?.kind == "limit" || chat.dialog != nil || chat.dialogFailure != nil || (chat.sendFailure != nil && !inlineFailure) || chat.interruptFailure != nil || chat.queueFailure != nil || chat.attachmentFailure != nil || chat.unavailable != nil || starting != nil || chat.failure != nil || chat.ended || (slashRequested && !slashOpen && commands.failure != nil) {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
                         .padding(3)
@@ -341,9 +354,8 @@ struct ChatPane: View {
                 .frame(height: min(noticeHeight, noticeLimit))
                 .defaultScrollAnchor(.top)
             }
-            if chat.sending { Text("Requesting acceptance…").textStyle(.caption).foregroundStyle(P.text3) }
-            if ActivityPresentation.active(activity) {
-                TurnActivityLine(activity: activity, blocked: store.activityForDisplay(term.host, term.target)?.blocked ?? unit?.blocked?.kind, started: store.activityForDisplay(term.host, term.target)?.turnStart)
+            if blocked != nil || (!launchGrace && ActivityPresentation.active(activity)) {
+                TurnActivityLine(activity: activity, blocked: blocked, started: store.activityForDisplay(term.host, term.target)?.turnStart)
             }
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
@@ -443,15 +455,8 @@ struct ChatEventRow: View, Equatable {
         VStack(alignment: .leading, spacing: 8) {
             switch item.event.kind {
             case "user":
-                HStack {
-                    Spacer(minLength: 64)
-                    VStack(alignment: .leading, spacing: 6) {
-                        if !text.isEmpty {
-                            MessageText(text: MessageRender.plain(text), query: findQuery, active: activeOccurrence, hugs: true)
-                        }
-                        if let attachments = item.event.attachments, !attachments.isEmpty { SentAttachments(items: attachments) }
-                    }.padding(.horizontal, 14).padding(.vertical, 10)
-                        .background(P.inset, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                UserBubble(text: text, query: findQuery, active: activeOccurrence) {
+                    if let attachments = item.event.attachments, !attachments.isEmpty { SentAttachments(items: attachments) }
                 }
             case "thinking":
                 VStack(alignment: .leading, spacing: 8) {

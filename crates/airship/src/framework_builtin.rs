@@ -183,6 +183,20 @@ pub fn dispatch_admitted(
     timeout: Duration,
     admission: &mut dyn hooks::Admission,
 ) -> Result<hooks::Reply, hooks::HookFailure> {
+    let started = Instant::now();
+    if let Some(mode) = &entry.builtin
+        && request["hook"] == hook
+        && let Some(response) = native::static_reply(mode, request)
+        && serde_json::to_vec(request).is_ok_and(|v| v.len() as u64 <= LIMIT)
+        && serde_json::to_vec(&response).is_ok_and(|v| v.len() as u64 <= LIMIT)
+        && !admission.cancelled()
+        && started.elapsed() < timeout
+    {
+        return Ok(hooks::Reply {
+            response,
+            stderr_tail: String::new(),
+        });
+    }
     let invocation = invocation(
         entry,
         &context.airship_bin,

@@ -244,6 +244,8 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
         }
     }
 
+    func invalidate() { cancel(); loadedAt = nil }
+
     func cancel() { task?.cancel(); task = nil; refreshing = false }
 
     func settle() async { await task?.value }

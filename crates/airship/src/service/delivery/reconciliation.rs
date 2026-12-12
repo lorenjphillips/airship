@@ -114,6 +114,9 @@ pub async fn reconcile(service: &Service, unit: &Unit) -> Result<(), ErrorRecord
             )
             .await?;
             if matches!(confirmed, Reply::Updated(true)) {
+                if let Some(context) = &service.units {
+                    let _ = context.observers.transcripts.send(unit.id.clone());
+                }
                 handled = true;
                 break;
             }

@@ -59,6 +59,18 @@ fn native_hook_contract_matrix() -> Result<(), Box<dyn std::error::Error>> {
         fn warning(&mut self, _message: &str) {}
     }
     let mut host = Fixture;
+    let mut request = json!({"hook":"role.resolve","input":{"role":"orchestrator","ref":"fixture","caller":{"unit":"parent","role":"orchestrator"}}});
+    let local = airship_framework_default::native::static_reply;
+    assert_eq!(
+        local("default.roles", &request),
+        Some(hook("default.roles", &request, &mut host)?)
+    );
+    assert_eq!(local("default.status", &request), None);
+    request["dry_run"] = json!(true);
+    assert_eq!(local("default.roles", &request), None);
+    request["dry_run"] = json!(false);
+    request["input"]["role"] = json!("review");
+    assert_eq!(local("default.roles", &request), None);
     for mode in airship_framework_default::NATIVE_MODES {
         let reply = hook(mode, &json!({"hook":"describe"}), &mut host)?;
         assert_eq!(reply["api"], 1);

@@ -26,6 +26,10 @@ struct LaneChoice: Equatable {
 
     var hasText: Bool { !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     var editable: Bool { opened == nil && !busy }
+    var pendingLabel: String {
+        guard let failure else { return message }
+        return ["timeout", "operation_outcome_unknown", "start_response"].contains(failure.code ?? "") ? "Start unconfirmed" : "Not sent"
+    }
 
     func attach(_ urls: [URL]) {
         for url in urls where url.isFileURL && !attachments.contains(url) { attachments.append(url) }
@@ -122,7 +126,7 @@ struct SavedThreadDraft: Codable, Equatable {
         mutate(&next)
         draft.pristine = false
         draft.target = LaunchResolver.repair(next, previous: previous, snapshot: launchCatalog.snapshot, local: inventory.first(where: \.isLocal)?.id)
-        if draft.target != previous { draft.failure = nil }
+        if draft.target != previous { draft.failure = nil; draft.pendingText = "" }
         saveNewDraft(draft)
     }
 
@@ -145,8 +149,12 @@ struct SavedThreadDraft: Codable, Equatable {
     }
 
     func launchDraft(_ draft: ThreadDraft, terminal: Bool = false, prompt override: String? = nil) async {
+        await beginLaunch(draft, terminal: terminal, prompt: override)?.value
+    }
+
+    @discardableResult func beginLaunch(_ draft: ThreadDraft, terminal: Bool = false, prompt override: String? = nil) -> Task<Void, Never>? {
         let text = draft.text
-        guard draft.opened == nil, !draft.busy, terminal || override != nil || draft.hasText, canMutate(draft.target.host) else { return }
+        guard draft.opened == nil, !draft.busy, terminal || override != nil || draft.hasText, canMutate(draft.target.host) else { return nil }
         let staged = draft.attachments
         let prompt = override ?? (terminal || !staged.isEmpty || text.hasPrefix("/") ? "" : text)
         let multiple = LaunchResolver.multipleAccounts(launchCatalog.snapshot, host: draft.target.host, runtime: draft.target.runtime)
@@ -155,6 +163,12 @@ struct SavedThreadDraft: Codable, Equatable {
         draft.message = "Starting " + RuntimeName.label(draft.target.runtime) + " on " + label(draft.target.host) + "…"
         let payload = draft.target.argv(role: role, requestID: nil, prompt: prompt, multipleAccounts: multiple)
         draft.requestID = LaunchRequest.id(draft.requestID, attempted: draft.attempted, next: payload); draft.attempted = payload
+        return Task {
+            await finishLaunch(draft, role: role, text: text, prompt: prompt, staged: staged, multiple: multiple, terminal: terminal)
+        }
+    }
+
+    private func finishLaunch(_ draft: ThreadDraft, role: String, text: String, prompt: String, staged: [URL], multiple: Bool, terminal: Bool) async {
         var args = draft.target.argv(role: role, requestID: draft.requestID, prompt: prompt, multipleAccounts: multiple)
         var result = await cli.run(args, host: nil, timeout: nil)
         if !result.succeeded, Self.rejects(result, option: "--request-id") {
@@ -165,7 +179,6 @@ struct SavedThreadDraft: Codable, Equatable {
         refresh()
         draft.busy = false; draft.message = ""
         guard result.succeeded else {
-            draft.pendingText = ""
             draft.failure = result
             if pendingSession === draft { saveNewDraft(draft) } else { show(result, args: args) }
             return
@@ -181,13 +194,13 @@ struct SavedThreadDraft: Codable, Equatable {
     private func acceptStart(_ result: Envelope, draft: ThreadDraft, text: String, staged: [URL], terminal: Bool) {
         guard let unit = result.data(as: StartSessionResult.self)?.unit,
               let name = unit.name ?? unit.id?.split(separator: ":").last.map(String.init) else {
-            draft.pendingText = ""
             draft.failure = .local("start_response", "Started, but the session address was missing", hint: "Retry is safe: it returns the session that already started.")
             return
         }
         let parts = unit.id?.split(separator: ":") ?? []
         let host = unit.host ?? (parts.count == 2 ? String(parts[0]) : draft.target.host)
         let target = TermTarget(host: host, target: name, title: name)
+        let prompt = draft.pendingText
         draft.opened = target; draft.pendingText = ""
         launchCatalog.remember(draft.target, persist: !mock)
         if !mock { sessionPreferences.removeObject(forKey: Self.draftKey) }
@@ -203,10 +216,13 @@ struct SavedThreadDraft: Codable, Equatable {
             ShellState.shared.selection = .unit(host: host, name: name)
             if terminal { terminalModes[target.id] = true } else if !text.isEmpty || !staged.isEmpty { terminalModes[target.id] = false }
             openTerminal(host, name, unit: unit)
+            if !prompt.isEmpty, !terminal, unitForDisplay(target)?.conversationBinding == unit.conversationBinding {
+                chat.history.beginLaunch(prompt, binding: unit.conversationBinding)
+            }
             NotificationCenter.default.post(name: .airshipFocusTerminal, object: nil)
         }
         if !staged.isEmpty { deliverStaged(staged, to: target, unit: unit, showing: showing, terminal: terminal) }
-        refreshLaunchCatalog(force: true)
+        launchCatalog.invalidate()
     }
 
     private func deliverStaged(_ staged: [URL], to target: TermTarget, unit: Unit, showing: Bool, terminal: Bool) {
