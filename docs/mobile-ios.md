@@ -283,8 +283,13 @@ all windows.
 Prepare a `ChatTurn` from a visible transcript event. Human input, notices and
 unrecognized events stay literal. Agent replies and thinking use Markdown blocks
 identified by event ID and starting line, so closing a streaming fence keeps its
-identity. Copy from `ChatTurn.copyText` or `ChatCode.copyText`. Code includes every
-byte between the fence lines, including indentation and the last line ending.
+identity. Inline styles and links can span soft line breaks within a paragraph.
+Use hash-prefixed headings. Underlined headings and horizontal rules have no
+dedicated styling.
+
+Copy from `ChatTurn.copyText` or `ChatCode.copyText`. Fenced and indented code
+keep the original indentation and line endings, including inside list items.
+Fence lines are excluded from the code text.
 Tool requests can already include a diff. Tool output stays literal, and structured
 input is displayed as JSON with sorted keys.
 

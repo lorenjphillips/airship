@@ -71,6 +71,25 @@ struct ChatTests {
         ])
     }
 
+    func testSoftBreaks() throws {
+        let source = "**bold\nstill bold** end\n\nsee [the\nguide](https://a.example/) now"
+        let turn = agent(source)
+        try expectEqual(turn.copyText, source)
+        try expectEqual(turn.blocks.count, 2)
+        guard case .paragraph(let bold) = turn.blocks[0].content,
+              case .paragraph(let link) = turn.blocks[1].content else { throw CheckFailure("Expected paragraphs") }
+        try expectEqual(String(bold.characters), "bold\nstill bold end")
+        try expectEqual(String(link.characters), "see the\nguide now")
+        for word in ["bold", "still bold"] {
+            let range = try require(bold.range(of: word))
+            try expectEqual(bold[range].inlinePresentationIntent, .stronglyEmphasized)
+        }
+        for word in ["the", "guide"] {
+            let range = try require(link.range(of: word))
+            try expectEqual(link[range].link?.absoluteString, "https://a.example/")
+        }
+    }
+
     func testLinksAndMalformedInput() throws {
         let links = """
         [guide](https://docs.example/page?q=a#top) [file](file:///example) [script](javascript:alert%281%29)
@@ -105,6 +124,50 @@ struct ChatTests {
         try expectEqual(growing.blocks.first?.content, .code(ChatCode("  a\tb", language: nil, isClosed: false)))
         let indented = agent("```\n    ```\n``` trailing\n```")
         try expectEqual(indented.blocks.map(\.content), [.code(ChatCode("    ```\n``` trailing\n", language: nil))])
+    }
+
+    func testIndentedCode() throws {
+        let nested = "- a\n  - b\n    ```c\n    int *p = __x__;\n    ```"
+        try expectEqual(agent(nested).blocks.map(\.content), [
+            .listItem(depth: 0, marker: "-", text: "a"),
+            .listItem(depth: 1, marker: "-", text: "b"),
+            .code(ChatCode("    int *p = __x__;\n", language: "c")),
+        ])
+        let literal = "    let x = *y*"
+        try expectEqual(agent(literal).blocks.map(\.content), [.code(ChatCode(literal, language: nil))])
+        try expectEqual(agent("Example\n\n" + literal).blocks.map(\.content), [
+            .paragraph("Example"), .code(ChatCode(literal, language: nil)),
+        ])
+        let body = "        let x = *y*  \r\n\r\n        # __z__\r\n"
+        let turn = agent("- a\n  - b\n\n" + body + "\n  - c")
+        try expectEqual(turn.blocks.count, 4)
+        guard case .code(let code) = turn.blocks[2].content else { throw CheckFailure("Expected indented code") }
+        try expectEqual(Array(code.copyText.utf8), Array(body.utf8))
+        try expectEqual(turn.blocks.last?.content, .listItem(depth: 1, marker: "-", text: "c"))
+    }
+
+    func testListContinuation() throws {
+        let turn = agent("1. Install\n   - sub a\n   ```sh\n   echo hi\n   ```\n   - sub b\n2. Next")
+        try expectEqual(turn.blocks.map(\.content), [
+            .listItem(depth: 0, marker: "1.", text: "Install"),
+            .listItem(depth: 1, marker: "-", text: "sub a"),
+            .code(ChatCode("   echo hi\n", language: "sh")),
+            .listItem(depth: 1, marker: "-", text: "sub b"),
+            .listItem(depth: 0, marker: "2.", text: "Next"),
+        ])
+        let continued = agent("1. Install\n   details\n   - child")
+        try expectEqual(continued.blocks.last?.content, .listItem(depth: 1, marker: "-", text: "child"))
+    }
+
+    func testDiffBoundary() throws {
+        let patch = "--- a/a\n+++ b/a\n@@ -1,2 +1,2 @@ section\n\n+ b\n-c\n"
+        let more = "@@ -5 +5,0 @@\n- removed\n@@ -9,0 +9 @@\n+ added\n\\ No newline at end of file\n"
+        for text in [patch, patch + more] {
+            try expectEqual(agent(text + "- item").blocks.map(\.content), [
+                .code(ChatCode(text, language: "diff")),
+                .listItem(depth: 0, marker: "-", text: "item"),
+            ])
+        }
     }
 
     func testDiff() throws {
