@@ -89,7 +89,7 @@
     },
     "query_folders": {
       "type": "object",
-      "description": "Decode UTF-8 once. Limits count decoded bytes. No repeated fields or control characters.",
+      "description": "Percent-decode UTF-8 values once. Limits count decoded bytes. No repeated fields or control characters.",
       "properties": {
         "host": {"$ref":"#/$defs/snapshot_host_id"},
         "path": {"type":"string","maxLength":512,"pattern":"^(?:/|~(?:/|$))"},

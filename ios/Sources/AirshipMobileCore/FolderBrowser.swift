@@ -91,16 +91,19 @@ extension MobileStore {
         case .host, .folder:
             let previous = threadDraft.resolve(in: launchCatalog, at: now)?.folder
             threadDraft.edit(edit, in: launchCatalog, at: now)
-            if previous != threadDraft.resolve(in: launchCatalog, at: now)?.folder {
+            let current = threadDraft.resolve(in: launchCatalog, at: now)?.folder
+            if previous != current {
                 cancelFolderRead()
-                folders = FolderBrowser()
+                folders = FolderBrowser(search: previous?.host == current?.host ? folders.search : "")
             }
         default: threadDraft.edit(edit, in: launchCatalog, at: now)
         }
     }
 
     public func searchFolders(_ query: String) {
-        cancelFolderRead()
+        for case let .folders(host, prefix) in reads.loading where !query.lowercased().hasPrefix(prefix.lowercased()) {
+            reads.cancel(host: host, kind: .folders, request: .folders(host: host, prefix: prefix))
+        }
         folders.search = query
         folders.error = nil
     }
@@ -110,7 +113,11 @@ extension MobileStore {
         let state = availability(of: .foldersRead, on: id)
         guard state == .available else { return state }
         guard (host(id)?.stale_s ?? 0) == 0 else { return .stale }
-        return reads.loading.contains(.folders(id)) ? .loading : .available
+        let loading = reads.loading.contains {
+            guard case .folders(let host, _) = $0 else { return false }
+            return host == id
+        }
+        return loading ? .loading : .available
     }
 
     public var canBrowse: Bool {
@@ -119,15 +126,15 @@ extension MobileStore {
     }
 
     public func cancelFolderRead() {
-        for case .folders(let id) in reads.loading {
-            reads.cancel(host: id, kind: .folders, request: .folders(id))
+        for case let .folders(host, prefix) in reads.loading {
+            reads.cancel(host: host, kind: .folders, request: .folders(host: host, prefix: prefix))
         }
     }
 
     func reconcileFolders() {
-        for case .folders(let id) in reads.loading where availability(of: .foldersRead, on: id) != .available
+        for case let .folders(id, prefix) in reads.loading where availability(of: .foldersRead, on: id) != .available
             || (host(id)?.stale_s ?? 0) > 0 {
-            reads.cancel(host: id, kind: .folders, request: .folders(id))
+            reads.cancel(host: id, kind: .folders, request: .folders(host: id, prefix: prefix))
         }
         if !capabilities.contains(.foldersRead), folders.page != nil {
             folders = FolderBrowser(search: folders.search)
@@ -144,7 +151,8 @@ extension MobileStore {
         if threadDraft.path == nil { editThread(.folder(folder)) }
         let prefix = folders.search
         folders.error = nil
-        let ticket = reads.start(host: folder.host, kind: .folders, request: .folders(folder.host)) { [weak self] in
+        let request = MobileReads.Request.folders(host: folder.host, prefix: prefix)
+        let ticket = reads.start(host: folder.host, kind: .folders, request: request) { [weak self] in
             let result = try? await client.request(.folders(folder, prefix: prefix))
             guard let self, !Task.isCancelled, self.threadSelection?.folder == folder else { return }
             guard let result, result.value.matches(folder.host) else {

@@ -8,7 +8,7 @@ mod send;
 mod settings;
 mod transcript;
 use body::flat_object;
-use query::{decode, guarded_target};
+use query::{decode, guarded_target, target};
 
 use airship_protocol::{
     CommandId,
@@ -197,17 +197,6 @@ pub(super) struct Route {
     pub invocation: Invocation,
     pub stream: bool,
     pub report: bool,
-}
-
-fn target(value: &str) -> Result<(), Failure> {
-    let (host, name) = value.split_once(':').ok_or_else(|| Failure::refused(400))?;
-    if !airship_engine::config::valid_id(host)
-        || host == "all"
-        || !airship_engine::units::valid_name(name)
-    {
-        return Err(Failure::refused(400));
-    }
-    Ok(())
 }
 
 fn lower_hex(value: &str, length: usize) -> bool {

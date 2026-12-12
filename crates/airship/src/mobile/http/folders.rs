@@ -54,8 +54,10 @@ impl Route {
             .unwrap_or_default();
         reply.warnings.clear();
         if let Some(failure) = &mut reply.error {
-            *failure = error(&failure.code, "Folder unavailable");
-            if failure.code != "partial" {
+            if failure.code == "partial" {
+                *failure = error("partial", "Folder list incomplete");
+            } else {
+                *failure = error(&failure.code, "Folder unavailable");
                 reply.data = Value::Null;
                 return;
             }

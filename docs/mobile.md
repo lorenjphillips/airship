@@ -131,7 +131,7 @@ or oversized responses that cannot be projected within the 2 MiB limit return HT
 `--enable folders-read` lets every bearer list directories accessible to the service
 account on a selected machine, including paths outside its home. The bridge returns
 folder names and paths, repository and symlink flags, home, canonical path and parent.
-It reads no file contents. The existing operator-only `folders` command checks authority.
+It reads no file contents. The bridge runs the operator-only `folders` command on the selected host.
 
 `GET /v1/folders?host=box-a&path=~&prefix=&limit=40` requires exactly these four
 fields. Supply one concrete host, an absolute path or home shortcut (`~` or `~/…`,
