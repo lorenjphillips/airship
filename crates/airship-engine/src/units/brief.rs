@@ -29,6 +29,16 @@ pub fn compose(
     kind: &str,
     context: &Value,
 ) -> Result<String, Failure> {
+    compose_with_sections(framework, role, kind, context, |_, _| {})
+}
+
+pub fn compose_with_sections(
+    framework: &Framework,
+    role: &str,
+    kind: &str,
+    context: &Value,
+    mut on_section: impl FnMut(&str, &str),
+) -> Result<String, Failure> {
     let mut output = format!(
         "You are {} on {}. Use airship commands to inspect managed units and communicate. Follow the assigned scope and host permission policy.\n",
         context["unit"]["name"].as_str().unwrap_or("unit"),
@@ -53,8 +63,12 @@ pub fn compose(
             }
         }
         if let Some(source) = framework.read_text(&format!("/brief/sections/{index}/file"))? {
+            let rendered = render(&source, context)?;
+            if let Some(id) = section["id"].as_str() {
+                on_section(id, &rendered);
+            }
             output.push('\n');
-            output.push_str(&render(&source, context)?);
+            output.push_str(&rendered);
             output.push('\n');
         }
     }

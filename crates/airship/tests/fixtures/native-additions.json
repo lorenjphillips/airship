@@ -27,6 +27,10 @@
     "checkpoint"
   ],
   "schema_fields": {
+    "framework": {
+      "/properties/tier_section": {"type":["string","null"]},
+      "/$defs/data_framework_show/properties/tier_section": {"type":["string","null"]}
+    },
     "tiers": {
       "/$defs/tier_option": {"type":"object","required":["runtime","model"],"additionalProperties":false,"properties":{"runtime":{"type":"string","minLength":1,"maxLength":64},"model":{"type":"string","minLength":1,"maxLength":1024},"provider":{"type":["string","null"],"pattern":"^[a-z0-9-]{1,32}$"},"effort":{"type":["string","null"],"minLength":1,"maxLength":128}}},
       "/$defs/tier/properties/options": {"type":"array","maxItems":16,"items":{"$ref":"#/$defs/tier_option"}},

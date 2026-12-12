@@ -1,0 +1,7 @@
+{
+  "schema": "airship/v1", "ok": true, "command": "framework show",
+  "data": {
+    "brief": "Example brief\n\n- standard for everyday changes\n- deep for large or risky changes\n- review to inspect changes\n\nExample rules",
+    "tier_section": "- standard for everyday changes\n- deep for large or risky changes\n- review to inspect changes\n"
+  }
+}

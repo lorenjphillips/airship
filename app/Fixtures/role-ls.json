@@ -1,0 +1,8 @@
+{
+  "schema": "airship/v1", "ok": true, "command": "role ls",
+  "data": {"roles": [
+    {"name": "orchestrator", "kind": "orchestrator", "default_tier": "standard"},
+    {"name": "review", "kind": "lane", "default_tier": "review"},
+    {"name": "gate", "kind": "lane", "runtime": "none"}
+  ]}
+}

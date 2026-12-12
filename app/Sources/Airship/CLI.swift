@@ -183,7 +183,7 @@ enum CLIArgs {
         if ["status", "version", "show", "peek", "transcript", "search", "usage", "launch-options", "projects", "unit-commands", "ls"].contains(first) { return true }
         if first == "dialog" { return !args.contains("--choose") }
         if first == "doctor" { return connectionRead(args) }
-        return ["host ls", "host show", "framework describe", "framework ls", "models ls", "models defaults", "config get", "service status",
+        return ["host ls", "host show", "framework describe", "framework ls", "framework show", "tiers ls", "role ls", "models ls", "models defaults", "config get", "service status",
                 "queue ls", "move check", "move ls", "move show", "history ls", "decisions ls", "accounts ls", "providers ls", "runtimes ls", "runtimes sign-in-status", "operation ls", "operation show"].contains(head)
     }
 

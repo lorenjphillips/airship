@@ -1,0 +1,15 @@
+{
+  "schema": "airship/v1", "ok": true, "command": "tiers ls",
+  "data": {
+    "default": "standard", "order": ["standard", "deep", "review"],
+    "tiers": [
+      {"name": "standard", "source": "framework", "use": "Everyday changes", "effort": {"codex": "medium", "antigravity": null}, "model": {"codex": null}, "options": []},
+      {"name": "deep", "source": "override", "use": "Large or risky changes", "effort": {"codex": "high"}, "model": {"codex": "example-model"}, "options": []},
+      {"name": "review", "source": "config", "use": "Inspect changes", "options": [
+        {"runtime": "codex", "model": "example-model", "provider": "relay", "effort": "high"},
+        {"runtime": "antigravity", "model": "example-model", "provider": null}
+      ]}
+    ],
+    "role_tiers": {"review": "review", "orchestrator": "standard", "agent": "deep"}
+  }
+}

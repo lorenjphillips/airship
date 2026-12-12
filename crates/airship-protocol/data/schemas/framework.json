@@ -45,6 +45,7 @@
         "string"
       ]
     },
+    "tier_section": {"type":["string","null"]},
     "tiers": {
       "type": [
         "object",
@@ -183,6 +184,7 @@
         "brief": {
           "type": "string"
         },
+        "tier_section": {"type":["string","null"]},
         "inputs": {
           "type": "object",
           "properties": {

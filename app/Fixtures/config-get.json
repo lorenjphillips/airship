@@ -1,0 +1,13 @@
+{
+  "schema": "airship/v1", "ok": true, "command": "config get",
+  "data": {"config": {
+    "tiers": {
+      "deep": {"codex": {"model": "example-model", "provider": "relay"}, "effort": {"codex": "high"}},
+      "review": {"use": "Inspect changes", "options": [
+        {"runtime": "codex", "model": "example-model", "provider": "relay", "effort": "high"},
+        {"runtime": "antigravity", "model": "example-model", "provider": null}
+      ]}
+    },
+    "role_tiers": {"review": "review", "agent": "deep"}
+  }}
+}

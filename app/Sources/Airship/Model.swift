@@ -575,9 +575,9 @@ struct Role: Codable, Equatable {
     }
 }
 
-struct PerRuntime: Codable, Equatable { var claude: String?; var codex: String? }
+struct TierOption: Codable, Equatable { let runtime: String; let model: String; var provider: String?; var effort: String? }
 
-struct Tier: Codable, Equatable { var name: String?; var use: String?; var effort: PerRuntime?; var model: PerRuntime? }
+struct Tier: Codable, Equatable { var name: String?; var use: String?; var effort: [String: String?]?; var model: [String: String?]?; var options: [TierOption]?; var source: String? }
 
 struct FrameworkSetting: Codable, Equatable {
     var key: String?
