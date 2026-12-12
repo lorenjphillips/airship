@@ -26,6 +26,7 @@ struct SessionsView: View {
                     if let target = store.lastSessionChange {
                         WriteFeedback(store: store, key: .session(target))
                     }
+                    if store.capabilities.contains(.search) { MessageSearchButton(store: store) }
                     DraftRecovery(store: store, destination: nil)
                     if let issue = store.statusError { IssueView(issue: issue) }
                     if !store.notices.isEmpty {

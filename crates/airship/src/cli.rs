@@ -1007,7 +1007,7 @@ pub fn validate_invocation(
                 }
                 _ => return Err(ErrorRecord::usage("expected string argument")),
             };
-            if arg.kind == ArgType::Argv {
+            if arg.kind == ArgType::Argv || spec.id == CommandId::Search && arg.flags.is_empty() {
                 trailing.extend(values);
                 continue;
             }

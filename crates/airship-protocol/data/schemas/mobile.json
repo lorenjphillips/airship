@@ -188,6 +188,15 @@
         "effort": {"type":"string","minLength":1,"maxLength":64,"pattern":"^(?!\\s*-)(?=[\\s\\S]*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$"}
       }
     },
+    "request_search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["query"],
+      "properties": {
+        "query": {"type":"string","maxLength":256,"pattern":"^(?=[\\s\\S]*\\S)[^\\u0000]+$"},
+        "before": {"type":"string","maxLength":24576,"pattern":"^(?=[\\s\\S]*\\S)[^\\u0000-\\u001f\\u007f-\\u009f]+$","description":"Opaque continuation up to 24576 UTF-8 bytes."}
+      }
+    },
     "request_resume": {
       "type": "object", "additionalProperties": false, "required": ["host", "id", "name"],
       "properties": {
@@ -359,7 +368,8 @@
         "unit-commands",
         "interrupt",
         "history-read",
-        "history-resume"
+        "history-resume",
+        "search"
       ]
     },
     "snapshot_host_id": {
@@ -806,6 +816,7 @@
     },
     "GET /v1/history?host=ID": {"group":"history-read","command":"history ls --host ID --limit 100 --json"},
     "POST /v1/start": {"group":"start","request":"#/$defs/request_start","command":"start"},
+    "POST /v1/search": {"group":"search","request":"#/$defs/request_search","command":"search --host all --limit 30 --json"},
     "POST /v1/history/resume": {"group":"history-resume","request":"#/$defs/request_resume","command":"history resume"},
     "POST /v1/set": {"group":"live-settings","request":"#/$defs/request_set","command":"set"},
     "POST /v1/restart": {"group":"live-settings","request":"#/$defs/request_restart","command":"restart"},

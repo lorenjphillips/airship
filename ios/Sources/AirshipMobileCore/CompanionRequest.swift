@@ -4,7 +4,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
         case roles, tiers, status, decisions, peek, dialog, transcript, send, answer, usage, providers, projects
         case folders, start
-        case history, resume = "history/resume"
+        case search, history, resume = "history/resume"
         case launchOptions = "launch-options"
         case launchAccounts = "accounts"
         case edit = "queue/edit", cancel = "queue/cancel", reorder = "queue/reorder"
@@ -43,7 +43,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
-        case .unitCommands, .folders, .history: false
+        case .search, .unitCommands, .folders, .history: false
         case .roles, .tiers, .launchOptions, .projects, .launchAccounts: false
         case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
         case .interrupt, .resume, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
@@ -329,5 +329,25 @@ extension CompanionRequest {
         case .close: .sessionClose
         }
         return try Self(operation, body: JSONEncoder().encode(fields), host: review.source.target.host)
+    }
+}
+
+extension CompanionRequest where Payload == SearchPage {
+    static func search(_ query: String, before: String?) throws -> Self {
+        guard query.unicodeScalars.count <= 256, !query.utf8.contains(0),
+              !query.allSatisfy(\.isWhitespace) else {
+            throw MobileError(.invalidInput, "Enter up to 256 Unicode scalars without null characters.")
+        }
+        var fields = ["query": query]
+        if let before {
+            guard before.utf8.count <= 24576, !before.allSatisfy(\.isWhitespace),
+                  before.unicodeScalars.allSatisfy({ $0.properties.generalCategory != .control }) else {
+                throw MobileError(.invalidInput, "Invalid continuation. Search again.")
+            }
+            fields["before"] = before
+        }
+        let body = try JSONEncoder().encode(fields)
+        guard body.count <= 32768 else { throw MobileError(.invalidInput, "Search request is too large.") }
+        return Self(.search, body: body)
     }
 }

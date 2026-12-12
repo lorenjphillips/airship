@@ -106,6 +106,12 @@ public final class SessionDetailState {
         await store.loadFullMessage(id)
     }
 
+    public func revealMatch(_ id: String) {
+        guard let timeline else { return }
+        store.browseTimeline(at: id)
+        if !timeline.expanded.contains(id) { toggle(id) }
+    }
+
     public func toggle(_ id: String) {
         guard timeline != nil else { return }
         store.transcripts.timeline.toggle(id)

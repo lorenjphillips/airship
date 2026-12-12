@@ -1,7 +1,7 @@
 # Airship for iOS
 
 `ios/AirshipMobile.xcodeproj` is a small native SwiftUI client for an existing Airship
-controller. It supports connecting, grouped session search, host status, structured chat, recent output, queued messages,
+controller. It supports connecting, grouped session search, host status, structured chat, conversation search, recent output, queued messages,
 individual decision answers, runtime dialog review, host usage, BYOM availability, live thread settings,
 archive browsing, resume and disconnect. It includes an interactive, service-free demo.
 The [parity audit](#phone-parity-and-scope) and [ordered plan](#ordered-implementation-plan)
@@ -112,7 +112,7 @@ for the whole inbox until a complete read succeeds.
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
 `launch-read`, `folders-read`, `framework-read`, `lane`, `start`, `live-settings`, `history-read`, `history-resume`,
-`queue-write`, `unit-commands`, `interrupt`, `transcript`, `usage` and `providers`.
+`queue-write`, `unit-commands`, `interrupt`, `transcript`, `search`, `usage` and `providers`.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -128,6 +128,7 @@ and reconnection. Changing connections clears the advertised set.
 | `GET /v1/folders?host=box-a&path=~&prefix=&limit=40` | `folders --host box-a --path ~ --prefix "" --limit 40` |
 | `GET /v1/accounts?host=box-a` | `accounts ls --host box-a` |
 | `GET /v1/transcript?target=host%3Aunit&tail=40` | `transcript host:unit --tail 40` |
+| `POST /v1/search` with `{"query":"basil"}` and optional `before` | `search --host all --limit 30 -- basil` |
 | `GET /v1/peek?target=host%3Aunit` | `peek host:unit --lines 100` |
 | `POST /v1/send` with `{"target":"host:unit","text":"…"}` | `send host:unit --text … --queue` |
 | `POST /v1/conversation/send` with [conversation guards](mobile.md#request-contract) | `send host:unit_id --queue --launch-id … --conversation-revision … --text …` |
@@ -454,6 +455,27 @@ Up to four inactive timelines share an 8 MiB memory budget.
 Changing the conversation revision discards the previous window. Disconnect clears
 all windows.
 
+### Finding messages
+
+Choose **Find messages** in the session menu. Previous and Next wrap through
+up to 1,000 literal, case-insensitive occurrences in loaded chat text, tool
+titles, output and diffs, or Recent output on older controllers. Find stays
+on the phone.
+
+Enable [search](mobile.md#conversation-search) for **Search conversations**
+in Sessions or chat. Submit explicitly. Editing the query cancels the read.
+Core keeps up to 300 distinct hits by host, unit, runtime, session and event,
+and 20 coverage notices. Continue indexing or load another page on demand.
+After a cursor expires, existing hits stay visible until a new search.
+
+In demo, open **Search experience** and search conversations for **basil**.
+With transcript access, each result opens a separate read-only window of up
+to 40 events around the hit, plus the match. Title-only results open the
+session tail. **Latest in this session** keeps the session selector even for
+archives. **Return to latest** refreshes the selected live chat only when
+it matches the hit. No search action resumes a runtime. In Xcode check focus,
+match navigation, context return, empty results and error recovery.
+
 ### Chat text in Core
 
 Prepare a `ChatTurn` from a visible transcript event. Human input, notices and
@@ -512,7 +534,7 @@ decisions. A number refers to the ordered implementation plan below. Only 01 is 
 | Palette, recents, keyboard routing, numbered navigation, contextual menus, shortcuts and undo (`CommandPalette`, `ShellActions`, `KeyRouter`) | Two split-view tabs, search and native navigation | Use search, menus, explicit undo and a destination switcher in 24 and 27. Window focus, global chords and quit behavior belong to macOS. |
 | Chat-first sessions, remembered Terminal toggle, transcript follow, pagination, recovery, working state, scroll position, jump to latest (`ChatSession`, `ChatTimeline`, `ChatPaging`, `Transcript`) | Structured chat, earlier pages, follow and pending counts | Use Recent output for unsupported controllers and recovery. |
 | Selectable turns, Markdown, tables, lists, quotes, links, fenced code, copy, diffs, tools, thinking, notices and truncated messages (`Markdown`, `MessageText`, `ChatView`) | Selectable chat blocks, copy and expandable details | Prepare blocks in Core and render visible turns on demand. Never infer turns from a terminal capture. |
-| Find, history search, context around a hit, retained sessions and return to live (`ConversationSearch`, `ChatHistory`) | Session filter only | Add local find and bounded history search with read-only context in 12. |
+| Find, history search, context around a hit, retained sessions and return to live (`ConversationSearch`, `ChatHistory`) | Local find and bounded history search with read-only context | Verify focus, stepping and return to latest in Xcode. |
 | Multiline drafts, saved drafts, send sheet, send or queue, delivery inspection, slash commands, skills, interrupt and takeover (`ChatView`, `ConversationDrafts`, `UnitMessageDraft`, `ComposerCommands`) | In-memory drafts, queued text, single submission, uncertain feedback. No revision guard or takeover. | Bind to conversation, preserve unsent work and require explicit takeover in 04. Add scoped commands and interrupt in 14. Keep sensitive drafts off disk. |
 | Queue progress, kept messages, edit, cancel, reorder and dismiss (`ChatQueue`, `QueueChange`) | Receipt only. The status snapshot carries queue data. | Show server state and use revision-checked actions in 13. Never use a client retry queue. |
 | File drops, staged attachments, ranges, chips and draft ownership (`FileDrops`, `ChatAttachments`) | Text only | Accept pasted text and explicit path insertion in 14. Defer binary transfer until a scoped upload, retention and revocation contract exists. A phone URL cannot name a controller file. |

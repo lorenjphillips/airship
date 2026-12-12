@@ -84,6 +84,7 @@ extension MobileStore {
     }
 
     func resetHistory() {
+        closeSearch()
         historyPage = nil
         resumeReview = nil
         pendingResume = nil
@@ -97,6 +98,7 @@ extension MobileStore {
     }
 
     func reconcileHistory() {
+        reconcileSearch()
         for case .history(let id) in reads.loading where availability(of: .historyRead, on: id) != .available {
             reads.cancel(host: "", kind: .history, request: .history(id))
         }

@@ -211,6 +211,7 @@ enum Operation {
     Controller(CommandId),
     Accounts,
     Folders,
+    Search,
     History,
     Lane,
     Resume,
@@ -392,6 +393,10 @@ impl Routes {
             (Operation::Accounts, Some(query)) => {
                 options.insert("host".into(), json!(query::account_host(query)?));
                 (CommandId::AccountsLs, json!({}), false)
+            }
+            (Operation::Search, None) => {
+                options.insert("host".into(), json!("all"));
+                (CommandId::Search, history::search(&request.body)?, false)
             }
             (Operation::History, Some(query)) => {
                 options.insert("host".into(), json!(reports::host(query)?));

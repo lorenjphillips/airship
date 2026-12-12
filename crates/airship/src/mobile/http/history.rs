@@ -2,6 +2,10 @@ use super::*;
 
 pub(super) const ENDPOINTS: &[Endpoint] = &[
     Endpoint {
+        group: Some("search"),
+        ..Endpoint::base("POST", "/v1/search", Operation::Search)
+    },
+    Endpoint {
         group: Some("history-read"),
         ..Endpoint::base("GET", "/v1/history", Operation::History)
     },
@@ -10,6 +14,27 @@ pub(super) const ENDPOINTS: &[Endpoint] = &[
         ..Endpoint::base("POST", "/v1/history/resume", Operation::Resume)
     },
 ];
+
+pub(super) fn search(body: &[u8]) -> Result<Value, Failure> {
+    let invalid = || Failure::refused(400);
+    let mut fields = flat_object(body)?;
+    let query = fields.remove("query").ok_or_else(invalid)?;
+    if query.trim().is_empty() || query.contains('\0') || query.chars().count() > 256 {
+        return Err(invalid());
+    }
+    let mut arguments = json!({"query":query,"limit":"30"});
+    if let Some(before) = fields.remove("before") {
+        if before.len() > 24576 || before.trim().is_empty() || before.chars().any(char::is_control)
+        {
+            return Err(invalid());
+        }
+        arguments["before"] = json!(before);
+    }
+    if !fields.is_empty() {
+        return Err(invalid());
+    }
+    Ok(arguments)
+}
 
 pub(super) fn resume(body: &[u8]) -> Result<(String, Value), Failure> {
     let invalid = || Failure::refused(400);
@@ -31,6 +56,53 @@ pub(super) fn resume(body: &[u8]) -> Result<(String, Value), Failure> {
 mod tests {
     use super::*;
     use crate::mobile::http::tests::request;
+
+    #[test]
+    fn search_is_opt_in_literal_and_bounded() -> Result<(), Box<dyn std::error::Error>> {
+        let routes =
+            Routes::from_plan(&json!({"requested_groups":["search"]})).map_err(|e| e.message)?;
+        let disabled =
+            Routes::from_plan(&json!({"requested_groups":["transcript","history-read"]}))
+                .map_err(|e| e.message)?;
+        let post = |body: &str| request("POST", "/v1/search", body);
+        let query = "--host all +?&\ne\u{301}🌱 ";
+        let body = json!({"query":query,"before":"abc+?&="}).to_string();
+        assert!(disabled.route(&post(&body)).is_err());
+        assert!(routes.route(&request("GET", "/v1/search", "")).is_err());
+        assert!(
+            routes
+                .route(&request("POST", "/v1/search?query=x", &body))
+                .is_err()
+        );
+        let call = routes.route(&post(&body)).map_err(|_| "route")?.invocation;
+        let checked = crate::cli::validate_invocation(&call).map_err(|e| e.message)?;
+        assert_eq!(checked.arguments, call.arguments);
+        assert_eq!(call.command, CommandId::Search);
+        assert_eq!(json!(call.options), json!({"host":"all","client":"app"}));
+        assert_eq!(
+            json!(call.arguments),
+            json!({"query":query,"before":"abc+?&=","limit":"30"})
+        );
+        assert!(
+            routes
+                .route(&post(&json!({"query":"🌱".repeat(256)}).to_string()))
+                .is_ok()
+        );
+        for bad in [
+            r#"{"query":" "}"#,
+            r#"{"query":"x\u0000"}"#,
+            r#"{"query":"x","query":"y"}"#,
+            r#"{"query":"x","limit":"100"}"#,
+            r#"{"query":"x","host":"box"}"#,
+            r#"{"query":"x","before":""}"#,
+            r#"{"query":"x","before":1}"#,
+            &json!({"query":"🌱".repeat(257)}).to_string(),
+            &json!({"query":"x","before":"a".repeat(24577)}).to_string(),
+        ] {
+            assert!(routes.route(&post(bad)).is_err());
+        }
+        Ok(())
+    }
 
     #[test]
     fn one_host_fixed_limit_and_independent_resume() -> Result<(), Box<dyn std::error::Error>> {
