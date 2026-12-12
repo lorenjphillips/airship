@@ -251,7 +251,11 @@ final class DialogTests {
         await store.startDemo()
         let session = try require(store.inbox(matching: "review-ui").blocked.first?.id)
         await store.selectUnit(session, owner: owner)
+        try await eventually { !store.warmingCatalog }
+        store.warmLaunchCatalog()
+        try expectEqual(store.reads.loading, [.catalog(.options), .catalog(.projects)])
         store.reviewDialog(session, owner: owner)
+        try expectTrue(store.reads.loading.contains(.dialog(session)))
         try await eventually { store.dialog?.options.count == 3 }
         let approval = try require(store.dialog?.options.first)
         store.selectDialogOption(approval)

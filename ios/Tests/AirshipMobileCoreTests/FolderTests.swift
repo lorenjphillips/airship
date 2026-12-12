@@ -105,7 +105,9 @@ final class FolderTests {
         let choices = store.recentFolders + store.projectFolders
         try expectEqual(choices.map(\.name), ["Garden", "Garden"])
         try expectEqual(choices.map(\.path), ["/demo/Garden", "/demo/Studio/Garden"])
+        store.warmLaunchCatalog()
         store.browseFolder("~")
+        try expectEqual(store.reads.loading, [.catalog(.options), .folders("workshop")])
         try await eventually { store.folderAvailability == .available }
         try expectEqual(store.folders.page?.parent, "/")
         try expectFalse(store.folders.incomplete)
