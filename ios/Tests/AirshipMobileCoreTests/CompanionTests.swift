@@ -57,7 +57,7 @@ final class CompanionTests {
             let failure = #"{"code":"fixture-secret","message":"No fixture-secret","hint":"Check fixture-secret"}"#
             let partial = #"{"kind":"partial","message":"fixture-secret","details":{"inspect":"fixture-secret","hosts":{"box-b":\#(failure)}}}"#
             if request.url?.lastPathComponent == "status" {
-                return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true},{"id":"box-b","error":\#(failure)}]}"#,
+                return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true},{"id":"box-b","error":\#(failure),"units":[{"name":"planner"}]}]}"#,
                              ok: false, error: partial, groups: #"["transcript"]"#, warnings: "[\(failure)]")
             }
             return reply(request, payload: decisionsFixture, ok: false, error: partial)
@@ -66,6 +66,10 @@ final class CompanionTests {
         await store.connect(serverURL: origin, token: token)
         try expectEqual(store.availability(of: .transcript, on: "box-b"), .stale)
         try expectEqual(store.availability(of: .transcript, on: "workshop"), .available)
+        let unavailable = try UnitReference(host: "box-b", unit: "planner")
+        await store.loadOutput(unavailable)
+        try expectEqual(store.outputErrors[unavailable]?.kind, .offline)
+        try expectFalse(await transport.requests.contains { $0.url?.lastPathComponent == "peek" })
         try expectEqual(store.host("box-b")?.error?.message, "No <redacted>")
         try expectEqual(store.inboxIssue(on: "box-b")?.code, "<redacted>")
         try expectEqual(store.inboxIssue(on: "box-b")?.hint, "Check <redacted>")
@@ -89,7 +93,7 @@ final class CompanionTests {
             guard request.httpMethod == "POST" else { return statusReply(request) }
             return reply(request, payload: #"{"result":"queued"}"#, error: #"{"kind":"unreachable"}"#)
         }
-        let resumed = RecordingTransport()
+        let resumed = GatedTransport()
         let factory = TransportQueue([first, resumed])
         let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { factory.next() })
         await store.connect(serverURL: origin, token: token)
@@ -99,8 +103,16 @@ final class CompanionTests {
         try expectFalse(await store.answer(decision, text: "Paused"))
         try expectFalse(await store.send(to: unit, text: "Paused"))
         try expectEqual(await first.requests.filter { $0.httpMethod == "POST" }.count, 1)
+        await resumed.hold("status")
         store.setForeground(true)
+        await resumed.waitFor("status")
+        try expectEqual(store.availability(of: .transcript), .loading)
+        await store.loadOutput(unit)
+        try expectEqual(store.outputErrors[unit]?.kind, .offline)
+        try expectFalse(await resumed.requests.contains { $0.url?.lastPathComponent == "peek" })
+        try await resumed.release("status")
         try await eventually { store.phase == .online }
+        try expectNil(store.outputErrors[unit])
         try expectFalse(await store.send(to: unit, text: "Once"))
         try expectTrue(await resumed.requests.allSatisfy { $0.httpMethod == "GET" })
         store.disconnect()
@@ -210,6 +222,10 @@ final class CompanionTests {
         await left.waitFor("peek")
         await right.waitFor("peek")
         let retained = store.outputs
+        await store.selectUnit(refused, owner: UUID())
+        try expectEqual(store.outputErrors[refused]?.kind, .server)
+        await store.refresh()
+        try expectNil(store.outputErrors[refused])
         await store.loadOutput(refused)
         try expectEqual(store.outputs, retained)
         try expectEqual(store.outputErrors[refused]?.kind, .server)

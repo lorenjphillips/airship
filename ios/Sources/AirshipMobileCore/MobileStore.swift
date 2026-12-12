@@ -285,8 +285,11 @@ public final class MobileStore {
                 self.cachedOutputErrors[target] = error
             }
         }
-        if ticket == nil { refusedOutput = target }
-        else if refusedOutput == target { refusedOutput = nil }
+        guard let ticket else {
+            if !scheduled { refusedOutput = target }
+            return nil
+        }
+        if refusedOutput == target { refusedOutput = nil }
         return ticket
     }
 
