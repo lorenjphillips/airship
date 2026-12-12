@@ -1,6 +1,6 @@
 {
   "command" : "status",
-  "mobile_capabilities" : ["queue-write", "usage", "providers", "launch-read", "live-settings"],
+  "mobile_capabilities" : ["queue-write", "usage", "providers", "launch-read", "live-settings", "dialog-read", "dialog-reply"],
   "data" : {
     "hosts" : [
       {
@@ -60,7 +60,9 @@
             "activity" : "needs_you",
             "blocked" : {
               "kind" : "permission",
-              "text" : "A tool needs approval. Review this session on your computer."
+              "source" : "screen",
+              "fingerprint" : "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "text" : "Replace the sample screenshots?"
             },
             "host" : "workshop",
             "id" : "workshop:review-ui",
