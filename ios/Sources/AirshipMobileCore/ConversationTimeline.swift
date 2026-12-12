@@ -12,6 +12,9 @@ public struct ConversationTimeline: Sendable {
     public var pendingCount: Int { pending.count }
     public var canLoadEarlier: Bool { earlier != nil }
     public var browsing: Bool { anchor != nil }
+    public private(set) var positionRevision = UUID()
+    public private(set) var expanded: Set<String> = []
+    public internal(set) var failedFull: Set<String> = []
     private var pending: Set<String> = []
     private var browsingCursor: String?
     private(set) var earlier: TranscriptRead?
@@ -19,7 +22,12 @@ public struct ConversationTimeline: Sendable {
     private(set) var eventBytes = 0
     var bytes: Int {
         let metadata = [session, anchor, reason, cursor, browsingCursor].reduce(1024) { $0 + ($1?.utf8.count ?? 0) }
-        return pending.reduce(metadata + eventBytes) { $0 + $1.utf8.count }
+        return pending.reduce(metadata + eventBytes + (expanded.count + failedFull.count) * 64) { $0 + $1.utf8.count }
+    }
+
+    mutating func toggle(_ id: String) {
+        guard events.contains(where: { $0.id == id && ($0.kind == "thinking" || $0.kind == "tool") }) else { return }
+        if !expanded.insert(id).inserted { expanded.remove(id) }
     }
 
     var refresh: TranscriptRead? {
@@ -76,6 +84,7 @@ public struct ConversationTimeline: Sendable {
         guard page.events.allSatisfy({ $0.bytes <= Self.byteLimit }) else {
             throw MobileError(.invalidResponse, "Message exceeds the timeline limit.")
         }
+        let previous = session == page.session_id ? expanded : []
         switch read {
         case .tail:
             replace(page)
@@ -88,18 +97,21 @@ public struct ConversationTimeline: Sendable {
             } else {
                 guard page.cursor != nil else { throw invalid }
                 merge(page.events, prepend: false)
+                if !page.events.isEmpty { positionRevision = UUID() }
                 cursor = page.cursor
             }
         case .before(let token):
             guard page.before != token, session == page.session_id else { throw invalid }
             earlier = page.before.map(TranscriptRead.before)
             merge(page.events, prepend: true)
+            positionRevision = UUID()
         case .around(let id):
             guard session == page.session_id, let index = page.events.firstIndex(where: { $0.id == id }) else {
                 throw invalid
             }
             earlier = page.before.map(TranscriptRead.before)
             merge(Array(page.events[..<index]), prepend: true)
+            positionRevision = UUID()
         case .full(let id):
             guard session == page.session_id, page.events.count == 1, let event = page.events.first,
                   event.id == id, event.truncated == false, let index = events.firstIndex(where: { $0.id == id }) else {
@@ -109,6 +121,12 @@ public struct ConversationTimeline: Sendable {
             guard size <= Self.byteLimit else { throw MobileError(.invalidResponse, "Full message exceeds the timeline limit.") }
             events[index] = event
             eventBytes = size
+        }
+        if !previous.isEmpty {
+            expanded = previous.intersection(events.lazy.filter { $0.kind == "thinking" || $0.kind == "tool" }.map(\.id))
+        }
+        if !failedFull.isEmpty {
+            failedFull.formIntersection(events.lazy.filter { $0.truncated == true }.map(\.id))
         }
         reason = nil
     }

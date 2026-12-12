@@ -253,8 +253,12 @@ public final class MobileStore {
         return outputs[target] == nil ? .idle : .available
     }
 
-    public func selectUnit(_ target: UnitReference, owner: UUID, timeline: Bool = false) async {
-        guard isEstablished, isForeground, !Task.isCancelled else { return }
+    public func selectUnit(_ target: UnitReference, owner: UUID, timeline: Bool = true) async {
+        if let ticket = beginSelection(target, owner: owner, timeline: timeline) { await reads.wait(for: ticket) }
+    }
+
+    func beginSelection(_ target: UnitReference, owner: UUID, timeline: Bool) -> Reads.Ticket? {
+        guard isEstablished, isForeground, !Task.isCancelled else { return nil }
         if let old = selectedUnit, old != target || prefersTimeline != timeline { cancelOutput(old) }
         if let takeover, takeover.target != target { self.takeover = nil }
         if selectedUnit != target || selectedOutputOwner != owner { dismissDialog() }
@@ -262,7 +266,7 @@ public final class MobileStore {
         if selectedOutputOwner != owner || selectedUnit != target { settings = nil }
         selectedUnit = target
         selectedOutputOwner = owner
-        if let ticket = refreshSelection(scheduled: false) { await reads.wait(for: ticket) }
+        return refreshSelection(scheduled: false)
     }
     public func unselectUnit(_ target: UnitReference, owner: UUID) {
         if selectedUnit == target, selectedOutputOwner == owner {

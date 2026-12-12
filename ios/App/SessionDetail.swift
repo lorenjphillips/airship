@@ -5,7 +5,16 @@ import SwiftUI
 struct SessionDetail: View {
     let store: MobileStore
     let target: UnitReference
-    @State private var outputOwner = UUID()
+    @State private var detail: SessionDetailState
+    @State private var position = ScrollPosition(idType: String.self)
+    private var outputOwner: UUID { detail.owner }
+
+    init(store: MobileStore, target: UnitReference) {
+        self.store = store
+        self.target = target
+        _detail = State(initialValue: SessionDetailState(store: store, target: target))
+    }
+
     @FocusState private var composing: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -44,30 +53,54 @@ struct SessionDetail: View {
                 DraftRecovery(store: store, destination: store.conversation(for: target))
                 if typeSize.isAccessibilitySize { composer }
                 ServerQueue(store: store, target: target).id(target)
-                Text("Recent output").font(.headline).accessibilityAddTraits(.isHeader)
-                if let issue = store.outputErrors[target] { IssueView(issue: issue) }
-                if let output = store.outputs[target] {
-                    if let lines = output.lines, !lines.isEmpty {
-                        Text(lines.joined(separator: "\n"))
-                            .font(.system(.body, design: .monospaced))
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
-                            .background(MobilePalette.inset, in: RoundedRectangle(cornerRadius: 12))
-                    } else { Text("No recent output").foregroundStyle(MobilePalette.secondary) }
-                    if let captured = output.captured_at {
-                        (Text("Captured ") + Text(Date(timeIntervalSince1970: captured), style: .relative))
-                            .font(.caption).monospacedDigit().foregroundStyle(MobilePalette.secondary)
+                if let timeline = detail.timeline {
+                    ChatTimeline(detail: detail, timeline: timeline)
+                } else {
+                    Text("Recent output").font(.headline).accessibilityAddTraits(.isHeader)
+                    if let issue = detail.issue { IssueView(issue: issue) }
+                    if let output = store.outputs[target] {
+                        if let lines = output.lines, !lines.isEmpty {
+                            Text(lines.joined(separator: "\n"))
+                                .font(.system(.body, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(16)
+                                .background(MobilePalette.inset, in: RoundedRectangle(cornerRadius: 12))
+                        } else { Text("No recent output").foregroundStyle(MobilePalette.secondary) }
+                        if let captured = output.captured_at {
+                            (Text("Captured ") + Text(Date(timeIntervalSince1970: captured), style: .relative))
+                                .font(.caption).monospacedDigit().foregroundStyle(MobilePalette.secondary)
+                        }
+                    } else if store.loadingOutputs.contains(target) {
+                        BusyLabel(text: "Loading output…")
+                    } else if store.outputErrors[target] == nil {
+                        Text("No recent output").foregroundStyle(MobilePalette.secondary)
                     }
-                } else if store.loadingOutputs.contains(target) {
-                    BusyLabel(text: "Loading output…")
-                } else if store.outputErrors[target] == nil {
-                    Text("No recent output").foregroundStyle(MobilePalette.secondary)
                 }
             }
             .padding(20)
             .frame(maxWidth: 820, alignment: .leading)
             .frame(maxWidth: .infinity)
+        }
+        .scrollPosition($position)
+        .onChange(of: detail.timeline?.positionRevision, initial: true) { _, _ in
+            switch detail.position {
+            case .message(let id): position.scrollTo(id: id, anchor: .top)
+            case .latest: position.scrollTo(edge: .bottom)
+            case nil: detail.visible(nil)
+            }
+        }
+        .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
+            detail.visible(ids.first)
+        }
+        .onScrollGeometryChange(for: Bool.self) { geometry in
+            geometry.contentSize.height - geometry.visibleRect.maxY < 44
+        } action: { _, bottom in
+            detail.proximity(atBottom: bottom)
+        }
+        .onScrollPhaseChange { _, phase in
+            if phase == .interacting || phase == .decelerating { detail.beginScroll() }
+            if phase == .idle { Task { await detail.endScroll() } }
         }
         .scrollDismissesKeyboard(.interactively)
         .background(MobilePalette.canvas)
@@ -75,13 +108,24 @@ struct SessionDetail: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button("Refresh output", systemImage: "arrow.clockwise") { Task { await store.loadOutput(target) } }
-                    .disabled(store.loadingOutputs.contains(target) || !store.isForeground)
-                    .frame(minWidth: 44, minHeight: 44)
+                Menu("Session view", systemImage: "ellipsis.circle") {
+                    if detail.supportsChat {
+                        Button(detail.timeline == nil ? "Chat" : "Recent output") { detail.switchMode() }
+                    }
+                    if let text = detail.lastReply { CopyChatText(label: "Copy last reply", text: text) }
+                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await detail.refresh() } }
+                        .disabled(detail.loading || !detail.available)
+                }
             }
         }
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !typeSize.isAccessibilitySize { composer }
+            VStack(spacing: 0) {
+                if let label = detail.latestLabel {
+                    Button(label, systemImage: "arrow.down") { Task { await detail.latest() } }
+                        .buttonStyle(.borderedProminent).disabled(!detail.available || detail.loading)
+                }
+                if !typeSize.isAccessibilitySize { composer }
+            }
         }
         .sheet(isPresented: Binding(
             get: { store.dialog?.owner == outputOwner },
@@ -93,9 +137,9 @@ struct SessionDetail: View {
                 }
             }
         }
-        .task(id: target) { await store.selectUnit(target, owner: outputOwner) }
-        .onDisappear { store.unselectUnit(target, owner: outputOwner) }
-        .refreshable { await store.loadOutput(target) }
+        .onAppear { detail.open() }
+        .onDisappear { detail.close() }
+        .refreshable { await detail.refresh() }
     }
 
     private func dialogSheet(_ review: DialogReview) -> some View {
@@ -197,7 +241,7 @@ struct SessionDetail: View {
                     if await store.send(to: conversation, text: text), store.generation == generation,
                        store.isSelected(conversation, owner: outputOwner) {
                         if store.draft(for: key).isEmpty { composing = false }
-                        await store.loadOutput(target)
+                        await detail.refresh()
                     }
                 }
             } label: {

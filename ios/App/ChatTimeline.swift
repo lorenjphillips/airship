@@ -1,0 +1,184 @@
+import AirshipMobileCore
+import SwiftUI
+import UIKit
+
+struct ChatTimeline: View {
+    let detail: SessionDetailState
+    let timeline: ConversationTimeline
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if timeline.canLoadEarlier {
+                Button("Earlier messages", systemImage: "arrow.up") {
+                    Task { await detail.earlier() }
+                }
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .disabled(!detail.available || detail.loading)
+            }
+            LazyVStack(alignment: .leading, spacing: 18) {
+                ForEach(timeline.events) { event in
+                    TurnRow(event: event, detail: detail, expanded: timeline.expanded.contains(event.id),
+                            failed: timeline.failedFull.contains(event.id)).id(event.id)
+                }
+            }
+            .scrollTargetLayout()
+            if let working = detail.working { BusyLabel(text: working).font(.subheadline) }
+            if let issue = detail.issue { IssueView(issue: issue) }
+            if let reason = timeline.reason {
+                Text("Chat unavailable · \(reason)").foregroundStyle(MobilePalette.warning)
+            }
+            if detail.issue != nil || timeline.reason != nil {
+                Button("Retry chat") { Task { await detail.refresh() } }
+                    .disabled(!detail.available || detail.loading)
+                Button("Recent output") { detail.switchMode() }
+            } else if timeline.events.isEmpty {
+                if detail.loading { BusyLabel(text: "Loading chat…") }
+                else { Text("No messages yet").foregroundStyle(MobilePalette.secondary) }
+            }
+        }
+    }
+}
+
+private struct TurnRow: View {
+    let event: TranscriptEvent
+    let detail: SessionDetailState
+    let expanded: Bool
+    let failed: Bool
+
+    var body: some View {
+        let turn = ChatTurn(event)
+        VStack(alignment: .leading, spacing: 8) {
+            if turn.collapsible {
+                Button {
+                    detail.toggle(turn.id)
+                } label: {
+                    Label(turn.heading, systemImage: expanded ? "chevron.down" : "chevron.forward")
+                        .font(.subheadline.bold())
+                        .frame(minHeight: 44)
+                }
+                .accessibilityValue(expanded ? "Expanded" : "Collapsed")
+            } else {
+                Text(turn.heading).font(.headline).accessibilityAddTraits(.isHeader)
+            }
+            if !turn.collapsible || expanded {
+                ForEach(turn.blocks) { block in
+                    BlockView(content: block.content)
+                }
+                if case .tool(let tool) = turn.kind {
+                    if let input = tool.input { Text(input).font(.system(.callout, design: .monospaced)) }
+                    if let output = tool.output { Text(output).font(.system(.callout, design: .monospaced)) }
+                    if let diff = tool.diff { CodeView(code: diff) }
+                    if let exit = tool.exit { Text("Exit \(exit)").font(.caption) }
+                }
+                if turn.isTruncated {
+                    Button(failed ? "Retry full message" : "Show full message") {
+                        Task { await detail.full(turn.id) }
+                    }
+                    .frame(minHeight: 44)
+                    .disabled(!detail.available || detail.loading)
+                }
+            }
+        }
+        .textSelection(.enabled)
+        .padding(turn.kind == .human ? 14 : 0)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(turn.kind == .human ? MobilePalette.inset : Color.clear, in: RoundedRectangle(cornerRadius: 16))
+    }
+}
+
+private struct BlockView: View {
+    let content: ChatBlock.Content
+
+    @ViewBuilder var body: some View {
+        switch content {
+        case .literal(let text): Text(verbatim: text)
+        case .paragraph(let text): Text(text)
+        case .heading(let level, let text):
+            Text(text).font(level <= 2 ? .title3.bold() : .headline).accessibilityAddTraits(.isHeader)
+        case .listItem(let depth, let marker, let text):
+            HStack(alignment: .firstTextBaseline) { Text(marker); Text(text) }
+                .padding(.leading, CGFloat(min(depth, 6)) * 12)
+        case .quote(let depth, let text):
+            Text(text).padding(.leading, 10)
+                .overlay(alignment: .leading) { Rectangle().fill(MobilePalette.secondary).frame(width: 3) }
+                .padding(.leading, CGFloat(min(depth, 6)) * 8)
+        case .table(let header, let alignment, let rows):
+            ScrollView(.horizontal) {
+                Grid(horizontalSpacing: 16, verticalSpacing: 8) {
+                    GridRow {
+                        ForEach(header.indices, id: \.self) { column in
+                            Text(header[column]).bold()
+                                .gridColumnAlignment(columnAlignment(alignment[column]))
+                        }
+                    }
+                    ForEach(rows.indices, id: \.self) { row in
+                        GridRow {
+                            ForEach(rows[row].indices, id: \.self) { column in
+                                Text(rows[row][column])
+                            }
+                        }
+                    }
+                }
+                .padding(12)
+            }
+            .background(MobilePalette.inset, in: RoundedRectangle(cornerRadius: 10))
+        case .code(let code): CodeView(code: code)
+        }
+    }
+
+    private func columnAlignment(_ alignment: ChatBlock.Alignment) -> HorizontalAlignment {
+        switch alignment {
+        case .leading: .leading
+        case .center: .center
+        case .trailing: .trailing
+        }
+    }
+}
+
+private struct CodeView: View {
+    let code: ChatCode
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(code.language ?? "Code").font(.caption.bold())
+                Spacer()
+                CopyChatText(label: "Copy code", text: code.copyText)
+            }
+            ScrollView(.horizontal) {
+                if let lines = code.diffLines {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                            Text(verbatim: line.text).foregroundStyle(color(line.tone))
+                        }
+                    }
+                } else {
+                    Text(verbatim: code.copyText)
+                }
+            }
+            .font(.system(.callout, design: .monospaced))
+        }
+        .padding(12)
+        .background(MobilePalette.inset, in: RoundedRectangle(cornerRadius: 12))
+    }
+
+    private func color(_ tone: ChatCode.DiffLine.Tone) -> Color {
+        switch tone {
+        case .addition: MobilePalette.good
+        case .deletion: MobilePalette.bad
+        case .header: MobilePalette.secondary
+        case .hunk: MobilePalette.accent
+        case .context: MobilePalette.text
+        }
+    }
+}
+
+struct CopyChatText: View {
+    let label: String
+    let text: String
+
+    var body: some View {
+        Button(label, systemImage: "doc.on.doc") { UIPasteboard.general.string = text }
+            .frame(minHeight: 44)
+    }
+}
