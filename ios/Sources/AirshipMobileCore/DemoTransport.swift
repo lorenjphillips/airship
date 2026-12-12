@@ -22,6 +22,23 @@ public actor DemoTransport: HTTPTransport {
             return HTTPResult(data: try fixture("status"), response: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         case ("GET", "/v1/decisions"):
             return try response(request, command: command, data: ["decisions": try openDecisions()])
+        case ("GET", "/v1/usage/accounts"):
+            let now = Date().timeIntervalSince1970
+            let window: [String: Any] = ["id": "5h", "observed_at": now, "resets_at": now + 3600, "used_percent": 86]
+            let accounts: [[String: Any]] = [
+                ["id": "stub:team", "name": "Team", "runtime": "stub", "signed_in": true, "plan": "Studio", "windows": [window]],
+                ["id": "stub:guest", "name": "Guest", "runtime": "stub", "signed_in": false]
+            ]
+            return try response(request, command: "accounts ls", data: ["accounts": accounts])
+        case ("GET", "/v1/usage"):
+            return try response(request, command: "usage", data: ["scope": "retained_sessions", "tokens": 8500, "tokens_complete": false])
+        case ("GET", "/v1/providers"):
+            let rows: [[String: Any]] = [["id": "lab", "key_present": true], ["id": "archive", "key_present": false]]
+            return try response(request, command: "providers ls", data: ["providers": rows])
+        case ("GET", "/v1/providers/roster"):
+            let agent: [String: Any] = ["account": "stub:team", "runtime": "stub", "installed": true,
+                                        "models": [["provider": "lab", "id": "sample-large"]]]
+            return try response(request, command: "launch-options", data: ["agents": [agent]])
         case ("GET", "/v1/peek"):
             let target = URLComponents(url: request.url!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "target" }?.value ?? ""
             guard try targetExists(target) else { return try notFound(request, command: command) }

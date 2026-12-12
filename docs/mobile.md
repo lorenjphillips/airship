@@ -56,6 +56,8 @@ An operator can repeat `--enable GROUP` at startup, for example
 The `transcript` group grants access to conversation history, including retained
 sessions and full event text. The `launch-read` group grants access to launch, project
 and account snapshots. The `conversation-send` group grants access to guarded sends.
+Use `--enable usage` for account limits and token spend, and `--enable providers`
+for BYOM availability and roster IDs. Each works independently.
 The catalog also reserves `dialog-read` for reads and `dialog-reply` for writes.
 Unknown names and wildcards are rejected. A dry run lists each supplied name once
 under `requested_groups`. With `--json`, the `listening` event shows both the requested
@@ -136,6 +138,20 @@ The bridge passes these to `send --queue` with `--launch-id` and `--conversation
 The service checks both before queue acceptance. A changed conversation can return
 `busy`. Refresh and review the target before submitting again. The response command
 remains `send`. The original `/v1/send` stays available and has no such checks.
+
+The following optional reads require one inventory host ID and accept no other parameters.
+
+| Group | GET path | Service operation and returned data |
+|---|---|---|
+| `usage` | `/v1/usage/accounts?host=ID` | `accounts ls` returns account IDs, runtime, name, sign-in state, plan, exhaustion and limit windows |
+| `usage` | `/v1/usage?host=ID` | `usage` returns retained session scope, token count and completeness |
+| `providers` | `/v1/providers?host=ID` | `providers ls` returns provider IDs, names and key presence |
+| `providers` | `/v1/providers/roster?host=ID` | `launch-options` returns cached agents with runtime, account, installation and provider model IDs |
+
+These responses keep the service envelope and project its data to the listed fields.
+The bridge drops warnings and replaces diagnostic text and details. Homes, email,
+endpoint configuration, header values and credentials stay off these routes.
+The [mobile schema](../crates/airship-protocol/data/schemas/mobile.json) defines the four report envelopes.
 
 POST requests require Content-Type `application/json` (optionally `charset=utf-8`) and exactly
 one Content-Length. Fields are exact: no extra keys, duplicate JSON keys, pane targets, host

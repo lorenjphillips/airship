@@ -23,12 +23,12 @@ final class LockedBox<Value>: @unchecked Sendable {
 
 func reply(_ request: URLRequest, payload: String = "{}", ok: Bool = true, status: Int = 200,
            error: String? = nil, command: String? = nil, schema: String = "airship/v1", url: URL? = nil,
-           groups: String? = nil, warnings: String = "[]") -> HTTPResult {
+           groups: String? = nil, warnings: String = "[]", host: String = "workshop") -> HTTPResult {
     let route = request.url!.lastPathComponent
     let command = command ?? (route == "decisions" ? "decisions ls" : route)
     let errorField = error.map { ",\"error\":\($0)" } ?? ""
     let features = groups.map { ",\"mobile_capabilities\":\($0)" } ?? ""
-    let json = "{\"schema\":\"\(schema)\",\"ok\":\(ok),\"command\":\"\(command)\",\"host\":\"workshop\",\"data\":\(payload),\"warnings\":\(warnings)\(errorField)\(features)}"
+    let json = "{\"schema\":\"\(schema)\",\"ok\":\(ok),\"command\":\"\(command)\",\"host\":\"\(host)\",\"data\":\(payload),\"warnings\":\(warnings)\(errorField)\(features)}"
     return HTTPResult(data: Data(json.utf8), response: HTTPURLResponse(url: url ?? request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!)
 }
 

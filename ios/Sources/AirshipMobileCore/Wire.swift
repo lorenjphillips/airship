@@ -48,7 +48,7 @@ public enum MobileCapability: String, Codable, Sendable {
     case conversationSend = "conversation-send"
     case dialogRead = "dialog-read"
     case dialogReply = "dialog-reply"
-    case transcript
+    case transcript, usage, providers
 }
 
 public struct Envelope<Payload: Codable & Sendable>: Codable, Sendable {
@@ -334,7 +334,7 @@ public struct DecisionReference: Hashable, Sendable, Identifiable {
     }
 }
 
-private func validHost(_ value: String) -> Bool {
+func validHost(_ value: String) -> Bool {
     matches(value, "^[a-z0-9][a-z0-9-]{0,31}$") && !["all", "auto"].contains(value)
 }
 

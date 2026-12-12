@@ -148,7 +148,9 @@
         "dialog-read",
         "dialog-reply",
         "launch-read",
-        "transcript"
+        "transcript",
+        "usage",
+        "providers"
       ]
     },
     "snapshot_host_id": {
@@ -354,6 +356,138 @@
         }
       }
     },
+    "report_envelope": {
+      "$ref": "envelope",
+      "required": ["data"],
+      "properties": {
+        "host": {"$ref": "#/$defs/request_answer/properties/host"},
+        "warnings": {"maxItems": 0}
+      }
+    },
+    "usage_envelope": {
+      "$ref": "#/$defs/report_envelope",
+      "properties": {
+        "command": {"const": "usage"},
+        "data": {
+          "type": ["object", "null"],
+          "properties": {
+            "tokens": {"type": "integer", "minimum": 0},
+            "tokens_complete": {"type": "boolean"},
+            "scope": {"const": "retained_sessions"}
+          },
+          "required": ["scope"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "usage_accounts_envelope": {
+      "$ref": "#/$defs/report_envelope",
+      "properties": {
+        "command": {"const": "accounts ls"},
+        "data": {
+          "type": ["object", "null"],
+          "properties": {
+            "accounts": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "string"},
+                  "runtime": {"type": "string"},
+                  "name": {"type": "string"},
+                  "signed_in": {"type": "boolean"},
+                  "plan": {"type": "string"},
+                  "exhausted_until": {"type": "number"},
+                  "windows": {
+                    "type": ["array", "null"],
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "string"},
+                        "used_percent": {"type": "number"},
+                        "resets_at": {"type": "number"},
+                        "observed_at": {"type": "number"},
+                        "state": {"type": "string"}
+                      },
+                      "required": ["id"],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": ["id", "runtime", "windows"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["accounts"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "providers_envelope": {
+      "$ref": "#/$defs/report_envelope",
+      "properties": {
+        "command": {"const": "providers ls"},
+        "data": {
+          "type": ["object", "null"],
+          "properties": {
+            "providers": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {"type": "string"},
+                  "name": {"type": "string"},
+                  "key_present": {"type": ["boolean", "null"]}
+                },
+                "required": ["id", "key_present"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["providers"],
+          "additionalProperties": false
+        }
+      }
+    },
+    "provider_roster_envelope": {
+      "$ref": "#/$defs/report_envelope",
+      "properties": {
+        "command": {"const": "launch-options"},
+        "data": {
+          "type": ["object", "null"],
+          "properties": {
+            "agents": {
+              "type": ["array", "null"],
+              "items": {
+                "type": "object",
+                "properties": {
+                  "runtime": {"type": "string"},
+                  "account": {"type": "string"},
+                  "installed": {"type": "boolean"},
+                  "models": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "id": {"type": "string"},
+                        "provider": {"type": "string"}
+                      },
+                      "required": ["id", "provider"],
+                      "additionalProperties": false
+                    }
+                  }
+                },
+                "required": ["runtime", "account"],
+                "additionalProperties": false
+              }
+            }
+          },
+          "required": ["agents"],
+          "additionalProperties": false
+        }
+      }
+    },
     "status_envelope": {
       "allOf": [
         {
@@ -381,6 +515,26 @@
     }
   },
   "x-routes": {
+    "GET /v1/usage?host=ID": {
+      "command": "usage --host ID --json",
+      "group": "usage",
+      "response": "#/$defs/usage_envelope"
+    },
+    "GET /v1/usage/accounts?host=ID": {
+      "command": "accounts ls --host ID --json",
+      "group": "usage",
+      "response": "#/$defs/usage_accounts_envelope"
+    },
+    "GET /v1/providers?host=ID": {
+      "command": "providers ls --host ID --json",
+      "group": "providers",
+      "response": "#/$defs/providers_envelope"
+    },
+    "GET /v1/providers/roster?host=ID": {
+      "command": "launch-options --host ID --json",
+      "group": "providers",
+      "response": "#/$defs/provider_roster_envelope"
+    },
     "GET /v1/status": {
       "command": "status --host all --json",
       "response": "#/$defs/status_envelope"
