@@ -404,3 +404,54 @@ async fn absent_service_stays_stopped() -> TestResult {
     fs::remove_dir(context.home)?;
     Ok(())
 }
+
+#[tokio::test]
+async fn framework_catalog_is_controller_only_and_read_only() -> TestResult {
+    let routes = http::Routes::from_plan(&json!({"requested_groups":["framework-read"]}))
+        .map_err(|e| e.message)?;
+    for (path, command, data) in [
+        (
+            "/v1/roles",
+            CommandId::RoleLs,
+            json!({"roles":[{
+                "name":"plan","kind":"orchestrator","flags":[],"default_tier":"deep","run":"private"
+            }]}),
+        ),
+        (
+            "/v1/tiers",
+            CommandId::TiersLs,
+            json!({
+                "order":["deep"],"role_tiers":{"agent":"deep"},"tiers":[{
+                    "name":"deep","use":"Review","source":"override","model":{},"effort":{},
+                    "options":[{"runtime":"demo","model":"sample","provider":"lab"}],"key":"private"
+                }],"warnings":[{"code":"tier_limit_exceeded","message":"Too many tiers"}]
+            }),
+        ),
+    ] {
+        assert_eq!(get(&enabled()?, path, TOKEN).await, Err(404));
+        assert_eq!(get(&routes, path, "bad").await, Err(401));
+        assert_eq!(
+            get(&routes, &format!("{path}?host=all"), TOKEN).await,
+            Err(400)
+        );
+        let read = get(&routes, path, TOKEN).await.map_err(|_| "refused")?;
+        assert_eq!(read.command, command);
+        assert!(supports(command) && read.arguments.is_empty());
+        assert_eq!(json!(read.options), json!({"client":"app"}));
+        crate::cli::validate_invocation(&read).map_err(|e| e.message)?;
+        let reply = Envelope::success(command.wire(), "control", data);
+        let bytes = Cache::default()
+            .read(read, ready(reply))
+            .await
+            .ok_or("catalog")?;
+        let result = decoded(&bytes)?;
+        let data = &result["data"];
+        if command == CommandId::TiersLs {
+            assert_eq!(data["tiers"][0]["options"][0]["provider"], "lab");
+            assert_eq!(data["warnings"][0]["code"], "tier_limit_exceeded");
+        } else {
+            assert_eq!(data["roles"][0]["default_tier"], "deep");
+        }
+    }
+    Ok(())
+}

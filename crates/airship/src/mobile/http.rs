@@ -217,6 +217,7 @@ enum Operation {
     Status,
     Stream,
     All(CommandId),
+    Controller(CommandId),
     Accounts,
     Folders,
     History,
@@ -262,6 +263,18 @@ impl Endpoint {
 }
 
 const ENDPOINTS: &[Endpoint] = &[
+    Endpoint {
+        group: Some("framework-read"),
+        ..Endpoint::base("GET", "/v1/roles", Operation::Controller(CommandId::RoleLs))
+    },
+    Endpoint {
+        group: Some("framework-read"),
+        ..Endpoint::base(
+            "GET",
+            "/v1/tiers",
+            Operation::Controller(CommandId::TiersLs),
+        )
+    },
     Endpoint::launch_read(
         "/v1/launch-options",
         Operation::All(CommandId::LaunchOptions),
@@ -390,6 +403,7 @@ impl Routes {
                     matches!(operation, Operation::Stream),
                 )
             }
+            (Operation::Controller(command), None) => (command, json!({}), false),
             (Operation::All(command), None) => {
                 options.insert("host".into(), json!("all"));
                 (command, json!({}), false)

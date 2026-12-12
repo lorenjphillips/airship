@@ -26,7 +26,11 @@ const ROW_BUDGET: usize = MAX_RESPONSE - 64 * 1024;
 pub(super) fn supports(command: CommandId) -> bool {
     matches!(
         command,
-        CommandId::LaunchOptions | CommandId::Projects | CommandId::AccountsLs
+        CommandId::LaunchOptions
+            | CommandId::Projects
+            | CommandId::AccountsLs
+            | CommandId::RoleLs
+            | CommandId::TiersLs
     )
 }
 
@@ -114,6 +118,52 @@ impl Cache {
 }
 
 #[derive(Deserialize, Serialize)]
+struct Role {
+    name: String,
+    kind: String,
+    summary: Option<String>,
+    default_tier: Option<String>,
+    runtime: Option<String>,
+    requires_unattended: Option<String>,
+    r#ref: Option<Reference>,
+    flags: Vec<Flag>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Reference {
+    r#type: String,
+    pattern: Option<String>,
+    help: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Flag {
+    name: String,
+    r#type: String,
+    help: Option<String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Tier {
+    name: String,
+    r#use: String,
+    source: String,
+    effort: BTreeMap<String, Option<String>>,
+    model: BTreeMap<String, Option<String>>,
+    options: Vec<airship_protocol::tiers::TierOption>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Tiers {
+    default: Option<String>,
+    order: Vec<String>,
+    tiers: Vec<Tier>,
+    role_tiers: BTreeMap<String, String>,
+    #[serde(default)]
+    warnings: Vec<airship_protocol::public::Warning>,
+}
+
+#[derive(Deserialize, Serialize)]
 struct Last {
     cwd: Option<String>,
     runtime: String,
@@ -140,6 +190,7 @@ struct Model {
     label: Option<String>,
     provider: Option<String>,
     provider_name: Option<String>,
+    window: Option<u64>,
     efforts: Vec<String>,
     default_effort: Option<String>,
     hidden: bool,
@@ -324,6 +375,11 @@ fn project(request: &Invocation, mut reply: Envelope) -> Option<Envelope> {
     let data = reply.data.as_object_mut()?;
     let mut malformed = BTreeSet::new();
     reply.data = match request.command {
+        CommandId::RoleLs => {
+            let roles: Vec<Role> = serde_json::from_value(data.remove("roles")?).ok()?;
+            json!({"roles":roles})
+        }
+        CommandId::TiersLs => json!(serde_json::from_value::<Tiers>(reply.data).ok()?),
         CommandId::LaunchOptions => launch_options(
             serde_json::from_value(data.remove("hosts")?).ok()?,
             &mut malformed,

@@ -100,7 +100,7 @@ information can be shared with every connected device.
 
 | Request | Service read | Response data |
 |---|---|---|
-| `/v1/launch-options` | `launch-options --host all` | `hosts` with reachability, accepted roles, capacity, roster time, recent choice and agents with installation, sign-in, account, provider, model and effort choices and defaults, plus `truncated_hosts` |
+| `/v1/launch-options` | `launch-options --host all` | `hosts` with reachability, accepted roles, capacity, roster time, recent choice and agents with installation, sign-in, account, provider, model, optional context window and effort choices and defaults, plus `truncated_hosts` |
 | `/v1/projects` | `projects --host all` | `projects` with host, name, path, repository, branch, last use, use count and recent choice, plus `truncated_hosts` |
 | `/v1/accounts?host=box-a` | `accounts ls --host box-a` | `accounts` with runtime, ID, name, default and sign-in state, optional plan, usage windows, observation and reset times and exhaustion time |
 
@@ -125,6 +125,20 @@ The bridge accepts up to 128 hosts per list and splits the launch and project by
 budgets evenly among represented hosts. It keeps up to 256 projects per host in service
 order. Both responses list hosts with omitted rows in `data.truncated_hosts`. Malformed
 or oversized responses that cannot be projected within the 2 MiB limit return HTTP 502.
+
+## Framework catalog
+
+Enable `framework-read` separately to expose two controller reads through the same
+bounded snapshot cache. Neither accepts a query or request body.
+
+| Request | Service read | Response data |
+|---|---|---|
+| `GET /v1/roles` | `role ls` | Role names, kinds, summaries, runtime and tier defaults, reference and flag descriptions and unattended requirements |
+| `GET /v1/tiers` | `tiers ls` | Framework default, effective order, role mappings, per-runtime defaults, ordered options, sources and tier warnings |
+
+Every bearer can see the listed role and model metadata. The bridge projects these
+fields without controller settings, runtime homes or credentials. Options keep their
+service order. Edit tiers and provider configuration on the controller.
 
 ## Folder browsing
 

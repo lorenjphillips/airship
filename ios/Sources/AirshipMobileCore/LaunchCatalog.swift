@@ -51,6 +51,7 @@ public struct LaunchAgent: Codable, Sendable {
         public let label, provider, provider_name, default_effort: String?
         public let efforts: [String]
         public let hidden: Bool
+        public let window: Int?
     }
     public let runtime, account: String
     public let label, default_model, default_provider, default_effort: String?
@@ -76,6 +77,8 @@ public struct LaunchMachine: Sendable {
     public fileprivate(set) var optionsCurrent = false
     public fileprivate(set) var projectsCurrent = false
     public fileprivate(set) var accountsCurrent = false
+    var unavailableProviders = Set<String>()
+    fileprivate(set) var unattended = false
     fileprivate var capacity: Capacity?
 
     public var freeSlots: Int {
@@ -90,16 +93,20 @@ public struct LaunchMachine: Sendable {
 
     public var isCurrent: Bool { optionsCurrent && projectsCurrent && accountsCurrent }
 
+    var installedAgents: [LaunchAgent] {
+        (options?.agents ?? []).filter { $0.installed == true && accounts[$0.account]?.runtime == $0.runtime }
+    }
+
+    func supports(_ provider: String, for agent: LaunchAgent, at now: Double) -> Bool {
+        if !provider.isEmpty { return !unavailableProviders.contains(provider) }
+        guard let account = accounts[agent.account] else { return false }
+        return agent.signed_in != false && account.signed_in != false
+            && !account.isExhausted(at: Date(timeIntervalSince1970: now))
+    }
+
     public func usableAgents(at now: Double) -> [LaunchAgent] {
         guard isCurrent else { return [] }
-        return (options?.agents ?? []).filter { agent in
-            guard let account = accounts[agent.account], account.runtime == agent.runtime,
-                  agent.installed != false else { return false }
-            if let provider = agent.default_provider, !provider.isEmpty { return true }
-            let date = Date(timeIntervalSince1970: now)
-            return agent.signed_in != false && account.signed_in != false && (account.exhausted_until ?? 0) <= now
-                && !account.limits.contains { $0.reading(at: date) == (.current, 100) }
-        }
+        return installedAgents.filter { supports($0.default_provider ?? "", for: $0, at: now) }
     }
 
     public func canStart(at now: Double) -> Bool {
@@ -111,6 +118,14 @@ public struct LaunchMachine: Sendable {
 
 public struct LaunchCatalog: Sendable {
     public private(set) var machines: [String: LaunchMachine] = [:]
+    var framework: LaunchFramework?
+    var features = Set<MobileCapability>() {
+        didSet {
+            if !features.contains(.providers) {
+                for host in machines.keys { machines[host]?.unavailableProviders = [] }
+            }
+        }
+    }
     private(set) var active: Set<String> = []
 
     public var recentFolders: [LaunchFolder] {
@@ -141,6 +156,9 @@ public struct LaunchCatalog: Sendable {
             guard case .host(let id) = section.id, validHost(id) else { continue }
             if machines[id] == nil || machines[id]?.capacity != section.host.capacity { changed = true }
             var machine = machines[id] ?? LaunchMachine()
+            let unattended = section.host.permissions?.mode == "unattended"
+            if machine.unattended != unattended { changed = true }
+            machine.unattended = unattended
             machine.capacity = section.host.capacity
             if enabled && section.host.acceptsWrites && (section.host.stale_s ?? 0) == 0 {
                 eligible.insert(id)
@@ -184,8 +202,10 @@ public struct LaunchCatalog: Sendable {
         }
     }
 
-    mutating func merge(_ result: ReadResult<Accounts>?, on host: String) {
+    mutating func merge(_ result: ReadResult<Accounts>?, on host: String, providers: ReadResult<ReportData>? = nil) {
         guard active.contains(host) else { return }
+        let reported = providers?.partial == nil ? providers?.value.providers ?? [] : []
+        machines[host]?.unavailableProviders = Set(reported.filter { $0.key_present == false }.map(\.id))
         guard let result, result.partial == nil else { machines[host]?.accountsCurrent = false; return }
         let accounts = Dictionary(grouping: result.value.accounts, by: \.id)
         machines[host]?.accounts = accounts.compactMapValues { $0.count == 1 ? $0.first : nil }

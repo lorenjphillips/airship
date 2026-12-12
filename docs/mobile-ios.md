@@ -111,8 +111,8 @@ for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
-`launch-read`, `folders-read`, `live-settings`, `history-read`, `history-resume`, `queue-write`, `unit-commands`, `interrupt`,
-`transcript`, `usage` and `providers`.
+`launch-read`, `folders-read`, `framework-read`, `live-settings`, `history-read`, `history-resume`,
+`queue-write`, `unit-commands`, `interrupt`, `transcript`, `usage` and `providers`.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -278,6 +278,25 @@ In the demo, select **History → Garden layout** on Workshop. Change the occupi
 name **planner** to **garden** and confirm. Returning to the row now opens that
 session. In Xcode, verify the empty list on Build box, large text, conflict
 recovery, dismissal during refresh and navigation back from chat.
+
+### New Thread launch options
+
+Enable `launch-read` for installed runtimes and accounts. Add
+[framework-read](mobile.md#framework-catalog) for role and tier lists and `providers`
+to exclude providers with a reported missing key. The host still checks availability.
+Without framework metadata, use the built-in interactive roles accepted by the host.
+
+In the demo, choose Workshop and **planner**. Check the inherited review tier and
+its fallback order. Selecting the tier alone leaves runtime and model selection
+to the host. Choose **stub** to select an account, search for **sample-large**,
+and compare Native and lab. An explicit native model clears any default provider.
+Custom IDs use a single line of up to 1,024 UTF-8 bytes. Changing models clears
+incompatible effort. Context sizes are roster estimates.
+
+A missing roster timestamp, one over ten minutes old or more than a minute ahead
+blocks model and effort overrides. Refresh models on the host, then tap **Refresh
+options**. The phone never probes runtimes. In Xcode, verify long labels, search,
+defaults, VoiceOver and the exact **Review selection** text.
 
 ### Needs you
 

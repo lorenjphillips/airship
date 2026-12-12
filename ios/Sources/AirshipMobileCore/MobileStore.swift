@@ -564,7 +564,7 @@ public final class MobileStore {
         }
         invalidateComposer()
         reconcileHistory()
-        reads.sync(directory, client: availability(of: .launchRead) == .available ? client : nil)
+        reads.sync(directory, client: availability(of: .launchRead) == .available ? client : nil, features: capabilities)
         reconcileFolders()
         switch snapshot.decisions {
         case .success(let result):

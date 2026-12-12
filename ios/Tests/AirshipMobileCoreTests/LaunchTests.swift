@@ -294,3 +294,221 @@ final class LaunchTests {
         store.disconnect()
     }
 }
+
+private let pickerOptions = """
+{"hosts":[{"host":"workshop","reachable":true,"accepts":["agent","orchestrator"],
+ "capacity":{"slots":4,"used":1},"roster_at":100,"agents":[
+ {"runtime":"sample","account":"sample:work","installed":true,"default":true,
+  "default_model":"same","default_provider":"west","models":[
+   {"id":"same","provider":"west","efforts":["low","high"],"hidden":false,"window":120000},
+   {"id":"same","provider":"east","efforts":["low"],"hidden":false},
+   {"id":"same","efforts":["high"],"hidden":false},
+   {"id":"secret-model","provider":"east","efforts":[],"hidden":true}]},
+ {"runtime":"absent","account":"absent:work","installed":false,"models":[]}
+ ]}],"truncated_hosts":[]}
+"""
+private let pickerRoles = """
+{"roles":[{"kind":"orchestrator","name":"planner","default_tier":"basic","runtime":"sample"},
+          {"kind":"orchestrator","name":"privileged","requires_unattended":"required"},
+          {"kind":"lane","name":"inspect"},{"kind":"unknown","name":"runner"},
+          {"kind":"orchestrator","name":"issue","ref":{"type":"issue"}}]}
+"""
+private let pickerTiers = """
+{"default":"basic","order":["review","basic"],"role_tiers":{"planner":"review"},
+ "warnings":[{"code":"tier_limit_exceeded","message":"Check tier count","hint":"Remove old tiers"}],
+ "tiers":[{"name":"basic","use":"Simple","source":"framework","model":{},"effort":{},"options":[]},
+          {"name":"review","use":"Review changes","source":"override","model":{},"effort":{"sample":"low"},
+           "options":[{"runtime":"absent","model":"first"},
+                      {"runtime":"sample","model":"same","provider":"east"},
+                      {"runtime":"sample","model":"same","provider":"west","effort":"high"}]}]}
+"""
+
+extension LaunchTests {
+    private func pickerCatalog() throws -> LaunchCatalog {
+        var catalog = try catalog()
+        try catalog.merge(snapshot(pickerOptions) as ReadResult<LaunchOptions>)
+        catalog.framework = try LaunchFramework(snapshot(pickerRoles), snapshot(pickerTiers))
+        return catalog
+    }
+
+    func testModelIdentity() throws {
+        var catalog = try pickerCatalog()
+        var draft = NewThreadDraft(host: "workshop")
+        func edit(_ action: NewThreadDraft.Edit) { draft.edit(action, in: catalog, at: 100) }
+        func picker() throws -> LaunchPicker { try require(draft.resolve(in: catalog, at: 100)).picker }
+        edit(.runtime("sample"))
+        let options = try picker()
+        try expectEqual(options.runtimes, ["sample"])
+        try expectEqual(options.modelLabel, "Default (same · west)")
+        try expectEqual(options.filters, ["runtime":"sample"])
+        try expectTrue(options.hints.contains("Reported context"))
+        try expectEqual(options.models.map(\.provider), ["west", "east", ""])
+        try expectEqual(options.matching("EAST"), [options.models[1]])
+        edit(.model(.listed(options.models[0])))
+        edit(.effort("high"))
+        try expectEqual(try picker().filters, ["runtime":"sample","model":"same","provider":"west","effort":"high"])
+        edit(.model(.listed(options.models[1])))
+        try expectEqual(draft.choices.effort, "")
+        try expectEqual(try picker().filters?["provider"], "east")
+        edit(.model(.listed(options.models[2])))
+        try expectEqual(try picker().filters?["provider"], "")
+        edit(.model(.custom))
+        edit(.provider("east"))
+        for invalid in [" ", "secret-model", "line\nbreak", String(repeating: "é", count: 513)] {
+            edit(.custom(invalid))
+            try expectNil(try picker().filters)
+        }
+        edit(.custom("demo-λ"))
+        edit(.account("sample:work"))
+        try expectEqual(try picker().filters, ["runtime":"sample","account":"sample:work","provider":"east","model":"demo-λ"])
+        let signedOut = accounts().replacingOccurrences(of: #""exhausted_until":0"#, with: #""signed_in":false"#)
+        try catalog.merge(snapshot(signedOut), on: "workshop")
+        try expectEqual(try picker().models.map(\.provider), ["west", "east"])
+        try expectTrue(try picker().hints.contains("signed out"))
+        try expectEqual(try picker().filters?["provider"], "east")
+        edit(.model(.automatic))
+        try expectEqual(try picker().filters, ["runtime":"sample","account":"sample:work"])
+        let nativeDefault = pickerOptions.replacingOccurrences(of: #""default_provider":"west""#, with: #""default_provider":null"#)
+        try catalog.merge(snapshot(nativeDefault) as ReadResult<LaunchOptions>)
+        try expectNil(try picker().filters)
+        edit(.model(.listed(options.models[1])))
+        try expectEqual(try picker().filters?["provider"], "east")
+        try expectEqual(draft.resolve(in: catalog, at: 100)?.agent?.account, "sample:work")
+        edit(.model(.automatic))
+        try catalog.merge(snapshot(pickerOptions) as ReadResult<LaunchOptions>)
+        let missing = #"{"providers":[{"id":"west","key_present":false}]}"#
+        try catalog.merge(snapshot(signedOut), on: "workshop", providers: snapshot(missing))
+        try expectNil(try picker().filters)
+        try expectEqual(try picker().models, [options.models[1]])
+        edit(.model(.listed(options.models[1])))
+        try expectEqual(try picker().filters?["provider"], "east")
+    }
+
+    func testTierFilters() throws {
+        let catalog = try pickerCatalog()
+        var draft = NewThreadDraft(host: "workshop")
+        func edit(_ action: NewThreadDraft.Edit) { draft.edit(action, in: catalog, at: 100) }
+        func picker() throws -> LaunchPicker { try require(draft.resolve(in: catalog, at: 100)).picker }
+        edit(.role("planner"))
+        let options = try picker()
+        try expectEqual(options.roles, ["agent","orchestrator","planner"])
+        try expectEqual(options.tiers, ["review","basic"])
+        try expectEqual(options.tierLabel, "Role default (review)")
+        try expectEqual(options.filters, [:])
+        try expectTrue(options.hints.contains("review (override)"))
+        try expectTrue(options.hints.contains("Check tier count\nRemove old tiers"))
+        try expectTrue(options.hints.contains("1. absent · first · Native · effort default\n2. sample · same · east · effort low\n3. sample · same · west · effort high"))
+        edit(.tier("basic"))
+        try expectEqual(try picker().filters, ["tier":"basic"])
+        try expectTrue(try picker().hints.contains("basic (framework)"))
+        edit(.tier("review"))
+        try expectEqual(try picker().filters, ["tier":"review"])
+        edit(.runtime("sample"))
+        try expectEqual(try picker().filters, ["tier":"review", "runtime":"sample"])
+        edit(.model(.listed(ModelChoice(model: "same", provider: ""))))
+        try expectNil(try picker().filters)
+        edit(.runtime(""))
+        try expectEqual(try picker().filters, ["tier":"review"])
+        edit(.tier("gone"))
+        try expectNil(try picker().filters)
+    }
+
+    func testPickerAvailability() throws {
+        var catalog = try pickerCatalog()
+        var draft = NewThreadDraft(host: "workshop")
+        func edit(_ action: NewThreadDraft.Edit) { draft.edit(action, in: catalog, at: 100) }
+        func selection(_ time: Double = 100) throws -> NewThreadDraft.Selection {
+            try require(draft.resolve(in: catalog, at: time))
+        }
+        for role in ["privileged","inspect","runner","issue","gone"] {
+            edit(.role(role))
+            try expectFalse(try selection().canStart)
+        }
+        edit(.role("agent"))
+        catalog.framework = try LaunchFramework(snapshot(#"{"roles":[]}"#), snapshot(#"{"order":[],"tiers":[],"role_tiers":{}}"#))
+        try expectTrue(try selection().picker.hints.contains("No tiers configured"))
+        try expectTrue(try selection().canStart)
+        catalog.framework = nil
+        try expectEqual(try selection().picker.roles, ["agent","orchestrator"])
+        edit(.runtime("sample"))
+        edit(.model(.listed(ModelChoice(model: "same", provider: "east"))))
+        try expectFalse(try selection(701).canStart)
+        try expectTrue(try selection(701).picker.hints.contains("stale"))
+        edit(.model(.automatic))
+        try expectTrue(try selection(701).canStart)
+        try catalog.merge(snapshot(pickerOptions, failed: "workshop") as ReadResult<LaunchOptions>)
+        try expectNil(try selection().picker.filters)
+        edit(.host("studio"))
+        try expectEqual(draft.choices.runtime, "")
+        edit(.role("orchestrator"))
+        try expectFalse(try selection().canStart)
+    }
+
+    func testPickerPermissions() async throws {
+        let enabled = LockedBox(true)
+        let transport = RecordingTransport { request in
+            switch request.url?.lastPathComponent {
+            case "status":
+                let groups = enabled.get() ? #"["launch-read","framework-read","providers"]"# : #"["launch-read"]"#
+                return reply(request, payload: statusFixture, groups: groups)
+            case "roles": return reply(request, payload: pickerRoles, command: "role ls")
+            case "tiers": return reply(request, payload: pickerTiers, command: "tiers ls")
+            case "providers":
+                return reply(request, payload: #"{"providers":[{"id":"east","key_present":false}]}"#, command: "providers ls")
+            case "launch-options": return reply(request, payload: pickerOptions)
+            case "projects": return reply(request, payload: projects)
+            case "accounts": return reply(request, payload: accounts(), command: "accounts ls")
+            default: return statusReply(request)
+            }
+        }
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
+        await store.connect(serverURL: "https://controller.example", token: "demo-only")
+        defer { store.disconnect() }
+        try await eventually { !store.warmingCatalog }
+        store.editThread(.runtime("sample"))
+        store.editThread(.tier("review"))
+        try expectEqual(store.threadSelection?.picker.providers, ["west"])
+        try expectEqual(store.threadSelection?.picker.filters, ["tier":"review", "runtime":"sample"])
+        enabled.set(false)
+        await store.refresh()
+        try await eventually { !store.warmingCatalog }
+        try expectNil(store.threadSelection?.picker.filters)
+        try expectEqual(store.threadSelection?.picker.providers, ["east","west"])
+        try expectTrue(store.threadSelection?.picker.tiers.isEmpty == true)
+        let requests = await transport.requests
+        for path in ["/v1/roles", "/v1/tiers", "/v1/providers"] {
+            try expectEqual(requests.filter { $0.url?.path == path }.count, 1)
+        }
+        try expectTrue(requests.allSatisfy { $0.httpMethod == "GET" && $0.httpBody == nil })
+    }
+
+    func testPickerDemo() async throws {
+        let connection = try Connection(serverURL: "https://demo.invalid", token: "demo-only")
+        let demo = DemoTransport()
+        let requests = try [CompanionRequest<LaunchRoles>.roles.encoded(for: connection),
+                            CompanionRequest<LaunchTiers>.tiers.encoded(for: connection),
+                            CompanionRequest<LaunchOptions>.launchOptions.encoded(for: connection)]
+        try expectEqual(requests.compactMap { $0.url?.path }, ["/v1/roles","/v1/tiers","/v1/launch-options"])
+        for request in requests {
+            try expectTrue(request.httpMethod == "GET" && request.httpBody == nil && request.url?.query == nil)
+            let data = try await demo.data(for: request).data
+            for name in ["token","key","api_key","headers","credential","password","base_url","home"] {
+                try expectFalse(String(decoding: data, as: UTF8.self).contains("\"\(name)\""))
+            }
+        }
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false)
+        await store.startDemo()
+        try await eventually { !store.warmingCatalog }
+        store.editThread(.role("planner"))
+        store.editThread(.tier("review"))
+        let picker = try require(store.threadSelection?.picker)
+        try expectEqual(picker.filters, ["tier":"review"])
+        try expectTrue(picker.summary.contains("Runtime · Automatic"))
+        store.editThread(.runtime("stub"))
+        store.editThread(.model(.listed(ModelChoice(model: "sample-large", provider: "lab"))))
+        try expectEqual(store.threadSelection?.picker.filters, ["tier":"review","runtime":"stub","provider":"lab","model":"sample-large"])
+        await store.setDemoOffline(true)
+        try expectNil(store.threadSelection?.picker.filters)
+        store.disconnect()
+    }
+}
