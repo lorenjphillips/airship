@@ -206,6 +206,11 @@ pub fn initialize(
     };
     let runtimes: BTreeMap<String, Arc<dyn Runtime + Send + Sync>> = BTreeMap::from([
         (
+            "antigravity".into(),
+            Arc::new(airship_engine::runtimes::antigravity::Antigravity)
+                as Arc<dyn Runtime + Send + Sync>,
+        ),
+        (
             "stub".into(),
             Arc::new(airship_engine::runtimes::stub::Stub {
                 executable: std::env::current_exe()
@@ -239,6 +244,10 @@ pub fn initialize(
         snapshot: Default::default(),
         runtimes,
         read_adapters: BTreeMap::from([
+            (
+                "antigravity".into(),
+                airship_engine::runtimes::ReadAdapter::Antigravity,
+            ),
             (
                 "claude".into(),
                 airship_engine::runtimes::ReadAdapter::Claude,

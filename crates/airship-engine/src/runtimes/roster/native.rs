@@ -1,7 +1,15 @@
 use super::*;
 
 pub fn native_argv(adapter: super::super::ReadAdapter, kind: &str) -> Vec<String> {
+    if matches!(adapter, super::super::ReadAdapter::Antigravity) {
+        return if matches!(kind, "version" | "status" | "help") {
+            vec!["agy".into(), "--help".into()]
+        } else {
+            Vec::new()
+        };
+    }
     let name = match adapter {
+        super::super::ReadAdapter::Antigravity => "agy",
         super::super::ReadAdapter::Claude => "claude",
         super::super::ReadAdapter::Codex => "codex",
     };
@@ -43,10 +51,17 @@ pub fn tool_row(
     logged_in: Option<bool>,
 ) -> Value {
     let (min_version, hooks, session_id, refresh, exec) = match adapter {
+        super::super::ReadAdapter::Antigravity => ("0", false, false, "unsupported", true),
         super::super::ReadAdapter::Claude => ("0", true, true, "handoff", true),
         super::super::ReadAdapter::Codex => ("0", false, false, "compact", true),
     };
-    json!({"name":name,"installed":installed,"version":version,"min_version":min_version,"logged_in":logged_in,"remedy":if logged_in==Some(true){Value::Null}else{json!(format!("airship runtimes sign-in {name}"))},"caps":{"hooks":hooks,"session_id_at_launch":session_id,"refresh_mode":refresh,"exec_mode":exec},"permission_modes":["ask","auto","unattended"]})
+    let remedy = match adapter {
+        super::super::ReadAdapter::Antigravity => {
+            "airship accounts sign-in antigravity:default".to_owned()
+        }
+        _ => format!("airship runtimes sign-in {name}"),
+    };
+    json!({"name":name,"installed":installed,"version":version,"min_version":min_version,"logged_in":logged_in,"remedy":if logged_in==Some(true){Value::Null}else{json!(remedy)},"caps":{"hooks":hooks,"session_id_at_launch":session_id,"refresh_mode":refresh,"exec_mode":exec},"permission_modes":["ask","auto","unattended"]})
 }
 
 pub fn parse_help_models(help: &[u8]) -> Vec<String> {
@@ -81,6 +96,7 @@ pub fn native_files(
 ) -> Option<(std::path::PathBuf, Vec<&'static str>)> {
     let home = std::path::PathBuf::from(environment.get("HOME")?);
     let (root, files) = match adapter {
+        super::super::ReadAdapter::Antigravity => return None,
         super::super::ReadAdapter::Claude => (
             environment
                 .get("CLAUDE_CONFIG_DIR")
@@ -164,7 +180,7 @@ pub fn help_metadata(help: &[u8]) -> Value {
             );
         }
     }
-    json!({"models":parse_help_models(help.as_bytes()),"efforts":efforts,"auto":help.contains("approve-for-me")||help.contains("permission-prompts")})
+    json!({"models":parse_help_models(help.as_bytes()),"efforts":efforts,"auto":help.contains("approve-for-me")||help.contains("permission-prompts")||help.contains("--mode") && help.contains("accept-edits, auto, plan")})
 }
 pub fn load_native(
     adapter: super::super::ReadAdapter,
@@ -180,6 +196,7 @@ pub fn load_native(
             .and_then(|(root, _)| read_native_file(&root.join(name)).ok())
     };
     match adapter {
+        super::super::ReadAdapter::Antigravity => Ok(Roster::default()),
         super::super::ReadAdapter::Codex => {
             let default = read("config.toml").and_then(|bytes| toml_model(&bytes));
             let fallback = read("models_cache.json")
@@ -341,4 +358,31 @@ fn read_native_tail(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 
 pub fn has_native_roster(adapter: super::super::ReadAdapter) -> bool {
     matches!(adapter, super::super::ReadAdapter::Codex)
+}
+
+pub fn permission_flags() -> Value {
+    let adapter = super::super::claude::Claude {
+        capabilities: Default::default(),
+        efforts: Vec::new(),
+        effort_source: super::super::claude::EffortSource::Explicit,
+        hook_command: Vec::new(),
+        statusline_settings: Value::Null,
+    };
+    let other = super::super::codex::Codex::default();
+    let mut flags = json!({});
+    for mode in ["ask", "auto", "unattended"] {
+        flags["antigravity"][mode] = super::super::antigravity::Antigravity
+            .permission_argv(mode)
+            .map(|v| json!(v))
+            .unwrap_or(Value::Null);
+        flags["claude"][mode] = adapter
+            .permission_argv(mode, false)
+            .map(|v| json!(v))
+            .unwrap_or(Value::Null);
+        flags["codex"][mode] = other
+            .permission_argv(mode, "tui")
+            .map(|v| json!(v))
+            .unwrap_or(Value::Null);
+    }
+    flags
 }

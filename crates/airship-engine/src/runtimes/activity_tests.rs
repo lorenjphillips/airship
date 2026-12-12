@@ -31,10 +31,12 @@ fn check_state(
         let session = "12345678-1234-4234-8234-123456789abc";
         fs::create_dir(root.join("sessions"))?;
         let path = root.join("sessions").join(match adapter {
+            ReadAdapter::Antigravity => unreachable!(),
             ReadAdapter::Claude => format!("{session}.jsonl"),
             ReadAdapter::Codex => format!("rollout-{session}.jsonl"),
         });
         let records = match adapter {
+            ReadAdapter::Antigravity => unreachable!(),
             ReadAdapter::Claude => vec![
                 json!({"type":"user","uuid":"input","sessionId":session,"timestamp":101,"message":{"content":"native input"}}),
                 json!({"type":"assistant","uuid":"reply","sessionId":session,"timestamp":102,"message":{"content":[{"type":"text","text":"native reply"}],"stop_reason":if ended {json!("end_turn")} else {Value::Null}}}),
@@ -99,6 +101,7 @@ fn check_state(
 
 fn frame(adapter: ReadAdapter) -> &'static str {
     match adapter {
+        ReadAdapter::Antigravity => unreachable!(),
         ReadAdapter::Claude => {
             "● native reply\n✻ Churned for 4s · done 2:45 PM\n❯ \u{1b}[2mTry a synthetic prompt\u{1b}[0m\n  ⏵⏵ bypass permissions on (shift+tab to cycle)"
         }
@@ -154,6 +157,7 @@ fn completed_old_turn_cannot_clear_new_input_or_compaction()
 -> Result<(), Box<dyn std::error::Error>> {
     for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
         let tail = match adapter {
+            ReadAdapter::Antigravity => unreachable!(),
             ReadAdapter::Claude => {
                 json!({"type":"user","sessionId":"12345678-1234-4234-8234-123456789abc","uuid":"next","message":{"content":"next input"}})
             }

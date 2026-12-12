@@ -109,7 +109,7 @@ pub(super) async fn adopt(
         .at_socket(socket.clone())
         .map_err(|failure| error("invalid_value", failure.to_string()))?;
     let adapters = context.read_adapters.clone();
-    let environment = ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME"]
+    let environment = ["HOME", "CLAUDE_CONFIG_DIR", "CODEX_HOME", "GEMINI_HOME"]
         .into_iter()
         .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
         .collect::<std::collections::BTreeMap<_, _>>();

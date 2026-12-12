@@ -51,6 +51,7 @@ fn lost_history_never_becomes_complete_or_first_input_ready()
                 "x".repeat(1024 * 1024 + 1),
             ] {
                 let (name, header, user) = match adapter {
+                    ReadAdapter::Antigravity => unreachable!(),
                     ReadAdapter::Claude => (
                         format!("{session}.jsonl"),
                         json!({"type":"system","subtype":"session_start","uuid":"header","sessionId":session}),
@@ -291,10 +292,12 @@ fn bound_headers_require_complete_history_before_first_input()
         fs::create_dir(root.join("sessions"))?;
         for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
             let path = root.join("sessions").join(match adapter {
+                ReadAdapter::Antigravity => unreachable!(),
                 ReadAdapter::Claude => format!("{session}.jsonl"),
                 ReadAdapter::Codex => format!("rollout-{session}.jsonl"),
             });
             let header = match adapter {
+                ReadAdapter::Antigravity => unreachable!(),
                 ReadAdapter::Claude => {
                     json!({"type":"system","subtype":"session_start","uuid":"header","sessionId":session})
                 }
@@ -303,6 +306,7 @@ fn bound_headers_require_complete_history_before_first_input()
                 }
             };
             let prior = match adapter {
+                ReadAdapter::Antigravity => unreachable!(),
                 ReadAdapter::Claude => {
                     json!({"type":"user","uuid":"prior","sessionId":session,"message":{"content":"existing native history ".repeat(1024)}})
                 }
@@ -357,6 +361,7 @@ fn bound_headers_require_complete_history_before_first_input()
             assert_eq!(empty.observation.session_id.as_deref(), Some(session));
             assert_eq!(empty.observation.transcript.as_deref(), path.to_str());
             let conflict = match adapter {
+                ReadAdapter::Antigravity => unreachable!(),
                 ReadAdapter::Claude => {
                     json!({"type":"mode","sessionId":"87654321-1234-4234-8234-123456789abc","mode":"synthetic"})
                 }

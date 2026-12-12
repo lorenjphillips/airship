@@ -8,6 +8,7 @@ use std::{
 };
 
 pub enum Parser {
+    Antigravity,
     Claude(claude::transcript::Parser),
     Codex(Box<codex::transcript::Parser>),
 }
@@ -15,6 +16,7 @@ pub enum Parser {
 impl Parser {
     pub fn feed(&mut self, record: &Value, offset: u64) -> (Vec<TranscriptEvent>, bool) {
         match self {
+            Self::Antigravity => (Vec::new(), false),
             Self::Claude(parser) => {
                 let events = parser.feed(record, offset);
                 (events, parser.index_checkpoint())
@@ -38,11 +40,13 @@ impl ReadAdapter {
         match runtime {
             "claude" => Some(Self::Claude),
             "codex" => Some(Self::Codex),
+            "antigravity" => Some(Self::Antigravity),
             _ => None,
         }
     }
     pub fn index_parser(self, session: &str, pending: Vec<TranscriptEvent>) -> Parser {
         match self {
+            Self::Antigravity => Parser::Antigravity,
             Self::Claude => Parser::Claude(claude::transcript::Parser::for_index(session, pending)),
             Self::Codex => Parser::Codex(Box::new(codex::transcript::Parser::for_index(
                 session, pending,
@@ -51,6 +55,7 @@ impl ReadAdapter {
     }
     pub fn retained_tokens(self, record: &Value, session: &str) -> Option<Tokens> {
         match self {
+            Self::Antigravity => None,
             Self::Claude => {
                 if record["type"] != "assistant" || record["isSidechain"] == true {
                     return None;
@@ -95,6 +100,7 @@ impl ReadAdapter {
     }
     pub fn retained_account(self, path: Option<&Path>, session: &str, statusline: &Value) -> Value {
         match self {
+            Self::Antigravity => super::antigravity::usage::unavailable(),
             Self::Claude => {
                 json!({"account":null,"plan":statusline["plan"],"observed_at":statusline["observed_at"],"source":"local_statusline","windows":statusline["windows"].as_array().cloned().unwrap_or_default()})
             }
@@ -113,7 +119,7 @@ impl ReadAdapter {
         session: &str,
         observed: Option<&Path>,
     ) -> Option<PathBuf> {
-        if !claude::session::valid_id(session) {
+        if matches!(self, Self::Antigravity) || !claude::session::valid_id(session) {
             return None;
         }
         if let Some(path) = observed.filter(|path| path.is_file()) {
@@ -123,6 +129,7 @@ impl ReadAdapter {
         let deadline = Instant::now() + Duration::from_millis(250);
         let mut remaining = 50_000usize;
         match self {
+            Self::Antigravity => None,
             Self::Claude => {
                 let filename = format!("{session}.jsonl");
                 let projects = config.join("projects");
@@ -220,6 +227,7 @@ impl ReadAdapter {
     }
     pub fn retained_header(self, record: &Value, session: &str) -> bool {
         match self {
+            Self::Antigravity => false,
             Self::Claude => self.retained_record(record, session),
             Self::Codex => {
                 let source = record["payload"]
@@ -236,6 +244,7 @@ impl ReadAdapter {
     }
     pub fn retained_record(self, record: &Value, session: &str) -> bool {
         match self {
+            Self::Antigravity => false,
             Self::Claude => {
                 record["isSidechain"] != true
                     && record.get("sessionId").is_none_or(|value| value == session)

@@ -361,26 +361,7 @@ pub(super) async fn show(service: &Service, invocation: &Invocation) -> Dispatch
             e
         }
     })?;
-    let adapter = airship_engine::runtimes::claude::Claude {
-        capabilities: Default::default(),
-        efforts: Vec::new(),
-        effort_source: airship_engine::runtimes::claude::EffortSource::Explicit,
-        hook_command: Vec::new(),
-        statusline_settings: Value::Null,
-    };
-    let other = airship_engine::runtimes::codex::Codex::default();
-    let mut flags = json!({});
-    for mode in ["ask", "auto", "unattended"] {
-        flags["claude"][mode] = adapter
-            .permission_argv(mode, false)
-            .map(|v| json!(v))
-            .unwrap_or(Value::Null);
-        flags["codex"][mode] = other
-            .permission_argv(mode, "tui")
-            .map(|v| json!(v))
-            .unwrap_or(Value::Null);
-    }
-    data["permissions"]["flags"] = flags;
+    data["permissions"]["flags"] = airship_engine::runtimes::roster::permission_flags();
     Ok((data, None))
 }
 pub(super) async fn notify(service: &Service) -> Result<(), ErrorRecord> {

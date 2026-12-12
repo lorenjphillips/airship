@@ -11,6 +11,7 @@ pub fn status(
         return None;
     }
     match adapter {
+        ReadAdapter::Antigravity => None,
         ReadAdapter::Claude => {
             if exit != Some(0) {
                 return None;
@@ -49,12 +50,7 @@ pub fn health_status(
     }
 }
 
-pub fn status_args(adapter: ReadAdapter) -> &'static [&'static str] {
-    match adapter {
-        ReadAdapter::Claude => &["auth", "status", "--json"],
-        ReadAdapter::Codex => &["login", "status"],
-    }
-}
+pub use super::accounts::status_args;
 
 pub fn device_auth_supported(help: &[u8]) -> bool {
     if help.len() > 64 * 1024 {
@@ -309,6 +305,7 @@ fn official_url(adapter: ReadAdapter, url: &str) -> bool {
         return false;
     }
     match adapter {
+        ReadAdapter::Antigravity => false,
         ReadAdapter::Codex => url == "https://auth.openai.com/codex/device",
         ReadAdapter::Claude => {
             let Some((base, query)) = url.split_once('?') else {
@@ -806,6 +803,7 @@ mod attempt_tests {
 }
 pub fn shell_status_script(adapter: ReadAdapter) -> &'static str {
     match adapter {
+        ReadAdapter::Antigravity => "printf 'info\n'",
         ReadAdapter::Claude => {
             "if command -v jq >/dev/null 2>&1; then value=$(claude auth status --json 2>/dev/null) && state=$(printf '%s' \"$value\" | jq -er 'if .loggedIn == true then \"pass\" elif .loggedIn == false then \"warn\" else \"info\" end' 2>/dev/null) && printf '%s\\n' \"$state\" || printf 'info\\n'; else printf 'info\\n'; fi"
         }

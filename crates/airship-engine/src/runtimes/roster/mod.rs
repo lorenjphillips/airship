@@ -1,7 +1,7 @@
 mod native;
 pub use native::{
     has_native_roster, help_metadata, load_native, native_argv, native_files, native_version,
-    parse_help_models, read_native_file, toml_model, tool_row,
+    parse_help_models, permission_flags, read_native_file, toml_model, tool_row,
 };
 mod discovery;
 pub use discovery::{discovery, discovery_request, frontmatter};
@@ -341,6 +341,7 @@ pub fn adapter(name: &str) -> Option<super::ReadAdapter> {
     match name {
         "claude" => Some(super::ReadAdapter::Claude),
         "codex" => Some(super::ReadAdapter::Codex),
+        "antigravity" => Some(super::ReadAdapter::Antigravity),
         _ => None,
     }
 }

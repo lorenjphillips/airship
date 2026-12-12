@@ -783,6 +783,18 @@ pub fn input() -> Receiver<u8> {
 }
 
 pub fn execute(args: &[String], directory: PathBuf) -> io::Result<u8> {
+    if args
+        .windows(2)
+        .any(|pair| pair == ["--emulate", "antigravity"])
+    {
+        return crate::antigravity::run(
+            args,
+            &directory,
+            &mut io::stdin().lock(),
+            &mut io::stdout().lock(),
+            &mut io::stderr().lock(),
+        );
+    }
     if args.starts_with(&["auth".into(), "status".into()]) {
         writeln!(io::stdout().lock(), "{{\"loggedIn\":true}}")?;
         return Ok(0);

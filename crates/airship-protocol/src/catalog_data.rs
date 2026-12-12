@@ -487,7 +487,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         args: &[
             arg!("target", [], String, "optional machine name or address hint", nargs: Some("?")),
             arg!(
-                "runtime", ["--runtime"], Enum, "setup assistant", choices: Some(&["claude", "codex"]),
+                "runtime", ["--runtime"], Enum, "setup assistant", choices: Some(&["claude", "codex", "antigravity"]),
                 default: DefaultValue::String("claude"),
             ),
         ],
@@ -925,7 +925,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         ModelsLs, ["models", "ls"], "models", Read, Fanout,
         "Model roster per runtime per host";
         args: &[
-            arg!("runtime", ["--runtime"], Enum, "only this runtime", choices: Some(&["claude", "codex"])),
+            arg!("runtime", ["--runtime"], Enum, "only this runtime", choices: Some(&["claude", "codex", "antigravity"])),
             arg!("all", ["--all"], Bool, "include hidden entries"),
             arg!("refresh", ["--refresh"], Bool, "bypass the 10-minute roster cache"),
         ],
@@ -943,7 +943,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         ModelsUse, ["models", "use"], "models", Write, Local,
         "Set the default model for a runtime (role, tier or host); a unit or another host files a proposal instead";
         args: &[
-            arg!("runtime", [], String, "runtime", required: true, choices: Some(&["claude", "codex"])),
+            arg!("runtime", [], String, "runtime", required: true, choices: Some(&["claude", "codex", "antigravity"])),
             arg!(
                 "model", [], String, "model id, or `default` to inherit the next configured value",
                 required: true, dynamic_choices: Some("models"),
@@ -970,7 +970,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         ModelsCtx, ["models", "ctx"], "models", Write, Local,
         "Set the context limit for a runtime; a unit or another host files a proposal instead";
         args: &[
-            arg!("runtime", [], String, "runtime", required: true, choices: Some(&["claude", "codex"])),
+            arg!("runtime", [], String, "runtime", required: true, choices: Some(&["claude", "codex", "antigravity"])),
             arg!("limit", [], Tokens, "tokens (350k), a share (70%), or auto", required: true, metavar: Some("N|PCT|auto")),
         ],
         host_flag: HostFlag::Param,
@@ -1389,7 +1389,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             ),
             arg!(
                 "runtime", ["--runtime"], String, "agent runtime", dynamic_choices: Some("runtimes"),
-                metavar: Some("claude|codex"),
+                metavar: Some("claude|codex|antigravity"),
             ),
             arg!("cwd", ["--cwd"], Path, "working directory on the target host", metavar: Some("DIR")),
             arg!("worktree", ["--worktree"], Bool, "new git worktree under $AIRSHIP_HOME/worktrees"),
@@ -1727,7 +1727,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             arg!("weight", ["--weight"], Enum, "placement weight", choices: Some(&["light", "heavy"])),
             arg!(
                 "runtime", ["--runtime"], String, "agent runtime", dynamic_choices: Some("runtimes"),
-                metavar: Some("claude|codex"),
+                metavar: Some("claude|codex|antigravity"),
             ),
             arg!("provider", ["--provider"], String, "custom provider id", metavar: Some("ID")),
             arg!("model", ["--model"], String, "model id", dynamic_choices: Some("models"), metavar: Some("M")),
@@ -2320,7 +2320,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         InternalStubTui, ["_stub-tui"], "internal", Interactive, Local,
         "The scripted fake TUI (stub runtime; --emulate for test fakes)";
         args: &[
-            arg!("emulate", ["--emulate"], Enum, "imitate a real CLI", choices: Some(&["claude", "codex"])),
+            arg!("emulate", ["--emulate"], Enum, "imitate a real CLI", choices: Some(&["claude", "codex", "antigravity"])),
         ],
         host_flag: HostFlag::None,
         dry_run: true,

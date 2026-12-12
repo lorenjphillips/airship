@@ -27,18 +27,6 @@ fn owner_uid() -> Result<u32> {
         .map_err(|_| error("configuration owner identity unavailable"))
 }
 
-fn config(adapter: ReadAdapter, env: &BTreeMap<String, String>) -> PathBuf {
-    match adapter {
-        ReadAdapter::Claude => env
-            .get("CLAUDE_CONFIG_DIR")
-            .map(|path| Path::new(path).join(".claude.json"))
-            .unwrap_or_else(|| {
-                Path::new(env.get("HOME").map(String::as_str).unwrap_or("")).join(".claude.json")
-            }),
-        ReadAdapter::Codex => adapter.config_home(env).join("config.toml"),
-    }
-}
-
 fn parent(path: &Path) -> Result<&Path> {
     let parent = path
         .parent()
@@ -176,15 +164,19 @@ pub fn probe(
     cwd: &Path,
     created: bool,
 ) -> Result<()> {
+    if matches!(adapter, ReadAdapter::Antigravity) {
+        return Err(super::antigravity::unsupported());
+    }
     if !cwd.is_absolute() {
         return Err(error("destination directory is not absolute"));
     }
     if matches!(adapter, ReadAdapter::Codex) && created {
         return Ok(());
     }
-    let path = config(adapter, env);
+    let path = super::accounts::trust_config(adapter, env);
     let bytes = read(&path)?;
     match adapter {
+        ReadAdapter::Antigravity => Err(super::antigravity::unsupported()),
         ReadAdapter::Codex if codex_trusted(&bytes, cwd) => Ok(()),
         ReadAdapter::Codex => Err(error(
             "the pre-existing destination lacks exact native trust",
@@ -416,7 +408,7 @@ fn prepare_with(
     if matches!(adapter, ReadAdapter::Codex) {
         return Ok(Vec::new());
     }
-    let path = config(adapter, env);
+    let path = super::accounts::trust_config(adapter, env);
     let key = cwd
         .to_str()
         .ok_or_else(|| error("destination path is not UTF-8"))?;

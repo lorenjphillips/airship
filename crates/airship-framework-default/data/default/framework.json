@@ -350,28 +350,32 @@
       "fast": {
         "effort": {
           "claude": "low",
-          "codex": "low"
+          "codex": "low",
+          "antigravity": "low"
         },
         "use": "mechanical edits, one-file fixes"
       },
       "balanced": {
         "effort": {
           "claude": "medium",
-          "codex": "medium"
+          "codex": "medium",
+          "antigravity": "medium"
         },
         "use": "routine features with a clear spec"
       },
       "best": {
         "effort": {
           "claude": "high",
-          "codex": "high"
+          "codex": "high",
+          "antigravity": "high"
         },
         "use": "reviews; security-sensitive work"
       },
       "max": {
         "effort": {
           "claude": "max",
-          "codex": "xhigh"
+          "codex": "xhigh",
+          "antigravity": "max"
         },
         "use": "architecture; a slice that failed at best"
       }

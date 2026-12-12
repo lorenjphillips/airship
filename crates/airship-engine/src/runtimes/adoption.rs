@@ -62,6 +62,7 @@ impl ReadAdapter {
                 let runtime = match self {
                     Self::Claude => "claude",
                     Self::Codex => "codex",
+                    Self::Antigravity => "agy",
                 };
                 if executable.file_stem().and_then(|value| value.to_str()) != Some(runtime) {
                     continue;
@@ -69,6 +70,7 @@ impl ReadAdapter {
                 let (argv, cwd) = crate::observations::process::launch_details(&process)?;
                 let config = self.config_home(&runtime_environment);
                 let found = match self {
+                    Self::Antigravity => None,
                     Self::Claude => claude::session::pid_session(&config, process.pid, pane)
                         .and_then(|record| {
                             let recorded = PathBuf::from(record["cwd"].as_str()?);
@@ -170,6 +172,7 @@ impl ReadAdapter {
             let variable = match self {
                 Self::Claude => "CLAUDE_CONFIG_DIR",
                 Self::Codex => "CODEX_HOME",
+                Self::Antigravity => "GEMINI_HOME",
             };
             environment.insert(
                 variable.into(),
@@ -182,6 +185,9 @@ impl ReadAdapter {
     }
     pub fn observed_launch(self, argv: &[String]) -> Value {
         match self {
+            Self::Antigravity => {
+                json!({"permission":if argv.iter().any(|arg|arg=="--dangerously-skip-permissions"){"unattended"}else{"ask"}})
+            }
             Self::Claude => {
                 let value = |flag: &str| {
                     argv.windows(2)
@@ -215,6 +221,7 @@ impl ReadAdapter {
         let expected = match self {
             Self::Claude => "claude",
             Self::Codex => "codex",
+            Self::Antigravity => "agy",
         };
         NativeProcessInspector
             .inspect(identity.pid)

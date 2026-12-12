@@ -535,9 +535,9 @@ fn offline_choices(
                 Some(json!(hosts))
             }
             Some("runtimes") => Some(if include_test_runtime {
-                json!(["claude", "codex", "stub"])
+                json!(["claude", "codex", "antigravity", "stub"])
             } else {
-                json!(["claude", "codex"])
+                json!(["claude", "codex", "antigravity"])
             }),
             Some("roles") => Some(json!(framework.roles)),
             Some("tiers") => Some(json!(framework.tiers)),

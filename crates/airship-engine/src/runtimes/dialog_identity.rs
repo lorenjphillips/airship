@@ -1,4 +1,30 @@
-use super::Blocked;
+use super::{Blocked, ReadAdapter, claude, codex};
+
+impl ReadAdapter {
+    pub fn dialog_position(self, frame: &str, count: usize) -> Option<usize> {
+        (1..=count.min(32)).find(|choice| self.dialog_key(frame, *choice) == Some("Enter"))
+    }
+    pub fn interrupt_complete(self, frame: &str) -> bool {
+        let (busy, marker) = match self {
+            Self::Antigravity => return false,
+            Self::Claude => (claude::screen::busy(frame), "❯"),
+            Self::Codex => (codex::screen::busy(frame), "›"),
+        };
+        !busy
+            && frame
+                .lines()
+                .rev()
+                .take(25)
+                .any(|line| line.trim_start().starts_with(marker))
+    }
+    pub fn dialog_key(self, frame: &str, choice: usize) -> Option<&'static str> {
+        match self {
+            Self::Antigravity => None,
+            Self::Claude => claude::screen::dialog_key(frame, choice),
+            Self::Codex => codex::screen::dialog_key(frame, choice),
+        }
+    }
+}
 
 const CONTEXT: usize = 96;
 

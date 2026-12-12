@@ -15,6 +15,7 @@ impl ReadAdapter {
             });
         }
         if match self {
+            Self::Antigravity => return Err(super::antigravity::unsupported()),
             Self::Claude => super::claude::screen::busy(input.frame),
             Self::Codex => super::codex::screen::busy(input.frame),
         } {
@@ -74,6 +75,7 @@ impl ReadAdapter {
             }
         }
         let frame = match self {
+            Self::Antigravity => return Err(super::antigravity::unsupported()),
             Self::Claude => super::claude::screen::visible(input.frame, false),
             Self::Codex => super::codex::screen::visible(input.frame, false),
         };
@@ -87,6 +89,7 @@ impl ReadAdapter {
         let mut warnings = Vec::new();
         let mut files = Vec::new();
         let (locks, live_records) = match self {
+            Self::Antigravity => return Err(super::antigravity::unsupported()),
             Self::Claude => {
                 if !super::claude::session::valid_id(id) {
                     return Err(error("invalid exact session id"));
@@ -222,6 +225,7 @@ impl ReadAdapter {
 
     fn move_runtime(self) -> &'static str {
         match self {
+            Self::Antigravity => "antigravity",
             Self::Claude => "claude",
             Self::Codex => "codex",
         }
@@ -312,6 +316,7 @@ impl ReadAdapter {
 
     pub fn move_blocked(self, frame: &str, now: i64) -> Option<super::Blocked> {
         match self {
+            Self::Antigravity => None,
             Self::Claude => super::claude::screen::detect(frame, now),
             Self::Codex => super::codex::screen::detect(frame, now),
         }
@@ -322,6 +327,7 @@ impl ReadAdapter {
             return Err(error("resumed runtime is not running"));
         }
         let blocked = match self {
+            Self::Antigravity => return Err(super::antigravity::unsupported()),
             Self::Claude => super::claude::screen::detect(input.frame, input.now),
             Self::Codex => super::codex::screen::detect(input.frame, input.now),
         };

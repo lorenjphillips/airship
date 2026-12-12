@@ -32,7 +32,7 @@ fn registry(
 }
 
 fn inherited() -> BTreeMap<String, String> {
-    ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"]
+    ["HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GEMINI_HOME"]
         .into_iter()
         .filter_map(|key| std::env::var(key).ok().map(|value| (key.to_owned(), value)))
         .collect()
@@ -416,7 +416,14 @@ async fn sign_in(
     if let Some(home) = &account.home {
         argv.push(format!("{}={}", adapter.home_variable(), home.display()));
     }
+    argv.extend(
+        adapter
+            .login_environment()
+            .into_iter()
+            .map(|(key, value)| format!("{key}={value}")),
+    );
     argv.push(program);
+    argv.extend(adapter.login_home_arguments(&account_home(account, adapter)));
     argv.extend(adapter.login_arguments(account.home.is_some()));
     let directory = account.home.clone().unwrap_or_else(|| service.home.clone());
     let run = Invocation {

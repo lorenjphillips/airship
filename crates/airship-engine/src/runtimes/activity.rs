@@ -16,6 +16,7 @@ impl Reader {
             return;
         }
         let (adapter, ended) = match self {
+            Self::Antigravity => return,
             Self::Claude { reader, .. } => {
                 if matches!(input.state["state"].as_str(), Some("compacting" | "ended"))
                     || !claude::screen::first_input_ready(input.frame)

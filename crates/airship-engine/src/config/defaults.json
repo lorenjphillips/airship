@@ -7,9 +7,10 @@
   "defaults": {"orchestrator_runtime":"claude","lane_runtime":"codex","agent_runtime":"claude"},
   "models": {
     "claude":{"default":{"model":null,"effort":null},"orchestrator":{"model":null,"effort":null},"lane":{"model":null,"effort":null},"agent":{"model":null,"effort":null},"windows":{},"extra":[]},
+    "antigravity":{"default":{"model":null,"effort":null},"orchestrator":{"model":null,"effort":null},"lane":{"model":null,"effort":null},"agent":{"model":null,"effort":null},"windows":{},"extra":[]},
     "codex":{"default":{"model":null,"effort":null},"orchestrator":{"model":null,"effort":null},"lane":{"model":null,"effort":null},"agent":{"model":null,"effort":null},"windows":{},"extra":[]}
   },
-  "context":{"claude":{"limit":null,"limit_pct":70},"codex":{"limit":null,"limit_pct":null}},
+  "context":{"antigravity":{"limit":null,"limit_pct":null},"claude":{"limit":null,"limit_pct":70},"codex":{"limit":null,"limit_pct":null}},
   "tiers":{},
   "decisions":{"max_open":5,"max_open_external":20,"keep_days":90},
   "notify":{"desktop":"auto","command":null,"command_level":"normal"},
