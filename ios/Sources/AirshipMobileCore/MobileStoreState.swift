@@ -72,6 +72,14 @@ public enum WriteState: Equatable, Sendable {
 }
 
 extension MobileStore {
+    public func cancelOutput(_ target: UnitReference) {
+        reads.cancel(host: target.host, kind: .peek, request: .peek(target))
+    }
+
+    public func loadOutput(_ target: UnitReference) async {
+        if let ticket = requestOutput(target) { await reads.wait(for: ticket) }
+    }
+
     public func draft(for key: WriteKey) -> String { drafts[key] ?? "" }
 
     public func availability(of feature: MobileCapability, on hostID: String? = nil) -> Availability {

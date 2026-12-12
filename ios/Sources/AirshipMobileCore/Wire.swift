@@ -83,7 +83,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
     public var label: String?
     public var reachable: Bool?
     public var stale_s: Double?
-    var metrics: Metrics?
+    var metrics: HostMetrics?
     var version: String?
     var events: [HostEvent]?
     var framework: Framework?
