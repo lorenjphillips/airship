@@ -59,9 +59,51 @@ async fn attempt(
     let unit = units::resolve_target(&snapshot.units, name)
         .filter(|unit| unit.closed.is_none())
         .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
-    let mut spec = pending(service, &unit.id)
+    if !unit.accepts_change(&invocation.arguments) {
+        return Err(super::super::units::live_conversation_changed());
+    }
+    let pending = pending(service, &unit.id)
         .await?
-        .filter(|pending| !pending.applied && pending.failure.is_none())
+        .filter(|pending| pending.outstanding());
+    let key = key.ok_or_else(|| error("bad_args", "policy change requires a request key"))?;
+    let key = RequestKey {
+        random: key.random,
+        issued_at: key.issued_at,
+    };
+    let payload = serde_json::to_value(invocation)
+        .map_err(|_| error("internal", "policy serialization failed"))?;
+    if pending.is_some() && units::change_is_guarded(&invocation.arguments) {
+        let replay = units::request(
+            &service.writer,
+            units::Request::Replay {
+                authorization: Authorization::for_caller(caller, false, None)
+                    .map_err(storage_error)?
+                    .at_policy(policy_revision),
+                generation: service.generation.clone(),
+                key: key.clone(),
+                command: "set".into(),
+                payload: payload.clone(),
+            },
+        )
+        .await
+        .map_err(storage_error)?;
+        return match replay {
+            units::Reply::Complete {
+                operation_id,
+                result,
+            } => {
+                let mut receipt = super::super::units::receipt(service, operation_id).await?;
+                receipt.policy = Some((unit.id.clone(), key.random));
+                Ok(Ok((result, Some(receipt))))
+            }
+            units::Reply::Missing => Err(error(
+                "busy",
+                "Review pending settings before changing them.",
+            )),
+            _ => Err(error("internal", "unexpected policy replay reply")),
+        };
+    }
+    let mut spec = pending
         .map(|pending| pending.spec)
         .unwrap_or_else(|| unit.spec.clone());
     spec.launch.prompt = None;
@@ -219,11 +261,6 @@ async fn attempt(
     let limits = serde_json::to_value(&spec.inputs)
         .map_err(|_| error("internal", "launch inputs serialization failed"))?;
     super::super::units::validate_policy(service, unit, &spec, &limits).await?;
-    let key = key.ok_or_else(|| error("bad_args", "policy change requires a request key"))?;
-    let key = RequestKey {
-        random: key.random,
-        issued_at: key.issued_at,
-    };
     caller
         .revalidate(
             &NativeProcessInspector,
@@ -240,8 +277,7 @@ async fn attempt(
         spec,
         limits,
         apply: text(invocation, "apply").into(),
-        payload: serde_json::to_value(invocation)
-            .map_err(|_| error("internal", "policy serialization failed"))?,
+        payload,
         dry_run: invocation.options.get("dry_run") == Some(&Value::Bool(true)),
     };
     let reply = match observations::request(

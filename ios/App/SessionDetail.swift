@@ -30,6 +30,11 @@ struct SessionDetail: View {
                         Text("Host unavailable · last known output").font(.subheadline).foregroundStyle(MobilePalette.warning)
                     }
                 }
+                if let source = store.conversation(for: target), let unit, unit.runtime != nil {
+                    Text(unit.settingsSummary).font(.subheadline)
+                    SettingsButton(store: store, source: source, owner: outputOwner)
+                    WriteFeedback(store: store, key: .settings(target))
+                }
                 DraftRecovery(store: store, destination: store.conversation(for: target))
                 if typeSize.isAccessibilitySize { composer }
                 ServerQueue(store: store, target: target).id(target)
@@ -257,5 +262,93 @@ private struct ServerQueue: View {
         } message: { row in
             Text(row.uncertain ? "This may already have been sent. Dismissing stops receipt checks." : row.text)
         }
+    }
+}
+
+@MainActor
+private struct SettingsButton: View {
+    let store: MobileStore
+    let source: ConversationReference
+    let owner: UUID
+    @State private var showing = false
+    @State private var loading = false
+    @State private var review: LiveReview?
+    @State private var consent = false
+
+    var body: some View {
+        Button("Session settings", systemImage: "slider.horizontal.3") { showing = true }
+            .disabled(!store.canEditSettings(source, owner: owner))
+            .sheet(isPresented: $showing, onDismiss: {
+                store.cancelSettings(owner: owner)
+                consent = false
+                review = nil
+            }) {
+                NavigationStack {
+                    Form {
+                        if loading { BusyLabel(text: "Loading choices…") }
+                        else if let draft = store.settings, draft.source == source {
+                            Text(store.unit(source.target)?.settingsSummary ?? "")
+                            Text(draft.usage)
+                            if let review {
+                                Section("Review change") {
+                                    Text(review.summary)
+                                    if review.interrupts { Toggle("Allow interruption", isOn: $consent) }
+                                    Button(review.interrupts ? "Confirm restart" : "Confirm when idle") {
+                                        let accepted = consent
+                                        Task {
+                                            showing = false
+                                            await store.confirm(review, allowInterruption: accepted)
+                                        }
+                                    }.disabled(store.isWriting || (review.interrupts && !consent))
+                                }
+                            } else { choices(draft) }
+                        } else { Text("Settings unavailable or changed. Refresh and open again.") }
+                    }
+                    .navigationTitle("Session settings")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showing = false } }
+                        if store.settings?.canWait == true {
+                            ToolbarItem(placement: .confirmationAction) { Button("Wait for reset") { showing = false } }
+                        }
+                    }
+                    .task {
+                        loading = true
+                        await store.loadSettings(source, owner: owner)
+                        loading = false
+                    }
+                }
+            }
+    }
+
+    @ViewBuilder private func choices(_ settings: LiveSettings) -> some View {
+        @Bindable var draft = settings
+        Section("Account") {
+            Picker("Account", selection: $draft.account) {
+                Text("Keep current").tag("")
+                ForEach(draft.accounts, id: \.self) { Text($0).tag($0) }
+            }
+            if draft.accounts.isEmpty { Text("No compatible signed-in account available.") }
+        }
+        if draft.account.isEmpty {
+            Section("Thread only") {
+                Picker("Model", selection: $draft.picker.selection) {
+                    Text("Keep current").tag(nil as ModelChoice?)
+                    ForEach(draft.picker.choices, id: \.self) { Text($0.label).tag(Optional($0)) }
+                }
+                Picker("Effort", selection: $draft.picker.effort) {
+                    Text("Keep current").tag("")
+                    ForEach(draft.picker.efforts, id: \.self) { Text($0).tag($0) }
+                }.disabled(draft.picker.efforts.isEmpty)
+                if draft.supportsLimit {
+                    TextField("Limit · 50000+ tokens or 1–95%", text: $draft.limit)
+                        .keyboardType(.numbersAndPunctuation)
+                }
+                Picker("Apply", selection: $draft.immediate) {
+                    Text("When idle").tag(false)
+                    Text("Restart now").tag(true)
+                }
+            }
+        }
+        Button("Review change") { review = draft.review }.disabled(draft.review == nil)
     }
 }

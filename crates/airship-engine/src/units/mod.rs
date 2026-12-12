@@ -329,6 +329,31 @@ pub fn resolve_target<'a>(units: &'a [Unit], target: &str) -> Option<&'a Unit> {
     })
 }
 
+pub fn change_is_guarded(args: &serde_json::Map<String, Value>) -> bool {
+    args.contains_key("launch_id") || args.contains_key("conversation_revision")
+}
+
+impl Unit {
+    pub fn accepts_change(&self, args: &serde_json::Map<String, Value>) -> bool {
+        if let Some(target) = args.get("target").and_then(Value::as_str) {
+            let target = target
+                .strip_prefix(&format!("{}:", self.host))
+                .unwrap_or(target);
+            if target != self.id && target != self.name {
+                return false;
+            }
+        }
+        let launch = args.get("launch_id");
+        let revision = args.get("conversation_revision");
+        !change_is_guarded(args)
+            || (self.phase == "live"
+                && launch.is_none_or(|id| id == &self.launch_id)
+                && revision.is_none_or(|value| {
+                    value.as_str().and_then(|s| s.parse().ok()) == Some(self.conversation_revision)
+                }))
+    }
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 40

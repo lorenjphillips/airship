@@ -11,6 +11,7 @@ pub const MOBILE_GROUPS: &[&str] = &[
     "dialog-reply",
     "launch-read",
     "queue-write",
+    "live-settings",
     "transcript",
     "usage",
     "providers",

@@ -60,6 +60,10 @@ extension UnitStatus {
 }
 
 extension MobileStore {
+    public func isSelected(_ conversation: ConversationReference, owner: UUID) -> Bool {
+        selectedOutputOwner == owner && selectedUnit == conversation.target && self.conversation(for: conversation.target) == conversation
+    }
+
     public func conversation(for target: UnitReference) -> ConversationReference? {
         guard let status = unit(target), let current = status.reference(on: target.host) else { return nil }
         return ConversationReference(current, status: status)

@@ -3,6 +3,7 @@ import Foundation
 public actor DemoTransport: HTTPTransport {
     private var queue: QueueSnapshot?
     private var queueTarget: String?
+    private var changed: UnitStatus?
     private var offline = false
     private var answered: Set<String> = []
     private var messages: [String: [String]] = [:]
@@ -23,6 +24,10 @@ public actor DemoTransport: HTTPTransport {
         case ("GET", "/v1/status"):
             var status = try JSONDecoder().decode(Envelope<StatusData>.self, from: fixture("status"))
             if var hosts = status.data?.hosts {
+                if let changed, let host = hosts.firstIndex(where: { $0.id == changed.host }),
+                   let index = hosts[host].units?.firstIndex(where: { $0.name == "review-ui" }) {
+                    hosts[host].units?[index] = changed
+                }
                 for h in hosts.indices {
                     guard var units = hosts[h].units, let index = units.firstIndex(where: { $0.queue != nil }) else { continue }
                     queueTarget = units[index].reference(on: hosts[h].id ?? "")?.id
@@ -35,21 +40,47 @@ public actor DemoTransport: HTTPTransport {
             }
             return HTTPResult(data: try JSONEncoder().encode(status), response: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
         case ("GET", "/v1/launch-options"):
-            let agent: [String: Any] = ["runtime": "stub", "account": "stub:team", "installed": true,
-                                        "signed_in": true, "models": []]
+            let models: [[String: Any]] = [
+                ["id": "sample-large", "hidden": false, "efforts": ["low", "high"]],
+                ["id": "sample-large", "provider": "lab", "hidden": false, "efforts": []]
+            ]
+            let agents: [[String: Any]] = ["stub:team", "stub:studio"].map { account in
+                ["runtime": "stub", "account": account, "default": account == "stub:team",
+                 "installed": true, "signed_in": true, "models": models]
+            }
             let host: [String: Any] = ["host": "workshop", "reachable": true, "accepts": ["agent"],
-                                       "capacity": ["slots": 6, "used": 3], "agents": [agent]]
+                                       "capacity": ["slots": 6, "used": 3], "agents": agents]
             return try response(request, command: command, data: ["hosts": [host], "truncated_hosts": []])
         case ("GET", "/v1/projects"):
             let project: [String: Any] = ["host": "workshop", "name": "Garden", "path": "/demo/Garden", "last_used": 100]
             return try response(request, command: command, data: ["projects": [project], "truncated_hosts": []])
         case ("GET", "/v1/decisions"):
             return try response(request, command: command, data: ["decisions": try openDecisions()])
-        case ("GET", "/v1/usage/accounts"), ("GET", "/v1/accounts"):
+        case ("POST", "/v1/set"), ("POST", "/v1/restart"):
+            let fields = try JSONDecoder().decode([String:String].self, from: request.httpBody ?? Data())
+            let status = try JSONDecoder().decode(Envelope<StatusData>.self, from: fixture("status"))
+            let workshop = status.data?.hosts?.first { $0.id == "workshop" }
+            guard var unit = changed ?? workshop?.units?.first(where: { $0.name == "review-ui" }),
+                  fields["launch_id"] == unit.launch_id,
+                  fields["target"] == unit.reference(on: "workshop")?.id else { return try notFound(request, command: command) }
+            unit.launch_id = UUID().uuidString.lowercased().replacingOccurrences(of: "-", with: "")
+            unit.model = fields["model"] ?? unit.model
+            unit.provider = fields["provider"] ?? unit.provider
+            unit.effort = fields["effort"] ?? unit.effort
+            unit.account = fields["account"] ?? unit.account
+            if let limit = fields["ctx_limit"] {
+                unit.ctx_limit = limit.hasSuffix("%") ? Int(limit.dropLast()).map { $0 * 1200 } : Int(limit)
+            }
+            changed = unit
+            let result: [String:Any] = command == "set" ? ["unit":"review-ui", "pending":true, "apply":fields["apply"] ?? ""]
+                : ["unit":"workshop:review-ui", "resumed":true, "session_id":"demo-session"]
+            return try response(request, command: command, data: result)
+        case ("GET", "/v1/accounts"), ("GET", "/v1/usage/accounts"):
             let now = Date().timeIntervalSince1970
             let window: [String: Any] = ["id": "5h", "observed_at": now, "resets_at": now + 3600, "used_percent": 86]
             let accounts: [[String: Any]] = [
                 ["id": "stub:team", "name": "Team", "default": true, "runtime": "stub", "signed_in": true, "plan": "Studio", "windows": [window]],
+                ["id": "stub:studio", "name": "Studio", "default": false, "runtime": "stub", "signed_in": true],
                 ["id": "stub:guest", "name": "Guest", "default": false, "runtime": "stub", "signed_in": false]
             ]
             return try response(request, command: "accounts ls", data: ["accounts": accounts])

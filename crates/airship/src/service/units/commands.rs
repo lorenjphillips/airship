@@ -376,6 +376,9 @@ pub async fn dispatch(
             .find(|unit| unit.name == name && unit.closed.is_none())
             .cloned()
             .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+        if !current.accepts_change(&invocation.arguments) {
+            return Err(live_conversation_changed());
+        }
         if units::conversation::state(&service.writer, &current.id, &current.launch_id)
             .await
             .map_err(unit_error)?
@@ -389,21 +392,16 @@ pub async fn dispatch(
             session: current.session_id.clone(),
         };
         let mut saved = current.spec;
-        if let Some(pending) = super::super::observations::policy::pending(
-            service,
-            &snapshot(service)
-                .await?
-                .units
-                .iter()
-                .find(|unit| unit.name == name && unit.closed.is_none())
-                .cloned()
-                .ok_or_else(|| error("unit_not_found", "unit was not found"))?
-                .id,
-        )
-        .await?
-        .filter(|pending| pending.armed)
+        if let Some(pending) =
+            super::super::observations::policy::pending(service, &origin.unit).await?
         {
-            saved = pending.spec;
+            if units::change_is_guarded(&invocation.arguments) {
+                if pending.outstanding() {
+                    return Err(pending_settings_restart());
+                }
+            } else if pending.armed {
+                saved = pending.spec;
+            }
         }
         let host_mode = host["permissions"]["mode"].as_str().unwrap_or("ask");
         let requested = saved.permission_override.as_deref().unwrap_or(host_mode);

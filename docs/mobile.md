@@ -141,6 +141,20 @@ The service checks both before queue acceptance. A changed conversation can retu
 `busy`. Refresh and review the target before submitting again. The response command
 remains `send`. The original `/v1/send` stays available and has no such checks.
 
+With `--enable live-settings`, every bearer can change live sessions and interrupt work.
+Both POST routes require the same string `target`, `launch_id` and `conversation_revision`
+as guarded sends. The owning service checks these at admission. Guarded changes require
+a live session without an outstanding settings change.
+
+| Route | Additional string fields | Command |
+|---|---|---|
+| `/v1/set` | `apply` of `idle` or `now` and at least one of `model` paired with `provider` (empty for native), `effort`, `ctx_limit` | `set` |
+| `/v1/restart` | `account` as `runtime:name` | `restart --account` |
+
+Immediate apply and account restart require `"interrupt":"yes"`. Idle changes reject
+that field. A successful set receipt confirms a pending change. Check status for the
+result or a model warning. Never retry an unconfirmed restart automatically.
+
 The following optional reads require one inventory host ID and accept no other parameters.
 
 | Group | GET path | Service operation and returned data |

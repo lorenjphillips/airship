@@ -720,7 +720,7 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
         if let Some(reason) = pending.failure {
             value["model_warning"] = json!(reason);
         } else {
-            value["pending"] = json!({"model":pending.spec.model,"effort":pending.spec.effort,"provider":pending.spec.launch.provider_id().unwrap_or_default(),"apply":pending.apply});
+            value["pending"] = pending.settings();
         }
     }
     Ok(value)

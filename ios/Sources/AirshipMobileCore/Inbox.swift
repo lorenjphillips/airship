@@ -73,7 +73,7 @@ public extension Blocked {
             let reset = until.flatMap { time in
                 (0..<253402300800).contains(time) ? Date(timeIntervalSince1970: time).formatted() : nil
             }
-            return "Wait for the limit to reset\(reset.map { " at " + $0 } ?? "") or switch accounts on the Mac."
+            return "Wait for the limit to reset\(reset.map { " at " + $0 } ?? "") or switch accounts in session settings if available."
         case "trust": return "Check the folder in Terminal on the Mac. Approve only if you trust its files and scripts."
         case "login": return "Sign in to the runtime on the session host, then restart the session on the Mac."
         case "picker": return "Open Terminal on the Mac and select the conversation to resume."
