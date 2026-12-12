@@ -35,7 +35,9 @@ public final class MobileStore {
     public private(set) var hasSavedConnection = false
     public private(set) var originLabel = ""
     public private(set) var generation = UUID()
-    public private(set) var hosts: [HostStatus] = []
+    public private(set) var directory = SessionDirectory()
+    public var hosts: [HostStatus] { directory.hosts }
+    public var needsCount: Int { decisions.count + directory.blocked.count }
     public private(set) var decisions: [Decision] = []
     public private(set) var lastUpdated: Date?
     public private(set) var isRefreshing = false
@@ -219,7 +221,7 @@ public final class MobileStore {
     }
 
     public func loadOutput(_ target: UnitReference) async {
-        guard isEstablished, isForeground, let client, !loadingOutputs.contains(target) else { return }
+        guard isEstablished, isForeground, let client, unit(target) != nil, !loadingOutputs.contains(target) else { return }
         let ticket = generation, outputTicket = UUID()
         outputTickets[target] = outputTicket
         loadingOutputs.insert(target)
@@ -231,19 +233,17 @@ public final class MobileStore {
         }
         do {
             let output = try await client.peek(target)
-            guard generation == ticket, outputTickets[target] == outputTicket, !Task.isCancelled else { return }
+            guard generation == ticket, outputTickets[target] == outputTicket, !Task.isCancelled, unit(target) != nil else { return }
             outputs[target] = output.value
             outputErrors[target] = nil
         } catch {
-            guard generation == ticket, outputTickets[target] == outputTicket, !Task.isCancelled else { return }
+            guard generation == ticket, outputTickets[target] == outputTicket, !Task.isCancelled, unit(target) != nil else { return }
             outputErrors[target] = error as? MobileError ?? MobileError(.offline, "Output unavailable")
         }
     }
 
-    public func host(_ id: String) -> HostStatus? { hosts.first { $0.id == id } }
-    public func unit(_ target: UnitReference) -> UnitStatus? {
-        host(target.host)?.units?.first { $0.reference(on: target.host) == target }
-    }
+    public func host(_ id: String) -> HostStatus? { directory.host(id) }
+    public func unit(_ target: UnitReference) -> UnitStatus? { directory.unit(target) }
     public func decision(_ target: DecisionReference) -> Decision? { decisions.first { $0.reference == target } }
     public func inboxIssue(on host: String) -> MobileError? { inboxError ?? inboxHostErrors[host] }
 
@@ -264,9 +264,9 @@ public final class MobileStore {
 
     @discardableResult
     public func send(to target: UnitReference, text: String) async -> Bool {
-        guard canSend(target) else { return false }
-        return await write(.send(target), text: text) { client in
-            let receipt = try await client.send(to: target, text: text)
+        guard canSend(target), let current = unit(target)?.reference(on: target.host) else { return false }
+        return await write(.send(current), text: text) { client in
+            let receipt = try await client.send(to: current, text: text)
             return receipt.result == "queued" ? "Queued" : receipt.result == "sent" ? "Sent" : "Received"
         }
     }
@@ -325,7 +325,7 @@ public final class MobileStore {
     }
 
     private func clearSnapshot() {
-        hosts = []
+        directory = SessionDirectory()
         decisions = []
         lastUpdated = nil
         statusError = nil
@@ -376,8 +376,13 @@ public final class MobileStore {
         switch snapshot.status {
         case .success(let result):
             let incoming = result.value.hosts ?? []
-            var updated = incoming.map { host in host.retaining(hosts.first { $0.id == host.id }) }
-            if let failures = result.partial?.details?.hosts {
+            let failures = result.partial?.details?.hosts
+            var updated = incoming.map { row in
+                var host = row
+                if let id = host.id, host.error == nil { host.error = failures?[id] }
+                return host.retaining(hosts.first { $0.id == host.id })
+            }
+            if let failures, !failures.isEmpty {
                 let received = Set(incoming.compactMap(\.id))
                 for (id, error) in failures where !received.contains(id) {
                     var retained = hosts.first { $0.id == id } ?? HostStatus()
@@ -394,7 +399,7 @@ public final class MobileStore {
                     updated.append(retained)
                 }
             }
-            hosts = updated
+            if updated != hosts { directory = SessionDirectory(updated) }
             phase = .online
             statusError = nil
             lastUpdated = Date()

@@ -11,14 +11,7 @@ struct NeedsYouView: View {
     let showConnection: () -> Void
     @State private var selection: NeedsSelection?
 
-    private var blocked: [(UnitReference, UnitStatus)] {
-        store.hosts.flatMap { host in
-            (host.units ?? []).compactMap { unit -> (UnitReference, UnitStatus)? in
-                guard unit.activity == "needs_you", let ref = unit.reference(on: host.id ?? "") else { return nil }
-                return (ref, unit)
-            }
-        }
-    }
+    private var blocked: [SessionItem] { store.directory.blocked }
 
     var body: some View {
         NavigationSplitView {
@@ -58,8 +51,10 @@ struct NeedsYouView: View {
                 }
                 if !blocked.isEmpty {
                     Section("Sessions") {
-                        ForEach(Array(blocked.enumerated()), id: \.offset) { _, item in
-                            NavigationLink(value: NeedsSelection.session(item.0)) { SessionRow(unit: item.1, stale: store.host(item.0.host)?.isReachable != true) }
+                        ForEach(blocked) { item in
+                            NavigationLink(value: NeedsSelection.session(item.id)) {
+                                SessionRow(unit: item.unit, host: item.id.host, stale: store.phase != .online || store.host(item.id.host)?.acceptsWrites != true)
+                            }
                         }
                     }
                     .listRowBackground(MobilePalette.surface)

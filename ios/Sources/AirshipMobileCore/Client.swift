@@ -151,14 +151,17 @@ public struct MobileClient: Sendable {
         try await request("decisions", command: "decisions ls")
     }
     public func peek(_ target: UnitReference) async throws -> ReadResult<PeekData> {
-        try await request("peek", command: "peek", target: target.id)
+        let result: ReadResult<PeekData> = try await request("peek", command: "peek", target: target.id)
+        guard target.matchesResponse(unit: result.value.unit, host: result.value.host, allowName: false) else {
+            throw MobileError(.invalidResponse, "Output belongs to a different session.")
+        }
+        return result
     }
     public func send(to target: UnitReference, text: String) async throws -> MutationData {
         try validate(text)
         let result: ReadResult<MutationData> = try await request("send", command: "send", body: ["target": target.id, "text": text])
         guard ["sent", "queued"].contains(result.value.result ?? ""),
-              result.value.unit == nil || result.value.unit == target.id || result.value.unit == target.unit,
-              result.value.host == nil || result.value.host == target.host else { throw MobileError.uncertain }
+              target.matchesResponse(unit: result.value.unit, host: result.value.host, allowName: true) else { throw MobileError.uncertain }
         return result.value
     }
     public func answer(_ target: DecisionReference, text: String) async throws -> MutationData {

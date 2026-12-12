@@ -1,5 +1,7 @@
 import Foundation
+#if canImport(FoundationXML)
 import FoundationXML
+#endif
 
 struct ProjectFailure: Error, CustomStringConvertible {
     let description: String
@@ -57,7 +59,8 @@ struct CheckProject {
         let app = root.appendingPathComponent("App")
         let swift = try Set(fm.contentsOfDirectory(at: app, includingPropertiesForKeys: nil).filter { $0.pathExtension == "swift" })
         try require(phaseFiles("PBXSourcesBuildPhase") == swift, "Source files missing from build phase")
-        try require(phaseFiles("PBXResourcesBuildPhase") == Set([app.appendingPathComponent("Assets.xcassets"), app.appendingPathComponent("PrivacyInfo.xcprivacy")]), "Resource phase mismatch")
+        let resources = Set(["Assets.xcassets", "PrivacyInfo.xcprivacy"].map { app.appendingPathComponent($0).standardizedFileURL.path })
+        try require(Set(phaseFiles("PBXResourcesBuildPhase").map(\.path)) == resources, "Resource phase mismatch")
         let packageIDs = projectRoot["packageReferences"] as? [String] ?? []
         for identifier in packageIDs {
             guard let reference = objects[identifier], let path = reference["relativePath"] as? String else { throw ProjectFailure(description: "Missing package") }

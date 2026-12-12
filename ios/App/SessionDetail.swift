@@ -30,7 +30,7 @@ struct SessionDetail: View {
                     } else {
                         Text("Session no longer listed").foregroundStyle(MobilePalette.warning)
                     }
-                    if store.host(target.host)?.isReachable != true {
+                    if store.host(target.host)?.acceptsWrites != true {
                         Text("Host unavailable · last known output").font(.subheadline).foregroundStyle(MobilePalette.warning)
                     }
                 }
@@ -62,7 +62,7 @@ struct SessionDetail: View {
         }
         .scrollDismissesKeyboard(.interactively)
         .background(MobilePalette.canvas)
-        .navigationTitle(unit?.displayName ?? target.unit)
+        .navigationTitle(unit?.visibleTitle ?? target.unit)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
@@ -84,7 +84,7 @@ struct SessionDetail: View {
             Divider()
             TextField("Message…", text: draft, axis: .vertical)
                 .lineLimit(2...6).textFieldStyle(.roundedBorder)
-                .focused($composing).accessibilityLabel("Message to \(target.unit)")
+                .focused($composing).accessibilityLabel("Message to \(unit?.visibleTitle ?? target.unit)")
                 .disabled(store.writeStates[key] == .sending)
             WriteFeedback(store: store, key: key)
             if !store.canSend(target) {

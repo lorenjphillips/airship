@@ -1,8 +1,10 @@
 # Airship for iOS
 
 `ios/AirshipMobile.xcodeproj` is a small native SwiftUI client for an existing Airship
-controller. It supports connecting, host status, recent session output, queued messages,
+controller. It supports connecting, grouped session search, host status, recent output, queued messages,
 individual decision answers, and disconnect. It includes an interactive, service-free demo.
+The [parity audit](#phone-parity-and-scope) and [ordered plan](#ordered-implementation-plan)
+distinguish available features from planned work.
 
 The app targets **iOS 27.1** and uses the SDK selected by **Xcode 27.1 or newer**. Apple's
 [Duo announcement](https://developer.apple.com/news/?id=kkphp5qo) identifies Xcode 27.1 as
@@ -18,7 +20,10 @@ Open `ios/AirshipMobile.xcodeproj` in Xcode and choose the `AirshipMobile` schem
 your own signing team for a device build. No team or signing identity is committed.
 Choose **Try demo** on the connection screen, or add `--demo` to the scheme's launch
 arguments. The demo uses the same requests and decoding as a connection, with an in-memory
-transport. Send a message, answer a decision, and use **Connection → Offline demo** to
+transport. Collapse **Search experience**, search for **review-ui** and clear the search
+to restore the collapsed tree. The separate **Lanes** section on Build box contains
+a session whose orchestrator is on another host. Send a message to a Workshop session,
+answer a decision, and use **Connection → Offline demo** to
 inspect stale data and disabled writes. Demo launch and previews do not access Keychain,
 start services, or run the CLI.
 
@@ -37,8 +42,9 @@ connection-state checks, parses the SwiftUI sources, and validates project metad
 Keychain checks use an injected fake; they never open a real Keychain. No test starts an
 HTTP listener, runtime, native service, installed app or simulator.
 
-**Unsigned simulator SDK compilation, including the asset catalog, has been verified.**
-Device compilation, signing and device UI validation remain unverified. Swift source
+An earlier build verified unsigned simulator compilation including the asset catalog.
+The grouped session UI still needs Xcode compilation. Device compilation,
+signing and device UI validation remain unverified. Swift source
 parsing and project validation alone do not replace an iOS build. A machine with the
 required Xcode can perform an unsigned device compilation with:
 
@@ -158,6 +164,108 @@ indicator becomes text when
 is enabled. Apple's
 [accessibility validation guidance](https://developer.apple.com/documentation/accessibility/testing-system-accessibility-features-in-your-app)
 informs the pending device checks above.
+
+## Phone parity and scope
+
+This audit compares the Mac sources at `6f67a4dd` in [Airship](../app/Sources/Airship)
+with [the phone views](../ios/App) and [Core](../ios/Sources/AirshipMobileCore).
+The middle column describes the phone after slice 01. The right column records product
+decisions. A number refers to the ordered implementation plan below. Only 01 is in this change.
+
+| Mac capability and source | iOS today | Phone decision |
+|---|---|---|
+| Setup, dependency checks, runtime sign-in, demo, guided tour and self-test (`Onboarding`, `SetupScreen`, `GuidedTour`, `SelfTest`) | HTTPS setup, connection help, Keychain restore/forget, interactive offline demo | Guide connection and recovery in 28. Install dependencies, authenticate runtimes and diagnose the host on the computer that owns them. |
+| Per-host feed, cached startup, reconnect, partial errors, last seen, notices, command copy (`Feed`, `HostFrames`, `SnapshotCache`, `ConnectionStatus`) | Active polling, pull to refresh, memory cache, error hints and stale rows | Keep last good per-host reads in memory to limit sensitive data at rest. Add capability-aware reads in 02–03 and redacted diagnostics in 25 and 28. |
+| Collapsible hosts, capacity, permissions, attention and activity, titles, role marks, filter, orchestrators, nested sessions and independent lanes (`Sidebar`, `SidebarHost`, `ProgrammaticSessions`) | 01 adds searchable host sections, selectable roots, nested disclosure, Lanes, role labels and stable targets. Host headers stay visible. | Preserve [tree semantics](sidebar.md) with expanded defaults on phone. Expose account, context, framework, pending, drift and move details on demand in 21–22 and 25. |
+| Palette, recents, keyboard routing, numbered navigation, contextual menus, shortcuts and undo (`CommandPalette`, `ShellActions`, `KeyRouter`) | Two split-view tabs, search and native navigation | Use search, menus, explicit undo and a destination switcher in 24 and 27. Window focus, global chords and quit behavior belong to macOS. |
+| Chat-first sessions, remembered Terminal toggle, transcript follow, pagination, recovery, working state, scroll position, jump to latest (`ChatSession`, `ChatTimeline`, `ChatPaging`, `Transcript`) | Selectable last 100 screen lines, capture age and refresh only | Add structured chat in 08–11 with bounded incremental pages while visible. Preserve Recent output for unsupported controllers and recovery. |
+| Selectable turns, Markdown, tables, lists, quotes, links, fenced code, copy, diffs, tools, thinking, notices and truncated messages (`Markdown`, `MessageText`, `ChatView`) | Plain monospaced output | Prepare blocks and copy text in Core, render lazily and expand on demand in 10–11. Never infer turns from a terminal capture. |
+| Find, history search, context around a hit, retained sessions and return to live (`ConversationSearch`, `ChatHistory`) | Session filter only | Add local find and bounded history search with read-only context in 12. |
+| Multiline drafts, saved drafts, send sheet, send or queue, delivery inspection, slash commands, skills, interrupt and takeover (`ChatView`, `ConversationDrafts`, `UnitMessageDraft`, `ComposerCommands`) | In-memory drafts, queued text, single submission, uncertain feedback. No revision guard or takeover. | Bind to conversation, preserve unsent work and require explicit takeover in 04. Add scoped commands and interrupt in 14. Keep sensitive drafts off disk. |
+| Queue progress, kept messages, edit, cancel, reorder and dismiss (`ChatQueue`, `QueueChange`) | Receipt only. The status snapshot carries queue data. | Show server state and use revision-checked actions in 13. Never use a client retry queue. |
+| File drops, staged attachments, ranges, chips and draft ownership (`FileDrops`, `ChatAttachments`) | Text only | Accept pasted text and explicit path insertion in 14. Defer binary transfer until a scoped upload, retention and revocation contract exists. A phone URL cannot name a controller file. |
+| New thread, recent sessions and folders, host search, project index, directory browsing, inherited defaults, worktree, idle or first prompt (`NewThreadPane`, `NewThreadSuggestions`, `LaunchTarget`, `ProjectFinder`, `SessionLaunch`) | Absent | Use cached catalogs, host-scoped paths and capacity checks in 15–17. Review and start one thread with a request ID in 19. |
+| Framework lane role and reference, command output, elapsed and exit status, step replies, results, commits, links and notes (`SessionLaunch`, `LaneDetail`) | Grouped rows, summary and peek | Start configured roles in 20. Show sanitized results and status in 25. Keep arbitrary execution, raw argv and local log access on Mac. |
+| Runtime, account, model, provider, custom model, effort, context window/limit and pending apply (`ComposerBar`, `LaunchOptions`, `ModelPickers`) | No picker | Add roster-based choices in 18 and live changes in 22. |
+| Lane role selector and tier metadata (`SessionLaunch`, `Model.swift`). The Mac has no standalone tier editor in this revision. | Absent | Derive the launch tier picker in 18 from `tiers ls` and `role ls`. Preserve service order and role defaults. Send only explicit filters so the controller can select a usable option. Keep [tier administration](protocol.md#models-and-tiers) on the controller. |
+| Providers/BYOM, add, test, fetch models, use model, replace key and remove (`ProvidersSettings`) | Absent | Select configured provider/model pairs in 18 and 22. Show host availability in 21. Keep endpoint setup, probes, keys and removal on the credential-owning host. |
+| Accounts, defaults, sign-in, limits, usage by account and machine, reset times and switch on exhaustion (`AccountsSettings`, `UsageModel`, `UsageView`) | No usage view | Show plan windows, freshness and signed-out state in 21. Offer wait or deliberate account switch in 22. Leave provisioning, login, deletion and machine defaults on Mac. |
+| Asked decisions, context, recommendation, alternatives, custom reply, accept all, moving answers and uncertain resolution (`DecisionsView`, `Store`) | Needs you lists individual asks, exact text replies and moving/unknown states | Improve attribution and recovery in 05. Keep resolution after terminal inspection on Mac. No bulk answer or delayed send on a phone. Filing an ask is a caller workflow in the CLI. |
+| Host enrollment and settings proposals, affected scope, checks and approval (`DecisionCard`, `HostSetup`) | No action-specific handling. Plain text cannot express an explicit apply. | Show the impact and hand off in 05. Machine deployment and executable configuration require full controller review. |
+| Managed blocking dialogs, screen tail, fingerprinted choice, permission, question, trust, login, picker, bypass and adoption (`DialogCard`, `ThreadActions`) | Blocked sessions, explanatory text and computer handoff | Add reviewed single permission/question choices in 06–07. Keep trust and bypass changes, credentials, conversation pickers and unmanaged panes on the computer. |
+| Title/reset, session details, copy name, stop, restart, close, undo, history, resume and forget (`UnitSheets`, `UnitActions`, `DetailPanes`) | Titles and state only | Add archive browsing and resume in 23, reviewed lifecycle actions in 24 and copy/details in 25. Keep permanent deletion on Mac. |
+| Manual context refresh, automatic nudges and cooldown (`ShellActions`, `Sidebar`) | Activity only | Offer capability-checked controls in 26. |
+| Host add/check/rename/remove, slots, permissions preview and apply, Doctor, reap, move preflight, drag, progress, retry, rollback and evacuation (`HostsSettings`, `PermissionsSheet`, `Moves`, `Evacuate`) | Host label, slots, permissions, errors and moving state | Read health, move destination and recovery hints in 25. Leave machine configuration, power monitoring and cross-host recovery on Mac because they affect other sessions and machines. |
+| Ghostty attach, surface reuse, shell, other terminals, pane details, adoption and reparenting (`TerminalSurfaces`, `TerminalGate`, `Sidebar`) | No terminal | Keep these on Mac. They require interactive TTY ownership and unstructured keystrokes beyond the managed-session API. |
+| Local explorer, watches, preview/pinned tabs, text, Markdown, images, PDF, find, external open and Finder (`Explorer`, `ViewerStore`, `FileViewerPane`) | No file browser | Copy host paths in 25. Folder suggestions do not grant file access. Even the [Mac viewer](file-viewer.md) lacks remote content transport. |
+| General, appearance, themes, icon, zoom, title policy, defaults, framework settings/validation, About (`SettingsView`, `FrameworkSettings`, `TitleSettings`) | Connection sheet, adaptive colors, Dynamic Type, Reduce Motion and privacy cover | Add local appearance, alerts, version and help in 28. OS accessibility replaces app zoom. Dock icon, login, tmux hosting, CLI install and host policy remain desktop concerns. |
+| Notification authorization, event deduplication, lane completion, low memory, outage and click-to-focus (`Notifier`) | In-app Needs you badge only | Use opt-in foreground notices and typed destinations in 27. Background push needs separate infrastructure and device enrollment. |
+
+### Connection and module ownership
+
+The phone talks to one trusted controller. The operator starts the [companion](mobile.md)
+behind a private HTTPS proxy. The iOS session sends a bearer token to that origin only.
+`crates/airship/src/mobile/http.rs` validates HTTP, authentication and exact fields and
+constructs an allowlisted `Invocation` with client `app`. `mobile/mod.rs` rechecks the
+token, bounds work to four active requests, 45 seconds per operation and 2 MiB per
+response, then uses `client::request_envelope` over private service IPC. The service
+verifies the caller. `bridge_routes.rs` resolves host selection, `bridge_service/`
+handles local routing, authenticated SSH delegation, deadlines and partial fan-out.
+`bridge.rs` relays service bytes and `bridge_watch.rs` handles service watch frames.
+The phone never opens SSH, a service socket or a PTY. The optional
+`GET /v1/status/stream` repeats authenticated status snapshots as NDJSON. The app
+currently uses the five request/response operations above.
+
+Keep the existing Swift package and app target. Add feature files as their behavior lands.
+
+| Owner | Responsibilities |
+|---|---|
+| Core transport (`Client`, `Wire`, `Keychain`, `DemoTransport`) | Closed request definitions, bounded decoding, receipt validation and credential isolation. Missing capability flags mean the original five operations only. New operations require operator opt-in enforced by the controller. Never pass arbitrary command text through the bridge. |
+| Core connection (`MobileStore`) | Own foreground lifetime, current generation, partial host retention and write serialization. Keep per-host reads independent, cancellable and bounded. Reject late results after connection replacement. |
+| Core sessions (`SessionDirectory`, `SessionListState`) | Build one directory when host data changes. Prefer host plus `unit_id` for selection, drafts, peek and send. Fall back to a validated host/name on legacy snapshots. A native send receipt may return the current name. Disable ambiguous rows. Search reveals ancestors without changing disclosure or the inbox count. |
+| Core conversation and inbox | Bind input to unit and conversation revision, validate launch at submission and keep decision IDs host-scoped. Own transcript windows, text preparation, queue revisions, dialog fingerprints and recovery reducers. Never replay uncertain writes. |
+| Core launch, usage and alerts | Merge host catalogs, validate choices, format limits against an injected clock and deduplicate foreground events. Hold no runtime credentials. |
+| `ios/App` | Bind Core state to native tabs, split views, sheets and accessibility. Keep focus, scrolling and system integration here. Register every new view in the Xcode source phase. |
+| `ios/Tests/AirshipMobileCoreTests` | Register behavioral checks in `Checks.swift`. Exercise real decoding with injected transports, credentials and synthetic fixtures. Keep project checks and SwiftUI syntax parsing in `Scripts/check.sh`. |
+
+### Ordered implementation plan
+
+Run `gh issue view 55` in the repository for the full sequence of GitHub issues.
+Each issue includes a change budget below 1,000 lines, headless acceptance checks and
+its Xcode follow-up. Compile UI changes on an Xcode host before release. Shared package
+changes also run through the integrated app build in 29.
+
+| Slice | Issue | Deliverable | Later iOS compile |
+|---|---|---|---|
+| 01 | #55 | Build the shared session directory and grouped navigation | Yes |
+| 02 | #56 | Require explicit controller opt-in for additional bridge operations | Bridge only |
+| 03 | #57 | Centralize typed companion requests and feature availability | With 29 |
+| 04 | #58 | Bind composer delivery and drafts to a conversation | Yes |
+| 05 | #59 | Separate operator asks, proposals and runtime blockers | Yes |
+| 06 | #60 | Add fingerprint-checked managed dialog replies to the bridge | Bridge only |
+| 07 | #61 | Review and answer a single runtime dialog on iPhone | Yes |
+| 08 | #62 | Expose bounded transcript pages over the companion bridge | Bridge only |
+| 09 | #63 | Build a bounded conversation timeline in Core | With 29 |
+| 10 | #64 | Prepare selectable chat text, code and diffs in Core | With 29 |
+| 11 | #65 | Make structured chat the default session detail | Yes |
+| 12 | #66 | Find messages and search retained conversation history | Yes |
+| 13 | #67 | Surface the server queue and revision-checked edits | Yes |
+| 14 | #68 | Add composer commands, interrupt and explicit text sharing | Yes |
+| 15 | #69 | Provide safe launch, project and account snapshots | Bridge only |
+| 16 | #70 | Resolve New Thread suggestions from cached catalogs | With 29 |
+| 17 | #71 | Choose a host and browse project folders on iPhone | Yes |
+| 18 | #72 | Pick runtime, account, tier and provider-aware models | Yes |
+| 19 | #73 | Start one reviewed thread through the companion bridge | Yes |
+| 20 | #74 | Launch a configured framework lane with a reference | Yes |
+| 21 | #75 | Show usage and BYOM availability by host and account | Yes |
+| 22 | #76 | Review live model, account and context changes | Yes |
+| 23 | #77 | Browse recent history and resume an archived thread | Yes |
+| 24 | #78 | Manage conversation titles and session lifecycle | Yes |
+| 25 | #79 | Inspect hosts, moves and lane results | Yes |
+| 26 | #80 | Offer explicit context refresh and automatic nudge controls | Yes |
+| 27 | #81 | Route foreground alerts and quick navigation | Yes |
+| 28 | #82 | Finish phone settings, onboarding and connection diagnostics | Yes |
+| 29 | #83 | Verify the integrated phone workflow and release build | Release gate |
 
 ## Paid connectivity alternatives
 
