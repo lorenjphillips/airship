@@ -1,4 +1,5 @@
 mod body;
+mod history;
 mod query;
 mod queue;
 mod reports;
@@ -238,6 +239,8 @@ enum Operation {
     Stream,
     All(CommandId),
     Accounts,
+    History,
+    Resume,
     Peek,
     UnitCommands,
     Interrupt,
@@ -347,6 +350,7 @@ impl Routes {
         }
         let endpoints: Vec<_> = ENDPOINTS
             .iter()
+            .chain(history::ENDPOINTS)
             .chain(queue::ENDPOINTS)
             .chain(reports::ENDPOINTS)
             .chain(settings::ENDPOINTS)
@@ -417,6 +421,15 @@ impl Routes {
                 }
                 options.insert("host".into(), json!(host));
                 (CommandId::AccountsLs, json!({}), false)
+            }
+            (Operation::History, Some(query)) => {
+                options.insert("host".into(), json!(reports::host(query)?));
+                (CommandId::HistoryLs, json!({"limit":"100"}), false)
+            }
+            (Operation::Resume, None) => {
+                let (host, arguments) = history::resume(&request.body)?;
+                options.insert("host".into(), json!(host));
+                (CommandId::HistoryResume, arguments, false)
             }
             (Operation::Report(command), Some(query)) => {
                 options.insert("host".into(), json!(reports::host(query)?));

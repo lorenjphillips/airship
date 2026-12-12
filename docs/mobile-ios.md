@@ -2,7 +2,8 @@
 
 `ios/AirshipMobile.xcodeproj` is a small native SwiftUI client for an existing Airship
 controller. It supports connecting, grouped session search, host status, structured chat, recent output, queued messages,
-individual decision answers, runtime dialog review, host usage, BYOM availability, live thread settings and disconnect. It includes an interactive, service-free demo.
+individual decision answers, runtime dialog review, host usage, BYOM availability, live thread settings,
+archive browsing, resume and disconnect. It includes an interactive, service-free demo.
 The [parity audit](#phone-parity-and-scope) and [ordered plan](#ordered-implementation-plan)
 distinguish available features from planned work.
 
@@ -110,7 +111,8 @@ for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
-`launch-read`, `live-settings`, `queue-write`, `unit-commands`, `interrupt`, `transcript`, `usage` and `providers`.
+`launch-read`, `live-settings`, `history-read`, `history-resume`, `queue-write`, `unit-commands`, `interrupt`,
+`transcript`, `usage` and `providers`.
 Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -238,7 +240,29 @@ over archives with the same machine and session ID. An inherited folder or an ex
 edit survives late reads. Only the fields the user chooses become explicit. For
 example, typing a prompt leaves the suggested machine and folder free to update.
 Switching machines resets the folder, account and worktree choice while keeping
-the prompt. This slice adds no start or resume operation.
+the prompt.
+
+### History and resume
+
+History starts with the selected host’s status rows. Search filters the loaded
+titles, names, folders, destinations and archive IDs. With
+[`history-read`](mobile.md#archived-sessions), load up to 100 records on demand.
+Core keeps one expanded list and drops it when recent history changes, access
+ends or the connection pauses. New Thread recents and search can use
+`destination(for:)` with the same `RecentSession.ID`.
+
+A unique open session on the owning host or reported move destination opens
+directly. Moved records never launch on the source. With `history-resume`,
+review the archive and choose an available unit name. Confirmation expires
+after five minutes. Core checks the record again, submits once and opens chat
+only when the receipt and status agree on host, unit ID and session. After a
+lost receipt, check Sessions and the Mac before authorizing another attempt.
+Permanent deletion stays on Mac.
+
+In the demo, select **History → Garden layout** on Workshop. Change the occupied
+name **planner** to **garden** and confirm. Returning to the row now opens that
+session. In Xcode, verify the empty list on Build box, large text, conflict
+recovery, dismissal during refresh and navigation back from chat.
 
 ### Needs you
 
@@ -410,7 +434,7 @@ decisions. A number refers to the ordered implementation plan below. Only 01 is 
 | Asked decisions, context, recommendation, alternatives, custom reply, accept all, moving answers and uncertain resolution (`DecisionsView`, `Store`) | Needs you lists individual asks, exact text replies and moving/unknown states | Improve attribution and recovery in 05. Keep resolution after terminal inspection on Mac. No bulk answer or delayed send on a phone. Filing an ask is a caller workflow in the CLI. |
 | Host enrollment and settings proposals, affected scope, checks and approval (`DecisionCard`, `HostSetup`) | No action-specific handling. Plain text cannot express an explicit apply. | Show the impact and hand off in 05. Machine deployment and executable configuration require full controller review. |
 | Managed blocking dialogs, screen tail, fingerprinted choice, permission, question, trust, login, picker, bypass and adoption (`DialogCard`, `ThreadActions`) | Blocked sessions, explanatory text and computer handoff | Add reviewed single permission/question choices in 06–07. Keep trust and bypass changes, credentials, conversation pickers and unmanaged panes on the computer. |
-| Title/reset, session details, copy name, stop, restart, close, undo, history, resume and forget (`UnitSheets`, `UnitActions`, `DetailPanes`) | Titles and state only | Add archive browsing and resume in 23, reviewed lifecycle actions in 24 and copy/details in 25. Keep permanent deletion on Mac. |
+| Title/reset, session details, copy name, stop, restart, close, undo, history, resume and forget (`UnitSheets`, `UnitActions`, `DetailPanes`) | Titles, state, archive browsing and resume | Add reviewed lifecycle actions in 24 and copy/details in 25. Keep permanent deletion on Mac. |
 | Manual context refresh, automatic nudges and cooldown (`ShellActions`, `Sidebar`) | Activity only | Offer capability-checked controls in 26. |
 | Host add/check/rename/remove, slots, permissions preview and apply, Doctor, reap, move preflight, drag, progress, retry, rollback and evacuation (`HostsSettings`, `PermissionsSheet`, `Moves`, `Evacuate`) | Host label, slots, permissions, errors and moving state | Read health, move destination and recovery hints in 25. Leave machine configuration, power monitoring and cross-host recovery on Mac because they affect other sessions and machines. |
 | Ghostty attach, surface reuse, shell, other terminals, pane details, adoption and reparenting (`TerminalSurfaces`, `TerminalGate`, `Sidebar`) | No terminal | Keep these on Mac. They require interactive TTY ownership and unstructured keystrokes beyond the managed-session API. |

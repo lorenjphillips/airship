@@ -74,6 +74,23 @@ requested groups with implemented routes. The ordinary CLI status schema and the
 envelope's `command` and `data` stay unchanged. Treat a missing field as an empty list
 and ignore unfamiliar names. Service authorization still applies to each operation.
 
+## Archived sessions
+
+Status already includes up to 20 closed sessions per host. Two independent opt-ins
+extend that access for every bearer. Each accepts one inventory host. Both use
+the service's normal authorization, deadline and response size limits.
+
+* `--enable history-read` allows `GET /v1/history?host=box-a`. The bridge runs
+  `history ls --host box-a --limit 100` and returns the newest records, including
+  folder paths and saved session metadata. Clients cannot change the limit.
+* `--enable history-resume` allows `POST /v1/history/resume` with exactly
+  `{"host":"box-a","id":"h-123456abcdef","name":"garden"}`. This starts a runtime
+  using the saved launch settings via `history resume h-123456abcdef --host box-a --as garden`.
+  The ID must be `h-` and twelve lowercase hexadecimal digits. The name must be
+  a valid unit name. Inspect uncertain operations on the controller before trying again.
+
+The bridge has no history deletion route.
+
 ## Launch snapshots
 
 `--enable launch-read` grants every bearer access to these additional GET requests.

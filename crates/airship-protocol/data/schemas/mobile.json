@@ -141,6 +141,14 @@
       ],
       "additionalProperties": false
     },
+    "request_resume": {
+      "type": "object", "additionalProperties": false, "required": ["host", "id", "name"],
+      "properties": {
+        "host": {"$ref":"#/$defs/request_answer/properties/host"},
+        "id": {"type":"string","pattern":"^h-[0-9a-f]{12}$"},
+        "name": {"type":"string","pattern":"^(?!(?:all|auto|local|check|ls|show|wait|resume|cancel|rollback|run|stop|reap)$)[A-Za-z0-9][A-Za-z0-9_-]{0,39}$"}
+      }
+    },
     "request_answer": {
       "type": "object",
       "properties": {
@@ -245,7 +253,9 @@
         "usage",
         "providers",
         "unit-commands",
-        "interrupt"
+        "interrupt",
+        "history-read",
+        "history-resume"
       ]
     },
     "snapshot_host_id": {
@@ -680,6 +690,8 @@
       "request": "#/$defs/request_conversation_send",
       "command": "send"
     },
+    "GET /v1/history?host=ID": {"group":"history-read","command":"history ls --host ID --limit 100 --json"},
+    "POST /v1/history/resume": {"group":"history-resume","request":"#/$defs/request_resume","command":"history resume"},
     "POST /v1/set": {"group":"live-settings","request":"#/$defs/request_set","command":"set"},
     "POST /v1/restart": {"group":"live-settings","request":"#/$defs/request_restart","command":"restart"},
     "POST /v1/answer": "#/$defs/request_answer",

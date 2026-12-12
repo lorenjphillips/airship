@@ -4,7 +4,7 @@ public struct RecentArchive: Codable, Equatable, Sendable {
     public let id: String
     public let host, name, title, session_id, role, cwd, moved_to: String?
     public let started, closed: Double?
-    public let resumable: Bool?
+    public let resumable, delivery_unsettled: Bool?
 }
 
 public struct RecentSession: Identifiable, Sendable {

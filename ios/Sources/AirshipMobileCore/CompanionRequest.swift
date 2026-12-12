@@ -3,6 +3,7 @@ import Foundation
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
         case status, decisions, peek, dialog, transcript, send, answer, usage, providers, projects
+        case history, resume = "history/resume"
         case launchOptions = "launch-options"
         case launchAccounts = "accounts"
         case edit = "queue/edit", cancel = "queue/cancel", reorder = "queue/reorder"
@@ -19,6 +20,8 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private let body: Data?
     var command: String {
         switch operation {
+        case .history: "history ls"
+        case .resume: "history resume"
         case .decisions: "decisions ls"
         case .conversationSend: "send"
         case .dialogReply: "dialog"
@@ -30,12 +33,13 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         }
     }
     let expectedHost: String?
+    var isResume: Bool { operation == .resume }
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
-        case .unitCommands, .launchOptions, .projects, .launchAccounts: false
+        case .unitCommands, .history, .launchOptions, .projects, .launchAccounts: false
         case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
-        case .interrupt, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
+        case .interrupt, .resume, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
         }
     }
 
@@ -263,5 +267,20 @@ extension CompanionRequest where Payload == DialogReceipt {
     static func reply(_ target: UnitReference, prompt: DialogPrompt, index: Int) throws -> Self {
         let fields = ["target": target.id, "kind": prompt.kind, "fingerprint": prompt.fingerprint, "choose": String(index)]
         return try Self(.dialogReply, body: JSONEncoder().encode(fields), host: target.host)
+    }
+}
+
+extension CompanionRequest where Payload == HistoryList {
+    static func history(on host: String) throws -> Self {
+        guard validHost(host) else { throw MobileError(.invalidInput, "Choose one machine.") }
+        return Self(.history, query: [("host", host)])
+    }
+}
+
+extension CompanionRequest where Payload == ResumeReceipt {
+    static func resume(_ review: ResumeReview) throws -> Self {
+        let row = review.row
+        let fields = ["host": row.host, "id": row.record.id, "name": review.name]
+        return try Self(.resume, body: JSONEncoder().encode(fields), host: row.host)
     }
 }
