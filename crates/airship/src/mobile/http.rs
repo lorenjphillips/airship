@@ -443,14 +443,18 @@ impl Routes {
                     .remove("target")
                     .ok_or_else(|| Failure::refused(400))?;
                 let (launch, revision) = send::guards(&name, &mut fields)?;
+                let mut args =
+                    json!({"target":name,"launch_id":launch,"conversation_revision":revision});
+                if let Some(id) = fields.remove("turn_id") {
+                    if !lower_hex(&id, 32) {
+                        return Err(Failure::refused(400));
+                    }
+                    args["turn_id"] = json!(id);
+                }
                 if !fields.is_empty() {
                     return Err(Failure::refused(400));
                 }
-                (
-                    CommandId::Interrupt,
-                    json!({"target":name,"launch_id":launch,"conversation_revision":revision}),
-                    false,
-                )
+                (CommandId::Interrupt, args, false)
             }
             (Operation::DialogRead, Some(query)) => {
                 (CommandId::Dialog, query::dialog_read(query)?, false)

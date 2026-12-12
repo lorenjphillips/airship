@@ -98,11 +98,13 @@ extension CompanionRequest where Payload == CommandPage {
 }
 
 extension CompanionRequest where Payload == MutationData {
-    static func interrupt(_ source: ConversationReference) throws -> Self {
+    static func interrupt(_ review: InterruptReview) throws -> Self {
+        let source = review.source
         guard source.supportsGuard, let launch = source.launchID, let revision = source.revision else {
             throw MobileError(.invalidInput, "Refresh the conversation before interrupting.")
         }
-        let fields = ["target": source.target.id, "launch_id": launch, "conversation_revision": String(revision)]
+        var fields = ["target": source.target.id, "launch_id": launch, "conversation_revision": String(revision)]
+        fields["turn_id"] = review.turnID
         return try Self(.interrupt, body: JSONEncoder().encode(fields), host: source.target.host)
     }
 

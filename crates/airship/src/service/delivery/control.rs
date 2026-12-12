@@ -330,6 +330,8 @@ async fn run_control_keys(
             return Err(error("dialog_open", "dialog open"));
         } else if observation.turn_active == Some(false) && last.is_none() {
             return Ok(json!({"unit":unit.name,"result":"not_working","cleared":true}));
+        } else if interrupt_fingerprint(service, &unit, &projection).await? != fingerprint {
+            return Err(error("busy", "The turn changed. Review again."));
         }
         let key = if kind == "dialog" {
             adapter
@@ -598,7 +600,11 @@ async fn confirm_control(
 pub(super) async fn interrupt_fingerprint(
     service: &Service,
     unit: &Unit,
+    projection: &Projection,
 ) -> Result<String, ErrorRecord> {
+    if let Some(id) = projection.data["turn_id"].as_str() {
+        return Ok(id.to_owned());
+    }
     let Reply::Result(token) = request(service, Request::TurnToken(unit.id.clone())).await? else {
         return Err(error("internal", "interrupt turn token reply"));
     };
@@ -611,7 +617,6 @@ pub(super) async fn interrupt_fingerprint(
         )
         .map_err(storage_error);
     }
-    let projection = observations::projection(service, unit).await?;
     let airship_engine::observations::Reply::Events(events) =
         airship_engine::observations::request(
             &service.writer,

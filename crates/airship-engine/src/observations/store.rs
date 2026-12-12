@@ -262,6 +262,22 @@ pub fn apply(connection: &mut Connection, request: Request, now: u64) -> Result<
                     projection.data["first_input_ready"] = json!(false);
                 }
             }
+            if let Some(user) = events.iter().rev().find(|event| event.kind == "user") {
+                projection.data["last_user_id"] = json!(user.id);
+            }
+            if projection.data["observation"]["activity"] == "working" {
+                let previous = current.filter(|saved| {
+                    saved.data["submitted_at"] == projection.data["submitted_at"]
+                        && (projection.data["submitted_at"].is_number()
+                            || saved.data["last_user_id"] == projection.data["last_user_id"])
+                });
+                projection.data["turn_id"] = match previous.and_then(|p| p.data.get("turn_id")) {
+                    Some(id) => id.clone(),
+                    None => json!(random_hex(16)?),
+                };
+            } else if let Some(data) = projection.data.as_object_mut() {
+                data.remove("turn_id");
+            }
             let mut changed = current.is_none_or(|saved| {
                 saved.data != projection.data || saved.runtime != projection.runtime
             });

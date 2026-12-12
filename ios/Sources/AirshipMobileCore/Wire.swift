@@ -133,6 +133,7 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     public var started: Double?
     public var process_kind: String?
     public var interrupt_supported: Bool?
+    var turn_id: String?
     var result: Completion?
     var move: Move?
     public var dir: String?

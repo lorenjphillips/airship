@@ -38,6 +38,7 @@
       "additionalProperties": false,
       "required": ["target", "launch_id", "conversation_revision"],
       "properties": {
+        "turn_id": {"$ref":"#/$defs/request_conversation_send/properties/launch_id"},
         "target": {"$ref":"#/$defs/request_conversation_send/properties/target"},
         "launch_id": {"$ref":"#/$defs/request_conversation_send/properties/launch_id"},
         "conversation_revision": {"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"}

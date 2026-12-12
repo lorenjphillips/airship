@@ -75,8 +75,7 @@ public struct InterruptReview: Equatable, Sendable {
     let id = UUID()
     public let source: ConversationReference
     let owner: UUID
-    let since: Double?
-    let session: String?
+    let turnID, session: String?
 }
 
 extension MobileStore {
@@ -127,11 +126,10 @@ extension MobileStore {
 
     public func commandScope(_ selection: DraftSelection) -> CommandScope? {
         let source = selection.source
-        guard selection.prefix != nil, selection.generation == generation, source.hasManagedID,
-              isSelected(source, owner: selection.owner), composerMode(for: source) == .editable,
-              availability(of: .unitCommands, on: source.target.host) == .available,
+        guard selection.prefix != nil, source.hasManagedID,
               let unit = unit(source.target), let runtime = unit.runtime, !runtime.isEmpty else { return nil }
-        return CommandScope(source: source, generation: generation, owner: selection.owner, runtime: runtime, directory: unit.dir)
+        let scope = CommandScope(source: source, generation: selection.generation, owner: selection.owner, runtime: runtime, directory: unit.dir)
+        return current(scope) ? scope : nil
     }
 
     private func current(_ scope: CommandScope) -> Bool {
@@ -176,28 +174,29 @@ extension MobileStore {
         if let ticket { await reads.wait(for: ticket) }
     }
 
-    func resetComposer() {
-        settings = nil
-        interruptReview = nil
-        commandIndex = nil
-        for case .commands(let scope) in reads.loading {
+    func invalidateComposer(reset: Bool = false) {
+        if reset { dismissDialog(); settings = nil; interruptReview = nil }
+        if let index = commandIndex, reset || !current(index.scope) { commandIndex = nil }
+        for case .commands(let scope) in reads.loading where reset || !current(scope) {
             reads.cancel(host: scope.source.target.host, kind: .commands, request: .commands(scope))
         }
+        if let review = interruptReview, !current(review) { invalidateInterrupt(review) }
     }
 
-    func invalidateComposer() {
-        if let index = commandIndex, !current(index.scope) { commandIndex = nil }
-        for case .commands(let scope) in reads.loading where !current(scope) {
-            reads.cancel(host: scope.source.target.host, kind: .commands, request: .commands(scope))
-        }
-        if let review = interruptReview, !current(review) { interruptReview = nil }
+    public func cancelInterrupt(_ review: InterruptReview) {
+        if interruptReview == review { interruptReview = nil }
+    }
+
+    private func invalidateInterrupt(_ review: InterruptReview) {
+        cancelInterrupt(review)
+        reportChange(.interrupt(review.source.target), "The turn or session changed. Review again.")
     }
 
     public func canInterrupt(_ source: ConversationReference, owner: UUID) -> Bool {
         let target = source.target
         guard source.supportsGuard, isSelected(source, owner: owner), composerMode(for: source) == .editable,
               availability(of: .interrupt, on: target.host) == .available, maySubmit(.interrupt(target)),
-              !writeRefreshPending, let unit = unit(target), unit.process_kind == "session",
+              !queueRefreshPending, let unit = unit(target), unit.process_kind == "session",
               unit.runtime?.isEmpty == false, unit.interrupt_supported != false, unit.blocked == nil,
               unit.permissions?.read_only != true, host(target.host)?.permissions?.read_only != true else { return false }
         return unit.activity == "working"
@@ -205,23 +204,24 @@ extension MobileStore {
 
     public func reviewInterrupt(_ source: ConversationReference, owner: UUID) -> InterruptReview? {
         guard canInterrupt(source, owner: owner), let unit = unit(source.target) else { return nil }
-        let review = InterruptReview(source: source, owner: owner, since: unit.since, session: unit.session_id)
+        let review = InterruptReview(source: source, owner: owner, turnID: unit.turn_id, session: unit.session_id)
         interruptReview = review
         return review
     }
 
     private func current(_ review: InterruptReview) -> Bool {
         let unit = unit(review.source.target)
-        return canInterrupt(review.source, owner: review.owner) && review.since == unit?.since && review.session == unit?.session_id
+        return canInterrupt(review.source, owner: review.owner) && review.turnID == unit?.turn_id && review.session == unit?.session_id
     }
 
     @discardableResult
     public func interrupt(_ review: InterruptReview) async -> Bool {
-        guard !Task.isCancelled, interruptReview == review, current(review) else { return false }
+        guard !Task.isCancelled, interruptReview == review else { return false }
+        guard current(review) else { invalidateInterrupt(review); return false }
         interruptReview = nil
         let ticket = generation, target = review.source.target
         let success = await write(.interrupt(target), text: nil) { client in
-            let result = try await client.request(.interrupt(review.source)).value
+            let result = try await client.request(.interrupt(review)).value
             guard target.matchesResponse(unit: result.unit, host: result.host, allowName: true) else { throw MobileError.uncertain }
             switch result.result {
             case "interrupted": return "Turn interrupted"
@@ -230,7 +230,7 @@ extension MobileStore {
             }
         }
         guard generation == ticket else { return false }
-        writeRefreshPending = true
+        queueRefreshPending = true
         await refresh()
         return success
     }

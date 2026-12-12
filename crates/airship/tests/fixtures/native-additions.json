@@ -42,7 +42,7 @@
     },
     "mobile": {
       "/$defs/feature_group": {"enum":["conversation-send","dialog-read","dialog-reply","launch-read","queue-write","live-settings","transcript","usage","providers","unit-commands","interrupt"]},
-      "/$defs/request_interrupt": {"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision"],"properties":{"target":{"$ref":"#/$defs/request_conversation_send/properties/target"},"launch_id":{"$ref":"#/$defs/request_conversation_send/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"}}},
+      "/$defs/request_interrupt": {"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision"],"properties":{"turn_id":{"$ref":"#/$defs/request_conversation_send/properties/launch_id"},"target":{"$ref":"#/$defs/request_conversation_send/properties/target"},"launch_id":{"$ref":"#/$defs/request_conversation_send/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"}}},
       "/x-routes/GET ~1v1~1unit-commands": {"group":"unit-commands","query":"#/$defs/query_dialog","command":"unit-commands"},
       "/x-routes/POST ~1v1~1interrupt": {"group":"interrupt","request":"#/$defs/request_interrupt","command":"interrupt"},
       "/$defs/queue_message_id": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},
@@ -483,6 +483,7 @@
       "/$defs/unit/properties/launch_id": {
         "type": "string"
       },
+      "/$defs/unit/properties/turn_id": {"type":"string","pattern":"^[0-9a-f]{32}$"},
       "/$defs/unit/properties/conversation_revision": {
         "type": "integer",
         "minimum": 0
@@ -579,6 +580,7 @@
       "/$defs/unit/properties/launch_id": {
         "type": "string"
       },
+      "/$defs/unit/properties/turn_id": {"type":"string","pattern":"^[0-9a-f]{32}$"},
       "/$defs/unit/properties/conversation_revision": {
         "type": "integer",
         "minimum": 0

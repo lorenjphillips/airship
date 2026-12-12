@@ -164,6 +164,7 @@ pub fn public_unit(unit: &crate::units::Unit, projection: Option<&Projection>) -
             }
         }
         for field in [
+            "turn_id",
             "exit",
             "finished",
             "ctx_window",

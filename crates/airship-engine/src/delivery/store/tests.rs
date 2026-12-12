@@ -216,17 +216,6 @@ fn authorization() -> Authorization {
         inspect: InspectionScope::Operator,
     }
 }
-fn dialog_action(session: Option<String>, fingerprint: &str) -> Action {
-    Action::Control {
-        conversation_revision: None,
-        unit: "unit".into(),
-        launch: "launch".into(),
-        session,
-        kind: "dialog".into(),
-        choice: Some(1),
-        fingerprint: Some(fingerprint.into()),
-    }
-}
 fn mutate(db: &mut Connection, action: Action, dry_run: bool) -> Result<Reply> {
     apply(
         db,
@@ -2243,7 +2232,15 @@ fn native_inputs_and_control_keys_supersede_generic_submit_tokens() -> Result<()
     submit(&mut db, &prior)?;
     let Reply::Accepted { operation, .. } = mutate(
         &mut db,
-        dialog_action(Some("session".into()), "fingerprint"),
+        Action::Control {
+            conversation_revision: None,
+            unit: "unit".into(),
+            launch: "launch".into(),
+            session: Some("session".into()),
+            kind: "dialog".into(),
+            choice: Some(1),
+            fingerprint: Some("fingerprint".into()),
+        },
         false,
     )?
     else {
@@ -2526,7 +2523,15 @@ fn control_receipts_are_session_scoped_and_superseded_keys_cannot_confirm() -> R
     let mut db = database()?;
     let Reply::Accepted { operation, .. } = mutate(
         &mut db,
-        dialog_action(Some("session".into()), "menu"),
+        Action::Control {
+            conversation_revision: None,
+            unit: "unit".into(),
+            launch: "launch".into(),
+            session: Some("session".into()),
+            kind: "dialog".into(),
+            choice: Some(1),
+            fingerprint: Some("menu".into()),
+        },
         false,
     )?
     else {
@@ -2554,12 +2559,8 @@ fn control_receipts_are_session_scoped_and_superseded_keys_cannot_confirm() -> R
         conversation_revision: None,
         bound_session: None,
     };
-    let Reply::Result(saved) = apply(
-        &mut db,
-        Request::Control(super::super::controls::Request::Intent(Box::new(step))),
-        1000,
-    )?
-    else {
+    let intent = super::super::controls::Request::Intent(Box::new(step));
+    let Reply::Result(saved) = apply(&mut db, Request::Control(intent), 1000)? else {
         return Err(Error::NotFound);
     };
     let saved: super::super::controls::Step = serde_json::from_value(saved)?;
@@ -2614,7 +2615,15 @@ fn startup_trust_acknowledges_before_queued_delivery() -> Result<()> {
         let id = enqueue(&mut db, "after-trust")?;
         let Reply::Accepted { operation, .. } = mutate(
             &mut db,
-            dialog_action(session.map(String::from), "trust"),
+            Action::Control {
+                conversation_revision: None,
+                unit: "unit".into(),
+                launch: "launch".into(),
+                session: session.map(String::from),
+                kind: "dialog".into(),
+                choice: Some(1),
+                fingerprint: Some("trust".into()),
+            },
             false,
         )?
         else {

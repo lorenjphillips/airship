@@ -188,25 +188,20 @@ an empty or mismatched receipt leaves delivery unconfirmed.
 
 ### Composer and interrupt
 
-In demo, take over **build-search** and type `/re`. Select the review skill to
-insert its native invocation. Core matches names by case-insensitive prefix at
-the end of the first slash token, shows up to eight results with argument hints
-and preserves any following arguments. Terminal-only commands are marked Mac only.
-With [unit-commands](mobile.md#request-contract), Core caches up to 512 rows for
-the selected conversation for 30 seconds. Use **Refresh commands** after expiry
-or a failed read. A selection, connection, runtime or folder change drops the index.
+In demo, take over **build-search**, type `/re` and select the review skill. The composer
+inserts its native invocation and preserves trailing arguments. At the end of a slash
+token, up to eight case-insensitive prefix matches show hints and mark Mac-only commands.
+Core caches up to 512 [unit-commands](mobile.md#request-contract) entries for 30 seconds
+per selection, conversation, runtime and folder. Use **Refresh commands** after expiry.
 
-**Paste** inserts plain text. **Insert path** accepts an absolute path on the session
-host and inserts text such as `workshop:/demo/Garden`. Neither action reads a file.
-Edits replace the original text selection only while the same draft and conversation
-are open. Review the result and press **Send** explicitly.
+**Paste** inserts plain text. **Insert path** adds text such as `workshop:/demo/Garden`
+without reading a file. Both require the original selection and draft. Press **Send** explicitly.
 
-Enable [interrupt](mobile.md#request-contract) independently. Confirm **Interrupt**
-to end the current working turn. The launch and conversation revision are checked,
-but a new turn in the same conversation can start before the request arrives.
-Check the computer before acknowledging an uncertain outcome. In Xcode, check
-hardware keyboard selection, VoiceOver actions, multiline paste, and cancellation
-and confirmation of interrupt on a narrow display.
+Enable [interrupt](mobile.md#request-contract) separately. Tool activity keeps confirmation
+open. A session, launch, revision or turn change closes it. Without `turn_id` a new turn can
+start between polls. Check the computer before acknowledging an uncertain result.
+In Xcode, verify hardware keyboard selection, VoiceOver, multiline paste and interrupt
+confirmation and cancellation on a narrow display.
 
 ### Server queue
 

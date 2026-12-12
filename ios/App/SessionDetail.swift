@@ -202,6 +202,7 @@ struct SessionDetail: View {
     }
 
     @ViewBuilder private var composer: some View {
+        WriteFeedback(store: store, key: .interrupt(target))
         if let conversation = store.conversation(for: target) {
             switch store.composerMode(for: conversation) {
             case .readOnly(let reason):
@@ -226,7 +227,6 @@ struct SessionDetail: View {
             Divider()
             MessageInput(store: store, source: conversation, owner: outputOwner, composing: $composing)
                 .disabled(store.writeStates[key] == .sending)
-            WriteFeedback(store: store, key: .interrupt(target))
             WriteFeedback(store: store, key: key)
             if !store.canSend(target) {
                 Text(store.phase == .online ? "Sending unavailable for this session" : "Sending paused")
@@ -481,7 +481,6 @@ private struct MessageInput: View {
     @State private var destination: DraftSelection?
     @State private var showingPath = false
     @State private var review: InterruptReview?
-    @State private var confirming = false
     @State private var issue: String?
     @ScaledMetric private var height: CGFloat = 80
 
@@ -557,8 +556,11 @@ private struct MessageInput: View {
             Button("Insert") { if let destination { insert(.path(path), at: destination) } }
             Button("Cancel", role: .cancel) {}
         } message: { Text("Only the host and path are inserted. No file is uploaded.") }
-        .confirmationDialog("Interrupt this turn?", isPresented: $confirming, titleVisibility: .visible, presenting: review) { item in
+        .confirmationDialog("Interrupt this turn?", isPresented: Binding(
+            get: { review != nil && review == store.interruptReview }, set: { if !$0 { review = nil } }
+        ), titleVisibility: .visible, presenting: review) { item in
             Button("Interrupt turn", role: .destructive) { Task { await store.interrupt(item) } }
+            Button("Cancel", role: .cancel) { store.cancelInterrupt(item) }
         } message: { item in Text("\(item.source.label)\nThe session stays open. Work in progress may be lost.") }
     }
 
@@ -571,7 +573,6 @@ private struct MessageInput: View {
         if store.canInterrupt(source, owner: owner) {
             Button("Interrupt", role: .destructive) {
                 review = store.reviewInterrupt(source, owner: owner)
-                confirming = review != nil
             }.frame(minHeight: 44)
         }
     }

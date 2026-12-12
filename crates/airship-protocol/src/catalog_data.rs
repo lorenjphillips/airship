@@ -1475,7 +1475,10 @@ pub static COMMANDS: &[CommandSpec] = &[
         Send, ["send"], "sessions", Write, Remote,
         "Type a message into a unit through the ready gate";
         args: &[
-            arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision before accepting input", metavar: Some("N")),
+            arg!(
+                "conversation_revision", ["--conversation-revision"], Int,
+                "require this conversation revision before accepting input", metavar: Some("N"),
+            ),
             arg!("launch_id", ["--launch-id"], String, "require this launch before accepting input", metavar: Some("ID")),
             arg!(
                 "target", [], Target, "[host:]name, or a pane ([host:]server:%pane)", required: true,
@@ -1514,10 +1517,9 @@ pub static COMMANDS: &[CommandSpec] = &[
             arg!("target", [], Target, "[host:]name", required: true, dynamic_choices: Some("units")),
             arg!("launch_id", ["--launch-id"], String, "require this live launch", metavar: Some("ID")),
             arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision", metavar: Some("N")),
+            arg!("turn_id", ["--turn-id"], String, "require this working turn", metavar: Some("ID")),
         ],
-        dry_run: true,
-        output_schema: Some("interrupt"),
-        exits: &[0, 4, 5, 6, 7, 9],
+        dry_run: true, output_schema: Some("interrupt"), exits: &[0, 4, 5, 6, 7, 9],
     },
     command! {
         QueueLs, ["queue", "ls"], "sessions", Read, Remote,

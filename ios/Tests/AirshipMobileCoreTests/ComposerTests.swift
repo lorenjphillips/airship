@@ -5,6 +5,7 @@ private let launch = "0123456789abcdef0123456789abcdef"
 private let working = """
 {"hosts":[{"id":"workshop","reachable":true,"units":[{"name":"build-search","unit_id":"u-\(launch)",
 "launch_id":"\(launch)","conversation_revision":2,"activity":"working","runtime":"stub",
+"since":100,"session_id":"first","turn_id":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
 "process_kind":"session","dir":"/demo/Garden","interrupt_supported":true}]}]}
 """
 private let emptyPage = #"{"host":"workshop","unit":"build-search","runtime":"stub","cwd":"/demo/Garden","commands":[]}"#
@@ -132,12 +133,17 @@ final class ComposerTests {
         try expectFalse(await store.interrupt(review))
         try expectFalse(store.canInterrupt(source, owner: owner))
         groups.set(#"["interrupt"]"#)
-        for status in [working.replacingOccurrences(of: "working", with: "idle"),
-                       working.replacingOccurrences(of: "supported\":true", with: "supported\":false"),
-                       working.replacingOccurrences(of: "revision\":2", with: "revision\":3")] {
-            snapshot.set(status)
+        for (field, value) in [("working", "idle"), ("first", "second"), ("aaaa", "bbbb"), (#"launch_id":"0"#, #"launch_id":"1"#),
+                               (#"supported":true"#, #"supported":false"#), (#"revision":2"#, #"revision":3"#)] {
+            snapshot.set(working)
             await store.refresh()
-            try expectNil(store.reviewInterrupt(source, owner: owner))
+            let review = try require(store.reviewInterrupt(source, owner: owner))
+            snapshot.set(working.replacingOccurrences(of: field, with: value))
+            await store.refresh()
+            try expectNil(store.interruptReview)
+            if field != "first" && field != "aaaa" { try expectFalse(store.canInterrupt(source, owner: owner)) }
+            try expectTrue(store.writeStates[.interrupt(source.target)]?.error != nil)
+            try expectFalse(await store.interrupt(review))
         }
         try expectFalse(await transport.requests.contains { $0.httpMethod == "POST" })
     }
@@ -167,6 +173,12 @@ final class ComposerTests {
         let key = WriteKey.interrupt(source.target)
         store.setDraft("Keep this", for: .send(source))
         let review = try require(store.reviewInterrupt(source, owner: owner))
+        for since in [101, 102] {
+            snapshot.set(working.replacingOccurrences(of: #""since":100"#, with: #""since":\#(since)"#))
+            await store.refresh()
+            try expectEqual(store.unit(source.target)?.since, Double(since))
+            try expectEqual(store.interruptReview, review)
+        }
         await gate.hold("interrupt")
         let action = Task { await store.interrupt(review) }
         await gate.waitFor("interrupt")
@@ -185,7 +197,7 @@ final class ComposerTests {
         let posts = await transport.requests.filter { $0.httpMethod == "POST" }
         try expectEqual(posts.count, 2)
         let body = try JSONDecoder().decode([String:String].self, from: require(posts.first?.httpBody))
-        try expectEqual(body, ["target":source.target.id, "launch_id":launch, "conversation_revision":"2"])
+        try expectEqual(body, ["target":source.target.id, "launch_id":launch, "conversation_revision":"2", "turn_id":String(repeating: "a", count: 32)])
         store.acknowledgeUncertain(key)
         try expectTrue(store.canInterrupt(source, owner: owner))
         await store.startDemo()

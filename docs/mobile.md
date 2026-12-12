@@ -147,9 +147,10 @@ and the working directory for one managed unit. Use
 The only selector is a host-qualified unit ID. Discovery uses the service cache.
 The route accepts no forced refresh, command text or arguments.
 
-Separately, `--enable interrupt` permits `POST /v1/interrupt` with exactly the
-`target`, `launch_id` and `conversation_revision` strings above. The service checks
-the live conversation and the runtime's working state. The result is
+Separately, `--enable interrupt` permits `POST /v1/interrupt` with the same
+`target`, `launch_id` and `conversation_revision` strings. Include `turn_id` from
+working status when available to reject a later turn in the same conversation.
+The service checks the conversation and working state. The result is
 `interrupted` or `not_working`. The session stays open. An `interrupt_timeout`
 requires inspection before a new request. Neither group provides file transfer,
 draft placement in Terminal or arbitrary keystrokes.

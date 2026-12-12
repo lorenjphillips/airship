@@ -42,8 +42,8 @@ public final class MobileStore {
     @ObservationIgnored private(set) var prefersTimeline = false
     public private(set) var capabilities: Set<MobileCapability> = []
     var commandIndex: CommandIndex?
-    var interruptReview: InterruptReview?
-    var writeRefreshPending = false
+    public internal(set) var interruptReview: InterruptReview?
+    var queueRefreshPending = false
     private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
     public private(set) var drafts: [WriteKey: String] = [:]
@@ -204,12 +204,12 @@ public final class MobileStore {
         let ticket = generation
         defer { if generation == ticket { isRefreshing = false } }
         repeat {
-            let checkingWrite = writeRefreshPending
+            let checkingQueue = queueRefreshPending
             let snapshot = await Self.snapshot(client)
             guard generation == ticket, !Task.isCancelled, isForeground else { return }
-            if checkingWrite { writeRefreshPending = false }
-            if !writeRefreshPending { apply(snapshot) }
-        } while writeRefreshPending
+            if checkingQueue { queueRefreshPending = false }
+            if !queueRefreshPending { apply(snapshot) }
+        } while queueRefreshPending
         reconcileDialog()
         _ = refreshSelection(scheduled: true)
     }
@@ -263,9 +263,8 @@ public final class MobileStore {
         guard isEstablished, isForeground, !Task.isCancelled else { return nil }
         if let old = selectedUnit, old != target || prefersTimeline != timeline { cancelOutput(old) }
         if let takeover, takeover.target != target { self.takeover = nil }
-        if selectedUnit != target || selectedOutputOwner != owner { dismissDialog() }
         prefersTimeline = timeline
-        if selectedOutputOwner != owner || selectedUnit != target { resetComposer() }
+        if selectedOutputOwner != owner || selectedUnit != target { invalidateComposer(reset: true) }
         selectedUnit = target
         selectedOutputOwner = owner
         return refreshSelection(scheduled: false)
@@ -273,9 +272,8 @@ public final class MobileStore {
     public func unselectUnit(_ target: UnitReference, owner: UUID) {
         if selectedUnit == target, selectedOutputOwner == owner {
             takeover = nil
-            dismissDialog()
             transcripts.activate(nil)
-            resetComposer()
+            invalidateComposer(reset: true)
             selectedUnit = nil
             selectedOutputOwner = nil
             cancelOutput(target)
@@ -387,10 +385,9 @@ public final class MobileStore {
         writeStates[key] = nil
     }
 
-    func reportQueueChanged(for target: UnitReference) {
-        let key = WriteKey.queue(target)
-        guard maySubmit(key) else { return }
-        writeStates[key] = .failed(MobileError(.invalidInput, "Queue changed. Review the current queue and try again."))
+    func reportChange(_ key: WriteKey, _ message: String) {
+        guard writeStates[key] != .sending, writeStates[key]?.isUncertain != true else { return }
+        writeStates[key] = .failed(MobileError(.invalidInput, message))
     }
 
     func write(_ key: WriteKey, text: String? = nil, operation: (MobileClient) async throws -> String) async -> Bool {
@@ -415,16 +412,15 @@ public final class MobileStore {
     }
 
     private func retire() {
-        dismissDialog()
         takeover = nil
-        resetComposer()
+        invalidateComposer(reset: true)
         generation = UUID()
         polling?.cancel()
         polling = nil
         client?.cancel()
         client = nil
         isRefreshing = false
-        writeRefreshPending = false
+        queueRefreshPending = false
         reads.cancelAll(in: directory)
         invalidateReports()
         staleOutputs = Set(outputs.keys)

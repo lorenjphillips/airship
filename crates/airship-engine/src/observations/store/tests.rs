@@ -19,6 +19,26 @@ fn database() -> Result<Connection> {
     Ok(db)
 }
 #[test]
+fn hook_updates_keep_the_turn_until_a_new_submission_or_idle() -> Result<()> {
+    let mut db = database()?;
+    let mut observe = |revision, activity, submitted| -> Result<Value> {
+        let mut request = commit(revision, "tool");
+        if let Request::Commit { projection, .. } = &mut request {
+            projection.data = json!({"submitted_at":submitted,"observation":{"activity":activity,"since":1000+revision}});
+        }
+        apply(&mut db, request, 1000 + revision)?;
+        Ok(read(&db, "unit")?.ok_or(Error::NotFound)?.data["turn_id"].clone())
+    };
+    let first = observe(0, "working", 1)?;
+    assert!(first.is_string());
+    assert_eq!(observe(1, "working", 1)?, first);
+    let second = observe(2, "working", 2)?;
+    assert_ne!(second, first);
+    assert!(observe(3, "idle", 2)?.is_null());
+    assert_ne!(observe(4, "working", 2)?, second);
+    Ok(())
+}
+#[test]
 fn first_input_projection_cannot_reopen_consumed_launch() -> Result<()> {
     let mut connection = database()?;
     crate::units::conversation::record_input(&connection, "launch")?;

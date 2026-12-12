@@ -83,7 +83,7 @@ struct MobileChecks {
         await run("bounded command index, skills and stale suggestions", ComposerTests().testCommands)
         await run("composer capability and selection gates", ComposerTests().testGates)
         await run("command and dialog reads during catalog refresh", ComposerTests().testConcurrentReads)
-        await run("interrupt confirmation, idle and uncertain results", ComposerTests().testInterrupt)
+        await run("interrupt confirmation through hook updates, idle and uncertain results", ComposerTests().testInterrupt)
         let companion = CompanionTests()
         await run("optional capabilities and replacement", companion.testCapabilities)
         await run("partial diagnostics and redaction", companion.testPartialRedaction)
