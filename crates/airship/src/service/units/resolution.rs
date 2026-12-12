@@ -313,7 +313,7 @@ pub(super) fn resolve(
         let provider = airship_engine::runtimes::providers::configured(&config)?
             .remove(&id)
             .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
-        airship_engine::runtimes::providers::require_support(adapter, &provider.wire_api)?;
+        airship_engine::runtimes::providers::require_support(adapter, &provider)?;
         Some(
             serde_json::to_value(provider)
                 .map_err(|_| error("internal", "provider serialization failed"))?,

@@ -62,15 +62,22 @@ impl Claude {
         if let Some(value) = &spec.provider {
             let provider: super::super::providers::Provider = serde_json::from_value(value.clone())
                 .map_err(|_| error("invalid_value", "invalid provider metadata"))?;
-            super::super::providers::require_support(
-                super::super::ReadAdapter::Claude,
-                &provider.wire_api,
-            )
-            .and_then(|()| provider.validate())
-            .map_err(|failure| error(&failure.code, failure.message))?;
+            super::super::providers::require_support(super::super::ReadAdapter::Claude, &provider)
+                .and_then(|()| provider.validate())
+                .map_err(|failure| error(&failure.code, failure.message))?;
             env.extend(super::ENDPOINT.environment(&provider));
-            if let Some(model) = &spec.model {
-                env.insert("ANTHROPIC_MODEL".into(), model.clone());
+            let model = spec.model.as_ref().filter(|model| !model.is_empty()).ok_or_else(|| {
+                error("invalid_value", "Claude custom providers require a model; select one with --model MODEL or models use claude MODEL --provider ID")
+            })?;
+            for name in [
+                "ANTHROPIC_MODEL",
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                "ANTHROPIC_SMALL_FAST_MODEL",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                "CLAUDE_CODE_SUBAGENT_MODEL",
+            ] {
+                env.insert(name.into(), model.clone());
             }
             secret_env.insert(super::ENDPOINT.key_env.into(), provider.id);
         }

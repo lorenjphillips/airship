@@ -81,6 +81,19 @@ fn claude_permit_binds_endpoint_and_releases_key_once() -> Result<(), Box<dyn st
             env: BTreeMap::from([("ANTHROPIC_BASE_URL".into(), base.into())]),
         },
     };
+    db.execute(
+        "UPDATE units SET spec=json_set(spec,'$.runtime','antigravity')",
+        [],
+    )?;
+    let failure = apply(&db, paths, record(&provider.base_url), 1000)?
+        .err()
+        .ok_or("unsupported runtime accepted")?;
+    assert_eq!(failure.code, "provider_unsupported");
+    assert!(failure.message.contains("supported runtime"));
+    db.execute(
+        "UPDATE units SET spec=json_set(spec,'$.runtime','claude')",
+        [],
+    )?;
     assert!(matches!(
         apply(&db, paths, record("https://wrong.invalid"), 1000),
         Err(storage::Error::RevisionChanged)
@@ -136,7 +149,11 @@ fn claude_permit_binds_endpoint_and_releases_key_once() -> Result<(), Box<dyn st
         permit.env["ANTHROPIC_CUSTOM_HEADERS"],
         "X-Client: synthetic"
     );
-    for name in super::super::ReadAdapter::Claude.endpoint_spec().blank_env {
+    for name in super::super::ReadAdapter::Claude
+        .endpoint_spec()
+        .ok_or("Claude endpoint")?
+        .blank_env
+    {
         assert_eq!(permit.env[*name], "");
     }
     assert!(matches!(

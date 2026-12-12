@@ -960,7 +960,10 @@ fn anthropic_provider_launch_and_resume_bind_endpoint_without_credentials() -> R
     provider["wire_api"] = json!("anthropic");
     provider["headers"] = json!({"X-Client":"synthetic"});
     let provider: runtimes::providers::Provider = serde_json::from_value(provider.clone())?;
-    let endpoint = runtimes::ReadAdapter::Claude.endpoint_spec();
+    let endpoint = runtimes::ReadAdapter::Claude
+        .endpoint_spec()
+        .ok_or("Claude endpoint")?;
+    assert!(endpoint.blank_env.contains(&"CLAUDE_CODE_USE_FOUNDRY"));
     for mode in ["tui", "exec"] {
         for resume in [false, true] {
             for model in [None, Some("synthetic-model".to_owned())] {
@@ -972,11 +975,27 @@ fn anthropic_provider_launch_and_resume_bind_endpoint_without_credentials() -> R
                 }
                 spec.env
                     .insert("ANTHROPIC_BASE_URL".into(), "https://wrong.invalid".into());
-                let mut plan = if resume {
-                    claude.resume(&spec)?
+                let result = if resume {
+                    claude.resume(&spec)
                 } else {
-                    claude.launch(&spec)?
+                    claude.launch(&spec)
                 };
+                if model.is_none() {
+                    let failure = result.err().ok_or("missing model accepted")?;
+                    assert_eq!(failure.code, "invalid_value");
+                    assert!(failure.message.contains("--model MODEL"));
+                    continue;
+                }
+                let mut plan = result?;
+                for name in [
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+                    "ANTHROPIC_SMALL_FAST_MODEL",
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "CLAUDE_CODE_SUBAGENT_MODEL",
+                ] {
+                    assert_eq!(plan.env.get(name), model.as_ref());
+                }
                 assert_eq!(plan.env["ANTHROPIC_BASE_URL"], provider.base_url);
                 assert_eq!(plan.env.get("ANTHROPIC_MODEL"), model.as_ref());
                 assert_eq!(plan.env["ANTHROPIC_CUSTOM_HEADERS"], "X-Client: synthetic");

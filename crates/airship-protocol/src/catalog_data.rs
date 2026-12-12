@@ -987,7 +987,7 @@ pub static COMMANDS: &[CommandSpec] = &[
             arg!("name", ["--name"], String, "", required: true),
             arg!("base_url", ["--base-url"], String, "", required: true),
             arg!(
-                "wire_api", ["--wire-api"], String, "responses or anthropic; chat requires a Responses-compatible gateway",
+                "wire_api", ["--wire-api"], Enum, "chat requires a Responses-compatible gateway", choices: Some(&["responses", "anthropic", "chat"]),
                 default: DefaultValue::String("responses"),
             ),
             arg!("header", ["--header"], String, "nonsecret header NAME=VALUE", repeatable: true),

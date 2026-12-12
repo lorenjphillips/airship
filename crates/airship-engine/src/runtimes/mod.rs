@@ -233,10 +233,13 @@ pub enum ReadAdapter {
 }
 
 impl ReadAdapter {
-    pub fn endpoint_spec(self) -> &'static providers::EndpointSpec {
+    pub const ALL: [Self; 3] = [Self::Antigravity, Self::Claude, Self::Codex];
+
+    pub fn endpoint_spec(self) -> Option<&'static providers::EndpointSpec> {
         match self {
-            Self::Claude => &claude::ENDPOINT,
-            Self::Codex => &codex::ENDPOINT,
+            Self::Antigravity => None,
+            Self::Claude => Some(&claude::ENDPOINT),
+            Self::Codex => Some(&codex::ENDPOINT),
         }
     }
 }

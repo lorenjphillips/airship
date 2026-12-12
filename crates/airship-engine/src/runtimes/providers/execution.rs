@@ -32,14 +32,11 @@ pub fn wrap_launch(
         .secret_env
         .first_key_value()
         .ok_or(storage::Error::Refused)?;
-    let endpoint = [
-        super::super::ReadAdapter::Codex,
-        super::super::ReadAdapter::Claude,
-    ]
-    .into_iter()
-    .map(|adapter| adapter.endpoint_spec())
-    .find(|endpoint| endpoint.key_env == key_env)
-    .ok_or(storage::Error::Refused)?;
+    let endpoint = super::super::ReadAdapter::ALL
+        .into_iter()
+        .filter_map(super::super::ReadAdapter::endpoint_spec)
+        .find(|endpoint| endpoint.key_env == key_env)
+        .ok_or(storage::Error::Refused)?;
     if !valid_id(provider) {
         return Err(storage::Error::Refused);
     }
@@ -133,8 +130,14 @@ pub(super) fn execution_request(
         .as_ref()
         .map(|step| step.runtime.as_str())
         .unwrap_or(&unit.spec.runtime);
-    let adapter = super::super::roster::adapter(runtime).ok_or(storage::Error::Refused)?;
-    let endpoint = adapter.endpoint_spec();
+    let Some((adapter, endpoint)) = super::super::roster::adapter(runtime)
+        .and_then(|adapter| adapter.endpoint_spec().map(|endpoint| (adapter, endpoint)))
+    else {
+        return Ok(Err(error(
+            "provider_unsupported",
+            "runtime has no provider adapter; select a supported runtime",
+        )));
+    };
     let document = match Document::load(paths.home()) {
         Ok(document) => document,
         Err(error) => return Ok(Err(error)),
@@ -153,7 +156,7 @@ pub(super) fn execution_request(
             "provider metadata is not configured",
         )));
     };
-    if let Err(failure) = require_support(adapter, &provider.wire_api) {
+    if let Err(failure) = require_support(adapter, &provider) {
         return Ok(Err(failure));
     }
     let step_name = step_key.as_deref().unwrap_or_default();

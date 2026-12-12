@@ -99,6 +99,11 @@ impl Codex {
                     "Codex custom providers require the Responses API; use a Responses-compatible gateway such as LiteLLM/OpenRouter",
                 ));
             }
+            let metadata: super::super::providers::Provider =
+                serde_json::from_value(provider.clone())
+                    .map_err(|_| error("invalid_value", "invalid provider metadata"))?;
+            super::super::providers::require_support(super::super::ReadAdapter::Codex, &metadata)
+                .map_err(|failure| error(&failure.code, failure.message))?;
             let required = |key: &str| {
                 provider[key]
                     .as_str()

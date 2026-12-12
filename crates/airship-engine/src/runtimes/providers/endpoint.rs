@@ -51,27 +51,41 @@ impl EndpointSpec {
 
 pub fn require_support(
     adapter: super::super::ReadAdapter,
-    wire_api: &str,
+    provider: &Provider,
 ) -> Result<(), ErrorRecord> {
-    if supports(adapter, wire_api) {
-        Ok(())
+    let endpoint = adapter.endpoint_spec().ok_or_else(|| {
+        error(
+            "provider_unsupported",
+            "runtime has no provider adapter; select a supported runtime",
+        )
+    })?;
+    if endpoint.wire_api == provider.wire_api {
+        provider.validate_endpoint()
     } else {
         Err(error(
             "provider_unsupported",
             format!(
                 "runtime requires wire_api={}; use a compatible gateway such as LiteLLM/OpenRouter",
-                adapter.endpoint_spec().wire_api
+                endpoint.wire_api
             ),
         ))
     }
 }
 
+impl Provider {
+    pub fn validate_endpoint(&self) -> Result<(), ErrorRecord> {
+        Endpoint::parse(&self.base_url).map(|_| ()).map_err(|()| {
+            error(
+                "provider_unsupported",
+                "provider endpoint requires HTTPS or loopback HTTP; use an HTTPS gateway or a localhost/loopback proxy",
+            )
+        })
+    }
+}
+
 pub(super) fn for_wire(wire_api: &str) -> Option<&'static EndpointSpec> {
-    [
-        super::super::ReadAdapter::Codex,
-        super::super::ReadAdapter::Claude,
-    ]
-    .into_iter()
-    .map(|adapter| adapter.endpoint_spec())
-    .find(|spec| spec.wire_api == wire_api)
+    super::super::ReadAdapter::ALL
+        .into_iter()
+        .filter_map(super::super::ReadAdapter::endpoint_spec)
+        .find(|spec| spec.wire_api == wire_api)
 }

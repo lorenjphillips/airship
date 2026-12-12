@@ -43,17 +43,24 @@ fn rejects_secret_metadata_and_preserves_manual_models() -> Result<(), Box<dyn s
 fn wire_compatibility_and_legacy_chat_loading() -> Result<(), Box<dyn std::error::Error>> {
     use super::super::ReadAdapter;
     for (adapter, supported) in [
-        (ReadAdapter::Codex, "responses"),
-        (ReadAdapter::Claude, "anthropic"),
+        (ReadAdapter::Codex, Some("responses")),
+        (ReadAdapter::Claude, Some("anthropic")),
+        (ReadAdapter::Antigravity, None),
     ] {
         for wire in ["responses", "anthropic", "chat"] {
-            assert_eq!(supports(adapter, wire), wire == supported);
-            if wire != supported {
-                let failure = require_support(adapter, wire)
+            assert_eq!(supports(adapter, wire), Some(wire) == supported);
+            if Some(wire) != supported {
+                let mut provider = super::probe_tests::provider();
+                provider.wire_api = wire.into();
+                let failure = require_support(adapter, &provider)
                     .err()
                     .ok_or("mismatch accepted")?;
                 assert_eq!(failure.code, "provider_unsupported");
-                assert!(failure.message.contains("LiteLLM/OpenRouter"));
+                assert!(failure.message.contains(if supported.is_some() {
+                    "LiteLLM/OpenRouter"
+                } else {
+                    "supported runtime"
+                }));
             }
         }
     }
@@ -73,7 +80,7 @@ fn wire_compatibility_and_legacy_chat_loading() -> Result<(), Box<dyn std::error
         assert!(Endpoint::parse(url).is_ok(), "{url}");
         let mut provider = super::probe_tests::provider();
         provider.base_url = url.into();
-        assert!(provider.validate().is_ok(), "{url}");
+        assert!(provider.validate_endpoint().is_ok(), "{url}");
     }
     for url in [
         "http://example.invalid",
@@ -85,7 +92,54 @@ fn wire_compatibility_and_legacy_chat_loading() -> Result<(), Box<dyn std::error
         assert!(Endpoint::parse(url).is_err(), "{url}");
         let mut provider = super::probe_tests::provider();
         provider.base_url = url.into();
-        assert!(provider.validate().is_err(), "{url}");
+        assert!(provider.validate_endpoint().is_err(), "{url}");
+    }
+    Ok(())
+}
+
+#[test]
+fn saved_http_providers_load_but_cannot_launch_or_probe() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = super::probe_tests::Fixture::new()?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    for adapter in super::super::ReadAdapter::ALL {
+        let mut provider = super::probe_tests::provider();
+        let Some(endpoint) = adapter.endpoint_spec() else {
+            continue;
+        };
+        provider.wire_api = endpoint.wire_api.into();
+        provider.base_url = "http://192.0.2.1:4000/v1".into();
+        std::fs::write(
+            fixture.paths.home().join("config.json"),
+            json!({"providers":{"example":provider}}).to_string(),
+        )?;
+        let document = Document::load(fixture.paths.home()).map_err(|error| error.message)?;
+        let saved = configured(&document.raw)
+            .map_err(|error| error.message)?
+            .remove("example")
+            .ok_or("saved provider missing")?;
+        let failure = require_support(adapter, &saved)
+            .err()
+            .ok_or("unsafe launch accepted")?;
+        assert_eq!(failure.code, "provider_unsupported");
+        assert!(failure.message.contains("HTTPS gateway"));
+        let calls = std::sync::atomic::AtomicUsize::new(0);
+        let probe = Probe {
+            provider: saved,
+            key: SecretInput::new("synthetic-private-key".into())?,
+        };
+        let failure = runtime
+            .block_on(probe.with_transport(|_, _| async {
+                calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Err(())
+            }))
+            .err()
+            .ok_or("unsafe probe accepted")?;
+        assert_eq!(failure.code, "provider_unsupported");
+        assert!(failure.message.contains("HTTPS gateway"));
+        assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
     Ok(())
 }

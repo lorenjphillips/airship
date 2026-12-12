@@ -55,6 +55,17 @@ fn provider_add_accepts_anthropic_and_rejects_chat_with_gateway_remedy() -> Resu
     assert_eq!(provider_from_invocation(&invocation)?.wire_api, "anthropic");
     invocation
         .arguments
+        .insert("base_url".into(), json!("http://192.0.2.1:4000/v1"));
+    let failure = provider_from_invocation(&invocation)
+        .err()
+        .ok_or_else(|| error("internal", "unsafe endpoint accepted"))?;
+    assert!(failure.message.contains("HTTPS gateway"));
+    invocation
+        .arguments
+        .insert("base_url".into(), json!("http://127.0.0.1:4000"));
+    assert!(provider_from_invocation(&invocation).is_ok());
+    invocation
+        .arguments
         .insert("wire_api".into(), json!("chat"));
     let failure = provider_from_invocation(&invocation)
         .err()

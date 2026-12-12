@@ -79,6 +79,7 @@ impl Probe {
         F: FnOnce(Provider, SecretInput) -> Fut,
         Fut: Future<Output = Result<Vec<u8>, ()>>,
     {
+        self.provider.validate_endpoint()?;
         let response = tokio::time::timeout(
             Duration::from_secs(10),
             transport(self.provider, self.key.clone()),
@@ -165,16 +166,13 @@ async fn network(provider: Provider, key: SecretInput) -> Result<Vec<u8>, ()> {
         Box::new(socket)
     };
     let mut request = format!(
-        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: application/json\r\n",
-        endpoint.path, endpoint.authority
+        "GET {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\nAccept: application/json\r\nAuthorization: Bearer {}\r\n",
+        endpoint.path,
+        endpoint.authority,
+        key.expose()
     );
     if provider.wire_api == "anthropic" {
-        request.push_str(&format!(
-            "x-api-key: {}\r\nanthropic-version: 2023-06-01\r\n",
-            key.expose()
-        ));
-    } else {
-        request.push_str(&format!("Authorization: Bearer {}\r\n", key.expose()));
+        request.push_str("anthropic-version: 2023-06-01\r\n");
     }
     for (name, value) in provider.headers {
         request.push_str(&format!("{name}: {value}\r\n"));

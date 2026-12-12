@@ -121,7 +121,7 @@ pub async fn model_write(
         let selected = airship_engine::runtimes::providers::configured(&config)?
             .remove(provider)
             .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
-        airship_engine::runtimes::providers::require_support(adapter, &selected.wire_api)?;
+        airship_engine::runtimes::providers::require_support(adapter, &selected)?;
     }
     let cached = if invocation
         .options

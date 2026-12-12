@@ -240,6 +240,7 @@ pub(super) fn provider_from_invocation(
         ));
     }
     provider.validate()?;
+    provider.validate_endpoint()?;
     Ok(provider)
 }
 

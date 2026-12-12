@@ -438,10 +438,7 @@ pub(super) async fn exec(
         let selected = airship_engine::runtimes::providers::configured(&config)?
             .remove(id)
             .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
-        airship_engine::runtimes::providers::require_support(
-            runtime.read_adapter(),
-            &selected.wire_api,
-        )?;
+        airship_engine::runtimes::providers::require_support(runtime.read_adapter(), &selected)?;
         airship_engine::runtimes::providers::ensure_key(&context.launcher.paths, id)
             .map_err(|failure| error(&failure.code, failure.message))?;
         Some(

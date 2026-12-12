@@ -215,7 +215,7 @@ fn probes_use_the_wire_protocol_path_and_authentication() -> TestResult {
                 "anthropic",
                 "/gateway",
                 "/gateway/v1/models",
-                "x-api-key: synthetic-private-key\r\n",
+                "Authorization: Bearer synthetic-private-key\r\n",
             ),
         ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
@@ -243,7 +243,7 @@ fn probes_use_the_wire_protocol_path_and_authentication() -> TestResult {
                     request.contains("anthropic-version: 2023-06-01\r\n"),
                     wire == "anthropic"
                 );
-                assert_eq!(request.contains("Authorization:"), wire == "responses");
+                assert!(!request.to_ascii_lowercase().contains("x-api-key:"));
                 stream
                     .write_all(&response(br#"{"data":[{"id":"fetched-model"}]}"#))
                     .await?;

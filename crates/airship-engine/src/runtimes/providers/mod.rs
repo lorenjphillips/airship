@@ -34,7 +34,9 @@ pub struct Provider {
 }
 
 pub fn supports(adapter: super::ReadAdapter, wire_api: &str) -> bool {
-    adapter.endpoint_spec().wire_api == wire_api
+    adapter
+        .endpoint_spec()
+        .is_some_and(|endpoint| endpoint.wire_api == wire_api)
 }
 
 fn default_wire() -> String {
@@ -99,7 +101,6 @@ impl Provider {
                 return Err(invalid());
             }
         }
-        Endpoint::parse(&self.base_url).map_err(|_| invalid())?;
         Ok(())
     }
 

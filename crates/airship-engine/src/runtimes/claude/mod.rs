@@ -7,6 +7,7 @@ pub(crate) const ENDPOINT: super::providers::EndpointSpec = super::providers::En
         "CLAUDE_CODE_OAUTH_TOKEN",
         "CLAUDE_CODE_USE_BEDROCK",
         "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
     ],
     headers_env: Some("ANTHROPIC_CUSTOM_HEADERS"),
     models_path: "/v1/models",
