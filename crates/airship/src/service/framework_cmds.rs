@@ -94,7 +94,7 @@ fn read(home: &Path, host: &str, invocation: &Invocation) -> Result<Value, Error
     let loader = loader(home, &config, flag(invocation, "strict"));
     let active = loader.active(active_name, &config["framework_overrides"]);
     match invocation.command {
-        CommandId::TiersLs => commands::tier_listing(&active, &config),
+        CommandId::TiersLs => Ok(commands::tier_listing(&active, &config)),
         CommandId::RoleLs => Ok(json!({"roles":commands::roles(&active,&config)})),
         CommandId::FrameworkDescribe => Ok(commands::describe(&active, &config)),
         CommandId::FrameworkLs => {

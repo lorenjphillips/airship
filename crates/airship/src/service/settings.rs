@@ -90,7 +90,7 @@ pub(super) async fn intercept(
     let document = Document::load(&service.home)?;
     let controller = document.controller;
     if controller {
-        super::tiers::validate(&document, action)?;
+        super::tiers::validate(document, action)?;
     }
     let remote = delegated(caller);
     if !matches!(
@@ -107,7 +107,18 @@ pub(super) async fn intercept(
     {
         return Ok(None);
     }
-    let summary = summary(invocation);
+    let summary = if invocation.command == CommandId::TiersSet
+        && let Action::Edit(edit) = action
+        && let Some(value) = &edit.value
+    {
+        let mut canonical = invocation.clone();
+        canonical
+            .arguments
+            .insert("definition".into(), value.clone());
+        summary(&canonical)
+    } else {
+        summary(invocation)
+    };
     let proposal = json!({"kind":proposals::KIND,"summary":summary,"change":action});
     proposals::validate(&proposal).map_err(|_| {
         error(
@@ -311,7 +322,7 @@ async fn apply(
     {
         let change = serde_json::from_value(action["change"].clone())
             .map_err(|_| error("invalid_value", "invalid settings change"))?;
-        super::tiers::validate(&Document::load(&service.home)?, &change)?;
+        super::tiers::validate(Document::load(&service.home)?, &change)?;
     }
     let reply = service
         .writer

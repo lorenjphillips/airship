@@ -73,6 +73,57 @@ fn start(root: &Path, name: &str, request: Option<&str>) -> Invocation {
 }
 
 #[test]
+fn tier_options_respect_role_runtime_constraints_before_probing() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let context = service.units.as_ref().ok_or("missing unit context")?;
+        let config = json!({"tiers":{"review":{"options":[{"runtime":"stub","model":"m"}]}}});
+        for fixed in ["none", "other"] {
+            let result = crate::service::tiers::select(
+                &invocation(&fixture.0),
+                &config,
+                Some("review"),
+                Some(fixed),
+                &context.runtimes,
+                &context.launcher,
+            );
+            assert_eq!(result.err().map(|e| e.code), Some("invalid_value".into()));
+        }
+        Ok(())
+    })
+}
+
+#[test]
+fn adoption_and_reparent_skip_tier_filters_and_login_probes() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let service = service(&fixture.0).await?;
+        let caller = operator(&service)?;
+        let mut request = start(&fixture.0, "adopted", None);
+        request
+            .arguments
+            .insert("resume".into(), json!("existing-session"));
+        for runtime in ["other", "stub"] {
+            let config = json!({
+                "self":"destination","framework":"none","hosts":{"destination":{}},
+                "role_tiers":{"agent":"review"},
+                "tiers":{"review":{"options":[{"runtime":runtime,"model":"new-session"}]}}
+            });
+            std::fs::write(service.home.join("config.json"), config.to_string())?;
+            let spec = adoption_spec(&service, &caller, &request)
+                .await
+                .map_err(failure)?;
+            assert_eq!(spec.runtime, "stub");
+            assert_eq!(spec.launch.resume_id.as_deref(), Some("existing-session"));
+            assert_eq!(spec.model, None);
+            assert!(!spec.inputs.tier_option);
+        }
+        Ok(())
+    })
+}
+
+#[test]
 fn start_records_recents_and_repeated_request_ids_return_the_first_unit() -> TestResult {
     run(async {
         let fixture = Fixture::new()?;

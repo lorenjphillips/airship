@@ -278,7 +278,7 @@ impl Request<'_> {
             } else {
                 (&saved.effort, &saved.effort_source)
             };
-            if !self.moving || source == "explicit" {
+            if !self.moving || source == "explicit" || source.starts_with("tier-option:") {
                 return (value.clone(), source.clone());
             }
         }

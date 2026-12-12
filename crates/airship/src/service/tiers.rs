@@ -9,25 +9,32 @@ use airship_engine::{
     runtimes::{Runtime, accounts::Registry, providers, signin},
     units::Launcher,
 };
-use airship_protocol::tiers::TierOption;
+use airship_protocol::tiers::{MAX_TIERS, TierOption};
 use std::collections::BTreeMap;
 
 pub(super) fn edit(invocation: &Invocation) -> Result<Edit, ErrorRecord> {
-    let (section, name, value) = if invocation.command == CommandId::TiersRole {
-        (
+    let (section, name, value) = match invocation.command {
+        CommandId::TiersRole => (
             "role_tiers",
             text(invocation, "role"),
             invocation.arguments.get("tier").cloned(),
-        )
-    } else {
-        let value = invocation
-            .arguments
-            .get("definition")
-            .and_then(Value::as_str)
-            .map(serde_json::from_str)
-            .transpose()
-            .map_err(|e| error("invalid_value", format!("invalid tier JSON: {e}")))?;
-        ("tiers", text(invocation, "name"), value)
+        ),
+        CommandId::TiersRm => ("tiers", text(invocation, "name"), None),
+        CommandId::TiersSet => {
+            let definition = invocation
+                .arguments
+                .get("definition")
+                .and_then(Value::as_str)
+                .ok_or_else(|| error("invalid_value", "expected a serialized tier definition"))?;
+            let value: serde_json::Map<String, Value> = serde_json::from_str(definition)
+                .map_err(|e| error("invalid_value", format!("invalid tier JSON object: {e}")))?;
+            (
+                "tiers",
+                text(invocation, "name"),
+                Some(Value::Object(value)),
+            )
+        }
+        _ => return Err(error("bad_args", "unknown tier edit")),
     };
     if !valid_name(name) {
         return Err(error("invalid_value", "invalid role or tier name"));
@@ -39,30 +46,60 @@ pub(super) fn edit(invocation: &Invocation) -> Result<Edit, ErrorRecord> {
     })
 }
 
-pub(super) fn validate(document: &Document, action: &Action) -> Result<(), ErrorRecord> {
-    let edit = match action {
-        Action::Edit(edit) => edit,
-        Action::Batch(edits) if !edits.is_empty() => &edits[0],
+fn section(edit: &Edit) -> Option<&str> {
+    let mut path = edit.key.split('.');
+    match path.next()? {
+        "hosts" => {
+            path.next()?;
+            path.next()
+        }
+        name => Some(name),
+    }
+}
+
+pub(super) fn validate(mut document: Document, action: &Action) -> Result<(), ErrorRecord> {
+    let edits = match action {
+        Action::Edit(edit) => std::slice::from_ref(edit),
+        Action::Batch(edits) => edits.as_slice(),
         _ => return Ok(()),
     };
-    if !matches!(edit.key.split('.').next(), Some("tiers" | "role_tiers")) {
+    if !edits
+        .iter()
+        .any(|edit| matches!(section(edit), Some("tiers" | "role_tiers")))
+    {
         return Ok(());
     }
-    let mut config = document.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
-    if let Some(host) = edit.host.as_ref() {
-        let overlay = config["hosts"][host]["tiers"].clone();
-        airship_engine::config::document::merge(&mut config["tiers"], &overlay);
+    for edit in edits {
+        document.raw = document.changed(&edit.key, edit.value.clone(), edit.host.as_deref())?;
     }
-    if let Action::Batch(_) = action
-        && let Some(name) = edit.key.split('.').nth(1)
-        && config["tiers"][name]["options"]
-            .as_array()
-            .is_some_and(|items| !items.is_empty())
+    if let [edit] = edits
+        && edit.key.starts_with("role_tiers.")
+        && edit.value.is_none()
     {
-        return Err(error(
-            "invalid_value",
-            "edit ordered model options with tiers set",
-        ));
+        return Ok(());
+    }
+    let config = document.raw;
+    if matches!(action, Action::Batch(_)) {
+        for edit in edits {
+            let Some((name, _)) = edit
+                .key
+                .strip_prefix("tiers.")
+                .and_then(|key| key.split_once('.'))
+            else {
+                continue;
+            };
+            let options = edit
+                .host
+                .as_ref()
+                .and_then(|host| config["hosts"][host]["tiers"][name].get("options"))
+                .unwrap_or(&config["tiers"][name]["options"]);
+            if options.as_array().is_some_and(|items| !items.is_empty()) {
+                return Err(error(
+                    "invalid_value",
+                    "edit ordered model options with tiers set",
+                ));
+            }
+        }
     }
     let home = document
         .path
@@ -72,17 +109,61 @@ pub(super) fn validate(document: &Document, action: &Action) -> Result<(), Error
         config["framework"].as_str().unwrap_or("default"),
         &config["framework_overrides"],
     );
-    let order = commands::checked_order(&framework, &config)?;
+    let order = commands::tier_order(&framework, &config);
+    if edits
+        .iter()
+        .any(|edit| section(edit) == Some("tiers") && edit.value.is_some())
+    {
+        if order.len() > MAX_TIERS {
+            return Err(error(
+                "invalid_value",
+                format!("at most {MAX_TIERS} tiers including framework defaults"),
+            ));
+        }
+        for (host, entry) in config["hosts"].as_object().into_iter().flatten() {
+            let extra = entry["tiers"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(name, _)| !order.contains(name))
+                .count();
+            if order.len() + extra > MAX_TIERS {
+                return Err(error(
+                    "invalid_value",
+                    format!(
+                        "hosts.{host}.tiers exceeds {MAX_TIERS} tiers including framework and global defaults"
+                    ),
+                ));
+            }
+        }
+    }
     for (role, name) in config["role_tiers"].as_object().into_iter().flatten() {
+        let invalid = |code, message| {
+            let mut failure = error(code, message);
+            failure.details = json!({"key":format!("role_tiers.{role}")});
+            failure.hint = Some(format!("Reset it with airship tiers role {role}"));
+            failure
+        };
         if !framework.roles.contains_key(role)
             && !["agent", "lane", "orchestrator"].contains(&role.as_str())
         {
-            return Err(error("role_not_found", format!("unknown role {role}")));
+            return Err(invalid("role_not_found", format!("unknown role {role}")));
+        }
+        if framework
+            .roles
+            .get(role)
+            .and_then(|role| role.runtime.as_deref())
+            == Some("none")
+        {
+            return Err(invalid(
+                "invalid_value",
+                format!("role {role} has no runtime"),
+            ));
         }
         if !order.iter().any(|tier| name == tier) {
-            return Err(error(
+            return Err(invalid(
                 "tier_not_found",
-                format!("unknown default tier for {role}; reset it with airship tiers role {role}"),
+                format!("unknown default tier {name} for {role}"),
             ));
         }
     }
@@ -93,13 +174,21 @@ pub(super) fn select(
     invocation: &Invocation,
     config: &Value,
     tier: Option<&str>,
+    role_runtime: Option<&str>,
     runtimes: &BTreeMap<String, Arc<dyn Runtime + Send + Sync>>,
     launcher: &Launcher,
 ) -> Result<Option<TierOption>, ErrorRecord> {
     let Some(name) = tier else { return Ok(None) };
-    let options = airship_engine::config::tiers::options(&config["tiers"][name])?;
+    let options =
+        airship_engine::config::tiers::options(&config["tiers"][name], &format!("tiers.{name}"))?;
     if options.is_empty() {
         return Ok(None);
+    }
+    if role_runtime == Some("none") {
+        return Err(error(
+            "invalid_value",
+            "a role without a runtime cannot use tier options",
+        ));
     }
     let matches =
         |key: &str, value: &str| invocation.arguments.get(key).is_none_or(|arg| arg == value);
@@ -108,7 +197,8 @@ pub(super) fn select(
     let mut available = BTreeMap::new();
     let mut matched = false;
     for item in options {
-        if !matches("runtime", &item.runtime)
+        if role_runtime.is_some_and(|runtime| runtime != item.runtime)
+            || !matches("runtime", &item.runtime)
             || !matches("model", &item.model)
             || !matches("provider", item.provider.as_deref().unwrap_or(""))
         {
@@ -123,7 +213,7 @@ pub(super) fn select(
         };
         if let Some(id) = &item.provider
             && (configured.get(id).is_none_or(|provider| {
-                !providers::supports(runtime.read_adapter(), &provider.wire_api)
+                providers::require_support(runtime.read_adapter(), provider).is_err()
             }) || providers::ensure_key(&launcher.paths, id).is_err())
         {
             continue;

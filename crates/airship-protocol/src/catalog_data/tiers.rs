@@ -8,7 +8,7 @@ pub(super) const LIST: CommandSpec = command! {
 
 pub(super) const SET: CommandSpec = command! {
     TiersSet, ["tiers", "set"], "models", Write, Local,
-    "Add a tier or replace its config override (units propose changes)";
+    "Add or replace a tier. Omitted records from 'models use --tier' are deleted (units propose changes)";
     args: &[
         arg!("name", [], String, "tier name", required: true),
         arg!("definition", [], Json, "object with use, effort by runtime and ordered options [{runtime, model, provider?, effort?}]", required: true),
@@ -19,7 +19,7 @@ pub(super) const SET: CommandSpec = command! {
 
 pub(super) const REMOVE: CommandSpec = command! {
     TiersRm, ["tiers", "rm"], "models", Write, Local,
-    "Remove a custom tier or restore a framework tier (units propose changes)";
+    "Remove a custom tier or restore a framework tier. This deletes its 'models use --tier' records (units propose changes)";
     args: &[arg!("name", [], String, "tier name", required: true, dynamic_choices: Some("tiers"))],
     host_flag: HostFlag::None, agent_safe: false, dry_run: true,
     output_schema: Some("config"), exits: &[0, 4, 6, 8],

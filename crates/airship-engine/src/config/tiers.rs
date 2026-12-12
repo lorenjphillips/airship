@@ -1,7 +1,7 @@
 use super::document::{invalid_key, validate_model_record};
 use airship_protocol::{
     public::ErrorRecord,
-    tiers::{MAX_OPTIONS, MAX_TIERS, TierOption},
+    tiers::{MAX_OPTIONS, TierOption},
 };
 use serde_json::Value;
 
@@ -19,53 +19,51 @@ fn text(value: &str, limit: usize) -> bool {
         && !value.chars().any(super::proposals::invisible)
 }
 
-pub fn options(value: &Value) -> Result<Vec<TierOption>, ErrorRecord> {
+pub fn options(value: &Value, key: &str) -> Result<Vec<TierOption>, ErrorRecord> {
     let Some(options) = value.get("options") else {
         return Ok(Vec::new());
     };
-    let invalid = || {
-        invalid_key(
-            "tiers",
-            "expected up to 16 options with runtime, model and optional provider and effort",
-        )
-    };
-    if options
+    let items = options
         .as_array()
-        .is_none_or(|items| items.len() > MAX_OPTIONS)
-    {
-        return Err(invalid());
-    }
-    let options: Vec<TierOption> =
-        serde_json::from_value(options.clone()).map_err(|_| invalid())?;
-    for option in &options {
-        if !valid_name(&option.runtime)
-            || !text(&option.model, 1024)
-            || option
-                .provider
-                .as_deref()
-                .is_some_and(|id| !crate::secrets::valid_id(id))
-            || option
-                .effort
-                .as_deref()
-                .is_some_and(|value| !text(value, 128))
-        {
-            return Err(invalid());
-        }
-    }
-    Ok(options)
+        .filter(|items| items.len() <= MAX_OPTIONS)
+        .ok_or_else(|| invalid_key(&format!("{key}.options"), "expected up to 16 options"))?;
+    items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let invalid = || {
+                invalid_key(
+                    &format!("{key}.options[{index}]"),
+                    "expected runtime, model and optional provider and effort",
+                )
+            };
+            if !item.is_object() {
+                return Err(invalid());
+            }
+            let option: TierOption = serde_json::from_value(item.clone()).map_err(|_| invalid())?;
+            if !valid_name(&option.runtime)
+                || !text(&option.model, 1024)
+                || option
+                    .provider
+                    .as_deref()
+                    .is_some_and(|id| !crate::secrets::valid_id(id))
+                || option
+                    .effort
+                    .as_deref()
+                    .is_some_and(|value| !text(value, 128))
+            {
+                return Err(invalid());
+            }
+            Ok(option)
+        })
+        .collect()
 }
 
 pub(super) fn validate(raw: &Value, prefix: &str) -> Result<(), ErrorRecord> {
-    if raw["tiers"]
-        .as_object()
-        .is_some_and(|map| map.len() > MAX_TIERS)
-    {
-        return Err(invalid_key("tiers", "at most 32 tiers"));
-    }
     for (role, tier) in raw["role_tiers"].as_object().into_iter().flatten() {
         if !valid_name(role) || !tier.as_str().is_some_and(valid_name) {
             return Err(invalid_key(
-                "role_tiers",
+                &format!("{prefix}role_tiers.{role}"),
                 "expected role names mapped to tier names",
             ));
         }
@@ -75,7 +73,7 @@ pub(super) fn validate(raw: &Value, prefix: &str) -> Result<(), ErrorRecord> {
         if !valid_name(name) || !tier.is_object() {
             return Err(invalid_key(&key, "expected a tier name and object"));
         }
-        options(tier)?;
+        options(tier, &key)?;
         for (field, value) in tier.as_object().into_iter().flatten() {
             let path = format!("{key}.{field}");
             match field.as_str() {

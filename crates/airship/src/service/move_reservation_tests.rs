@@ -169,6 +169,61 @@ async fn bound_unit(service: &Service, runtime: &str) -> TestResult<managed::Uni
 }
 
 #[tokio::test]
+async fn tier_option_requires_a_compatible_provider_and_local_key_on_the_destination() -> TestResult
+{
+    use airship_engine::secrets;
+    use airship_protocol::ipc::SecretInput;
+    let home = std::env::temp_dir().join(format!(
+        "tier-move-{}",
+        airship_engine::operations::random_hex(8)?
+    ));
+    fs::create_dir_all(&home)?;
+    let (service, _) = service(&home, "box-b").await?;
+    let mut spec = bound_unit(&service, "stub").await?.spec;
+    let provider = json!({"id":"relay","name":"Relay","base_url":"https://example.invalid","wire_api":"anthropic"});
+    spec.tier = Some("review".into());
+    spec.inputs.tier_option = true;
+    spec.launch.provider = Some(provider.clone());
+    let config =
+        json!({"providers":{"relay":provider},"models":{"stub":{"default":{"provider":""}}}});
+    let mut incompatible = config.clone();
+    incompatible["providers"]["relay"]["wire_api"] = json!("responses");
+    let result =
+        apply_landing_options(&service, &incompatible, &mut spec.clone(), &json!({})).await;
+    assert_eq!(
+        result.err().map(|e| e.code),
+        Some("provider_unsupported".into())
+    );
+    let result = apply_landing_options(&service, &config, &mut spec.clone(), &json!({})).await;
+    assert_eq!(
+        result.err().map(|e| e.code),
+        Some("provider_key_missing".into())
+    );
+    let caller = settings::service_caller(&service)
+        .await
+        .map_err(|e| e.message)?;
+    let change = secrets::Mutation {
+        authorization: Authorization::for_caller(&caller, true, None)?,
+        generation: service.generation.clone(),
+        key: RequestKey::generate(SystemClock.now())?,
+        id: "relay".into(),
+        value: Some(SecretInput::new("synthetic-value".into())?),
+        dry_run: false,
+    };
+    service
+        .writer
+        .submit(DbRequest::Secrets(secrets::Request::Change(change)))
+        .await?;
+    apply_landing_options(&service, &config, &mut spec, &json!({}))
+        .await
+        .map_err(|e| e.message)?;
+    assert_eq!(spec.launch.provider_id(), Some("relay"));
+    drop(service);
+    fs::remove_dir_all(home)?;
+    Ok(())
+}
+
+#[tokio::test]
 async fn launch_root_recovery_never_publishes_a_stale_authority_snapshot() -> TestResult {
     let home = std::env::temp_dir().join(format!(
         "root-recovery-{}",

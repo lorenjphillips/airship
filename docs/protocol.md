@@ -328,8 +328,14 @@ airship tiers role review
 airship tiers rm review
 ```
 
-`tiers set NAME JSON` creates or replaces `tiers.NAME`. All three fields are optional.
-The limit is 32 effective tiers and 16 ordered options per tier. Each option requires
+`tiers set NAME JSON` creates or replaces `tiers.NAME`. Send `definition` as a string
+containing a JSON object. A missing definition, a non-string argument or invalid JSON
+leaves the stored tier unchanged. The fields `use`, `effort` and `options` are optional.
+Include existing per-runtime records from `models use --tier NAME` to keep them.
+Both replacement and removal discard omitted records.
+Writes allow 32 effective tiers per host and 16 ordered options per tier. If a framework
+change exceeds the tier limit, `tiers ls` still lists all tiers and includes a
+`tier_limit_exceeded` entry in `data.warnings`. Each option requires
 `runtime` and `model` strings and accepts optional `provider` (ID only) and `effort`.
 `tiers role ROLE [TIER]` sets or clears `role_tiers.ROLE`. Reset or reassign references
 before removing a custom tier. `tiers rm NAME` deletes the record, restoring any framework
@@ -338,11 +344,18 @@ removal), `revision`, `pushed`, `remote_pushed` and `stale`. Reload after a succ
 
 For `lane` and `start`, an explicit tier takes precedence over a resolver result, then the
 configured role default, then the framework role default. With no options, existing per-runtime
-model settings apply. Otherwise `--runtime`, `--model` and `--provider` filter the list.
+model settings apply. Otherwise a fixed role runtime, `--runtime`, `--model` and
+`--provider` filter the list. Roles with runtime `none` cannot use ordered options
+or configured role defaults. Resuming, adopting or reparenting an existing session
+skips option selection and its account probes.
 The first installed, signed-in match on the target host wins. A custom provider also needs
 compatible metadata and a local key. Antigravity cannot report login status, so explicitly
 select it by runtime or model. Unlisted combinations fail with `invalid_value`, unavailable
 matches with `requirement_missing`. Explicit effort wins over option effort, then tier effort.
+The launch records the effective choice for both sessions and runners. A move preserves
+the selected model, effort and provider (including the runtime's own provider) unless
+explicitly overridden. Fields resolved from an option have source `tier-option:NAME`.
+The destination checks provider compatibility and its own key before accepting the move.
 
 ## 8.1 Structured transcripts
 

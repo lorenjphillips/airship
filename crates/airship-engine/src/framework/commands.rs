@@ -61,22 +61,17 @@ pub fn tier(framework: &Framework, config: &Value, name: &str) -> Result<Tier, E
     Ok(tier)
 }
 
-pub fn checked_order(framework: &Framework, config: &Value) -> Result<Vec<String>, ErrorRecord> {
+pub fn tier_listing(framework: &Framework, config: &Value) -> Value {
     let order = tier_order(framework, config);
+    let mut listing = json!({"default":framework.document["tiers"]["default"], "order":order, "tiers":tiers(framework,config), "role_tiers":role_tiers(framework,config)});
     if order.len() > airship_protocol::tiers::MAX_TIERS {
-        return Err(error(
-            "invalid_value",
-            "at most 32 tiers including framework defaults",
-        ));
+        listing["warnings"] = json!([{
+            "code":"tier_limit_exceeded",
+            "message":format!("{} effective tiers exceed the limit of 32", order.len()),
+            "hint":"Reset role references and remove unused custom tiers with airship tiers rm NAME."
+        }]);
     }
-    Ok(order)
-}
-
-pub fn tier_listing(framework: &Framework, config: &Value) -> Result<Value, ErrorRecord> {
-    let order = checked_order(framework, config)?;
-    Ok(
-        json!({"default":framework.document["tiers"]["default"], "order":order, "tiers":tiers(framework,config), "role_tiers":role_tiers(framework,config)}),
-    )
+    listing
 }
 
 pub fn tiers(framework: &Framework, config: &Value) -> Vec<Value> {

@@ -976,7 +976,12 @@ pub fn validate_invocation(
         return Err(ErrorRecord::usage("invalid invocation option type"));
     }
     for arg in spec.args {
-        let Some(value) = invocation.arguments.get(arg.name) else {
+        let value = invocation.arguments.get(arg.name);
+        if arg.kind == ArgType::Json && value.map_or(arg.required, |v| !v.is_string()) {
+            let message = format!("{} must be a string containing JSON", arg.name);
+            return Err(usage("invalid_value", message, None));
+        }
+        let Some(value) = value else {
             continue;
         };
         if arg.kind == ArgType::Bool {

@@ -854,7 +854,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: tiers.
 
 ## tiers set
 
-Add a tier or replace its config override (units propose changes)
+Add or replace a tier. Omitted records from 'models use --tier' are deleted (units propose changes)
 
 Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 
@@ -865,7 +865,7 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 
 ## tiers rm
 
-Remove a custom tier or restore a framework tier (units propose changes)
+Remove a custom tier or restore a framework tier. This deletes its 'models use --tier' records (units propose changes)
 
 Agent safe: false. Operator only: false. Internal: false. Output schema: config.
 

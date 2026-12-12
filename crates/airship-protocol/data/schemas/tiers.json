@@ -17,8 +17,8 @@
       }
     },
     "role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
+    "warnings": {"type":"array","items":{"type":"object"}},
     "tiers": {
-      "maxItems": 32,
       "type": "array",
       "items": {
         "$ref": "#/$defs/tier"
@@ -88,8 +88,8 @@
           }
         },
         "role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
+        "warnings": {"type":"array","items":{"type":"object"}},
         "tiers": {
-          "maxItems": 32,
           "type": "array",
           "items": {
             "$ref": "#/$defs/tier"

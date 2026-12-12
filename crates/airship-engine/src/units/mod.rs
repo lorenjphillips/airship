@@ -30,6 +30,8 @@ pub struct Inputs {
     pub window_source: Option<String>,
     pub model_source: Option<String>,
     pub effort_source: Option<String>,
+    #[serde(default)]
+    pub tier_option: bool,
     pub runtime_capabilities: BTreeSet<String>,
 }
 
@@ -59,6 +61,30 @@ pub struct Spec {
     pub launch: crate::runtimes::LaunchSpec,
     #[serde(default)]
     pub runner: Option<Runner>,
+}
+
+impl Spec {
+    pub fn resolve_provider(
+        &self,
+        config: &Value,
+        host: &str,
+        runtime: &str,
+        explicit: Option<&str>,
+    ) -> Option<String> {
+        let saved = self.launch.provider_id();
+        if self.inputs.tier_option && runtime == self.runtime && explicit.is_none() {
+            return saved.map(String::from);
+        }
+        crate::runtimes::providers::resolve_id(
+            config,
+            host,
+            runtime,
+            &self.role,
+            self.tier.as_deref(),
+            explicit,
+            saved,
+        )
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

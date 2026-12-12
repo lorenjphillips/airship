@@ -46,7 +46,6 @@
     },
     "role_tiers": {"type":"object","additionalProperties":{"type":"string"}},
     "tiers": {
-      "maxProperties": 32,
       "additionalProperties": {
         "type": "object",
         "properties": {

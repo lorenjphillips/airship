@@ -42,12 +42,19 @@ pub fn runs(action: &Value) -> Option<String> {
 
 pub fn validate(action: &Value) -> storage::Result<()> {
     let summary = action["summary"].as_str().unwrap_or_default();
-    let tier = action["change"]["Edit"]["key"]
+    let edit = &action["change"]["Edit"];
+    let summary_limit = if edit["key"]
         .as_str()
-        .is_some_and(|key| key.starts_with("tiers."));
+        .is_some_and(|key| key.starts_with("tiers."))
+    {
+        let quoted_bytes = 4 * edit["value"].to_string().len();
+        (400 + quoted_bytes).max(32768)
+    } else {
+        400
+    };
     if action["kind"] != KIND
         || summary.trim().is_empty()
-        || summary.chars().count() > if tier { 32768 } else { 400 }
+        || summary.chars().count() > summary_limit
         || summary.chars().any(invisible)
         || action.as_object().is_none_or(|fields| {
             fields

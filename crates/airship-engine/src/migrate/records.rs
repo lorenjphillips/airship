@@ -216,6 +216,7 @@ fn stopped(
             spec.optional("model_source")?,
         )?,
         effort_source: state.optional("effort_source")?,
+        tier_option: false,
         runtime_capabilities: BTreeSet::new(),
     };
     let prompt = spec.optional("prompt")?;

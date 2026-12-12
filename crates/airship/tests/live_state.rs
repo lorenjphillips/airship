@@ -430,14 +430,19 @@ fn tier_overrides_role_selection_and_brief() -> Result<(), Box<dyn std::error::E
             .ok_or("missing provider")?;
         assert_eq!(refused["error"]["code"], "requirement_missing");
         let auto = run(&["start", "probe", "--idle", "--cwd", cwd]);
+        assert_eq!(run(&["show", "probe"])["spec"]["tier_option"], true);
         assert_eq!(auto["unit"]["model"], "m-2");
         assert_eq!(auto["unit"]["effort"], "high");
+        assert_eq!(auto["resolved"]["sources"]["model"], "tier-option:review");
+        assert_eq!(auto["resolved"]["sources"]["effort"], "tier-option:review");
         let pin = run(&[
             "start", "other", "--idle", "--cwd", cwd, "--tier", "review", "--model", "m-3",
         ]);
         assert_eq!(pin["unit"]["runtime"], "stub");
         assert_eq!(pin["unit"]["effort"], "low");
         assert_eq!(pin["unit"]["model"], "m-3");
+        assert_eq!(pin["resolved"]["sources"]["model"], "explicit");
+        assert_eq!(pin["resolved"]["sources"]["effort"], "tier-option:review");
     }
     run(&["tiers", "role", "agent"]);
     run(&["tiers", "rm", "review"]);

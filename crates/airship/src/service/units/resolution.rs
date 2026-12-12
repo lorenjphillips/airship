@@ -29,7 +29,6 @@ pub(super) fn resolve(
     if let Some(failure) = &framework.failure {
         return Err(error(&failure.code, &failure.message));
     }
-    tiers::checked_order(&framework, &config)?;
     let requested = text(invocation, "role");
     let role = framework.roles.get(requested);
     if role.is_none() && !["agent", "lane", "orchestrator"].contains(&requested) {
@@ -265,13 +264,18 @@ pub(super) fn resolve(
         .as_deref()
         .map(|name| tiers::tier(&framework, &config, name))
         .transpose()?;
-    let selected = super::super::tiers::select(
-        invocation,
-        &config,
-        tier.as_deref(),
-        runtimes,
-        &authority.launcher,
-    )?;
+    let selected = if option(invocation, "resume").is_some() {
+        None
+    } else {
+        super::super::tiers::select(
+            invocation,
+            &config,
+            tier.as_deref(),
+            role.and_then(|role| role.runtime.as_deref()),
+            runtimes,
+            &authority.launcher,
+        )?
+    };
     let runtime = selected
         .as_ref()
         .map_or(runtime, |item| item.runtime.clone());
@@ -304,11 +308,6 @@ pub(super) fn resolve(
     );
     let provider = if let Some(id) = provider_id {
         let adapter = runtimes.get(&runtime).map(|runtime| runtime.read_adapter());
-        let config = airship_engine::config::document::Document::load(home)?.resolved(
-            Some(host),
-            "",
-            home,
-        )?;
         Some(airship_engine::runtimes::providers::launch_metadata(
             &config, adapter, &id,
         )?)
@@ -316,13 +315,6 @@ pub(super) fn resolve(
         None
     };
     let mut model_config = raw.clone();
-    if let (Some(item), Some(name)) = (&selected, &tier) {
-        let record = &mut model_config["hosts"][host]["tiers"][name][&runtime];
-        record["model"] = json!(item.model);
-        if let Some(effort) = &item.effort {
-            record["effort"] = json!(effort);
-        }
-    }
     if provider.is_some() {
         if let Some(models) = model_config["models"][&runtime].as_object_mut() {
             models.remove("windows");
@@ -332,8 +324,10 @@ pub(super) fn resolve(
         }
     }
     let overrides = airship_engine::config::models::Overrides {
-        model: option(invocation, "model"),
-        effort: option(invocation, "effort"),
+        model: option(invocation, "model")
+            .or_else(|| selected.as_ref().map(|item| item.model.clone())),
+        effort: option(invocation, "effort")
+            .or_else(|| selected.as_ref().and_then(|item| item.effort.clone())),
         context: option(invocation, "ctx_limit")
             .as_deref()
             .map(airship_engine::config::models::Limit::parse)
@@ -368,9 +362,8 @@ pub(super) fn resolve(
                     host_config["models"][&runtime]["default"]["effort"].as_str(),
                     tier.as_ref()
                         .and_then(|tier| raw["tiers"][tier][&runtime]["effort"].as_str()),
-                    tier.as_ref().and_then(|tier| {
-                        model_config["hosts"][host]["tiers"][tier][&runtime]["effort"].as_str()
-                    }),
+                    tier.as_ref()
+                        .and_then(|tier| host_config["tiers"][tier][&runtime]["effort"].as_str()),
                 ]
                 .into_iter()
                 .flatten()
@@ -388,13 +381,24 @@ pub(super) fn resolve(
     )?;
     let model = resolution.saved.model;
     let effort = resolution.saved.effort;
+    let source = |field: &str, fallback: String| {
+        if let Some(name) = &tier
+            && selected.is_some()
+            && !invocation.arguments.contains_key(field)
+        {
+            format!("tier-option:{name}")
+        } else {
+            fallback
+        }
+    };
     let inputs = units::Inputs {
         ctx_limit: resolution.context_limit,
         ctx_window: resolution.window,
         ctx_limit_source: resolution.saved.context_source,
         window_source: Some(resolution.window_source),
-        model_source: Some(resolution.saved.model_source),
-        effort_source: Some(resolution.saved.effort_source),
+        model_source: Some(source("model", resolution.saved.model_source)),
+        effort_source: Some(source("effort", resolution.saved.effort_source)),
+        tier_option: selected.is_some(),
         runtime_capabilities: runtimes
             .get(&runtime)
             .map(|runtime| runtime.capabilities())
@@ -536,7 +540,7 @@ pub(super) fn resolve(
             directory: entry.directory.display().to_string(),
             login_shell,
             failure,
-            specification: json!({"role":requested,"kind":kind,"ref":text(invocation,"ref"),"flags":invocation.arguments,"vars":resolved["vars"],"runtime":runtime,"model":model,"effort":effort,"tier":tier,"tier_option":selected.is_some(),"ctx_limit":null,"weight":option(invocation,"weight"),"settings":framework.values,"framework":framework.identity,"repo":resolved["repo"],"branch":resolved["branch"],"base":resolved["base"]}),
+            specification: json!({"role":requested,"kind":kind,"ref":text(invocation,"ref"),"flags":invocation.arguments,"vars":resolved["vars"],"runtime":runtime,"model":model,"effort":effort,"tier":tier,"ctx_limit":null,"weight":option(invocation,"weight"),"settings":framework.values,"framework":framework.identity,"repo":resolved["repo"],"branch":resolved["branch"],"base":resolved["base"]}),
         })
     } else {
         None
