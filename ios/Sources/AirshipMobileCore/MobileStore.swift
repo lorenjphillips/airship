@@ -48,7 +48,9 @@ public final class MobileStore {
     public private(set) var notices: [String] = []
     public private(set) var outputs: [UnitReference: PeekData] = [:]
     public private(set) var outputErrors: [UnitReference: MobileError] = [:]
-    public private(set) var loadingOutputs: Set<UnitReference> = []
+    public var loadingOutputs: Set<UnitReference> { reads.loading }
+    public private(set) var capabilities: Set<MobileCapability> = []
+    private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
     public private(set) var drafts: [WriteKey: String] = [:]
     public private(set) var isWriting = false
@@ -63,7 +65,10 @@ public final class MobileStore {
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var selectedUnit: UnitReference?
     @ObservationIgnored private var selectedOutputOwner: UUID?
-    @ObservationIgnored private var outputTickets: [UnitReference: UUID] = [:]
+    private enum ReadKind { case peek }
+    private typealias Reads = ReadCoordinator<ReadKind, UnitReference>
+    private let reads = Reads()
+    @ObservationIgnored private var recentOutputs: [UnitReference] = []
     @ObservationIgnored private var acknowledgedAnswers: Set<DecisionReference> = []
 
     public init(credentials: any CredentialStore, automaticallyPoll: Bool = true,
@@ -203,11 +208,28 @@ public final class MobileStore {
         let snapshot = await Self.snapshot(client)
         guard generation == ticket, !Task.isCancelled, isForeground else { return }
         apply(snapshot)
-        if let selectedUnit { await loadOutput(selectedUnit) }
+        if let selectedUnit { _ = requestOutput(selectedUnit) }
+    }
+
+    public func availability(of feature: MobileCapability, on hostID: String? = nil) -> Availability {
+        if phase == .connecting { return .loading }
+        guard capabilities.contains(feature) else { return .unsupported }
+        guard isForeground, phase == .online else { return .stale }
+        if let hostID, host(hostID)?.acceptsWrites != true { return .stale }
+        return .available
+    }
+
+    public func outputAvailability(_ target: UnitReference) -> Availability {
+        guard unit(target) != nil else { return .unsupported }
+        guard phase == .online, host(target.host)?.acceptsWrites == true else { return .stale }
+        if loadingOutputs.contains(target) { return .loading }
+        if staleOutputs.contains(target) || outputErrors[target] != nil { return .stale }
+        return outputs[target] == nil ? .idle : .available
     }
 
     public func selectUnit(_ target: UnitReference, owner: UUID) async {
         guard isEstablished, isForeground, !Task.isCancelled else { return }
+        if let old = selectedUnit, old != target { cancelOutput(old) }
         selectedUnit = target
         selectedOutputOwner = owner
         await loadOutput(target)
@@ -217,28 +239,52 @@ public final class MobileStore {
         if selectedUnit == target, selectedOutputOwner == owner {
             selectedUnit = nil
             selectedOutputOwner = nil
+            cancelOutput(target)
         }
     }
 
+    public func cancelOutput(_ target: UnitReference) {
+        reads.cancel(host: target.host, kind: .peek, request: target)
+    }
+
     public func loadOutput(_ target: UnitReference) async {
-        guard isEstablished, isForeground, let client, unit(target) != nil, !loadingOutputs.contains(target) else { return }
-        let ticket = generation, outputTicket = UUID()
-        outputTickets[target] = outputTicket
-        loadingOutputs.insert(target)
-        defer {
-            if generation == ticket, outputTickets[target] == outputTicket {
-                loadingOutputs.remove(target)
-                outputTickets[target] = nil
+        if let ticket = requestOutput(target) { await reads.wait(for: ticket) }
+    }
+
+    private func requestOutput(_ target: UnitReference) -> Reads.Ticket? {
+        guard isEstablished, isForeground, phase == .online, let client, !Task.isCancelled,
+              host(target.host)?.acceptsWrites == true, unit(target) != nil else { return nil }
+        let current = generation
+        let ticket = reads.start(host: target.host, kind: .peek, request: target) { [weak self] in
+            let result = await Self.capture { try await client.peek(target) }
+            guard let self, !Task.isCancelled, self.generation == current, self.unit(target) != nil else { return }
+            self.retainOutput(target)
+            switch result {
+            case .success(let output):
+                self.outputs[target] = output.value
+                self.staleOutputs.remove(target)
+                self.outputErrors[target] = output.partial.map {
+                    MobileError(.server, $0.message ?? "Output is incomplete", hint: $0.hint, code: $0.code)
+                }
+            case .failure(let error):
+                self.outputErrors[target] = error
             }
         }
-        do {
-            let output = try await client.peek(target)
-            guard generation == ticket, outputTickets[target] == outputTicket, !Task.isCancelled, unit(target) != nil else { return }
-            outputs[target] = output.value
-            outputErrors[target] = nil
-        } catch {
-            guard generation == ticket, outputTickets[target] == outputTicket, !Task.isCancelled, unit(target) != nil else { return }
-            outputErrors[target] = error as? MobileError ?? MobileError(.offline, "Output unavailable")
+        if ticket == nil {
+            retainOutput(target)
+            outputErrors[target] = MobileError(.server, "Other reads are in progress. Refresh again shortly.")
+        }
+        return ticket
+    }
+
+    private func retainOutput(_ target: UnitReference) {
+        recentOutputs.removeAll { $0 == target }
+        recentOutputs.append(target)
+        if recentOutputs.count > 8 {
+            let oldest = recentOutputs.removeFirst()
+            outputs[oldest] = nil
+            outputErrors[oldest] = nil
+            staleOutputs.remove(oldest)
         }
     }
 
@@ -318,8 +364,8 @@ public final class MobileStore {
         client?.cancel()
         client = nil
         isRefreshing = false
-        loadingOutputs = []
-        outputTickets = [:]
+        reads.cancelAll()
+        staleOutputs = Set(outputs.keys)
         for (key, value) in writeStates where value == .sending { writeStates[key] = .uncertain(.uncertain) }
         isWriting = false
     }
@@ -332,6 +378,9 @@ public final class MobileStore {
         inboxError = nil
         inboxHostErrors = [:]
         notices = []
+        capabilities = []
+        recentOutputs = []
+        staleOutputs = []
         outputs = [:]
         outputErrors = [:]
         writeStates = [:]
@@ -375,6 +424,7 @@ public final class MobileStore {
         notices = []
         switch snapshot.status {
         case .success(let result):
+            capabilities = result.capabilities
             let incoming = result.value.hosts ?? []
             let failures = result.partial?.details?.hosts
             var updated = incoming.map { row in
@@ -400,12 +450,20 @@ public final class MobileStore {
                 }
             }
             if updated != hosts { directory = SessionDirectory(updated) }
+            for target in loadingOutputs where unit(target) == nil || host(target.host)?.acceptsWrites != true {
+                cancelOutput(target)
+            }
+            for target in outputs.keys where unit(target) == nil || host(target.host)?.acceptsWrites != true {
+                staleOutputs.insert(target)
+            }
             phase = .online
             statusError = nil
             lastUpdated = Date()
             notices += result.warnings.compactMap(\.message)
             if let partial = result.partial { notices.append(partial.message ?? "Some hosts are unavailable.") }
         case .failure(let issue):
+            reads.cancelAll()
+            staleOutputs = Set(outputs.keys)
             phase = .offline
             statusError = issue
         }

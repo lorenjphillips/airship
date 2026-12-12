@@ -39,6 +39,13 @@ public struct WireWarning: Codable, Equatable, Sendable {
     public var hint: String?
 }
 
+public enum MobileCapability: String, Codable, Sendable {
+    case conversationSend = "conversation-send"
+    case dialogRead = "dialog-read"
+    case dialogReply = "dialog-reply"
+    case transcript
+}
+
 public struct Envelope<Payload: Codable & Sendable>: Codable, Sendable {
     public var schema: String?
     public var ok: Bool?
@@ -47,6 +54,7 @@ public struct Envelope<Payload: Codable & Sendable>: Codable, Sendable {
     public var data: Payload?
     public var error: WireError?
     public var warnings: [WireWarning]?
+    public var mobile_capabilities: [MobileCapability]?
 }
 
 public struct StatusData: Codable, Equatable, Sendable {

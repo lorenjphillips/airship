@@ -1,0 +1,188 @@
+import Foundation
+@testable import AirshipMobileCore
+
+@MainActor
+final class CompanionTests {
+    private let origin = "https://controller.example"
+    private let token = "fixture-secret"
+
+    func testCapabilities() async throws {
+        let groups = LockedBox<String?>(#"["transcript","future",7,null,"transcript","dialog-read"]"#)
+        let offline = LockedBox(false)
+        let first = RecordingTransport { request in
+            if offline.get() { throw URLError(.timedOut) }
+            guard request.url?.lastPathComponent == "status" else {
+                return reply(request, payload: decisionsFixture, groups: #"["dialog-reply"]"#)
+            }
+            return reply(request, payload: statusFixture, groups: groups.get())
+        }
+        let legacy = GatedTransport()
+        let factory = TransportQueue([first, legacy])
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { factory.next() })
+        await store.connect(serverURL: origin, token: token)
+        try expectEqual(store.capabilities, [.transcript, .dialogRead])
+        try expectEqual(store.availability(of: .dialogReply), .unsupported)
+        try expectEqual(store.availability(of: .dialogRead, on: "workshop"), .available)
+        offline.set(true)
+        await store.refresh()
+        try expectEqual(store.availability(of: .dialogRead), .stale)
+        offline.set(false)
+        for value in [nil, "{}", "null", #"["future"]"#, "[]"] {
+            groups.set(value)
+            await store.refresh()
+            try expectEqual(store.availability(of: .transcript), .unsupported)
+            try expectTrue(store.capabilities.isEmpty)
+            try expectEqual(store.phase, .online)
+        }
+        groups.set(#"["conversation-send"]"#)
+        await store.refresh()
+        try expectEqual(store.capabilities, [.conversationSend])
+        await legacy.hold("status")
+        let replacement = Task { await store.connect(serverURL: "https://other.example", token: "other-secret") }
+        await legacy.waitFor("status")
+        try expectTrue(store.capabilities.isEmpty)
+        try expectEqual(store.availability(of: .conversationSend), .loading)
+        try await legacy.release("status")
+        await replacement.value
+        try expectEqual(store.availability(of: .conversationSend), .unsupported)
+        try expectTrue(store.canSend(try UnitReference(host: "workshop", unit: "planner")))
+        store.disconnect()
+    }
+
+    func testPartialRedaction() async throws {
+        let transport = RecordingTransport { request in
+            let failure = #"{"code":"fixture-secret","message":"No fixture-secret","hint":"Check fixture-secret"}"#
+            let partial = #"{"kind":"partial","message":"fixture-secret","details":{"inspect":"fixture-secret","hosts":{"box-b":\#(failure)}}}"#
+            if request.url?.lastPathComponent == "status" {
+                return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true},{"id":"box-b","error":\#(failure)}]}"#,
+                             ok: false, error: partial, groups: #"["transcript"]"#, warnings: "[\(failure)]")
+            }
+            return reply(request, payload: decisionsFixture, ok: false, error: partial)
+        }
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
+        await store.connect(serverURL: origin, token: token)
+        try expectEqual(store.availability(of: .transcript, on: "box-b"), .stale)
+        try expectEqual(store.availability(of: .transcript, on: "workshop"), .available)
+        try expectEqual(store.host("box-b")?.error?.message, "No <redacted>")
+        try expectEqual(store.inboxIssue(on: "box-b")?.code, "<redacted>")
+        try expectEqual(store.inboxIssue(on: "box-b")?.hint, "Check <redacted>")
+        try expectEqual(store.decisions.count, 1)
+        try expectFalse(store.notices.joined().contains(token))
+        try expectTrue(store.notices.contains("No <redacted>"))
+        store.disconnect()
+    }
+
+    func testValidationAndReplay() async throws {
+        for payload in ["{}", "null", #"{"hosts":"bad"}"#] {
+            let transport = RecordingTransport { reply($0, payload: payload, groups: #"["transcript"]"#) }
+            do {
+                _ = try await ClientTests().client(transport).status()
+                try fail("Missing host list was accepted")
+            } catch let issue as MobileError { try expectEqual(issue.kind, .invalidResponse) }
+        }
+        let unit = try UnitReference(host: "workshop", unit: "planner")
+        let decision = try DecisionReference(host: "workshop", decisionID: "d-123456abcdef")
+        let first = RecordingTransport { request in
+            guard request.httpMethod == "POST" else { return statusReply(request) }
+            return reply(request, payload: #"{"result":"queued"}"#, error: #"{"kind":"unreachable"}"#)
+        }
+        let resumed = RecordingTransport()
+        let factory = TransportQueue([first, resumed])
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { factory.next() })
+        await store.connect(serverURL: origin, token: token)
+        try expectFalse(await store.send(to: unit, text: "Once"))
+        try expectTrue(store.writeStates[.send(unit)]?.isUncertain == true)
+        store.setForeground(false)
+        try expectFalse(await store.answer(decision, text: "Paused"))
+        try expectFalse(await store.send(to: unit, text: "Paused"))
+        try expectEqual(await first.requests.filter { $0.httpMethod == "POST" }.count, 1)
+        store.setForeground(true)
+        try await eventually { store.phase == .online }
+        try expectFalse(await store.send(to: unit, text: "Once"))
+        try expectTrue(await resumed.requests.allSatisfy { $0.httpMethod == "GET" })
+        store.disconnect()
+    }
+
+    func testIndependentReads() async throws {
+        let gate = GatedTransport()
+        await gate.hold("peek")
+        let transport = RecordingTransport { request in
+            switch request.url?.lastPathComponent {
+            case "status":
+                let hosts = #"{"hosts":[{"id":"workshop","reachable":true,"units":[{"name":"planner"}]},{"id":"box-b","reachable":true,"units":[{"name":"planner"}]}]}"#
+                return reply(request, payload: hosts)
+            case "peek" where request.url?.query == "target=workshop%3Aplanner":
+                return try await gate.data(for: request)
+            default: return statusReply(request)
+            }
+        }
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
+        await store.connect(serverURL: origin, token: token)
+        let first = try UnitReference(host: "workshop", unit: "planner")
+        let second = try UnitReference(host: "box-b", unit: "planner")
+        try expectEqual(store.outputAvailability(first), .idle)
+        let selection = Task { await store.selectUnit(first, owner: UUID()) }
+        await gate.waitFor("peek")
+        try expectEqual(store.outputAvailability(first), .loading)
+        let joined = LockedBox(false)
+        let duplicate = Task {
+            joined.set(true)
+            await store.loadOutput(first)
+        }
+        try await eventually { joined.get() }
+        await store.loadOutput(second)
+        try expectEqual(store.outputAvailability(second), .available)
+        await store.refresh()
+        try expectFalse(store.isRefreshing)
+        try expectEqual(store.loadingOutputs, [first])
+        try expectEqual(await transport.requests.filter { $0.url?.lastPathComponent == "peek" }.count, 2)
+        duplicate.cancel()
+        await duplicate.value
+        try expectEqual(store.loadingOutputs, [first])
+        try await gate.release("peek", payload: #"{"lines":["First host"]}"#)
+        await selection.value
+        try expectEqual(store.outputs[first]?.lines, ["First host"])
+        try expectEqual(store.outputs[second]?.lines, ["Recent output"])
+        store.disconnect()
+    }
+
+    func testReadBounds() async throws {
+        let reads = ReadCoordinator<String, String>()
+        var completed: [String] = []
+        let first = try require(reads.start(host: "box-a", kind: "output", request: "one") { completed.append("one") })
+        let same = reads.start(host: "box-a", kind: "output", request: "one") { completed.append("duplicate") }
+        try expectEqual(first, same)
+        let other = try require(reads.start(host: "box-a", kind: "details", request: "two") { completed.append("two") })
+        try expectNil(reads.start(host: "box-b", kind: "output", request: "three") { completed.append("three") })
+        let latest = try require(reads.start(host: "box-a", kind: "output", request: "four") { completed.append("four") })
+        try expectEqual(reads.loading, ["two", "four"])
+        await reads.wait(for: latest)
+        await reads.wait(for: other)
+        try expectEqual(completed.sorted(), ["four", "two"])
+        try expectTrue(reads.loading.isEmpty)
+    }
+
+    func testOutputRetention() async throws {
+        let failing = LockedBox(false)
+        let transport = RecordingTransport { request in
+            if request.url?.lastPathComponent == "status" {
+                let units = (0..<9).map { #"{"name":"unit-\#($0)"}"# }.joined(separator: ",")
+                return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true,"units":[\#(units)]}]}"#)
+            }
+            if failing.get() { throw URLError(.timedOut) }
+            return statusReply(request)
+        }
+        let store = MobileStore(credentials: MemoryCredentials(), automaticallyPoll: false, transportFactory: { transport })
+        await store.connect(serverURL: origin, token: token)
+        let units = try (0..<9).map { try UnitReference(host: "workshop", unit: "unit-\($0)") }
+        for unit in units { await store.loadOutput(unit) }
+        try expectEqual(store.outputs.count, 8)
+        try expectNil(store.outputs[units[0]])
+        failing.set(true)
+        await store.loadOutput(units[8])
+        try expectEqual(store.outputs[units[8]]?.lines, ["Recent output"])
+        try expectEqual(store.outputAvailability(units[8]), .stale)
+        store.disconnect()
+        try expectTrue(store.outputs.isEmpty)
+    }
+}

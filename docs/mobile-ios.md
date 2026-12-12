@@ -105,6 +105,13 @@ disable answers until the inbox is current again. Partial inbox reads use the br
 successful hosts remain usable. If those host identities are unavailable, answers pause
 for the whole inbox until a complete read succeeds.
 
+The top-level `mobile_capabilities` array on a status envelope advertises optional
+bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply` and
+`transcript`. The app currently sends only the five requests below. Missing, malformed
+or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
+previous set, including on partial reads. Core marks availability stale while offline,
+paused or missing a current host, and clears the set when changing connections.
+
 | Request | Existing command behind the bridge |
 |---|---|
 | `GET /v1/status` | `status --host all` |
@@ -135,8 +142,13 @@ write clears a draft only if its UTF-8 bytes still match the submitted text. Fai
 unconfirmed writes preserve it. Disconnect or connection replacement discards drafts and
 feedback; drafts are never saved to disk.
 
-Status and decisions are polled about every five seconds while active; the visible
-session's recent output follows the same cadence. Backgrounding cancels polling and
+Status and decisions are polled about every five seconds while active. Refresh schedules
+the visible session's recent output independently so a slow peek cannot stall polling.
+Core allows two on-demand reads at once, leaving room for status and decisions on the
+four-connection session. A host has one slot per read kind. Identical requests share work,
+and a new target in that slot cancels the old read. The last eight output results or
+errors stay in memory. A failed read retains the previous output and marks it stale.
+Backgrounding cancels polling and
 in-flight networking, marks pending writes unconfirmed, and covers the UI for the app
 switcher. Foregrounding creates a new session and refreshes reads. Connection generations
 prevent late completions from crossing disconnect/reconnect boundaries. A read begun
