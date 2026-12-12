@@ -11,6 +11,8 @@ pub const MOBILE_GROUPS: &[&str] = &[
     "dialog-reply",
     "launch-read",
     "transcript",
+    "usage",
+    "providers",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

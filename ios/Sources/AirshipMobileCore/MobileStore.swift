@@ -1,38 +1,6 @@
 import Foundation
 import Observation
 
-public enum ConnectionPhase: Equatable, Sendable {
-    case disconnected, connecting, online, offline, paused
-    public var label: String {
-        switch self {
-        case .disconnected: return "Disconnected"
-        case .connecting: return "Connecting"
-        case .online: return "Connected"
-        case .offline: return "Offline"
-        case .paused: return "Paused"
-        }
-    }
-}
-
-public enum WriteKey: Hashable, Sendable {
-    case send(ConversationReference), answer(DecisionReference)
-
-    func unconfirmed(_ issue: MobileError = .uncertain) -> WriteState {
-        guard case .send(let conversation) = self,
-              issue.hint == MobileError.uncertain.hint || issue.hint?.isEmpty != false else { return .uncertain(issue) }
-        let hint = "Check Recent output and the queue on your computer for \(conversation.label) before sending again."
-        return .uncertain(MobileError(.uncertainWrite, issue.message, hint: hint, code: issue.code))
-    }
-}
-
-public enum WriteState: Equatable, Sendable {
-    case sending, succeeded(String), failed(MobileError), uncertain(MobileError)
-    public var error: MobileError? {
-        switch self { case .failed(let error), .uncertain(let error): return error; default: return nil }
-    }
-    public var isUncertain: Bool { if case .uncertain = self { return true }; return false }
-}
-
 @MainActor @Observable
 public final class MobileStore {
     public private(set) var phase = ConnectionPhase.disconnected
@@ -66,7 +34,12 @@ public final class MobileStore {
         }
         return errors
     }
-    public var loadingOutputs: Set<UnitReference> { reads.loading }
+    public var loadingOutputs: Set<UnitReference> {
+        Set(reads.loading.compactMap {
+            if case .peek(let target) = $0 { return target }
+            return nil
+        })
+    }
     public private(set) var capabilities: Set<MobileCapability> = []
     private var staleOutputs: Set<UnitReference> = []
     public private(set) var writeStates: [WriteKey: WriteState] = [:]
@@ -84,8 +57,11 @@ public final class MobileStore {
     @ObservationIgnored private var polling: Task<Void, Never>?
     @ObservationIgnored private var selectedUnit: UnitReference?
     @ObservationIgnored private var selectedOutputOwner: UUID?
-    private enum ReadKind { case peek }
-    private typealias Reads = ReadCoordinator<ReadKind, UnitReference>
+    private enum ReadKind { case peek, report }
+    private enum Read: Hashable { case peek(UnitReference), report(String) }
+    public private(set) var reports: [String: UsageReport] = [:]
+    @ObservationIgnored private var recentReports: [String] = []
+    private typealias Reads = ReadCoordinator<ReadKind, Read>
     private let reads = Reads()
     @ObservationIgnored private var recentOutputs: [UnitReference] = []
     @ObservationIgnored private var acknowledgedAnswers: Set<DecisionReference> = []
@@ -238,6 +214,50 @@ public final class MobileStore {
         return .available
     }
 
+    public var reportHosts: [String] {
+        hosts.compactMap(\.id).filter { validHost($0) && host($0) != nil }
+    }
+
+    public var reportFeatures: Set<MobileCapability> { capabilities.intersection([.usage, .providers]) }
+
+    public func canRefreshReport(_ id: String) -> Bool {
+        guard !reportFeatures.isEmpty, phase == .online, host(id)?.acceptsWrites == true else { return false }
+        return !reads.isFull && !reads.loading.contains(.report(id))
+    }
+
+    public func reportAvailability(_ id: String) -> Availability {
+        if phase == .connecting { return .loading }
+        guard !reportFeatures.isEmpty else { return .unsupported }
+        guard phase == .online, host(id)?.acceptsWrites == true else { return .stale }
+        if reads.loading.contains(.report(id)) { return .loading }
+        return reports[id] == nil ? .idle : .available
+    }
+
+    public func refreshReport(_ id: String) async {
+        guard isEstablished, isForeground, !Task.isCancelled, let client, validHost(id),
+              phase == .online, host(id)?.acceptsWrites == true else { return }
+        let parts = ReportPart.allCases.filter { capabilities.contains($0.feature) }
+        guard !parts.isEmpty else { return }
+        let current = generation
+        let ticket = reads.start(host: id, kind: .report, request: .report(id)) { [weak self] in
+            for part in parts {
+                guard !Task.isCancelled else { return }
+                let result = try? await client.request(.report(part, host: id))
+                guard let self, !Task.isCancelled, self.generation == current,
+                      self.availability(of: part.feature, on: id) == .available else { return }
+                self.recentReports.removeAll { $0 == id }
+                self.recentReports.append(id)
+                if self.recentReports.count > 4 { self.reports[self.recentReports.removeFirst()] = nil }
+                self.reports[id, default: UsageReport()].update(part, result)
+            }
+        }
+        if let ticket { await reads.wait(for: ticket) }
+    }
+
+    private func invalidateReports() {
+        for id in reports.keys { reports[id]?.invalidate() }
+    }
+
     public func outputAvailability(_ target: UnitReference) -> Availability {
         guard unit(target) != nil else { return .unsupported }
         guard phase == .online, host(target.host)?.acceptsWrites == true else { return .stale }
@@ -269,7 +289,7 @@ public final class MobileStore {
     }
 
     public func cancelOutput(_ target: UnitReference) {
-        reads.cancel(host: target.host, kind: .peek, request: target)
+        reads.cancel(host: target.host, kind: .peek, request: .peek(target))
     }
 
     public func loadOutput(_ target: UnitReference) async {
@@ -283,7 +303,7 @@ public final class MobileStore {
             return nil
         }
         let current = generation
-        let ticket = reads.start(host: target.host, kind: .peek, request: target, scheduled: scheduled) { [weak self] in
+        let ticket = reads.start(host: target.host, kind: .peek, request: .peek(target), scheduled: scheduled) { [weak self] in
             let result = await Self.capture { try await client.peek(target) }
             guard let self, !Task.isCancelled, self.generation == current, self.unit(target) != nil else { return }
             self.refusedOutput = nil
@@ -407,6 +427,7 @@ public final class MobileStore {
         client = nil
         isRefreshing = false
         reads.cancelAll()
+        invalidateReports()
         staleOutputs = Set(outputs.keys)
         for (key, value) in writeStates where value == .sending { writeStates[key] = key.unconfirmed() }
         isWriting = false
@@ -421,6 +442,8 @@ public final class MobileStore {
         inboxHostErrors = [:]
         notices = []
         capabilities = []
+        reports = [:]
+        recentReports = []
         recentOutputs = []
         staleOutputs = []
         outputs = [:]
@@ -468,6 +491,11 @@ public final class MobileStore {
         refusedOutput = nil
         switch snapshot.status {
         case .success(let result):
+            if reportFeatures != result.capabilities.intersection([.usage, .providers]) {
+                reports = [:]
+                recentReports = []
+                for case .report(let id) in reads.loading { reads.cancel(host: id, kind: .report, request: .report(id)) }
+            }
             capabilities = result.capabilities
             let incoming = result.value.hosts ?? []
             let failures = result.partial?.details?.hosts
@@ -509,6 +537,10 @@ public final class MobileStore {
                 guard case .send(let source) = key, state != .sending, !state.isUncertain else { return true }
                 return drafts[key] != nil || conversation(for: source.target) == source
             }
+            for case .report(let id) in reads.loading where host(id)?.acceptsWrites != true {
+                reads.cancel(host: id, kind: .report, request: .report(id))
+            }
+            for id in reports.keys where host(id)?.acceptsWrites != true { reports[id]?.invalidate() }
             for target in loadingOutputs where unit(target) == nil || host(target.host)?.acceptsWrites != true {
                 cancelOutput(target)
             }
@@ -522,6 +554,7 @@ public final class MobileStore {
             if let partial = result.partial { notices.append(partial.message ?? "Some hosts are unavailable.") }
         case .failure(let issue):
             reads.cancelAll()
+            invalidateReports()
             staleOutputs = Set(outputs.keys)
             takeover = nil
             phase = .offline

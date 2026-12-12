@@ -1,3 +1,4 @@
+mod reports;
 mod send;
 mod transcript;
 
@@ -187,6 +188,7 @@ fn authorize(request: &Request, origin: &str, port: u16, token: &str) -> Result<
 pub(super) struct Route {
     pub invocation: Invocation,
     pub stream: bool,
+    pub report: bool,
 }
 fn target(value: &str) -> Result<(), Failure> {
     let (host, name) = value.split_once(':').ok_or_else(|| Failure::refused(400))?;
@@ -231,6 +233,7 @@ enum Operation {
     Send,
     ConversationSend,
     Answer,
+    Report(CommandId),
 }
 
 #[derive(Clone, Copy)]
@@ -299,13 +302,9 @@ pub(super) struct Routes {
 
 impl Routes {
     pub(super) fn from_plan(plan: &Value) -> Result<Self, ErrorRecord> {
-        Self::select(ENDPOINTS, plan.get("requested_groups"))
-    }
-
-    fn select(implemented: &[Endpoint], requested: Option<&Value>) -> Result<Self, ErrorRecord> {
         let invalid = || super::error("invalid_value", "invalid mobile feature group");
         let mut enabled = BTreeSet::new();
-        if let Some(groups) = requested {
+        if let Some(groups) = plan.get("requested_groups") {
             for value in groups.as_array().ok_or_else(invalid)? {
                 let group = value
                     .as_str()
@@ -314,8 +313,9 @@ impl Routes {
                 enabled.insert(group);
             }
         }
-        let endpoints: Vec<_> = implemented
+        let endpoints: Vec<_> = ENDPOINTS
             .iter()
+            .chain(reports::ENDPOINTS)
             .copied()
             .filter(|endpoint| endpoint.group.is_none_or(|group| enabled.contains(group)))
             .collect();
@@ -384,6 +384,10 @@ impl Routes {
                 options.insert("host".into(), json!(host));
                 (CommandId::AccountsLs, json!({}), false)
             }
+            (Operation::Report(command), Some(query)) => {
+                options.insert("host".into(), json!(reports::host(query)?));
+                (command, json!({}), false)
+            }
             (Operation::Peek, Some(query)) => {
                 let value = query
                     .strip_prefix("target=")
@@ -445,6 +449,7 @@ impl Routes {
                 options,
             },
             stream,
+            report: matches!(operation, Operation::Report(_)),
         })
     }
 }
@@ -531,7 +536,7 @@ mod tests {
             .route(request)
     }
     const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
-    fn request(method: &str, target: &str, body: &str) -> Request {
+    pub(super) fn request(method: &str, target: &str, body: &str) -> Request {
         Request {
             method: method.into(),
             target: target.into(),

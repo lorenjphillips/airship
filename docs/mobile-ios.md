@@ -2,7 +2,7 @@
 
 `ios/AirshipMobile.xcodeproj` is a small native SwiftUI client for an existing Airship
 controller. It supports connecting, grouped session search, host status, recent output, queued messages,
-individual decision answers, and disconnect. It includes an interactive, service-free demo.
+individual decision answers, host usage, BYOM availability and disconnect. It includes an interactive, service-free demo.
 The [parity audit](#phone-parity-and-scope) and [ordered plan](#ordered-implementation-plan)
 distinguish available features from planned work.
 
@@ -108,8 +108,8 @@ successful hosts remain usable. If those host identities are unavailable, answer
 for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
-bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply` and
-`transcript`. The app uses the requests below. Missing, malformed
+bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
+`transcript`, `usage` and `providers`. Missing, malformed
 or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -134,6 +134,29 @@ Commands, finished sessions and active moves are read-only. Select **Take over**
 before composing in a live lane, runner or child session. This unlocks the composer
 for that conversation only. It does not stop automation. Leaving the session,
 losing connectivity or backgrounding the app resets takeover.
+
+### Usage and BYOM
+
+The Usage tab uses the [optional host reads](mobile.md#request-contract) when a host is
+selected or becomes reachable, including after the app resumes. **Refresh this host**
+requests the readings again. Enable `usage`, `providers` or both. These groups have their
+own narrow projections so they work independently of launch permissions. The demo shows
+a limit window, a signed-out account, a configured model and a missing key on Workshop.
+Check large text, VoiceOver percentages and host switching during refresh in Xcode.
+
+Each refresh uses one on-demand slot and reads enabled sections in sequence.
+Core verifies the envelope host, keeps up to four hosts in memory and labels partial or
+failed sections. A failed section keeps its previous data. Status polling never requests
+reports. Disconnect and changes to report permissions clear the cache.
+
+Account snapshots supply plan limits. Never sum percentages or infer a plan from retained
+tokens. The clock marks observations older than 15 minutes or over one minute ahead stale.
+Missing readings and elapsed resets have no current percentage. Token totals can include
+work before a move or resume. BYOM lists visible model IDs from installed runtimes by
+account and provider ID. A key on the host does not prove that the endpoint will accept it.
+Repair sign-in and keys on the owning computer.
+
+### Requests and delivery
 
 Every request carries `Authorization: Bearer …`. Requests use an ephemeral session with
 no cookies, cache or stored URL credentials. Responses are bounded to 4 MiB, requests

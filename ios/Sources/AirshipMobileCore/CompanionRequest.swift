@@ -2,8 +2,10 @@ import Foundation
 
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
-        case status, decisions, peek, send, answer
+        case status, decisions, peek, send, answer, usage, providers
         case conversationSend = "conversation/send"
+        case accounts = "usage/accounts"
+        case roster = "providers/roster"
     }
 
     private let operation: Operation
@@ -13,13 +15,17 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         switch operation {
         case .decisions: "decisions ls"
         case .conversationSend: "send"
+        case .accounts: "accounts ls"
+        case .providers: "providers ls"
+        case .roster: "launch-options"
         default: operation.rawValue
         }
     }
+    var expectedHost: String? { query.first { $0.0 == "host" }?.1 }
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
-        case .status, .decisions, .peek: false
+        case .status, .decisions, .peek, .usage, .providers, .accounts, .roster: false
         case .send, .conversationSend, .answer: true
         }
     }
@@ -124,4 +130,17 @@ extension CompanionRequest where Payload == MutationData {
 
 private protocol MessageBody: Encodable {
     var text: String { get }
+}
+
+extension CompanionRequest where Payload == ReportData {
+    static func report(_ part: ReportPart, host: String) throws -> Self {
+        guard validHost(host) else { throw MobileError(.invalidInput, "Invalid host.") }
+        let operation: Operation = switch part {
+        case .accounts: .accounts
+        case .spend: .usage
+        case .providers: .providers
+        case .roster: .roster
+        }
+        return Self(operation, query: [("host", host)])
+    }
 }

@@ -189,7 +189,7 @@ public struct MobileClient: Sendable {
         return result.value
     }
 
-    private func request<Payload>(_ route: CompanionRequest<Payload>) async throws -> ReadResult<Payload> {
+    func request<Payload>(_ route: CompanionRequest<Payload>) async throws -> ReadResult<Payload> {
         let request = try route.encoded(for: connection)
         let isWrite = route.isWrite
         try Task.checkCancellation()
@@ -222,6 +222,9 @@ public struct MobileClient: Sendable {
         }
         let partial = !isWrite && !ok && envelope.error?.kind == "partial"
         if result.response.statusCode == 200, (ok && envelope.error == nil) || partial, let data = envelope.data {
+            if let host = route.expectedHost, host != envelope.host {
+                throw MobileError(.invalidResponse, "Report belongs to another host.")
+            }
             let groups = route.isStatus ? envelope.mobile_capabilities ?? [] : []
             return ReadResult(value: data, warnings: (envelope.warnings ?? []).map(connection.sanitized),
                               partial: envelope.error.map(connection.sanitized), capabilities: Set(groups))

@@ -56,6 +56,8 @@ private struct ConnectedHome: View {
             NeedsYouView(store: store, showConnection: { showConnection = true })
                 .tabItem { Label("Needs you", systemImage: "tray") }
                 .badge(store.needsCount)
+            UsageView(store: store)
+                .tabItem { Label("Usage", systemImage: "chart.bar") }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if store.phase != .online { ConnectionBanner(store: store) }

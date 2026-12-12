@@ -1,5 +1,6 @@
 {
   "command" : "status",
+  "mobile_capabilities" : ["usage", "providers"],
   "data" : {
     "hosts" : [
       {

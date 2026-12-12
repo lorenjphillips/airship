@@ -1,4 +1,5 @@
 mod http;
+mod reports;
 mod snapshots;
 #[cfg(test)]
 mod transcript_tests;
@@ -215,7 +216,7 @@ async fn connection(
         }
         return stream.shutdown().await;
     }
-    if snapshots::supports(route.invocation.command) {
+    if !route.report && snapshots::supports(route.invocation.command) {
         let command = route.invocation.command.wire();
         if let Some(bytes) = snapshot_bytes(&context, route.invocation).await {
             return response(&mut stream, 200, &bytes).await;
@@ -223,7 +224,10 @@ async fn connection(
         let failed = Envelope::failure(command, &context.host, unknown());
         return response(&mut stream, 502, &context.routes.encode(&failed)?).await;
     }
-    let envelope = operation(&context, &route.invocation).await;
+    let mut envelope = operation(&context, &route.invocation).await;
+    if route.report {
+        reports::project(route.invocation.command, &mut envelope);
+    }
     let (status, bytes) = single_response(&context.routes, &context.host, &envelope)?;
     response(&mut stream, status, &bytes).await
 }

@@ -1,0 +1,31 @@
+public enum ConnectionPhase: Equatable, Sendable {
+    case disconnected, connecting, online, offline, paused
+    public var label: String {
+        switch self {
+        case .disconnected: return "Disconnected"
+        case .connecting: return "Connecting"
+        case .online: return "Connected"
+        case .offline: return "Offline"
+        case .paused: return "Paused"
+        }
+    }
+}
+
+public enum WriteKey: Hashable, Sendable {
+    case send(ConversationReference), answer(DecisionReference)
+
+    func unconfirmed(_ issue: MobileError = .uncertain) -> WriteState {
+        guard case .send(let conversation) = self,
+              issue.hint == MobileError.uncertain.hint || issue.hint?.isEmpty != false else { return .uncertain(issue) }
+        let hint = "Check Recent output and the queue on your computer for \(conversation.label) before sending again."
+        return .uncertain(MobileError(.uncertainWrite, issue.message, hint: hint, code: issue.code))
+    }
+}
+
+public enum WriteState: Equatable, Sendable {
+    case sending, succeeded(String), failed(MobileError), uncertain(MobileError)
+    public var error: MobileError? {
+        switch self { case .failed(let error), .uncertain(let error): return error; default: return nil }
+    }
+    public var isUncertain: Bool { if case .uncertain = self { return true }; return false }
+}
