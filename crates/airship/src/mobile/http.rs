@@ -8,7 +8,7 @@ mod send;
 mod settings;
 mod transcript;
 use body::flat_object;
-use query::{decode, guarded_target, target};
+use query::{decode, guarded_target, lower_hex, target};
 
 use airship_protocol::{
     CommandId,
@@ -199,24 +199,12 @@ pub(super) struct Route {
     pub report: bool,
 }
 
-fn lower_hex(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-}
-
-fn has_unit_id(value: &str) -> bool {
-    value
-        .split_once(":u-")
-        .is_some_and(|(_, id)| lower_hex(id, 32))
-}
-
 #[derive(Clone, Copy)]
 enum Operation {
     Status,
     Stream,
     All(CommandId),
+    Controller(CommandId),
     Accounts,
     Folders,
     History,
@@ -262,6 +250,18 @@ impl Endpoint {
 }
 
 const ENDPOINTS: &[Endpoint] = &[
+    Endpoint {
+        group: Some("framework-read"),
+        ..Endpoint::base("GET", "/v1/roles", Operation::Controller(CommandId::RoleLs))
+    },
+    Endpoint {
+        group: Some("framework-read"),
+        ..Endpoint::base(
+            "GET",
+            "/v1/tiers",
+            Operation::Controller(CommandId::TiersLs),
+        )
+    },
     Endpoint::launch_read(
         "/v1/launch-options",
         Operation::All(CommandId::LaunchOptions),
@@ -390,6 +390,7 @@ impl Routes {
                     matches!(operation, Operation::Stream),
                 )
             }
+            (Operation::Controller(command), None) => (command, json!({}), false),
             (Operation::All(command), None) => {
                 options.insert("host".into(), json!("all"));
                 (command, json!({}), false)

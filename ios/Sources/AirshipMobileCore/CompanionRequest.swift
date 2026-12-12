@@ -2,7 +2,7 @@ import Foundation
 
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
-        case status, decisions, peek, dialog, transcript, send, answer, usage, providers, projects
+        case roles, tiers, status, decisions, peek, dialog, transcript, send, answer, usage, providers, projects
         case folders
         case history, resume = "history/resume"
         case launchOptions = "launch-options"
@@ -23,6 +23,8 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         switch operation {
         case .history: "history ls"
         case .resume: "history resume"
+        case .roles: "role ls"
+        case .tiers: "tiers ls"
         case .decisions: "decisions ls"
         case .conversationSend: "send"
         case .dialogReply: "dialog"
@@ -38,7 +40,8 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
-        case .unitCommands, .folders, .history, .launchOptions, .projects, .launchAccounts: false
+        case .unitCommands, .folders, .history: false
+        case .roles, .tiers, .launchOptions, .projects, .launchAccounts: false
         case .status, .decisions, .peek, .dialog, .transcript, .usage, .providers, .accounts, .roster: false
         case .interrupt, .resume, .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder, .dialogReply: true
         }
@@ -233,6 +236,14 @@ extension CompanionRequest where Payload == TranscriptPage {
         query.append(("tail", "40"))
         return Self(.transcript, query: query)
     }
+}
+
+extension CompanionRequest where Payload == LaunchRoles {
+    static var roles: Self { Self(.roles) }
+}
+
+extension CompanionRequest where Payload == LaunchTiers {
+    static var tiers: Self { Self(.tiers) }
 }
 
 extension CompanionRequest where Payload == LaunchOptions {

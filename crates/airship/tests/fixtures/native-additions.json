@@ -41,7 +41,7 @@
       "/$defs/data_dialog/properties/choices": {"type":"array","uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":32},"description":"One-based option indices available for a reviewed reply."}
     },
     "mobile": {
-      "/$defs/feature_group": {"enum":["conversation-send","dialog-read","dialog-reply","launch-read","folders-read","queue-write","live-settings","transcript","usage","providers","unit-commands","interrupt","history-read","history-resume"]},
+      "/$defs/feature_group": {"enum":["conversation-send","dialog-read","dialog-reply","launch-read","folders-read","framework-read","queue-write","live-settings","transcript","usage","providers","unit-commands","interrupt","history-read","history-resume"]},
       "/$defs/request_interrupt": {"type":"object","additionalProperties":false,"required":["target","launch_id","conversation_revision"],"properties":{"turn_id":{"$ref":"#/$defs/request_conversation_send/properties/launch_id"},"target":{"$ref":"#/$defs/request_conversation_send/properties/target"},"launch_id":{"$ref":"#/$defs/request_conversation_send/properties/launch_id"},"conversation_revision":{"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"}}},
       "/x-routes/GET ~1v1~1unit-commands": {"group":"unit-commands","query":"#/$defs/query_dialog","command":"unit-commands"},
       "/x-routes/POST ~1v1~1interrupt": {"group":"interrupt","request":"#/$defs/request_interrupt","command":"interrupt"},
@@ -272,6 +272,7 @@
           "label": {"type": ["string", "null"]},
           "provider": {"type": ["string", "null"]},
           "provider_name": {"type": ["string", "null"]},
+          "window": {"type": ["integer", "null"]},
           "efforts": {"type": "array", "items": {"type": "string"}},
           "default_effort": {"type": ["string", "null"]},
           "hidden": {"type": "boolean"}
@@ -410,6 +411,8 @@
           }
         }
       },
+      "/x-routes/GET ~1v1~1roles": {"group":"framework-read","command":"role ls","data":"roles"},
+      "/x-routes/GET ~1v1~1tiers": {"group":"framework-read","command":"tiers ls","data":"tiers"},
       "/x-routes/GET ~1v1~1launch-options": {"group":"launch-read","command":"launch-options --host all --json","response":"#/$defs/launch_options_envelope"},
       "/x-routes/GET ~1v1~1projects": {"group":"launch-read","command":"projects --host all --json","response":"#/$defs/projects_envelope"},
       "/x-routes/GET ~1v1~1accounts?host=host-id": {"group":"launch-read","command":"accounts ls --host host-id --json","response":"#/$defs/accounts_envelope"},

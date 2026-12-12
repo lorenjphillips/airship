@@ -4,12 +4,12 @@ import Observation
 @MainActor @Observable
 final class MobileReads {
     enum CatalogRead: Hashable {
-        case options, projects, accounts(String)
+        case framework, options, projects, accounts(String)
 
         var priority: (Int, String) {
             switch self {
             case .accounts(let host): (0, host)
-            case .projects: (1, "")
+            case .framework, .projects: (1, "")
             case .options: (2, "")
             }
         }
@@ -66,11 +66,19 @@ final class MobileReads {
         sync(directory, client: nil)
     }
 
-    func sync(_ directory: SessionDirectory, client: MobileClient?) {
+    func sync(_ directory: SessionDirectory, client: MobileClient?, features: Set<MobileCapability> = []) {
         self.client = client
         var next = launchCatalog
-        guard next.sync(directory, enabled: client != nil) else { return }
-        let membershipChanged = next.active != launchCatalog.active
+        let groups = client == nil ? [] : features.intersection([.frameworkRead, .providers])
+        let changed = next.features != groups
+        guard next.sync(directory, enabled: client != nil) || changed else { return }
+        if changed {
+            if next.features.contains(.frameworkRead) != groups.contains(.frameworkRead) {
+                next.framework = nil
+            }
+            next.features = groups
+        }
+        let membershipChanged = changed || next.active != launchCatalog.active
         launchCatalog = next
         guard membershipChanged else { return }
         pending = []
@@ -82,7 +90,9 @@ final class MobileReads {
 
     func warmLaunchCatalog() {
         guard !warmingCatalog, !launchCatalog.active.isEmpty else { return }
-        pending = [.options, .projects] + launchCatalog.active.sorted().map(CatalogRead.accounts)
+        pending = [.options, .projects]
+        if launchCatalog.features.contains(.frameworkRead) { pending.append(.framework) }
+        pending += launchCatalog.active.sorted().map(CatalogRead.accounts)
         schedule()
     }
 
@@ -92,6 +102,11 @@ final class MobileReads {
             pending.removeFirst()
             _ = coordinator.start(host: "", kind: .catalog(read), request: .catalog(read), scheduled: true) { [weak self] in
                 switch read {
+                case .framework:
+                    let roles = try? await client.request(.roles)
+                    guard !Task.isCancelled else { return }
+                    let tiers = try? await client.request(.tiers)
+                    if !Task.isCancelled { self?.launchCatalog.framework = LaunchFramework(roles, tiers) }
                 case .options:
                     let result = try? await client.request(.launchOptions)
                     if !Task.isCancelled { self?.launchCatalog.merge(result) }
@@ -100,7 +115,12 @@ final class MobileReads {
                     if !Task.isCancelled { self?.launchCatalog.merge(result) }
                 case .accounts(let host):
                     let result = try? await client.request(.accounts(on: host))
-                    if !Task.isCancelled { self?.launchCatalog.merge(result, on: host) }
+                    guard !Task.isCancelled else { return }
+                    var providers: ReadResult<ReportData>?
+                    if self?.launchCatalog.features.contains(.providers) == true {
+                        providers = try? await client.request(.report(.providers, host: host))
+                    }
+                    if !Task.isCancelled { self?.launchCatalog.merge(result, on: host, providers: providers) }
                 }
             }
         }

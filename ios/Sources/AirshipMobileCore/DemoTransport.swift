@@ -79,16 +79,28 @@ public actor DemoTransport: HTTPTransport {
                 "chose": Int(choice) ?? 0, "result": "chosen", "cleared": true])
         case ("GET", "/v1/history"), ("POST", "/v1/history/resume"):
             return try history(request)
+        case ("GET", "/v1/roles"):
+            return try response(request, command: "role ls", data: ["roles": [
+                ["name": "planner", "kind": "orchestrator", "default_tier": "review", "runtime": "stub"]
+            ]])
+        case ("GET", "/v1/tiers"):
+            let options = [["runtime": "stub", "model": "sample-large", "provider": "lab"],
+                           ["runtime": "stub", "model": "sample-large", "effort": "high"]]
+            let tier: [String: Any] = ["name": "review", "use": "Review changes", "source": "override",
+                                       "options": options, "model": [:], "effort": [:]]
+            return try response(request, command: "tiers ls", data: ["order": ["review"], "tiers": [tier],
+                "role_tiers": ["planner": "review"]])
         case ("GET", "/v1/launch-options"):
             let models: [[String: Any]] = [
-                ["id": "sample-large", "hidden": false, "efforts": ["low", "high"]],
+                ["id": "sample-large", "hidden": false, "window": 120000, "efforts": ["low", "high"]],
                 ["id": "sample-large", "provider": "lab", "hidden": false, "efforts": []]
             ]
             let agents: [[String: Any]] = ["stub:team", "stub:studio"].map { account in
                 ["runtime": "stub", "account": account, "default": account == "stub:team",
-                 "installed": true, "signed_in": true, "models": models]
+                 "installed": true, "signed_in": true, "default_model": "sample-large", "models": models]
             }
-            let host: [String: Any] = ["host": "workshop", "reachable": true, "accepts": ["agent"],
+            let host: [String: Any] = ["host": "workshop", "reachable": true, "accepts": ["agent", "orchestrator"],
+                                       "roster_at": Date().timeIntervalSince1970,
                                        "capacity": ["slots": 6, "used": 3], "agents": agents]
             return try response(request, command: command, data: ["hosts": [host], "truncated_hosts": []])
         case ("GET", "/v1/folders"):

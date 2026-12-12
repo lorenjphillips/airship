@@ -260,6 +260,7 @@
         "dialog-reply",
         "launch-read",
         "folders-read",
+        "framework-read",
         "queue-write",
         "live-settings",
         "transcript",
@@ -336,6 +337,7 @@
         "label": {"type": ["string", "null"]},
         "provider": {"type": ["string", "null"]},
         "provider_name": {"type": ["string", "null"]},
+        "window": {"type": ["integer", "null"]},
         "efforts": {"type": "array", "items": {"type": "string"}},
         "default_effort": {"type": ["string", "null"]},
         "hidden": {"type": "boolean"}
@@ -663,6 +665,8 @@
       "query": "#/$defs/query_folders",
       "data": "folders"
     },
+    "GET /v1/roles": {"group":"framework-read","command":"role ls","data":"roles"},
+    "GET /v1/tiers": {"group":"framework-read","command":"tiers ls","data":"tiers"},
     "GET /v1/launch-options": {
       "group": "launch-read",
       "command": "launch-options --host all --json",

@@ -10,7 +10,8 @@ struct NewThreadView: View {
     var body: some View {
         NavigationStack {
             Form {
-                if let folder = store.threadSelection?.folder {
+                if let selection = store.threadSelection {
+                    let folder = selection.folder
                     Section("Destination") {
                         Picker("Host", selection: Binding(get: { folder.host }, set: { store.editThread(.host($0)) })) {
                             ForEach(store.threadHosts, id: \.self) { id in Text(store.threadHostLabel(id)).tag(id) }
@@ -28,6 +29,7 @@ struct NewThreadView: View {
                             Text("Host or catalog unavailable. Suggestions may be out of date.").font(.footnote)
                         }
                     }
+                    ThreadOptions(store: store, picker: selection.picker)
                 } else { Text("No hosts reported") }
                 Section {
                     TextField("First message (optional)", text: Binding(
@@ -143,5 +145,92 @@ private struct FolderPicker: View {
                 }
             }
         }
+    }
+}
+
+@MainActor
+private struct ThreadOptions: View {
+    let store: MobileStore
+    let picker: LaunchPicker
+    private var choice: LaunchChoices { store.threadDraft.choices }
+
+    var body: some View {
+        Section("Launch options") {
+            if !picker.role.isEmpty {
+                menu("Role", picker.roles, picker.role, nil, NewThreadDraft.Edit.role)
+            }
+            if !picker.tiers.isEmpty || !choice.tier.isEmpty {
+                menu("Tier", picker.tiers, choice.tier, picker.tierLabel, NewThreadDraft.Edit.tier)
+            }
+            menu("Runtime", picker.runtimes, choice.runtime, "Automatic", NewThreadDraft.Edit.runtime)
+            if !choice.runtime.isEmpty {
+                menu("Account", picker.accounts, store.threadDraft.account ?? "", "Default", NewThreadDraft.Edit.account)
+                NavigationLink {
+                    ThreadModels(store: store)
+                } label: {
+                    LabeledContent("Model", value: picker.selectionLabel(choice.model))
+                }
+                if choice.model == .custom {
+                    TextField("Custom model ID", text: Binding(
+                        get: { choice.custom }, set: { store.editThread(.custom($0)) }))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    menu("Provider", picker.providers, choice.provider, "Native", NewThreadDraft.Edit.provider)
+                }
+                if !picker.efforts.isEmpty || !choice.effort.isEmpty {
+                    menu("Effort", picker.efforts, choice.effort, "Default", NewThreadDraft.Edit.effort)
+                }
+            }
+            Text(picker.hints).font(.footnote).foregroundStyle(.secondary)
+            if let problem = picker.problem {
+                Text(problem).foregroundStyle(MobilePalette.warning)
+            } else {
+                DisclosureGroup("Review selection") { Text(picker.summary).textSelection(.enabled) }
+            }
+            Button("Refresh options") { store.warmLaunchCatalog() }.disabled(store.warmingCatalog)
+        }
+    }
+
+    private func menu(_ title: String, _ items: [String], _ value: String, _ automatic: String?,
+                      _ edit: @escaping (String) -> NewThreadDraft.Edit) -> some View {
+        Picker(title, selection: Binding(get: { value }, set: { store.editThread(edit($0)) })) {
+            if let automatic { Text(automatic).tag("") }
+            if !value.isEmpty && !items.contains(value) {
+                Text("Unavailable · \(value)").tag(value).disabled(true)
+            }
+            ForEach(items, id: \.self) { item in Text(item).tag(item) }
+        }
+    }
+}
+
+@MainActor
+private struct ThreadModels: View {
+    let store: MobileStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var search = ""
+
+    var body: some View {
+        List {
+            if let picker = store.threadSelection?.picker {
+                option(.automatic, picker)
+                option(.custom, picker)
+                ForEach(picker.matching(search), id: \.self) { item in option(.listed(item), picker) }
+            }
+        }
+        .navigationTitle("Model and provider")
+        .searchable(text: $search, prompt: "Model or provider")
+    }
+
+    private func option(_ value: ThreadModel, _ picker: LaunchPicker) -> some View {
+        Button {
+            store.editThread(.model(value))
+            dismiss()
+        } label: {
+            HStack {
+                Text(picker.selectionLabel(value))
+                if store.threadDraft.choices.model == value { Image(systemName: "checkmark") }
+            }
+        }
+        .accessibilityAddTraits(store.threadDraft.choices.model == value ? .isSelected : [])
     }
 }

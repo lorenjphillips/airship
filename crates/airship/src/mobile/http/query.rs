@@ -1,4 +1,4 @@
-use super::{Failure, flat_object, has_unit_id, lower_hex};
+use super::{Failure, flat_object};
 use serde_json::{Value, json};
 
 pub(super) fn decode(value: &str) -> Result<String, Failure> {
@@ -32,6 +32,19 @@ pub(super) fn target(value: &str) -> Result<(), Failure> {
         return Err(Failure::refused(400));
     }
     Ok(())
+}
+
+pub(super) fn lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn has_unit_id(value: &str) -> bool {
+    value
+        .split_once(":u-")
+        .is_some_and(|(_, id)| lower_hex(id, 32))
 }
 
 pub(super) fn target_only(query: &str) -> Result<String, Failure> {

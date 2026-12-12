@@ -62,12 +62,14 @@ public struct RecentSession: Identifiable, Sendable {
 
 public struct NewThreadDraft: Sendable {
     public enum Edit: Sendable {
+        case role(String), tier(String), runtime(String), model(ThreadModel), custom(String), provider(String), effort(String)
         case host(String), folder(LaunchFolder), account(String), worktree(Bool), prompt(String)
     }
 
     public private(set) var host: String?
     public private(set) var path: String?
     public private(set) var account: String?
+    public private(set) var choices = LaunchChoices()
     public private(set) var worktree = false
     public private(set) var prompt = ""
     public private(set) var pristine = true
@@ -86,17 +88,33 @@ public struct NewThreadDraft: Sendable {
         switch edit {
         case .host(let next):
             if next != (host ?? catalog.suggestedHost(at: now)) {
-                path = nil; account = nil; worktree = false
+                path = nil; account = nil; choices = LaunchChoices(); worktree = false
             }
             host = next
         case .folder(let folder):
-            if folder.host != (host ?? catalog.suggestedHost(at: now)) { account = nil }
+            if folder.host != (host ?? catalog.suggestedHost(at: now)) { account = nil; choices = LaunchChoices() }
             if worktree && resolve(in: catalog, at: now)?.folder != folder { worktree = false }
             host = folder.host
             path = folder.path
-        case .account(let id): account = id
+        case .account(let id): account = id.isEmpty ? nil : id
+        case .role(let role): choices.role = role
+        case .tier(let tier): choices.tier = tier
+        case .runtime(let runtime):
+            account = nil
+            choices = LaunchChoices(role: choices.role, tier: choices.tier, runtime: runtime)
+        case .model(let model): choices.model = model
+        case .custom(let text): choices.custom = text
+        case .provider(let provider): choices.provider = provider
+        case .effort(let effort): choices.effort = effort
         case .worktree(let enabled): worktree = enabled
         case .prompt(let text): prompt = text
+        }
+        switch edit {
+        case .role, .tier, .model, .account, .custom, .provider:
+            if !choices.effort.isEmpty, resolve(in: catalog, at: now)?.picker.efforts.contains(choices.effort) != true {
+                choices.effort = ""
+            }
+        default: break
         }
     }
 
@@ -104,6 +122,7 @@ public struct NewThreadDraft: Sendable {
         public let folder: LaunchFolder
         public let agent: LaunchAgent?
         public let previous: LaunchLast?
+        public let picker: LaunchPicker
         public let canStart: Bool
     }
 
@@ -117,11 +136,12 @@ public struct NewThreadDraft: Sendable {
         let folder = LaunchFolder(host: host, path: cwd)
         let project = machine?.projects.first { $0.id == folder }?.last
         let prior = last?.cwd == cwd ? last : project ?? last
-        let usable = machine?.usableAgents(at: now) ?? []
+        let picker = LaunchPicker(self, machine: machine ?? LaunchMachine(), catalog: catalog, now: now)
         let agent: LaunchAgent?
-        if let account {
-            agent = usable.first { $0.account == account }
+        if account != nil || !choices.runtime.isEmpty {
+            agent = picker.agent
         } else {
+            let usable = machine?.usableAgents(at: now) ?? []
             let matching = usable.filter { $0.runtime == prior?.runtime }
             let remembered = matching.first { $0.account == prior?.account }
             let preferred = matching.first { $0.default == true } ?? matching.first
@@ -129,7 +149,7 @@ public struct NewThreadDraft: Sendable {
             agent = remembered ?? preferred ?? fallback
         }
         let previous = prior?.account == agent?.account && prior?.runtime == agent?.runtime ? prior : nil
-        return Selection(folder: folder, agent: agent, previous: previous,
-                         canStart: folder.validPath && agent != nil && machine?.canStart(at: now) == true)
+        return Selection(folder: folder, agent: agent, previous: previous, picker: picker,
+                         canStart: folder.validPath && picker.filters != nil && (machine?.freeSlots ?? 0) > 0)
     }
 }

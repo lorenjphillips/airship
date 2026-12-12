@@ -208,6 +208,9 @@ pub(super) async fn options(service: &Service) -> DispatchResult {
             .map(|model| {
                 let mut row = json!({"id": model.id, "label": model.label, "efforts": model.efforts,
                     "default_effort": model.default_effort, "hidden": model.hidden});
+                if let Some(window) = model.window {
+                    row["window"] = json!(window);
+                }
                 if model.provider.is_some() {
                     row["provider"] = json!(model.provider);
                     row["provider_name"] = json!(model.provider_name);
