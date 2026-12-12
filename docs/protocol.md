@@ -529,8 +529,10 @@ Existing configs with up to 4096 manual IDs still load, and rosters use the firs
 50 manual IDs even without a successful model-list probe. Runtime rosters merge
 manual IDs with the cache for the current endpoint, deduplicate by provider and ID,
 and include at most 4096 custom entries. Roster reads do not probe endpoints or
-validate credentials. Launch agents include optional `default_provider` alongside
-`default_model`. Selecting `models use RUNTIME default --provider ''` clears both
+validate credentials. Inherited percentage limits for custom models are resolved
+when the context window is known. Launch agents include optional
+`default_provider` alongside `default_model`. Selecting
+`models use RUNTIME default --provider ''` clears both
 overrides so the model and provider inherit together. For a running unit,
 `set UNIT --model MODEL --provider ID` queues a model and provider change.
 `--provider ''` selects the runtime's native provider. Omit `--provider` to retain

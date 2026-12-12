@@ -144,9 +144,10 @@ async fn attempt(
     }
     let current_provider = unit.spec.launch.provider_id();
     let provider = spec.launch.provider_id();
+    let custom_provider = provider.is_some();
     let same_model = spec.model == unit.spec.model && provider == current_provider;
     let mut raw = super::super::units::raw_config(&service.home)?;
-    if provider.is_some() {
+    if custom_provider {
         if let Some(runtime) = raw["models"][&spec.runtime].as_object_mut() {
             runtime.remove("windows");
         }
@@ -157,7 +158,7 @@ async fn attempt(
     }
     if same_model {
         spec.launch.inherit_context_observation(&unit.spec.launch);
-    } else if provider.is_some()
+    } else if custom_provider
         || current_provider.is_some()
         || spec
             .launch
@@ -204,11 +205,11 @@ async fn attempt(
             roster: &[],
         },
     };
-    let resolved = if same_model {
-        request.resolve()?
-    } else {
-        airship_engine::runtimes::roster::resolve_launch(request, adapter)?
-    };
+    let resolved = airship_engine::runtimes::roster::resolve_launch(
+        request,
+        adapter.filter(|_| !same_model),
+        custom_provider,
+    )?;
     spec.inputs.ctx_limit = resolved.context_limit;
     spec.inputs.ctx_window = resolved.window;
     spec.inputs.ctx_limit_source = resolved.saved.context_source;

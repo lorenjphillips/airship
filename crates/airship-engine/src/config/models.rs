@@ -151,6 +151,13 @@ impl Request<'_> {
     }
 
     pub fn resolve(&self) -> Result<Resolved, ErrorRecord> {
+        self.resolve_with_deferred_percentage(false)
+    }
+
+    pub(crate) fn resolve_with_deferred_percentage(
+        &self,
+        defer_percentage: bool,
+    ) -> Result<Resolved, ErrorRecord> {
         let (model, model_source) = self.field("model", self.overrides.model.as_deref());
         let (effort, effort_source) = self.field("effort", self.overrides.effort.as_deref());
         let roster = model
@@ -213,7 +220,7 @@ impl Request<'_> {
                 )),
             });
         }
-        let unresolved_percentage = self.moving
+        let unresolved_percentage = (self.moving || defer_percentage)
             && window.is_none()
             && matches!(context, Some(Limit::Percent(_)))
             && self.overrides.context.is_none()
@@ -222,7 +229,11 @@ impl Request<'_> {
             warnings.push(Warning {
                 code: "model_unverified".into(),
                 message: "the context ceiling could not be checked".into(),
-                hint: Some("Configure the destination model window or choose --ctx-limit N".into()),
+                hint: Some(if self.moving {
+                    "Configure the destination model window or choose --ctx-limit N".into()
+                } else {
+                    "Use --ctx-limit N to set a token limit before the model window is known".into()
+                }),
             });
             None
         } else {

@@ -153,7 +153,11 @@ pub fn visible(runtime: &str, test: bool) -> bool {
 pub fn resolve_launch(
     mut request: Request<'_>,
     adapter: Option<super::ReadAdapter>,
+    custom_provider: bool,
 ) -> Result<crate::config::models::Resolved, ErrorRecord> {
+    if custom_provider {
+        return request.resolve_with_deferred_percentage(true);
+    }
     if let Some(super::ReadAdapter::Claude) = adapter {
         let selected = request.model();
         request.policy.window = Some(super::claude::usage::context_window(
@@ -242,7 +246,8 @@ pub fn defaults_row(
                 roster: if provider.is_none() { &models } else { &[] },
             },
         },
-        provider.is_none().then_some(adapter),
+        Some(adapter),
+        provider.is_some(),
     )?;
     let model = resolved.saved.model.as_deref().or_else(|| {
         provider

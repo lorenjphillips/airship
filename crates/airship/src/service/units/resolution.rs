@@ -372,10 +372,8 @@ pub(super) fn resolve(
                 roster: &[],
             },
         },
-        runtimes
-            .get(&runtime)
-            .filter(|_| provider.is_none())
-            .map(|runtime| runtime.read_adapter()),
+        runtimes.get(&runtime).map(|runtime| runtime.read_adapter()),
+        provider.is_some(),
     )?;
     let model = resolution.saved.model;
     let effort = resolution.saved.effort;

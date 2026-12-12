@@ -37,6 +37,7 @@ fn claude_start_context_matches_defaults_without_limit_override() -> Result<(), 
                     },
                 },
                 Some(super::super::ReadAdapter::Claude),
+                false,
             )?;
             config["models"] = json!({"claude":{"agent":{"model":model}}});
             let defaults = defaults_row(
