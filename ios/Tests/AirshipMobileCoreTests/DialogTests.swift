@@ -24,8 +24,9 @@ final class DialogTests {
     let owner = UUID()
     let snapshot = LockedBox(status), features = LockedBox(groups), menu = LockedBox(page)
     let host = LockedBox("workshop"), response = LockedBox(receipt), refusal = LockedBox<String?>(nil)
+    let readRefusal = LockedBox<String?>(nil)
     let gate = GatedTransport(), held = LockedBox(""), cancelled = LockedBox(false)
-    lazy var transport = RecordingTransport { [snapshot, features, menu, host, response, refusal, gate, held, cancelled] request in
+    lazy var transport = RecordingTransport { [snapshot, features, menu, host, response, refusal, readRefusal, gate, held, cancelled] request in
         let route = request.url?.lastPathComponent
         if held.get() == route {
             let result = try await gate.data(for: request)
@@ -34,7 +35,9 @@ final class DialogTests {
         }
         switch route {
         case "status": return reply(request, payload: snapshot.get(), groups: features.get())
-        case "dialog": return reply(request, payload: menu.get(), host: host.get())
+        case "dialog":
+            if let error = readRefusal.get() { return reply(request, payload: "null", ok: false, error: error) }
+            return reply(request, payload: menu.get(), host: host.get())
         case "reply": return reply(request, payload: response.get(), ok: refusal.get() == nil,
                                    error: refusal.get(), command: "dialog", host: host.get())
         default: return statusReply(request)
@@ -106,7 +109,16 @@ final class DialogTests {
         let destructive = try require(store.dialog?.options.first)
         store.selectDialogOption(destructive)
         try expectFalse(try require(store.dialog).permission)
+        snapshot.set(status.replacingOccurrences(of: ",\"fingerprint\":\"\(fingerprint)\"", with: ""))
+        await store.refresh()
+        try expectEqual(store.dialog?.selection, destructive)
         snapshot.set(status.replacingOccurrences(of: fingerprint, with: next))
+        await store.refresh()
+        try expectEqual(store.dialog?.selection, destructive)
+
+        let latest = String(repeating: "c", count: 40)
+        menu.set(changed.replacingOccurrences(of: next, with: latest))
+        snapshot.set(status.replacingOccurrences(of: fingerprint, with: latest))
         await store.refresh()
         try expectNil(store.dialog?.selection)
         await store.confirmDialogOption(destructive)
@@ -123,7 +135,7 @@ final class DialogTests {
         let sent = await posts()
         try expectEqual(sent.count, 2)
         let fields = try JSONDecoder().decode([String: String].self, from: require(sent.last?.httpBody))
-        try expectEqual(fields, ["target": target.id, "choose": "1", "kind": "question", "fingerprint": next])
+        try expectEqual(fields, ["target": target.id, "choose": "1", "kind": "question", "fingerprint": latest])
     }
 
     func testHandoff() async throws {
@@ -156,6 +168,25 @@ final class DialogTests {
             try expectNil(store.dialog?.text)
         }
         try expectTrue(await posts().isEmpty)
+    }
+
+    func testReadFailures() async throws {
+        snapshot.set(status.replacingOccurrences(of: "permission", with: "question"))
+        await connect()
+        readRefusal.set(#"{"kind":"not_ready","code":"dialog_unanswerable"}"#)
+        store.reviewDialog(target, owner: owner)
+        try await eventually { store.dialog?.notice != nil }
+        try expectEqual(store.dialog?.notice,
+                        "Answer this dialog on the computer. Read the question and choose a response in Terminal on the Mac.")
+
+        readRefusal.set(#"{"kind":"not_ready","code":"timeout"}"#)
+        store.reviewDialog(target, owner: owner)
+        try await eventually { store.dialog?.notice != nil }
+        try expectEqual(store.dialog?.notice, "Dialog unavailable. Tap Refresh dialog to try again.")
+        readRefusal.set(nil)
+        menu.set(page.replacingOccurrences(of: "permission", with: "question"))
+        _ = try await open()
+        try expectNil(store.dialog?.notice)
     }
 
     func testUncertain() async throws {

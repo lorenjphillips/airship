@@ -139,7 +139,7 @@ struct SessionDetail: View {
                         if review.permission {
                             Text("Confirm only if you understand the requested operation. An approval lets it run now.")
                         }
-                        Button(review.permission ? "Confirm permission choice" : "Confirm answer", role: .destructive) {
+                        Button(review.permission ? "Confirm permission choice" : "Confirm answer") {
                             Task { await store.confirmDialogOption(choice) }
                         }
                     }

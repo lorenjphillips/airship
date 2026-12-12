@@ -130,6 +130,7 @@ struct MobileChecks {
         await run("dialog review, confirmation and one dispatch", DialogTests().testChoice)
         await run("changed, destructive and closed choices", DialogTests().testChanges)
         await run("dialog handoff and malformed evidence", DialogTests().testHandoff)
+        await run("dialog read refusal, timeout and retry", DialogTests().testReadFailures)
         await run("uncertain dialog delivery and receipt identity", DialogTests().testUncertain)
         await run("dialog selection, reconnect and late response", DialogTests().testLifetime)
         await run("interactive permission demo", DialogTests().testDemo)

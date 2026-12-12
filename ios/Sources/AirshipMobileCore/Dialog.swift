@@ -80,11 +80,18 @@ extension MobileStore {
     func reconcileDialog() {
         guard let review = dialog else { return }
         let target = review.target
-        guard canReviewDialog(target), conversation(for: target) == review.conversation else {
+        guard canReviewDialog(target), conversation(for: target) == review.conversation,
+              let blocker = unit(target)?.blocked else {
             dismissDialog()
             return
         }
-        if unit(target)?.blocked != review.blocker || review.canReply != capabilities.contains(.dialogReply) {
+        let promptChanged: Bool
+        if let prompt = review.prompt {
+            promptChanged = blocker.fingerprint.map { $0 != prompt.fingerprint } ?? false
+        } else {
+            promptChanged = blocker != review.blocker
+        }
+        if promptChanged || review.canReply != capabilities.contains(.dialogReply) {
             dismissDialog()
             reviewDialog(target, owner: review.owner)
             dialog?.changed = true
@@ -99,20 +106,28 @@ extension MobileStore {
         dialog = DialogReview(owner: owner, conversation: conversation, blocker: blocker,
                               canReply: capabilities.contains(.dialogReply))
         let ticket = reads.start(host: target.host, kind: .dialog, request: .dialog(target), scheduled: true) { [weak self] in
-            let result = try? await client.request(.dialog(target))
-            guard let self, !Task.isCancelled, self.dialog?.owner == owner else { return }
-            guard let result, result.partial == nil, result.value.valid(for: target) else {
-                self.dialog?.notice = "Dialog unavailable. Review this session in Terminal on the Mac."
-                return
-            }
-            guard let prompt = result.value.blocked else {
-                self.dialog?.notice = "This dialog has closed."
-                return
-            }
-            self.dialog?.prompt = prompt
-            self.dialog?.context = result.value.screen_tail
-            self.dialog?.options = prompt.options.enumerated().map { offset, label in
-                DialogOption(index: offset + 1, label: label, allowed: result.value.choices.contains(offset + 1))
+            do {
+                let result = try await client.request(.dialog(target))
+                guard let self, !Task.isCancelled, self.dialog?.owner == owner else { return }
+                guard result.partial == nil, result.value.valid(for: target) else {
+                    throw MobileError(.invalidResponse, "Invalid dialog response.")
+                }
+                guard let prompt = result.value.blocked else {
+                    self.dialog?.notice = "This dialog has closed."
+                    return
+                }
+                self.dialog?.prompt = prompt
+                self.dialog?.context = result.value.screen_tail
+                self.dialog?.options = prompt.options.enumerated().map { offset, label in
+                    DialogOption(index: offset + 1, label: label, allowed: result.value.choices.contains(offset + 1))
+                }
+            } catch {
+                guard let self, !Task.isCancelled, self.dialog?.owner == owner else { return }
+                if (error as? MobileError)?.code == "dialog_unanswerable" {
+                    self.dialog?.notice = "Answer this dialog on the computer. \(blocker.guidance)"
+                } else {
+                    self.dialog?.notice = "Dialog unavailable. Tap Refresh dialog to try again."
+                }
             }
         }
         if ticket == nil { dialog?.notice = "Other reads are in progress. Refresh again shortly." }

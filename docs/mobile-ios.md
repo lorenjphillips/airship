@@ -252,7 +252,6 @@ one-based choice. A changed prompt clears the selection and requires fresh revie
 Closing the sheet, changing sessions or reconnecting discards the selection. If delivery
 is unconfirmed, inspect Terminal on the Mac before tapping **I’ve checked**. The phone
 never replays a choice. Older controllers and unsupported dialogs require computer review.
-In Xcode, check multiline labels, confirmation, VoiceOver and sheet dismissal.
 
 Recommendation and option controls copy the exact source text into the answer field.
 **Send answer** submits that text without client-side trimming or paraphrasing. The existing
