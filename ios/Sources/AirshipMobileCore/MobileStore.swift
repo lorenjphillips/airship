@@ -50,6 +50,7 @@ public final class MobileStore {
     public private(set) var capabilities: Set<MobileCapability> = []
     var commandIndex: CommandIndex?
     public internal(set) var interruptReview: InterruptReview?
+    public internal(set) var search = MessageSearch()
     var historyPage: HistoryPage?
     var resumeReview: (review: ResumeReview, invalidated: Bool)?
     var pendingResume: (review: ResumeReview, target: UnitReference?)?
@@ -511,7 +512,7 @@ public final class MobileStore {
                 directory = next
             }
             if let takeover, host(takeover.target.host)?.acceptsWrites != true ||
-                unit(takeover.target)?.programmatic != true || composerMode(for: takeover) != .editable {
+                unit(takeover.target)?.programmatic != true || liveComposerMode(for: takeover) != .editable {
                 self.takeover = nil
             }
             invalidateChangedSettings()

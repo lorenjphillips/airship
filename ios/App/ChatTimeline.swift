@@ -39,16 +39,16 @@ struct ChatTimeline: View {
     }
 }
 
-private struct TurnRow: View {
+struct TurnRow: View {
     let event: TranscriptEvent
-    let detail: SessionDetailState
+    let detail: SessionDetailState?
     let expanded: Bool
     let failed: Bool
 
     var body: some View {
         let turn = ChatTurn(event)
         VStack(alignment: .leading, spacing: 8) {
-            if turn.collapsible {
+            if turn.collapsible, let detail {
                 Button {
                     detail.toggle(turn.id)
                 } label: {
@@ -70,7 +70,8 @@ private struct TurnRow: View {
                     if let diff = tool.diff { CodeView(code: diff) }
                     if let exit = tool.exit { Text("Exit \(exit)").font(.caption) }
                 }
-                if turn.isTruncated {
+                if turn.isTruncated && detail == nil { Text("Partial message").font(.caption) }
+                if turn.isTruncated, let detail {
                     Button(failed ? "Retry full message" : "Show full message") {
                         Task { await detail.full(turn.id) }
                     }

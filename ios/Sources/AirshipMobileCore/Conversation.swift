@@ -75,6 +75,14 @@ extension MobileStore {
     }
 
     public func composerMode(for conversation: ConversationReference) -> ComposerMode {
+        if let hit = search.context?.hit, conversation.target.host == hit.host,
+           unit(conversation.target)?.displayName == hit.unit {
+            return .readOnly("Return to the conversation to compose.")
+        }
+        return liveComposerMode(for: conversation)
+    }
+
+    func liveComposerMode(for conversation: ConversationReference) -> ComposerMode {
         let target = conversation.target
         guard self.conversation(for: target) == conversation, let status = unit(target) else {
             return .readOnly("The conversation changed. Refresh before sending.")
@@ -104,13 +112,13 @@ extension MobileStore {
 
     public var recoverableDrafts: [ConversationReference] {
         drafts.keys.compactMap { key in
-            guard case .send(let source) = key, case .readOnly = composerMode(for: source) else { return nil }
+            guard case .send(let source) = key, case .readOnly = liveComposerMode(for: source) else { return nil }
             return source
         }.sorted { $0.label < $1.label }
     }
 
     public func canRecover(_ source: ConversationReference, into destination: ConversationReference) -> Bool {
-        guard case .readOnly = composerMode(for: source), drafts[.send(source)] != nil,
+        guard case .readOnly = liveComposerMode(for: source), drafts[.send(source)] != nil,
               source.target.host == destination.target.host, composerMode(for: destination) == .editable,
               drafts[.send(destination)] == nil else { return false }
         return maySubmit(.send(source)) && maySubmit(.send(destination))
@@ -126,7 +134,7 @@ extension MobileStore {
 
     public func canDiscard(_ source: ConversationReference) -> Bool {
         let key = WriteKey.send(source)
-        guard case .readOnly = composerMode(for: source), drafts[key] != nil else { return false }
+        guard case .readOnly = liveComposerMode(for: source), drafts[key] != nil else { return false }
         return maySubmit(key)
     }
 

@@ -580,3 +580,19 @@ fn checkpoint_schema_discovery_is_offline_and_rejects_unknown_flags()
     assert!(!home.exists());
     Ok(())
 }
+
+#[test]
+fn invocation_positionals_are_literal_and_ordered() -> Result<(), Box<dyn std::error::Error>> {
+    let invocation = airship_protocol::ipc::Invocation {
+        command: CommandId::InternalMoveSend,
+        arguments: serde_json::from_value(
+            json!({"id":"--dry-run","rest":["--host","other","--"]}),
+        )?,
+        options: Default::default(),
+    };
+    let checked = airship::cli::validate_invocation(&invocation).map_err(|e| e.message)?;
+    assert_eq!(checked.arguments["id"], "--dry-run");
+    assert_eq!(checked.arguments["rest"], invocation.arguments["rest"]);
+    assert_eq!(checked.options["dry_run"], false);
+    Ok(())
+}

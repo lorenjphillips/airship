@@ -123,7 +123,7 @@ extension MobileStore {
         return requestTranscript(read, scheduled: scheduled)
     }
 
-    private func requestTranscript(_ initial: TranscriptRead, scheduled: Bool) -> Reads.Ticket? {
+    func requestTranscript(_ initial: TranscriptRead, scheduled: Bool) -> Reads.Ticket? {
         guard let target = timelineTarget, let client, !Task.isCancelled,
               availability(of: .transcript, on: target.host) == .available else { return nil }
         let current = generation

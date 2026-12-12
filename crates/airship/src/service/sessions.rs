@@ -144,7 +144,7 @@ pub(super) fn search_invocation(
             .ok_or_else(|| error("invalid_value", "cursor omitted a host"))?;
         invocation.arguments.insert("before".into(), json!(before));
     }
-    invocation.arguments.insert("limit".into(), json!(100));
+    invocation.arguments.insert("limit".into(), json!("100"));
     Ok(Some(invocation))
 }
 
@@ -365,7 +365,9 @@ mod tests {
             .insert("before".into(), first.data["before"].clone());
         let prepared = search_invocation(&invocation, "host-a")?
             .ok_or_else(|| error("internal", "missing prepared invocation"))?;
-        assert_eq!(prepared.arguments["before"], "host-a-page");
+        let checked = crate::cli::validate_invocation(&prepared)?;
+        assert_eq!(checked.arguments["limit"], "100");
+        assert_eq!(checked.arguments["before"], "host-a-page");
         let second = aggregate_search(
             &invocation,
             "local",

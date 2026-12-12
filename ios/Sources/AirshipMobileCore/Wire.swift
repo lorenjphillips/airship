@@ -58,7 +58,7 @@ public enum MobileCapability: String, Codable, Sendable {
     case sessionStop = "session-stop", sessionClose = "session-close"
     case liveSettings = "live-settings"
     case unitCommands = "unit-commands"
-    case lane, interrupt, transcript, usage, providers
+    case lane, search, interrupt, transcript, usage, providers
 }
 
 public struct Envelope<Payload: Codable & Sendable>: Codable, Sendable {

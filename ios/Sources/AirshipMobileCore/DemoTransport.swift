@@ -218,6 +218,10 @@ public actor DemoTransport: HTTPTransport {
             let agent: [String: Any] = ["account": "stub:team", "runtime": "stub", "installed": true,
                                         "models": [["provider": "lab", "id": "sample-large"]]]
             return try response(request, command: "launch-options", data: ["agents": [agent]])
+        case ("POST", "/v1/search"):
+            let fields = try JSONDecoder().decode([String: String].self, from: request.httpBody ?? Data())
+            let hits = gardenMessages.filter { $0["snippet"]?.localizedCaseInsensitiveContains(fields["query"] ?? "") == true }
+            return try response(request, command: command, data: ["results": hits, "complete": true, "warnings": []])
         case ("GET", "/v1/transcript"):
             return try transcript(request)
         case ("GET", "/v1/unit-commands"):
@@ -296,9 +300,24 @@ public actor DemoTransport: HTTPTransport {
         return status
     }
 
+    private var gardenMessages: [[String: String]] {
+        ["garden", "garden-layout"].map { session in
+            ["host": "workshop", "unit": "planner", "session_id": session, "runtime": "stub",
+             "event_id": session == "garden" ? "plan" : "layout",
+             "snippet": session == "garden" ? "| Query | Matches |\n| --- | ---: |\n| basil | 2 |" : "Plant basil near the path."]
+        }
+    }
+
     private func transcript(_ request: URLRequest) throws -> HTTPResult {
         let items = request.url.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems }
         func field(_ key: String) -> String? { items?.first { $0.name == key }?.value }
+        if field("target") == "workshop:planner", let session = field("session"),
+           let hit = gardenMessages.first(where: { $0["session_id"] == session }),
+           field("around") != nil || session == "garden-layout" {
+            let event = ["id": hit["event_id"] ?? "", "kind": "assistant", "text": hit["snippet"] ?? ""]
+            return try response(request, command: "transcript", data: ["host":"workshop", "unit":"planner",
+                "session_id":session, "runtime":"stub", "events":[event]])
+        }
         let status = try sessionStatus()
         let units = status.data?.hosts?.first { $0.id == "workshop" }?.units ?? []
         guard let target = field("target"),

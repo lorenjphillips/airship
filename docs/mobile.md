@@ -75,6 +75,23 @@ requested groups with implemented routes. The ordinary CLI status schema and the
 envelope's `command` and `data` stay unchanged. Treat a missing field as an empty list
 and ignore unfamiliar names. Service authorization still applies to each operation.
 
+## Conversation search
+
+`--enable search` lets every bearer search retained conversations across all
+hosts, including titles and text from closed sessions. It exposes snippets
+even without transcript access. Use `POST /v1/search` with a JSON body such
+as `{"query":"basil"}`. For the next page, send the identical query and the
+opaque `before` value from the previous response. Keep both out of URLs.
+The bridge accepts only these fields, a nonblank query of up to 256 Unicode
+scalars without NUL, and an optional nonblank printable ASCII cursor
+up to 24 KiB. The 32 KiB body limit also applies.
+
+The bridge passes the literal query to
+[`search --host all --limit 30`](protocol.md#conversation-search-and-stable-context-anchors)
+through the service. Only `before` advances the snapshot. An incomplete page
+can report indexing progress or partial host failures. Opening a hit also
+requires [transcript access](#transcript-pages).
+
 ## Archived sessions
 
 Status already includes up to 20 closed sessions per host. Two independent opt-ins

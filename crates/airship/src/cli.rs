@@ -1007,16 +1007,10 @@ pub fn validate_invocation(
                 }
                 _ => return Err(ErrorRecord::usage("expected string argument")),
             };
-            if arg.kind == ArgType::Argv {
+            if let Some(flag) = arg.flags.first() {
+                tokens.extend(values.into_iter().map(|value| format!("{flag}={value}")));
+            } else {
                 trailing.extend(values);
-                continue;
-            }
-            for value in values {
-                if let Some(flag) = arg.flags.first() {
-                    tokens.push(format!("{flag}={value}"));
-                } else {
-                    tokens.push(value);
-                }
             }
         }
     }
@@ -1030,7 +1024,11 @@ pub fn validate_invocation(
         tokens.push("--".into());
         tokens.extend(trailing);
     }
-    let matches = command_parser(spec)
+    let mut parser = command_parser(spec);
+    for arg in spec.args.iter().filter(|arg| arg.kind == ArgType::Argv) {
+        parser = parser.mut_arg(arg.name, |arg| arg.last(false));
+    }
+    let matches = parser
         .try_get_matches_from(tokens)
         .map_err(|e| ErrorRecord::usage(e.to_string()))?;
     validate_globals(spec, &matches)?;

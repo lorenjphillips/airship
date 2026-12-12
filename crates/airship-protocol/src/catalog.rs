@@ -27,6 +27,7 @@ pub const MOBILE_GROUPS: &[&str] = &[
     "interrupt",
     "history-read",
     "history-resume",
+    "search",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

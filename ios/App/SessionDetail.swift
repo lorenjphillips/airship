@@ -6,6 +6,8 @@ struct SessionDetail: View {
     let store: MobileStore
     let target: UnitReference
     @State private var sessionReview: SessionReview?
+    @State private var finding = false
+    @State private var find = MessageFind()
     @State private var detail: SessionDetailState
     @State private var position = ScrollPosition(idType: String.self)
     private var outputOwner: UUID { detail.owner }
@@ -62,7 +64,7 @@ struct SessionDetail: View {
                     if let issue = detail.issue { IssueView(issue: issue) }
                     if let output = store.outputs[target] {
                         if let lines = output.lines, !lines.isEmpty {
-                            Text(lines.joined(separator: "\n"))
+                            OutputLines(lines: lines, finding: finding)
                                 .font(.system(.body, design: .monospaced))
                                 .textSelection(.enabled)
                                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -85,6 +87,14 @@ struct SessionDetail: View {
             .frame(maxWidth: .infinity)
         }
         .scrollPosition($position)
+        .safeAreaInset(edge: .top) {
+            if finding {
+                MessageFindBar(find: $find, position: $position, detail: detail, lines: store.outputs[target]?.lines) {
+                    find = MessageFind()
+                    finding = false
+                }
+            }
+        }
         .onChange(of: detail.timeline?.positionRevision, initial: true) { _, _ in
             switch detail.position {
             case .message(let id): position.scrollTo(id: id, anchor: .top)
@@ -109,9 +119,13 @@ struct SessionDetail: View {
         .navigationTitle(unit?.visibleTitle ?? target.unit)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if store.capabilities.contains(.search) {
+                ToolbarItem(placement: .topBarTrailing) { MessageSearchButton(store: store).labelStyle(.iconOnly) }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu("Session view", systemImage: "ellipsis.circle") {
                     SessionButtons(store: store, target: target, review: $sessionReview)
+                    Button("Find messages", systemImage: "magnifyingglass") { finding = true }
                     if detail.supportsChat {
                         Button(detail.timeline == nil ? "Chat" : "Recent output") { detail.switchMode() }
                     }
