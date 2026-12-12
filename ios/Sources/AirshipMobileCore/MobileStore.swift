@@ -5,10 +5,12 @@ import Observation
 public final class MobileStore {
     public private(set) var phase = ConnectionPhase.disconnected
     public private(set) var isEstablished = false
+    private let devicePreferences: PhonePreferences
+    public private(set) var preferences: PhonePreferences
     public private(set) var isDemo = false
     public private(set) var isForeground = true
     public private(set) var hasSavedConnection = false
-    public private(set) var originLabel = ""
+    public var originLabel: String { isDemo ? "Demo" : connection?.origin.host ?? "" }
     public private(set) var generation = UUID()
     public private(set) var directory = SessionDirectory()
     public var tab = MobileTab.sessions
@@ -73,7 +75,7 @@ public final class MobileStore {
     @ObservationIgnored private let credentials: any CredentialStore
     @ObservationIgnored private let transportFactory: @Sendable () -> any HTTPTransport
     @ObservationIgnored private let automaticallyPoll: Bool
-    @ObservationIgnored private var connection: Connection?
+    private var connection: Connection?
     @ObservationIgnored private(set) var client: MobileClient?
     @ObservationIgnored private var demoTransport: DemoTransport?
     @ObservationIgnored private var polling: Task<Void, Never>?
@@ -89,17 +91,22 @@ public final class MobileStore {
     @ObservationIgnored private var acknowledgedAnswers: Set<DecisionReference> = []
 
     public init(credentials: any CredentialStore, automaticallyPoll: Bool = true,
+                preferences: PhonePreferences = PhonePreferences(),
                 transportFactory: @escaping @Sendable () -> any HTTPTransport = { HTTPSession() }) {
         transcripts = TranscriptReader(reads: reads)
+        devicePreferences = preferences
+        self.preferences = preferences
         self.credentials = credentials
         self.automaticallyPoll = automaticallyPoll
         self.transportFactory = transportFactory
     }
 
+    func redactDiagnostic(_ text: String) -> String { connection?.redacting(text) ?? text }
+
     public func restore() async {
         guard !isEstablished, phase != .connecting, !isDemo, isForeground else { return }
         do {
-            guard let saved = try credentials.load() else { hasSavedConnection = false; return }
+            guard let saved = try credentials.load() else { hasSavedConnection = false; connectionError = nil; return }
             hasSavedConnection = true
             await connect(saved, save: false)
         } catch {
@@ -109,6 +116,7 @@ public final class MobileStore {
     }
 
     public func connect(serverURL: String, token: String) async {
+        guard !isDemo else { return }
         do { await connect(try Connection(serverURL: serverURL, token: token), save: true) }
         catch { connectionError = error as? MobileError ?? MobileError(.invalidInput, "Check the connection details.") }
     }
@@ -122,7 +130,6 @@ public final class MobileStore {
         isEstablished = false
         connectionError = nil
         connection = next
-        originLabel = next.origin.host ?? "Server"
         phase = .connecting
         let active = MobileClient(connection: next, transport: transportFactory())
         client = active
@@ -156,6 +163,7 @@ public final class MobileStore {
         connectionError = nil
         let demo = DemoTransport()
         demoTransport = demo
+        preferences = PhonePreferences()
         isDemo = true
         demoOffline = false
         guard let next = try? Connection(serverURL: "https://demo.invalid", token: "demo-only") else {
@@ -163,7 +171,6 @@ public final class MobileStore {
             return
         }
         connection = next
-        originLabel = "Demo"
         isEstablished = true
         client = MobileClient(connection: next, transport: demo)
         phase = .connecting
@@ -172,24 +179,22 @@ public final class MobileStore {
     }
 
     public func disconnect() {
-        let forget = !isDemo
+        let forget = !isDemo && isEstablished
         retire()
         clearSnapshot()
         connection = nil
         demoTransport = nil
+        preferences = devicePreferences
         isEstablished = false
         isDemo = false
         demoOffline = false
-        originLabel = ""
         phase = .disconnected
         connectionError = nil
-        if forget {
-            do { try credentials.remove(); hasSavedConnection = false }
-            catch { connectionError = error as? MobileError ?? MobileError(.credentials, "Couldn’t forget the saved connection") }
-        }
+        if forget { forgetSavedConnection() }
     }
 
     public func forgetSavedConnection() {
+        guard phase == .disconnected, hasSavedConnection else { return }
         do { try credentials.remove(); hasSavedConnection = false; connectionError = nil }
         catch { connectionError = error as? MobileError ?? MobileError(.credentials, "Couldn’t forget the saved connection") }
     }

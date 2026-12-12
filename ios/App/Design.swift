@@ -155,7 +155,7 @@ struct WriteFeedback: View {
 struct ConnectionButton: View {
     let action: () -> Void
     var body: some View {
-        Button("Connection", systemImage: "link", action: action)
+        Button("Connection and settings", systemImage: "gearshape", action: action)
             .labelStyle(.iconOnly)
             .frame(minWidth: 44, minHeight: 44)
     }

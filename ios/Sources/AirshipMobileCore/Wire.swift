@@ -44,7 +44,7 @@ public struct WireWarning: Codable, Equatable, Sendable {
     public var hint: String?
 }
 
-public enum MobileCapability: String, Codable, Sendable {
+public enum MobileCapability: String, CaseIterable, Codable, Sendable {
     case conversationSend = "conversation-send"
     case dialogRead = "dialog-read"
     case dialogReply = "dialog-reply"
