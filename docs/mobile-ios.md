@@ -108,8 +108,8 @@ successful hosts remain usable. If those host identities are unavailable, answer
 for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
-bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`, `queue-write`,
-`transcript`, `usage` and `providers`. Missing, malformed
+bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
+`launch-read`, `queue-write`, `transcript`, `usage` and `providers`. Missing, malformed
 or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
@@ -119,6 +119,9 @@ and reconnection. Changing connections clears the advertised set.
 |---|---|
 | `GET /v1/status` | `status --host all` |
 | `GET /v1/decisions` | `decisions ls --host all` |
+| `GET /v1/launch-options` | `launch-options --host all` |
+| `GET /v1/projects` | `projects --host all` |
+| `GET /v1/accounts?host=box-a` | `accounts ls --host box-a` |
 | `GET /v1/peek?target=host%3Aunit` | `peek host:unit --lines 100` |
 | `POST /v1/send` with `{"target":"host:unit","text":"…"}` | `send host:unit --text … --queue` |
 | `POST /v1/conversation/send` with [conversation guards](mobile.md#request-contract) | `send host:unit_id --queue --launch-id … --conversation-revision … --text …` |
@@ -184,6 +187,24 @@ Confirm cancellation to remove a pending message, including a kept one. Dismissi
 uncertain delivery stops receipt checks and cannot undo delivery. Delivering and
 delivered rows are read-only. Each change submits once, then refreshes status even on
 conflict. An uncertain response requires explicit review before another queue change.
+
+### New Thread suggestions
+
+With `launch-read`, Core warms an in-memory catalog when the foreground connection
+gains eligible machines. Catalog reads share two slots with Recent output, transcripts
+and usage reports. User requests take priority. Scheduled polls leave ongoing catalog
+reads alone. A failed, truncated or offline section keeps its last rows for browsing
+and blocks launch readiness on that machine. When New Thread opens, call
+`warmLaunchCatalog()` to retry incomplete reads even if the eligible machines haven't
+changed. Accounts use the responding host and full account ID. The draft checks
+exhaustion against the supplied time and respects both launch and status capacity.
+
+Recent folders use the machine and case-sensitive path. Live sessions take precedence
+over archives with the same machine and session ID. An inherited folder or an explicit
+edit survives late reads. Only the fields the user chooses become explicit. For
+example, typing a prompt leaves the suggested machine and folder free to update.
+Switching machines resets the folder, account and worktree choice while keeping
+the prompt. This slice adds no start or resume operation.
 
 ### Needs you
 

@@ -1,6 +1,6 @@
 {
   "command" : "status",
-  "mobile_capabilities" : ["queue-write", "usage", "providers"],
+  "mobile_capabilities" : ["queue-write", "usage", "providers", "launch-read"],
   "data" : {
     "hosts" : [
       {
@@ -22,6 +22,7 @@
             "id" : "workshop:planner",
             "last_message" : "Ready for your review",
             "name" : "planner",
+            "dir" : "/demo/Garden",
             "title" : "Search experience",
             "permissions" : {
               "mode" : "ask"

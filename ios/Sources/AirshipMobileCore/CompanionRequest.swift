@@ -2,7 +2,9 @@ import Foundation
 
 struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     private enum Operation: String, Sendable {
-        case status, decisions, peek, transcript, send, answer, usage, providers
+        case status, decisions, peek, transcript, send, answer, usage, providers, projects
+        case launchOptions = "launch-options"
+        case launchAccounts = "accounts"
         case edit = "queue/edit", cancel = "queue/cancel", reorder = "queue/reorder"
         case conversationSend = "conversation/send"
         case accounts = "usage/accounts"
@@ -16,7 +18,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         switch operation {
         case .decisions: "decisions ls"
         case .conversationSend: "send"
-        case .accounts: "accounts ls"
+        case .accounts, .launchAccounts: "accounts ls"
         case .providers: "providers ls"
         case .roster: "launch-options"
         case .edit, .cancel, .reorder: operation.rawValue.replacingOccurrences(of: "/", with: " ")
@@ -27,6 +29,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
     var isStatus: Bool { operation == .status }
     var isWrite: Bool {
         switch operation {
+        case .launchOptions, .projects, .launchAccounts: false
         case .status, .decisions, .peek, .transcript, .usage, .providers, .accounts, .roster: false
         case .send, .conversationSend, .answer, .edit, .cancel, .reorder: true
         }
@@ -204,5 +207,20 @@ extension CompanionRequest where Payload == TranscriptPage {
         }
         query.append(("tail", "40"))
         return Self(.transcript, query: query)
+    }
+}
+
+extension CompanionRequest where Payload == LaunchOptions {
+    static var launchOptions: Self { Self(.launchOptions) }
+}
+
+extension CompanionRequest where Payload == Projects {
+    static var projects: Self { Self(.projects) }
+}
+
+extension CompanionRequest where Payload == Accounts {
+    static func accounts(on host: String) throws -> Self {
+        guard validHost(host) else { throw MobileError(.invalidInput, "Choose one machine.") }
+        return Self(.launchAccounts, query: [("host", host)])
     }
 }
