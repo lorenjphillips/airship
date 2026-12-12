@@ -1146,6 +1146,7 @@ Agent safe: false. Operator only: false. Internal: false. Output schema: blocked
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
 | `--choose` | false | choose highlighted option N once (operator only) |
 | `--fingerprint` | false | the dialog fingerprint the choice was made for |
+| `--review` | false | restrict to a managed unit ID and a single reviewed dialog |
 | `--operator` | false | confirm an operator action from an external caller |
 
 ## start

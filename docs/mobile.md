@@ -58,7 +58,8 @@ sessions and full event text. The `launch-read` group grants access to launch, p
 and account snapshots. The `conversation-send` group grants access to guarded sends.
 Use `--enable usage` for account limits and token spend, and `--enable providers`
 for BYOM availability and roster IDs. Each works independently.
-The catalog also reserves `dialog-read` for reads and `dialog-reply` for writes.
+The independent `dialog-read` and `dialog-reply` groups grant
+[dialog review and choice](#managed-dialogs).
 Unknown names and wildcards are rejected. A dry run lists each supplied name once
 under `requested_groups`. With `--json`, the `listening` event shows both the requested
 groups and the active `mobile_capabilities`. Check these flags before upgrading. Newly
@@ -180,7 +181,7 @@ close without executing a command. An untrusted local process can consume these 
 is an operator tool on a trusted controller, not an Internet-facing HTTP server.
 
 The foreground bridge uses private service IPC with its actual verified operator process. It executes a request at most once and never retries. A timeout, disconnect, invalid
-response or `mobile_outcome_unknown` can occur after a send or answer was applied. Keep that
+response or `mobile_outcome_unknown` can occur after a send, answer or dialog choice was applied. Keep that
 outcome visible, inspect status/decisions, and require a new deliberate operator action before
 sending again. Neither bridge nor client may queue a write for replay on reconnect. There is
 no arbitrary command endpoint, terminal emulation, write subscription or host administration.
@@ -191,6 +192,40 @@ and displays “Confirming answer…” during `delivery_pending`, then “Check
 A `decision_delivery_unknown` refusal is also uncertain. Inspect Terminal; explicit
 resolution uses the current CLI's `decisions resolve --operator` command. The bridge
 exposes no resolve route. A later confirmed status/inbox read removes the card normally.
+
+## Managed dialogs
+
+Enable `dialog-read` to inspect one prompt and `dialog-reply` to choose one option.
+Each route returns 404 when disabled. Both require the inventory host and the
+stable `unit_id` from status. Names, panes and unqualified IDs are refused.
+
+```http
+GET /v1/dialog?target=box-a%3Au-0123456789abcdef0123456789abcdef
+```
+
+The `dialog` envelope includes `data.unit_id`, the current name in `unit`, the
+`blocked` record, up to 4,000 characters of `screen_tail` for on-demand review,
+and `choices`. These are the permitted **one-based** indices into the original
+`blocked.options`. Keep their numbering even when an intervening option is unavailable.
+A null `blocked` means the dialog closed. Only screen-backed permission and question
+menus support review. Leave login, trust, bypass, pickers, persistent permissions
+and unfamiliar permission labels on the computer.
+
+Submit this exact set of JSON string fields to `POST /v1/dialog/reply` after review.
+
+```json
+{"target":"box-a:u-0123456789abcdef0123456789abcdef","kind":"permission","fingerprint":"0123456789abcdef0123456789abcdef01234567","choose":"1"}
+```
+
+Use the reviewed kind and fingerprint and a decimal index from `choices` (1–32).
+The service checks the live menu before admission. A changed or closed prompt can
+include refreshed evidence in `error.details.current` when reads are enabled.
+Require a fresh choice. A confirmed receipt matches the host, unit ID, fingerprint
+and numeric `chose`, with `result:"chosen"` and `cleared:true`. Treat
+`dialog_unconfirmed`, a lost reply or a mismatched receipt as uncertain. Errors
+after admission carry `error.details.outcome:"unknown"` and `retry:false`.
+Inspect Terminal before another action. Never retry automatically or fall back to sending
+text, keys or an unguarded dialog command on an older controller.
 
 ## Transcript pages
 

@@ -1367,6 +1367,8 @@ pub static COMMANDS: &[CommandSpec] = &[
                 "fingerprint", ["--fingerprint"], String, "the dialog fingerprint the choice was made for",
                 metavar: Some("F"),
             ),
+            arg!("review", ["--review"], Enum, "restrict to a managed unit ID and a single reviewed dialog",
+                choices: Some(&["read", "permission", "question"])),
             arg!("operator", ["--operator"], Bool, "confirm an operator action from an external caller"),
         ],
         dry_run: true,
