@@ -59,6 +59,12 @@ async fn attempt(
     let unit = units::resolve_target(&snapshot.units, name)
         .filter(|unit| unit.closed.is_none())
         .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
+    if !unit.accepts_change(&invocation.arguments) {
+        return Err(error(
+            "busy",
+            "The live conversation changed. Review the session again.",
+        ));
+    }
     let mut spec = pending(service, &unit.id)
         .await?
         .filter(|pending| !pending.applied && pending.failure.is_none())

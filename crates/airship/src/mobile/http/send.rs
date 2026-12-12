@@ -9,10 +9,8 @@ pub(super) fn arguments(
     let name = fields.remove("target").ok_or_else(invalid)?;
     let mut args = json!({"target":name,"text":text,"queue":true});
     if bound {
-        let launch = fields.remove("launch_id").ok_or_else(invalid)?;
-        let revision = fields.remove("conversation_revision").ok_or_else(invalid)?;
-        guarded_target(&name, &revision)?;
-        if !lower_hex(&launch, 32) || text.trim().is_empty() || text.contains('\0') {
+        let (launch, revision) = guards(&name, &mut fields)?;
+        if text.trim().is_empty() || text.contains('\0') {
             return Err(invalid());
         }
         args["launch_id"] = json!(launch);
@@ -24,6 +22,20 @@ pub(super) fn arguments(
         return Err(invalid());
     }
     Ok(args)
+}
+
+pub(super) fn guards(
+    name: &str,
+    fields: &mut BTreeMap<String, String>,
+) -> Result<(String, String), Failure> {
+    let invalid = || Failure::refused(400);
+    let launch = fields.remove("launch_id").ok_or_else(invalid)?;
+    let revision = fields.remove("conversation_revision").ok_or_else(invalid)?;
+    guarded_target(name, &revision)?;
+    if !lower_hex(&launch, 32) {
+        return Err(invalid());
+    }
+    Ok((launch, revision))
 }
 
 #[cfg(test)]

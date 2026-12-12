@@ -426,3 +426,25 @@ fn legacy_source_capture_requires_matching_retained_conversation_revision() -> R
     }
     Ok(())
 }
+
+#[test]
+fn guarded_restart_requires_the_current_launch_and_conversation() -> Result<()> {
+    let (mut db, unit) = established()?;
+    let mut request = begin_request(&unit.name)?;
+    request.command = "restart".into();
+    request.dry_run = true;
+    for (launch, revision) in [
+        ("stale", "1"),
+        (&unit.launch_id, "0"),
+        (&unit.launch_id, "1"),
+    ] {
+        request.payload = json!({"arguments":{"target":unit.id,"launch_id":launch,"conversation_revision":revision}});
+        let result = begin(&mut db, request.clone(), 1003);
+        if launch == unit.launch_id && revision == "1" {
+            assert!(matches!(result, Ok(Reply::Validated)));
+        } else {
+            assert!(matches!(result, Err(Error::RevisionChanged)));
+        }
+    }
+    Ok(())
+}

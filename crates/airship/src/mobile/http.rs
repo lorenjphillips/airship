@@ -3,6 +3,7 @@ mod query;
 mod queue;
 mod reports;
 mod send;
+mod settings;
 mod transcript;
 use body::flat_object;
 use query::decode;
@@ -246,6 +247,7 @@ enum Operation {
     Queue(CommandId),
     Answer,
     Report(CommandId),
+    Settings(CommandId),
 }
 
 #[derive(Clone, Copy)]
@@ -337,6 +339,7 @@ impl Routes {
             .iter()
             .chain(queue::ENDPOINTS)
             .chain(reports::ENDPOINTS)
+            .chain(settings::ENDPOINTS)
             .copied()
             .filter(|endpoint| endpoint.group.is_none_or(|group| enabled.contains(group)))
             .collect();
@@ -409,6 +412,11 @@ impl Routes {
                 options.insert("host".into(), json!(reports::host(query)?));
                 (command, json!({}), false)
             }
+            (Operation::Settings(command), None) => (
+                command,
+                settings::arguments(command, flat_object(&request.body)?)?,
+                false,
+            ),
             (Operation::Peek, Some(query)) => (
                 CommandId::Peek,
                 json!({"target":query::target_only(query)?,"lines":"100"}),

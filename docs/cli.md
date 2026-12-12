@@ -1327,6 +1327,8 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | Argument | Required | Meaning |
 |---|---|---|
 | `target` | true | [host:]name, or a pane ([host:]server:%pane) |
+| `--launch-id` | false | require this live launch |
+| `--conversation-revision` | false | require this conversation revision |
 | `--message` | false | send this once ready |
 | `--fresh` | false | start a new session instead |
 | `--account` | false | continue the same conversation under another account |
@@ -1401,6 +1403,8 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 | `--provider` | false | custom provider id |
 | `--model` | false | model id |
 | `--effort` | false | effort level |
+| `--launch-id` | false | require this live launch |
+| `--conversation-revision` | false | require this conversation revision |
 | `--ctx-limit` | false | refresh/compact point |
 | `--apply` | false | when to restart for the change |
 

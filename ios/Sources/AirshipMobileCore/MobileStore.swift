@@ -56,8 +56,9 @@ public final class MobileStore {
     @ObservationIgnored private(set) var client: MobileClient?
     @ObservationIgnored private var demoTransport: DemoTransport?
     @ObservationIgnored private var polling: Task<Void, Never>?
-    @ObservationIgnored private(set) var selectedUnit: UnitReference?
-    @ObservationIgnored private var selectedOutputOwner: UUID?
+    private(set) var selectedUnit: UnitReference?
+    private(set) var selectedOutputOwner: UUID?
+    public internal(set) var settings: LiveSettings?
     public private(set) var reports: [String: UsageReport] = [:]
     @ObservationIgnored private var recentReports: [String] = []
     typealias Reads = MobileReads
@@ -154,7 +155,6 @@ public final class MobileStore {
         clearSnapshot()
         connection = nil
         demoTransport = nil
-        selectedUnit = nil
         isEstablished = false
         isDemo = false
         demoOffline = false
@@ -256,19 +256,16 @@ public final class MobileStore {
         if let old = selectedUnit, old != target || prefersTimeline != timeline { cancelOutput(old) }
         if let takeover, takeover.target != target { self.takeover = nil }
         prefersTimeline = timeline
+        if selectedOutputOwner != owner || selectedUnit != target { settings = nil }
         selectedUnit = target
         selectedOutputOwner = owner
         if let ticket = refreshSelection(scheduled: false) { await reads.wait(for: ticket) }
     }
-
-    public func isSelected(_ conversation: ConversationReference, owner: UUID) -> Bool {
-        selectedOutputOwner == owner && selectedUnit == conversation.target && self.conversation(for: conversation.target) == conversation
-    }
-
     public func unselectUnit(_ target: UnitReference, owner: UUID) {
         if selectedUnit == target, selectedOutputOwner == owner {
             takeover = nil
             transcripts.activate(nil)
+            settings = nil
             selectedUnit = nil
             selectedOutputOwner = nil
             cancelOutput(target)
@@ -412,6 +409,7 @@ public final class MobileStore {
     }
 
     private func retire() {
+        settings = nil
         takeover = nil
         generation = UUID()
         polling?.cancel()
@@ -530,8 +528,10 @@ public final class MobileStore {
                 unit(takeover.target)?.programmatic != true || composerMode(for: takeover) != .editable {
                 self.takeover = nil
             }
+            invalidateChangedSettings()
             writeStates = writeStates.filter { key, state in
                 guard state != .sending, !state.isUncertain else { return true }
+                if case .settings(let target) = key { return unit(target) != nil }
                 if case .queue(let target) = key { return unit(target) != nil }
                 guard case .send(let source) = key else { return true }
                 return drafts[key] != nil || conversation(for: source.target) == source
@@ -556,6 +556,7 @@ public final class MobileStore {
             invalidateReports()
             staleOutputs = Set(outputs.keys)
             takeover = nil
+            settings = nil
             phase = .offline
             statusError = issue
         }

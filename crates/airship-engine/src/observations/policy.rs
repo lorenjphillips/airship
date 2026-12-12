@@ -44,6 +44,12 @@ pub struct Pending {
     policy_revision: u64,
 }
 impl Pending {
+    pub fn settings(&self) -> Value {
+        json!({"model":self.spec.model,"effort":self.spec.effort,
+            "provider":self.spec.launch.provider_id().unwrap_or_default(),"apply":self.apply,
+            "ctx_limit":self.spec.inputs.ctx_limit,"ctx_limit_source":self.spec.inputs.ctx_limit_source})
+    }
+
     pub fn authorization(&self) -> Authorization {
         Authorization {
             principal_key: self.principal.clone(),
@@ -281,8 +287,19 @@ fn queue(connection: &mut Connection, change: Change, now: u64) -> Result<Reply>
     if !valid {
         return Err(Error::RevisionChanged);
     }
+    if let Some(expected) = change.payload["arguments"]["conversation_revision"].as_str()
+        && expected.parse().ok()
+            != Some(crate::units::conversation::revision(
+                &transaction,
+                &change.fence.unit,
+            )?)
+    {
+        return Err(Error::RevisionChanged);
+    }
     if read(&transaction, &change.fence.unit)?.is_some_and(|pending| {
-        !pending.applied && pending.failure.is_none() && pending.operation.is_some()
+        !pending.applied
+            && pending.failure.is_none()
+            && (pending.operation.is_some() || change.payload["arguments"]["launch_id"].is_string())
     }) {
         return Err(Error::StoreBusy);
     }

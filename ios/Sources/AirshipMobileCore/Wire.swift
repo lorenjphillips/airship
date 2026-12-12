@@ -50,6 +50,7 @@ public enum MobileCapability: String, Codable, Sendable {
     case dialogReply = "dialog-reply"
     case queueWrite = "queue-write"
     case launchRead = "launch-read"
+    case liveSettings = "live-settings"
     case transcript, usage, providers
 }
 
@@ -107,6 +108,7 @@ public struct Capacity: Codable, Equatable, Sendable {
 public struct Permissions: Codable, Equatable, Sendable {
     public var mode: String?
     public var label: String?
+    public var read_only: Bool?
     public var policy_stale: Bool?
     public var exceeds_host: Bool?
 
@@ -145,6 +147,16 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     public var last_message: String?
     public var permissions: Permissions?
     public var blocked: Blocked?
+    var model, provider, effort, account, model_warning, caps_reason: String?
+    var ctx_tokens, ctx_window, ctx_limit: Int?
+    var caps: Caps?
+    var pending: Pending?
+
+    struct Caps: Codable, Equatable, Sendable { let restart, refresh: Bool? }
+    struct Pending: Codable, Equatable, Sendable {
+        let model, provider, effort, apply, ctx_limit_source: String?
+        let ctx_limit: Int?
+    }
 
     public var displayName: String { name ?? id?.split(separator: ":").last.map(String.init) ?? "Unknown session" }
     public var visibleTitle: String {

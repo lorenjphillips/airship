@@ -104,7 +104,7 @@ pub(crate) fn read(connection: &Connection) -> storage::Result<Snapshot> {
             if let Some(reason) = pending.failure {
                 value["model_warning"] = json!(reason);
             } else {
-                value["pending"] = json!({"model":pending.spec.model,"effort":pending.spec.effort,"apply":pending.apply});
+                value["pending"] = pending.settings();
             }
         }
         let row = Row { unit, value };

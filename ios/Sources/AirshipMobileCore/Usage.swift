@@ -26,13 +26,14 @@ struct ReportData: Codable, Sendable {
     }
     struct Agent: Codable, Sendable {
         let account, runtime: String
-        let installed: Bool?
+        let installed, signed_in: Bool?
         let models: [Model]?
     }
     struct Model: Codable, Sendable {
         let id: String
         let provider: String?
         let hidden: Bool?
+        let efforts: [String]?
     }
 
     func contains(_ part: ReportPart) -> Bool {
@@ -76,12 +77,16 @@ public struct UsageAccount: Codable, Sendable {
     public var limits: [UsageWindow] { windows ?? [] }
     public var title: String { [runtime, name ?? id, plan].compactMap { $0 }.joined(separator: " · ") }
 
+    func isExhausted(at now: Date) -> Bool {
+        (exhausted_until ?? 0) > now.timeIntervalSince1970 || limits.contains { $0.reading(at: now) == (.current, 100) }
+    }
+
     public func status(at now: Date) -> String {
         if signed_in == false { return "Signed out. Sign in under Accounts on this host." }
         if let until = exhausted_until, until > now.timeIntervalSince1970 {
             return "Exhausted until " + Date(timeIntervalSince1970: until).formatted()
         }
-        if limits.contains(where: { $0.reading(at: now) == (.current, 100) }) { return "Exhausted" }
+        if isExhausted(at: now) { return "Exhausted" }
         if limits.isEmpty { return "No limit reading yet" }
         return signed_in == true ? "Signed in" : "Sign-in unknown"
     }

@@ -2,7 +2,7 @@
 
 `ios/AirshipMobile.xcodeproj` is a small native SwiftUI client for an existing Airship
 controller. It supports connecting, grouped session search, host status, recent output, queued messages,
-individual decision answers, host usage, BYOM availability and disconnect. It includes an interactive, service-free demo.
+individual decision answers, host usage, BYOM availability, live thread settings and disconnect. It includes an interactive, service-free demo.
 The [parity audit](#phone-parity-and-scope) and [ordered plan](#ordered-implementation-plan)
 distinguish available features from planned work.
 
@@ -109,8 +109,8 @@ for the whole inbox until a complete read succeeds.
 
 The top-level `mobile_capabilities` array on a status envelope advertises optional
 bridge groups. Core recognizes `conversation-send`, `dialog-read`, `dialog-reply`,
-`launch-read`, `queue-write`, `transcript`, `usage` and `providers`. Missing, malformed
-or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
+`launch-read`, `live-settings`, `queue-write`, `transcript`, `usage` and `providers`.
+Missing, malformed or unfamiliar groups grant no extra access. Each valid status snapshot replaces the
 previous set, including on partial reads. Advertised features go stale while offline or
 paused, or when a requested host is unavailable. Availability is loading during connection
 and reconnection. Changing connections clears the advertised set.
@@ -158,6 +158,21 @@ Missing readings and elapsed resets have no current percentage. Token totals can
 work before a move or resume. BYOM lists visible model IDs from installed runtimes by
 account and provider ID. A key on the host does not prove that the endpoint will accept it.
 Repair sign-in and keys on the owning computer.
+
+### Live thread settings
+
+Enable both `launch-read` and [`live-settings`](mobile.md#request-contract). In the demo,
+open **review-ui**, take over and select **Session settings**. Core loads the roster
+and account limits on demand. Provider and model form one choice. The phone edits the
+refresh limit only for refresh-capable sessions. Windows, defaults and keys stay on Mac.
+Pending settings are read-only until settled. Reviews expire after five minutes and
+close on a changed launch, selection or connection.
+
+Account recovery is a separate restart that carries the conversation to the selected
+account. **Wait for reset** and **Cancel** dismiss without a write. Immediate changes
+require explicit interruption consent. A restart keeps the old composer draft available
+through draft recovery. In Xcode, check restart warnings, exhausted account recovery,
+large text and stale or read-only sessions.
 
 ### Requests and delivery
 
@@ -322,7 +337,7 @@ decisions. A number refers to the ordered implementation plan below. Only 01 is 
 | File drops, staged attachments, ranges, chips and draft ownership (`FileDrops`, `ChatAttachments`) | Text only | Accept pasted text and explicit path insertion in 14. Defer binary transfer until a scoped upload, retention and revocation contract exists. A phone URL cannot name a controller file. |
 | New thread, recent sessions and folders, host search, project index, directory browsing, inherited defaults, worktree, idle or first prompt (`NewThreadPane`, `NewThreadSuggestions`, `LaunchTarget`, `ProjectFinder`, `SessionLaunch`) | Absent | Use cached catalogs, host-scoped paths and capacity checks in 15–17. Review and start one thread with a request ID in 19. |
 | Framework lane role and reference, command output, elapsed and exit status, step replies, results, commits, links and notes (`SessionLaunch`, `LaneDetail`) | Grouped rows, summary and peek | Start configured roles in 20. Show sanitized results and status in 25. Keep arbitrary execution, raw argv and local log access on Mac. |
-| Runtime, account, model, provider, custom model, effort, context window/limit and pending apply (`ComposerBar`, `LaunchOptions`, `ModelPickers`) | No picker | Add roster-based choices in 18 and live changes in 22. |
+| Runtime, account, model, provider, custom model, effort, context window/limit and pending apply (`ComposerBar`, `LaunchOptions`, `ModelPickers`) | Session settings with reviewed live changes | Add New Thread choices in 18. |
 | Lane role selector and tier metadata (`SessionLaunch`, `Model.swift`). The Mac has no standalone tier editor in this revision. | Absent | Derive the launch tier picker in 18 from `tiers ls` and `role ls`. Preserve service order and role defaults. Send only explicit filters so the controller can select a usable option. Keep [tier administration](protocol.md#models-and-tiers) on the controller. |
 | Providers/BYOM, add, test, fetch models, use model, replace key and remove (`ProvidersSettings`) | Absent | Select configured provider/model pairs in 18 and 22. Show host availability in 21. Keep endpoint setup, probes, keys and removal on the credential-owning host. |
 | Accounts, defaults, sign-in, limits, usage by account and machine, reset times and switch on exhaustion (`AccountsSettings`, `UsageModel`, `UsageView`) | No usage view | Show plan windows, freshness and signed-out state in 21. Offer wait or deliberate account switch in 22. Leave provisioning, login, deletion and machine defaults on Mac. |

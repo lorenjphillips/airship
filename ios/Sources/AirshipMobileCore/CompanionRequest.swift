@@ -6,6 +6,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         case launchOptions = "launch-options"
         case launchAccounts = "accounts"
         case edit = "queue/edit", cancel = "queue/cancel", reorder = "queue/reorder"
+        case set, restart
         case conversationSend = "conversation/send"
         case accounts = "usage/accounts"
         case roster = "providers/roster"
@@ -31,7 +32,7 @@ struct CompanionRequest<Payload: Codable & Sendable>: Sendable {
         switch operation {
         case .launchOptions, .projects, .launchAccounts: false
         case .status, .decisions, .peek, .transcript, .usage, .providers, .accounts, .roster: false
-        case .send, .conversationSend, .answer, .edit, .cancel, .reorder: true
+        case .send, .conversationSend, .answer, .set, .restart, .edit, .cancel, .reorder: true
         }
     }
 
@@ -222,5 +223,13 @@ extension CompanionRequest where Payload == Accounts {
     static func accounts(on host: String) throws -> Self {
         guard validHost(host) else { throw MobileError(.invalidInput, "Choose one machine.") }
         return Self(.launchAccounts, query: [("host", host)])
+    }
+}
+
+extension CompanionRequest where Payload == SettingsReceipt {
+    static func change(_ review: LiveReview) throws -> Self {
+        let body = try JSONEncoder().encode(review.fields)
+        guard body.count <= 32768 else { throw MobileError(.invalidInput, "Settings are too large.") }
+        return Self(review.account == nil ? .set : .restart, body: body, host: review.source.target.host)
     }
 }

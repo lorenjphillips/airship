@@ -1,6 +1,6 @@
 {
   "command" : "status",
-  "mobile_capabilities" : ["queue-write", "usage", "providers", "launch-read"],
+  "mobile_capabilities" : ["queue-write", "usage", "providers", "launch-read", "live-settings"],
   "data" : {
     "hosts" : [
       {
@@ -65,6 +65,16 @@
             "host" : "workshop",
             "id" : "workshop:review-ui",
             "name" : "review-ui",
+            "unit_id" : "u-abcdef0123456789abcdef0123456789",
+            "launch_id" : "abcdef0123456789abcdef0123456789",
+            "conversation_revision" : 0,
+            "session_id" : "demo-session",
+            "process_kind" : "session",
+            "account" : "stub:team",
+            "model" : "sample-large",
+            "effort" : "high",
+            "ctx_tokens" : 52000, "ctx_window" : 120000, "ctx_limit" : 90000,
+            "caps" : {"refresh":true, "restart":true},
             "parent" : "u-0123456789abcdef0123456789abcdef",
             "permissions" : {
               "mode" : "ask"

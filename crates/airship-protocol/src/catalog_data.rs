@@ -1616,12 +1616,11 @@ pub static COMMANDS: &[CommandSpec] = &[
                 "target", [], Target, "[host:]name, or a pane ([host:]server:%pane)", required: true,
                 dynamic_choices: Some("units"),
             ),
+            arg!("launch_id", ["--launch-id"], String, "require this live launch", metavar: Some("ID")),
+            arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision", metavar: Some("N")),
             arg!("message", ["--message"], String, "send this once ready", metavar: Some("T")),
             arg!("fresh", ["--fresh"], Bool, "start a new session instead"),
-            arg!(
-                "account", ["--account"], String, "continue the same conversation under another account",
-                metavar: Some("NAME"),
-            ),
+            arg!("account", ["--account"], String, "continue the same conversation under another account", metavar: Some("NAME")),
         ],
         dry_run: true,
         exits: &[0, 4, 5, 6, 7, 9],
@@ -1671,13 +1670,13 @@ pub static COMMANDS: &[CommandSpec] = &[
         Set, ["set"], "sessions", Write, Remote,
         "Change model, effort or ctx limit of a running unit";
         args: &[
-            arg!(
-                "target", [], Target, "[host:]name, or a pane ([host:]server:%pane)", required: true,
-                dynamic_choices: Some("units"),
-            ),
+            arg!("target", [], Target, "[host:]name, or a pane ([host:]server:%pane)",
+                 required: true, dynamic_choices: Some("units")),
             arg!("provider", ["--provider"], String, "custom provider id", metavar: Some("ID")),
             arg!("model", ["--model"], String, "model id", dynamic_choices: Some("models"), metavar: Some("M")),
             arg!("effort", ["--effort"], String, "effort level", metavar: Some("E")),
+            arg!("launch_id", ["--launch-id"], String, "require this live launch", metavar: Some("ID")),
+            arg!("conversation_revision", ["--conversation-revision"], Int, "require this conversation revision", metavar: Some("N")),
             arg!("ctx_limit", ["--ctx-limit"], Tokens, "refresh/compact point", metavar: Some("N|PCT")),
             arg!(
                 "apply", ["--apply"], Enum, "when to restart for the change",
