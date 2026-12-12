@@ -1,4 +1,4 @@
-use super::{Failure, flat_object, target};
+use super::{Failure, flat_object, has_unit_id, lower_hex, target};
 use serde_json::{Value, json};
 
 pub(super) fn decode(value: &str) -> Result<String, Failure> {
@@ -35,20 +35,9 @@ pub(super) fn target_only(query: &str) -> Result<String, Failure> {
     Ok(value)
 }
 
-fn hex(value: &str, length: usize) -> bool {
-    value.len() == length
-        && value
-            .bytes()
-            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
-}
-
-fn unit_id(value: &str) -> bool {
-    value.split_once(":u-").is_some_and(|(_, id)| hex(id, 32))
-}
-
 pub(super) fn dialog_read(query: &str) -> Result<Value, Failure> {
     let name = target_only(query)?;
-    if !unit_id(&name) {
+    if !has_unit_id(&name) {
         return Err(Failure::refused(400));
     }
     Ok(json!({"target":name,"review":"read"}))
@@ -64,9 +53,9 @@ pub(super) fn dialog_reply(body: &[u8]) -> Result<Value, Failure> {
     let choose = fields.remove("choose").ok_or_else(invalid)?;
     let index = choose.parse::<u8>().map_err(|_| invalid())?;
     if !fields.is_empty()
-        || !unit_id(&name)
+        || !has_unit_id(&name)
         || !matches!(kind.as_str(), "permission" | "question")
-        || !hex(&fingerprint, 40)
+        || !lower_hex(&fingerprint, 40)
         || !(1..=32).contains(&index)
         || index.to_string() != choose
     {

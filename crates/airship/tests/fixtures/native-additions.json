@@ -41,7 +41,14 @@
       "/$defs/data_dialog/properties/choices": {"type":"array","uniqueItems":true,"items":{"type":"integer","minimum":1,"maximum":32},"description":"One-based option indices available for a reviewed reply."}
     },
     "mobile": {
-      "/$defs/feature_group": {"enum":["conversation-send","dialog-read","dialog-reply","launch-read","transcript","usage","providers"]},
+      "/$defs/feature_group": {"enum":["conversation-send","dialog-read","dialog-reply","launch-read","queue-write","transcript","usage","providers"]},
+      "/$defs/queue_message_id": {"type":"string","pattern":"^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"},
+      "/$defs/request_queue_edit": {"type":"object","properties":{"target":{"$ref":"#/$defs/request_conversation_send/properties/target"},"revision":{"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"},"message_id":{"$ref":"#/$defs/queue_message_id"},"text":{"$ref":"#/$defs/request_send/properties/text"}},"required":["target","revision","message_id","text"],"additionalProperties":false},
+      "/$defs/request_queue_cancel": {"type":"object","properties":{"target":{"$ref":"#/$defs/request_conversation_send/properties/target"},"revision":{"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"},"message_id":{"$ref":"#/$defs/queue_message_id"}},"required":["target","revision","message_id"],"additionalProperties":false},
+      "/$defs/request_queue_reorder": {"type":"object","properties":{"target":{"$ref":"#/$defs/request_conversation_send/properties/target"},"revision":{"$ref":"#/$defs/request_conversation_send/properties/conversation_revision"},"message_ids":{"type":"array","minItems":2,"maxItems":20,"uniqueItems":true,"items":{"$ref":"#/$defs/queue_message_id"}}},"required":["target","revision","message_ids"],"additionalProperties":false},
+      "/x-routes/POST ~1v1~1queue~1edit": {"group":"queue-write","request":"#/$defs/request_queue_edit","command":"queue edit"},
+      "/x-routes/POST ~1v1~1queue~1cancel": {"group":"queue-write","request":"#/$defs/request_queue_cancel","command":"queue cancel"},
+      "/x-routes/POST ~1v1~1queue~1reorder": {"group":"queue-write","request":"#/$defs/request_queue_reorder","command":"queue reorder"},
       "/$defs/request_conversation_send":{"type":"object","properties":{"target":{"type":"string","pattern":"^(?!(?:all|auto):)[a-z0-9][a-z0-9-]{0,31}:u-[0-9a-f]{32}$"},"launch_id":{"type":"string","pattern":"^[0-9a-f]{32}$"},"conversation_revision":{"type":"string","pattern":"^[0-9]{1,20}$","description":"Unsigned 64-bit decimal revision."},"text":{"$ref":"#/$defs/request_send/properties/text"}},"required":["target","launch_id","conversation_revision","text"],"additionalProperties":false},
       "/x-routes/POST ~1v1~1conversation~1send":{"group":"conversation-send","request":"#/$defs/request_conversation_send","command":"send"},
       "/$defs/report_envelope": {

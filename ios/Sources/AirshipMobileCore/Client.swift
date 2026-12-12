@@ -229,6 +229,7 @@ public struct MobileClient: Sendable {
         let partial = !isWrite && !ok && envelope.error?.kind == "partial"
         if result.response.statusCode == 200, (ok && envelope.error == nil) || partial, let data = envelope.data {
             if let host = route.expectedHost, host != envelope.host {
+                if isWrite { throw MobileError.uncertain }
                 throw MobileError(.invalidResponse, "Report belongs to another host.")
             }
             let groups = route.isStatus ? envelope.mobile_capabilities ?? [] : []
