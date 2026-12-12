@@ -340,3 +340,45 @@ private struct NewLaneView: View {
         }
     }
 }
+
+@MainActor
+struct DraftRecovery: View {
+    let store: MobileStore
+    let destination: ConversationReference?
+    @State private var showing = false
+
+    var body: some View {
+        let drafts = store.recoverableDrafts
+        if !drafts.isEmpty {
+            Button("Recover drafts (\(drafts.count))", systemImage: "doc.text") { showing = true }
+                .sheet(isPresented: $showing) {
+                    NavigationStack {
+                        List {
+                            Text("Drafts stay in memory until you disconnect. Open an empty composer on the same host to restore one. Review it before sending.")
+                            ForEach(drafts, id: \.self) { source in
+                                Section(source.label) {
+                                    Text(store.draft(for: .send(source))).textSelection(.enabled)
+                                    WriteFeedback(store: store, key: .send(source))
+                                    if let destination {
+                                        Button("Restore to \(destination.label)") {
+                                            if store.recover(source, into: destination) { showing = false }
+                                        }.disabled(!store.canRecover(source, into: destination))
+                                    }
+                                    Button("Discard", role: .destructive) {
+                                        store.discard(source)
+                                        if store.recoverableDrafts.isEmpty { showing = false }
+                                    }.disabled(!store.canDiscard(source))
+                                }
+                            }
+                        }
+                        .navigationTitle("Recover drafts")
+                        .toolbar {
+                            ToolbarItem(placement: .confirmationAction) {
+                                Button("Done") { showing = false }
+                            }
+                        }
+                    }
+                }
+        }
+    }
+}

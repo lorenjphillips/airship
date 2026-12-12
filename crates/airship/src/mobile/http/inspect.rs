@@ -12,16 +12,16 @@ pub(super) const ENDPOINTS: &[Endpoint] = &[
 ];
 
 fn prose(text: &str) -> Option<String> {
-    let lower = text.to_ascii_lowercase();
+    static MARKERS: std::sync::LazyLock<Result<regex::Regex, regex::Error>> =
+        std::sync::LazyLock::new(|| {
+            regex::Regex::new(
+                r"--|secret|password|bearer|api[_-]key|argv|(?:^|[^a-z0-9])(?:token(?:$|[^a-z0-9])|sk-|ghp_)",
+            )
+        });
     if text.trim().is_empty()
         || text.contains(['/', '\\', '=', '`', '$', '|', ';', '<', '>'])
         || text.chars().any(char::is_control)
-        || [
-            "--", "token", "secret", "password", "bearer", "api_key", "api-key", "sk-", "ghp_",
-            "argv",
-        ]
-        .iter()
-        .any(|marker| lower.contains(marker))
+        || MARKERS.as_ref().ok()?.is_match(&text.to_ascii_lowercase())
         || text.split_whitespace().any(|word| word.len() > 64)
     {
         return None;
@@ -218,6 +218,15 @@ mod tests {
             assert!(on.route(&request("GET", path, "")).is_err());
         }
         Ok(())
+    }
+
+    #[test]
+    fn credential_markers_respect_word_boundaries() {
+        assert!(prose("task-runner risk-free tokenizer").is_some());
+        assert!(link("https://example.test/org/tokenizer/pull/4"));
+        for marker in ["token", "Access_TOKEN: value", "use sk-demo", "ghp_example"] {
+            assert!(prose(marker).is_none());
+        }
     }
 
     #[test]

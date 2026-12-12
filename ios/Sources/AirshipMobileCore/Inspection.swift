@@ -130,8 +130,8 @@ public final class Inspection: Identifiable {
                     lane = reply.value
                 } else {
                     let reply = try await client.request(.hostStatus(hostID))
-                    guard reply.partial == nil, let rows = reply.value.hosts, rows.count == 1, let row = rows.first,
-                          row.id == hostID, row.acceptsWrites else { throw MobileError(.invalidResponse, "Host unavailable") }
+                    guard let rows = reply.value.hosts, rows.count == 1, let row = rows.first,
+                          row.id == hostID else { throw MobileError(.invalidResponse, "Host unavailable") }
                     guard canRetry, date == store.lastUpdated, !Task.isCancelled else { return }
                     snapshot = (date, row)
                 }
@@ -245,7 +245,7 @@ extension Inspection {
 
     private func clean(_ input: String?) -> String? {
         guard let text = input, !text.isEmpty, store.client?.redacted(text) == text,
-              text.range(of: #"(?i)[/\\=`$|;<>\p{Cc}]|--|token|secret|password|bearer|api[_-]key|sk-|ghp_|argv"#,
+              text.range(of: #"(?i)[/\\=`$|;<>\p{Cc}]|--|secret|password|bearer|api[_-]key|argv|(?:^|[^a-z0-9])(?:token(?:$|[^a-z0-9])|sk-|ghp_)"#,
                          options: .regularExpression) == nil else { return nil }
         return String(decoding: text.utf8.prefix(1024), as: UTF8.self)
     }

@@ -71,9 +71,11 @@ service dispatch.
 
 Both `GET /v1/status` and every status stream frame include a top-level
 `"mobile_capabilities":[]` on the `airship/v1` envelope. The array contains only
-requested groups with implemented routes. The ordinary CLI status schema and the
-envelope's `command` and `data` stay unchanged. Treat a missing field as an empty list
-and ignore unfamiliar names. Service authorization still applies to each operation.
+requested groups with implemented routes. Treat missing `mobile_capabilities` as
+an empty list and ignore unfamiliar names. Mobile status keeps the CLI status
+schema and command. Even when inspection is disabled, the bridge filters each
+unit’s `result` as described under [Inspection](#inspection) and removes
+`error.details.data`. Service authorization still applies to each operation.
 
 ## Conversation search
 

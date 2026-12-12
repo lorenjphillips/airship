@@ -19,7 +19,8 @@ final class InspectionTests {
         let stale = Inspection(store: store, host: "build-box")
         try expectEqual(stale.health, "Last known · Unreachable")
         await stale.retry()
-        try expectEqual(stale.failure, "Host refresh failed")
+        try expectNil(stale.failure)
+        try expectEqual(stale.health, "Last known · Unreachable")
         let target = try require(store.directory.session(named: "build-docs", on: "build-box"))
         let source = try require(store.conversation(for: target))
         let sheet = Inspection(store: store, host: target.host, session: source)
@@ -50,6 +51,9 @@ final class InspectionTests {
                 return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true,\#(row)}]}"#,
                              groups: mode.get() == 0 ? "[]" : #"["inspect"]"#)
             case "host-status":
+                if mode.get() == 3 {
+                    return reply(request, payload: #"{"hosts":[{"id":"workshop","reachable":true,"error":{"code":"busy","message":"private"}}]}"#, command: "status")
+                }
                 let id = mode.get() == 1 ? "studio" : "workshop"
                 return reply(request, payload: #"{"hosts":[{"id":"\#(id)","label":"Recovered","reachable":true}]}"#, command: "status")
             default: return statusReply(request)
@@ -74,6 +78,12 @@ final class InspectionTests {
         try expectFalse(host.diagnostic.contains("private"))
         await host.retry()
         try expectEqual(host.failure, "Host refresh failed")
+        mode.set(3)
+        await host.retry()
+        try expectNil(host.failure)
+        try expectEqual(host.health, "Last known · Reachable with error")
+        try expectTrue(host.diagnostic.contains("busy"))
+        try expectEqual(store.host("workshop")?.error?.code, "version_skew")
         mode.set(2)
         await host.retry()
         try expectEqual(host.title, "Recovered")
@@ -95,8 +105,8 @@ final class InspectionTests {
                 return reply(request, payload: """
                 {"unit_id":"u-\(launch)","launch_id":"\(returned.get())","spec":{"argv":["private"]},
                 "result":{"status":"failed","summary":"\(String(repeating: "Output ", count: 20000))","data":{"log":"/private/log"},
-                "assumed":["Bearer private","Local preview"],"blocked":["Wait","demo-only"],"denied":["Policy"],
-                "commits":["abc1234","private"],"links":["https://example.test/1","file:///private","https://example.test/1",
+                "assumed":["Bearer private","task-runner risk-free tokenizer","sk-private","ghp_private","access_token: private"],"blocked":["Wait","demo-only"],"denied":["Policy"],
+                "commits":["abc1234","private"],"links":["https://example.test/org/tokenizer/pull/4","https://example.test/1","file:///private","https://example.test/1",
                 "https://bad-.example.test","https://..example.test","https://private@example.test","https://example.test/?key=private","https://","http://example.test"]}}
                 """, command: "show")
             default: return statusReply(request)
@@ -117,7 +127,8 @@ final class InspectionTests {
         try expectEqual(values(sheet, "Summary").first?.utf8.count, 1024)
         try expectEqual(values(sheet, "Blocked"), ["Wait", "Review on Mac"])
         try expectEqual(values(sheet, "Denied"), ["Policy"])
-        try expectEqual(sheet.sections.flatMap(\.fields).compactMap(\.url).map(\.absoluteString), ["https://example.test/1"])
+        try expectEqual(values(sheet, "Assumed"), ["Review on Mac", "task-runner risk-free tokenizer", "Review on Mac", "Review on Mac", "Review on Mac"])
+        try expectEqual(sheet.sections.flatMap(\.fields).compactMap(\.url).map(\.absoluteString), ["https://example.test/org/tokenizer/pull/4", "https://example.test/1"])
         try expectFalse(sheet.sections.flatMap(\.fields).contains { $0.value.contains("private") })
         let calls = await transport.requests
         try expectEqual(calls.count, 4)
