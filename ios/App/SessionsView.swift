@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct SessionsView: View {
     let store: MobileStore
+    @State private var inspection: Inspection?
     let showConnection: () -> Void
     @State private var review: SessionReview?
     @State private var selection: UnitReference?
@@ -76,7 +77,12 @@ struct SessionsView: View {
                         if host.acceptsWrites, host.units?.isEmpty == true { Text("No sessions").foregroundStyle(MobilePalette.secondary) }
                     } header: {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text(host.displayName).font(.headline).foregroundStyle(MobilePalette.text)
+                            if case .host(let id) = section.id {
+                                Button { inspection = Inspection(store: store, host: id) } label: {
+                                    Label(host.displayName, systemImage: "info.circle").font(.headline)
+                                }
+                                .accessibilityLabel("Inspect " + host.displayName)
+                            } else { Text(host.displayName).font(.headline) }
                             PermissionLabel(permissions: host.permissions)
                             if let used = host.capacity?.used, let slots = host.capacity?.slots {
                                 Text("\(used) of \(slots) slots").font(.caption).monospacedDigit()
@@ -118,6 +124,14 @@ struct SessionsView: View {
             }
         }
         .navigationSplitViewStyle(.balanced)
+        .sheet(item: $inspection) { sheet in
+            InspectionSheet(inspection: sheet) { target in
+                list.query = ""
+                selection = target
+                compactColumn = .detail
+                inspection = nil
+            }
+        }
         .sheet(isPresented: $composing) {
             NewThreadView(store: store) { target in
                 list.query = ""

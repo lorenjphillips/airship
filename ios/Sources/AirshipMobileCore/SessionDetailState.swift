@@ -18,7 +18,7 @@ public final class SessionDetailState {
     }
 
     private var selected: Bool { store.selectedOutputOwner == owner && store.selectedUnit == target }
-    public var supportsChat: Bool { store.capabilities.contains(.transcript) && store.unit(target) != nil }
+    public var supportsChat: Bool { store.capabilities.contains(.transcript) && store.unit(target)?.isCommand == false }
     public var timeline: ConversationTimeline? {
         selected && store.timelineTarget == target ? store.timeline : nil
     }
@@ -62,7 +62,9 @@ public final class SessionDetailState {
     }
 
     public func refresh() async {
-        guard selected, let ticket = store.refreshSelection(scheduled: false) else { return }
+        guard selected else { return }
+        if store.unit(target)?.isCommand == true { await store.refresh(); return }
+        guard let ticket = store.refreshSelection(scheduled: false) else { return }
         await store.reads.wait(for: ticket)
     }
 

@@ -1,6 +1,7 @@
 mod body;
 mod folders;
 mod history;
+mod inspect;
 pub(super) mod lane;
 mod launch;
 mod query;
@@ -212,6 +213,8 @@ enum Operation {
     Accounts,
     Folders,
     Search,
+    HostStatus,
+    LaneResult,
     History,
     Lane,
     Resume,
@@ -323,6 +326,7 @@ impl Routes {
             .chain([&lane::ENDPOINT])
             .chain(launch::ENDPOINTS)
             .chain(start::ENDPOINTS)
+            .chain(inspect::ENDPOINTS)
             .chain(history::ENDPOINTS)
             .chain(queue::ENDPOINTS)
             .chain(reports::ENDPOINTS)
@@ -343,15 +347,6 @@ impl Routes {
 
     pub(super) fn capabilities(&self) -> &BTreeSet<&'static str> {
         &self.capabilities
-    }
-
-    pub(super) fn encode(&self, envelope: &Envelope) -> io::Result<Vec<u8>> {
-        if envelope.command != CommandId::Status.wire() {
-            return serde_json::to_vec(envelope).map_err(io::Error::other);
-        }
-        let mut status = serde_json::to_value(envelope).map_err(io::Error::other)?;
-        status["mobile_capabilities"] = json!(self.capabilities());
-        serde_json::to_vec(&status).map_err(io::Error::other)
     }
 
     fn route(&self, request: &Request) -> Result<Route, Failure> {
@@ -398,6 +393,15 @@ impl Routes {
                 options.insert("host".into(), json!("all"));
                 (CommandId::Search, history::search(&request.body)?, false)
             }
+            (Operation::HostStatus, Some(query)) => {
+                options.insert("host".into(), json!(reports::host(query)?));
+                (CommandId::Status, json!({}), false)
+            }
+            (Operation::LaneResult, Some(query)) => (
+                CommandId::Show,
+                json!({"target":query::unit_id(query)?}),
+                false,
+            ),
             (Operation::History, Some(query)) => {
                 options.insert("host".into(), json!(reports::host(query)?));
                 (CommandId::HistoryLs, json!({"limit":"100"}), false)

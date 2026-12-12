@@ -58,7 +58,7 @@ public enum MobileCapability: String, Codable, Sendable {
     case sessionStop = "session-stop", sessionClose = "session-close"
     case liveSettings = "live-settings"
     case unitCommands = "unit-commands"
-    case lane, search, interrupt, transcript, usage, providers
+    case lane, search, inspect, interrupt, transcript, usage, providers
 }
 
 public struct Envelope<Payload: Codable & Sendable>: Codable, Sendable {
@@ -82,6 +82,11 @@ public struct HostStatus: Codable, Equatable, Sendable {
     public var label: String?
     public var reachable: Bool?
     public var stale_s: Double?
+    var metrics: Metrics?
+    var version: String?
+    var events: [HostEvent]?
+    var framework: Framework?
+    var moves: [UnitStatus.Move]?
     public var permissions: Permissions?
     public var capacity: Capacity?
     public var units: [UnitStatus]?
@@ -97,6 +102,11 @@ public struct HostStatus: Codable, Equatable, Sendable {
         guard let cached, error != nil || reachable == false else { return self }
         var merged = self
         merged.label = label ?? cached.label
+        merged.metrics = metrics ?? cached.metrics
+        merged.version = version ?? cached.version
+        merged.framework = framework ?? cached.framework
+        merged.events = events ?? cached.events
+        merged.moves = moves ?? cached.moves
         merged.permissions = permissions ?? cached.permissions
         merged.capacity = capacity ?? cached.capacity
         merged.units = units ?? cached.units
@@ -107,6 +117,7 @@ public struct HostStatus: Codable, Equatable, Sendable {
 }
 
 public struct Capacity: Codable, Equatable, Sendable {
+    var heavy_slots, heavy_used, reserved: Int?
     public var slots: Int?
     public var used: Int?
     public var available: Int?
@@ -118,6 +129,7 @@ public struct Permissions: Codable, Equatable, Sendable {
     public var read_only: Bool?
     public var policy_stale: Bool?
     public var exceeds_host: Bool?
+    var matches_host: Bool?
 
     public var displayName: String {
         switch mode {
@@ -143,6 +155,11 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     var turn_id: String?
     var result: Completion?
     var move: Move?
+    var moved_from, tier, weight: String?
+    var moved_at, finished: Double?
+    var move_notes: [String]?
+    var exit: Int?
+    var framework: Framework?
     public var dir: String?
     public var owns_worktree: Bool?
     public var since: Double?
@@ -197,6 +214,7 @@ public struct UnitStatus: Codable, Equatable, Sendable {
         case "starting": return "Starting"
         case "refreshing": return "Refreshing"
         case "moving": return "Moving"
+        case "frozen": return "Frozen"
         case "stopped": return "Stopped"
         case "done": return "Done"
         case "failed": return "Failed"

@@ -4,6 +4,7 @@ import SwiftUI
 @MainActor
 struct SessionDetail: View {
     let store: MobileStore
+    @State private var inspection: Inspection?
     let target: UnitReference
     @State private var sessionReview: SessionReview?
     @State private var finding = false
@@ -29,6 +30,11 @@ struct SessionDetail: View {
                     Text(target.host).font(.subheadline).foregroundStyle(MobilePalette.secondary)
                     if let unit {
                         ActivityLabel(unit: unit)
+                        if let source = store.conversation(for: target) {
+                            Button("Inspect session", systemImage: "info.circle") {
+                                inspection = Inspection(store: store, host: target.host, session: source)
+                            }
+                        }
                         PermissionLabel(permissions: unit.permissions ?? store.host(target.host)?.permissions)
                         if let blocked = unit.blocked {
                             Text(blocked.title).font(.headline).accessibilityAddTraits(.isHeader)
@@ -57,7 +63,9 @@ struct SessionDetail: View {
                 DraftRecovery(store: store, destination: store.conversation(for: target))
                 if typeSize.isAccessibilitySize { composer }
                 ServerQueue(store: store, target: target).id(target)
-                if let timeline = detail.timeline {
+                if unit?.isCommand == true {
+                    Text("Inspect session for the command result. Logs stay on Mac.").foregroundStyle(MobilePalette.secondary)
+                } else if let timeline = detail.timeline {
                     ChatTimeline(detail: detail, timeline: timeline)
                 } else {
                     Text("Recent output").font(.headline).accessibilityAddTraits(.isHeader)
@@ -155,6 +163,7 @@ struct SessionDetail: View {
             }
         }
         .sheet(item: $sessionReview) { SessionConfirmation(store: store, review: $0) }
+        .sheet(item: $inspection) { InspectionSheet(inspection: $0) }
         .onAppear { detail.open() }
         .onDisappear { detail.close() }
         .refreshable { await detail.refresh() }

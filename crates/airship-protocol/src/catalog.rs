@@ -28,6 +28,7 @@ pub const MOBILE_GROUPS: &[&str] = &[
     "history-read",
     "history-resume",
     "search",
+    "inspect",
 ];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]

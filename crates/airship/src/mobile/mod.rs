@@ -145,6 +145,15 @@ async fn bounded_reply(
         Ok(Ok(envelope))
             if envelope.schema == "airship/v1"
                 && envelope.command == command
+                && (invocation.command != CommandId::Show
+                    || invocation
+                        .arguments
+                        .get("target")
+                        .and_then(Value::as_str)
+                        .and_then(|target| target.split_once(':'))
+                        .is_some_and(|(host, id)| {
+                            envelope.host == host && envelope.data["unit"]["unit_id"] == id
+                        }))
                 && (invocation.command != CommandId::Dialog
                     || matches_dialog(invocation, &envelope))
                 && (invocation.command != CommandId::Transcript

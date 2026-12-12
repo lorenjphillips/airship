@@ -30,7 +30,13 @@ public actor DemoTransport: HTTPTransport {
             return try response(request, command: command, error: ["kind": "refused", "code": "operator_only", "message": "Connection refused"], status: 401)
         }
         switch (request.httpMethod, path) {
-        case ("GET", "/v1/status"):
+        case ("GET", "/v1/lane-result"):
+            guard request.url?.query == "target=workshop%3Au-0123456789abcdef0123456789abcdef" else {
+                return try notFound(request, command: "show")
+            }
+            return try response(request, command: "show", data: ["unit_id":"u-0123456789abcdef0123456789abcdef",
+                "launch_id":"0123456789abcdef0123456789abcdef"])
+        case ("GET", "/v1/status"), ("GET", "/v1/host-status"):
             var status = try sessionStatus()
             if var hosts = status.data?.hosts {
                 for h in hosts.indices {
@@ -51,6 +57,11 @@ public actor DemoTransport: HTTPTransport {
                 status.data?.hosts?[0].units?[index].blocked = nil
                 status.data?.hosts?[0].units?[index].activity = "working"
                 status.data?.hosts?[0].units?[index].reason = "Reviewing screenshots"
+            }
+            if path == "/v1/host-status", let id = request.url?.query?.dropFirst(5) {
+                status.host = String(id)
+                let rows = status.data?.hosts?.filter { $0.id == String(id) }
+                status.data?.hosts = rows
             }
             guard let url = request.url, let http = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil) else {
                 throw MobileError(.invalidResponse, "Demo status unavailable")

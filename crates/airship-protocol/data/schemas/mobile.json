@@ -369,7 +369,8 @@
         "interrupt",
         "history-read",
         "history-resume",
-        "search"
+        "search",
+        "inspect"
       ]
     },
     "snapshot_host_id": {
@@ -814,6 +815,8 @@
       "request": "#/$defs/request_conversation_send",
       "command": "send"
     },
+    "GET /v1/host-status?host=ID": {"group":"inspect","command":"status --host ID --json","response":"#/$defs/status_envelope"},
+    "GET /v1/lane-result": {"group":"inspect","query":"#/$defs/query_dialog","command":"show","projection":"lane result"},
     "GET /v1/history?host=ID": {"group":"history-read","command":"history ls --host ID --limit 100 --json"},
     "POST /v1/start": {"group":"start","request":"#/$defs/request_start","command":"start"},
     "POST /v1/search": {"group":"search","request":"#/$defs/request_search","command":"search --host all --limit 30 --json"},

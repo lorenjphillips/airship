@@ -92,6 +92,23 @@ through the service. Only `before` advances the snapshot. An incomplete page
 can report indexing progress or partial host failures. Opening a hit also
 requires [transcript access](#transcript-pages).
 
+## Inspection
+
+With `--enable inspect`, `GET /v1/host-status?host=ID` reads status for one
+inventory host. `GET /v1/lane-result?target=HOST%3AUNIT_ID` uses the authorized
+`show` read for one managed lane. Status can lack a framework runner’s finish
+receipt. The service checks the current launch’s recorded `_finish` step on
+demand. The bridge rebuilds the response with unit and launch IDs, exit code,
+finish time and a limited result. It discards execution inputs, paths, logs,
+arbitrary data, warnings and raw errors.
+
+Mobile status and lane reads limit each result list to 16 entries. They retain
+status, summary, hexadecimal commits, plain HTTPS links without credentials,
+query or fragment, and blocked, assumed and denied notes. Text fields allow
+512 characters per part. Path-like text, common credential markers and command
+options are suppressed. Raw denial commands become a Mac review hint.
+Treat recorded prose as sensitive even after filtering.
+
 ## Archived sessions
 
 Status already includes up to 20 closed sessions per host. Two independent opt-ins
