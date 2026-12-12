@@ -67,7 +67,7 @@ enum ModelRows {
                        detail: model.id == selected && (model.provider ?? "") == provider && !effort.isEmpty ? effort.capitalized : nil, icon: .brand(model.provider == nil ? brand : nil), checked: model.id == selected && (model.provider ?? "") == provider, monoSubtitle: true)
         }
         if !selected.isEmpty, agent?.model(selected, provider: provider) == nil {
-            rows.append(FinderItem(id: provider.isEmpty ? selected : provider + "\u{1f}" + selected, title: ModelDisplay.readable(selected), subtitle: selected, icon: .brand(brand), checked: true, monoSubtitle: true))
+            rows.append(FinderItem(id: provider.isEmpty ? selected : provider + "\u{1f}" + selected, title: ModelDisplay.readable(selected), subtitle: selected, icon: .brand(provider.isEmpty ? brand : nil), checked: true, monoSubtitle: true))
         }
         guard searching else { return rows }
         let typed = query.trimmingCharacters(in: .whitespaces)
@@ -80,14 +80,22 @@ enum ModelRows {
 
     static func sections(agent: LaunchAgent?, selected: String, provider: String, effort: String, defaultTitle: String, query: String) -> [FinderSection] {
         let rows = items(agent: agent, selected: selected, provider: provider, effort: effort, defaultTitle: defaultTitle, query: query)
+        var groups: [String: String] = [:]
+        var titles: [String: String] = [:]
+        for model in agent?.models ?? [] {
+            guard let provider = model.provider, !provider.isEmpty else { continue }
+            groups[model.choiceID] = provider
+            titles[provider] = model.provider_name ?? provider
+        }
         var sections: [FinderSection] = []
+        var indices: [String: Int] = [:]
         for row in rows {
-            let model = agent?.models?.first { $0.choiceID == row.id }
-            let group = model?.provider ?? ""
-            if let index = sections.firstIndex(where: { $0.id == group }) {
+            let group = groups[row.id] ?? selection(row.id, agent: nil).provider
+            if let index = indices[group] {
                 sections[index].items.append(row)
             } else {
-                sections.append(FinderSection(id: group, title: model?.provider_name, items: [row]))
+                indices[group] = sections.count
+                sections.append(FinderSection(id: group, title: group.isEmpty ? nil : titles[group] ?? group, items: [row]))
             }
         }
         return sections
@@ -112,6 +120,18 @@ enum ModelRows {
         let options = [""] + efforts
         let index = options.firstIndex(of: effort) ?? 0
         return options[(index + delta + options.count) % options.count]
+    }
+}
+
+enum UnitSettings {
+    static func modelFlags(_ model: String, provider: String, currentModel: String, currentProvider: String) -> [String]? {
+        guard !model.isEmpty, model != currentModel || provider != currentProvider else { return nil }
+        let flags = ["--model", model]
+        return provider == currentProvider ? flags : flags + ["--provider", provider]
+    }
+
+    static func argv(_ name: String, flags: [String], now: Bool) -> [String] {
+        ["set", name] + flags + ["--apply", now ? "now" : "idle"]
     }
 }
 

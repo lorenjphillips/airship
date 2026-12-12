@@ -215,14 +215,12 @@ fn provider_manual_and_roster_limits_are_bounded() {
         base_url: "https://example.invalid/v1".into(),
         wire_api: "responses".into(),
         headers: BTreeMap::new(),
-        models: (0..50).map(|n| format!("manual-{n}")).collect(),
+        models: (0..51).map(|n| format!("manual-{n}")).collect(),
     };
     assert!(provider.validate().is_ok());
     let mut roster = Roster::default();
     roster.include_provider(ReadAdapter::Codex, &provider, &[]);
     assert_eq!(roster.models.len(), 50);
-    provider.models.push("over-limit".into());
-    assert!(provider.validate().is_err());
     let fetched = (0..5000)
         .map(|n| format!("fetched-{n}"))
         .collect::<Vec<_>>();

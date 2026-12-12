@@ -120,12 +120,23 @@ fn queue_and_activity_reach_a_routed_watcher_without_an_interval_tick()
 }
 
 #[test]
-fn codex_policy_applies_after_its_first_session_binding() -> Result<(), Box<dyn std::error::Error>>
-{
+fn codex_composer_model_changes_apply_to_a_running_session()
+-> Result<(), Box<dyn std::error::Error>> {
     let fixture = Fixture::start_with("live-policy", "250", |root| {
         let root = root.canonicalize()?;
         std::fs::create_dir_all(root.join("bin"))?;
         std::fs::create_dir_all(root.join("user"))?;
+        let home = root.join("home");
+        std::fs::create_dir_all(home.join("secrets"))?;
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))?;
+        std::fs::set_permissions(home.join("secrets"), std::fs::Permissions::from_mode(0o700))?;
+        let key = home.join("secrets/endpoint.key");
+        std::fs::write(&key, "synthetic")?;
+        std::fs::set_permissions(&key, std::fs::Permissions::from_mode(0o600))?;
+        std::fs::write(home.join("config.json"), serde_json::json!({
+            "self":"local","hosts":{"local":{"min_disk_gb":0,"min_free_pct":0}},
+            "providers":{"endpoint":{"id":"endpoint","name":"Example","base_url":"https://example.invalid/v1"}}
+        }).to_string())?;
         let shim = root.join("bin/codex");
         std::fs::write(
             &shim,
@@ -156,6 +167,8 @@ fn codex_policy_applies_after_its_first_session_binding() -> Result<(), Box<dyn 
             "local",
             "--runtime",
             "codex",
+            "--model",
+            "initial-model",
             "--cwd",
             work.to_str().ok_or("path")?,
             "--idle",
@@ -174,6 +187,10 @@ fn codex_policy_applies_after_its_first_session_binding() -> Result<(), Box<dyn 
         .run(&["set", "probe", "--effort", "high", "--apply", "idle"])
         .ok_or("set")?;
     assert_eq!(changed["ok"], true, "{changed}");
+    let changed = fixture
+        .run(&["set", "probe", "--model", "native-model", "--apply", "idle"])
+        .ok_or("set model")?;
+    assert_eq!(changed["ok"], true, "{changed}");
     let sent = fixture
         .run(&[
             "send",
@@ -189,12 +206,74 @@ fn codex_policy_applies_after_its_first_session_binding() -> Result<(), Box<dyn 
         let row = unit(&fixture);
         if row["pending"].is_null() && row["effort"] == "high" {
             assert!(row["session_id"].is_string());
+            assert_eq!(row["model"], "native-model");
             break;
         }
         if start.elapsed() > Duration::from_secs(5) {
             return Err(format!("idle policy was not applied: {row}").into());
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+    let session = ready(&fixture)?["session_id"].clone();
+    for (args, model, provider) in [
+        (
+            &[
+                "set",
+                "probe",
+                "--model",
+                "native-model",
+                "--provider",
+                "endpoint",
+                "--apply",
+                "idle",
+            ][..],
+            "native-model",
+            Some("endpoint"),
+        ),
+        (
+            &[
+                "set",
+                "probe",
+                "--model",
+                "provider-model",
+                "--apply",
+                "idle",
+            ][..],
+            "provider-model",
+            Some("endpoint"),
+        ),
+        (
+            &[
+                "set",
+                "probe",
+                "--model",
+                "native-model",
+                "--provider",
+                "",
+                "--apply",
+                "idle",
+            ][..],
+            "native-model",
+            None,
+        ),
+    ] {
+        let changed = fixture.run(args).ok_or("set model or provider")?;
+        assert_eq!(changed["ok"], true, "{changed}");
+        let start = Instant::now();
+        loop {
+            let row = unit(&fixture);
+            if row["pending"].is_null()
+                && row["model"] == model
+                && row["provider"].as_str() == provider
+            {
+                assert_eq!(row["session_id"], session);
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                return Err(format!("composer policy {args:?} was not applied: {row}").into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
     }
     Ok(())
 }

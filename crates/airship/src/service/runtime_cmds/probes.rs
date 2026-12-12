@@ -354,31 +354,33 @@ pub(in crate::service) async fn include_provider_models(
     roster: &mut Roster,
 ) -> Result<(), ErrorRecord> {
     use airship_engine::runtimes::providers;
-    for provider in providers::configured(config)?.values() {
-        if roster
-            .models
+    if adapter.endpoint_spec().is_none() {
+        return Ok(());
+    }
+    let configured = providers::configured(config)?;
+    let compatible: Vec<_> = configured
+        .values()
+        .filter(|provider| providers::supports(adapter, &provider.wire_api))
+        .collect();
+    if compatible.is_empty() {
+        return Ok(());
+    }
+    let request = providers::Request::CachedRoster(
+        compatible
             .iter()
-            .filter(|model| model.provider.is_some())
-            .count()
-            >= 4096
-        {
-            break;
-        }
-        if !providers::supports(adapter, &provider.wire_api) {
-            continue;
-        }
-        let providers::Reply::Cached(fetched) = provider_request(
-            service,
-            providers::Request::Cached {
-                id: provider.id.clone(),
-                endpoint: provider.base_url.clone(),
-            },
-        )
-        .await?
-        else {
-            return Err(error("internal", "unexpected provider cache reply"));
-        };
-        roster.include_provider(adapter, provider, &fetched);
+            .map(|provider| (provider.id.clone(), provider.base_url.clone()))
+            .collect(),
+    );
+    let cached = match provider_request(service, request).await {
+        Ok(providers::Reply::CachedRoster(cached)) => cached,
+        _ => Default::default(),
+    };
+    for provider in compatible {
+        let fetched = cached
+            .get(&provider.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        roster.include_provider(adapter, provider, fetched);
     }
     Ok(())
 }

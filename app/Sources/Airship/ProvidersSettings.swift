@@ -60,7 +60,7 @@ struct ProvidersSettings: View {
                             HStack {
                                 Text(model.id ?? "").textStyle(.mono)
                                 Spacer()
-                                let runtimes = ProviderModelChoices.runtimes(provider: provider.id ?? "", model: model.id ?? "", roster: roster)
+                                let runtimes = ProviderModelChoices.runtimes(provider: provider.id ?? "", model: model.id ?? "", wireAPI: provider.wire_api, roster: roster)
                                 ForEach(runtimes, id: \.self) { runtime in
                                     AButton(runtimes.count == 1 ? "Use model" : "Use in " + RuntimeName.label(runtime), kind: .quiet, size: .sm, help: "Use this model for new \(RuntimeName.label(runtime)) sessions on this machine") {
                                         perform(ProviderModelChoices.useArguments(runtime: runtime, provider: provider.id ?? "", model: model.id ?? ""), success: "Default model updated", controller: true)
@@ -101,11 +101,13 @@ struct ProvidersSettings: View {
 
     private func load() async {
         let selectedHost = host
-        let result = await store.cli.run(["providers", "ls"], host: selectedHost.isEmpty ? nil : selectedHost)
-        let models = await store.cli.run(["models", "ls", "--all"], host: selectedHost.isEmpty ? nil : selectedHost)
+        let cli = store.cli
+        let target = selectedHost.isEmpty ? nil : selectedHost
+        async let providersRead = cli.run(["providers", "ls"], host: target)
+        async let rosterRead = cli.run(["models", "ls", "--all"], host: target)
+        let (result, models) = await (providersRead, rosterRead)
         guard host == selectedHost else { return }
-        roster = models.data(as: ModelsList.self)?.hosts?.first { selectedHost.isEmpty || $0.id == selectedHost }
-        if !models.succeeded { failure = models; command = "airship models ls --all" }
+        roster = models.succeeded ? models.data(as: ModelsList.self)?.hosts?.first { selectedHost.isEmpty || $0.id == selectedHost } : nil
         providers = result.data(as: ProvidersList.self)?.providers ?? []
         if !result.succeeded { failure = result; command = "airship providers ls" }
         if let fixture, store.mock, let mock = store.cli as? MockCLI,

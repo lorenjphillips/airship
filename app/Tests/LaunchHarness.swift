@@ -285,6 +285,20 @@ import Foundation
         check(picked.model == "shared" && picked.provider == "endpoint", "Picker preserves provider and model")
         let sections = ModelRows.sections(agent: providerAgent, selected: "shared", provider: "endpoint", effort: "", defaultTitle: "Default", query: "")
         check(sections.last?.title == "Example", "Provider models appear under the provider name")
+        let missingSections = ModelRows.sections(agent: providerAgent, selected: "missing-model", provider: "endpoint", effort: "", defaultTitle: "Default", query: "missing")
+        check(missingSections.first?.id == "endpoint" && missingSections.first?.title == "Example" && missingSections.first?.items.first?.checked == true, "Missing selected models stay in their provider section")
+        let updates = [("native-model", "", "initial-model", "", ["set", "probe", "--model", "native-model", "--apply", "idle"]),
+                       ("native-model", "endpoint", "native-model", "", ["set", "probe", "--model", "native-model", "--provider", "endpoint", "--apply", "idle"]),
+                       ("provider-model", "endpoint", "native-model", "endpoint", ["set", "probe", "--model", "provider-model", "--apply", "idle"]),
+                       ("native-model", "", "provider-model", "endpoint", ["set", "probe", "--model", "native-model", "--provider", "", "--apply", "idle"])]
+        for (model, provider, currentModel, currentProvider, expected) in updates {
+            let actual = UnitSettings.modelFlags(model, provider: provider, currentModel: currentModel, currentProvider: currentProvider)
+                .map { UnitSettings.argv("probe", flags: $0, now: false) }
+            check(actual == expected, "Running model changes use the service's set argv")
+        }
+        check(ProviderModelChoices.runtimes(provider: "endpoint", model: "shared", wireAPI: "responses", roster: nil) == ["codex"], "Responses providers still offer Codex without a roster")
+        check(ProviderModelChoices.runtimes(provider: "endpoint", model: "shared", wireAPI: "anthropic", roster: nil) == ["claude"], "Anthropic providers offer Claude without a roster")
+        check(ProviderModelChoices.runtimes(provider: "endpoint", model: "shared", wireAPI: "chat", roster: nil).isEmpty, "Chat providers do not offer the fallback")
         var providerSnapshot = base
         if let index = providerSnapshot.hosts.firstIndex(where: { $0.host == "studio" }) { providerSnapshot.hosts[index].agents = [providerAgent] }
         let selectedTarget = LaunchTarget(host: "studio", runtime: "codex", model: "shared", provider: "endpoint")

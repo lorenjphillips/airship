@@ -61,6 +61,7 @@ pub(super) async fn preflight_destination(
         .and_then(|facts| facts["hosts"][0]["runtimes"][&saved.spec.runtime]["models"].as_array())
         .into_iter()
         .flatten()
+        .filter(|model| model["provider"].is_null())
         .filter_map(|model| {
             Some(airship_engine::config::models::RosterModel {
                 id: model["id"].as_str()?.into(),
@@ -474,10 +475,13 @@ pub(super) async fn preflight_destination(
                 runtime,
                 target_spec.launch.provider.is_some(),
             ));
-            if target_spec.launch.provider.is_none()
-                && let Some(model) = target_spec.model.as_deref()
+            let provider = target_spec.launch.provider_id();
+            if let Some(model) = target_spec.model.as_deref()
                 && runtime["models"].as_array().is_some_and(|models| {
-                    !models.is_empty() && !models.iter().any(|entry| entry["id"] == model)
+                    !models.is_empty()
+                        && !models.iter().any(|entry| {
+                            entry["id"] == model && entry["provider"].as_str() == provider
+                        })
                 })
                 && let Some(check) = checks
                     .iter_mut()

@@ -169,13 +169,14 @@ struct UnitComposerBar: View {
     private var multiple: Bool { LaunchResolver.multipleAccounts(snapshot, host: term.host, runtime: runtime) }
     private var live: Bool { unit.isAlive && store.canMutate(term.host) && !busy }
     private func pending(_ field: String) -> String? { unit.pending?[field]?.string.flatMap { $0.isEmpty ? nil : $0 } }
+    private var selectedProvider: String { unit.pending?["provider"]?.string ?? unit.provider ?? "" }
 
     var body: some View {
         HStack(spacing: Space.x4) {
             chip(.place, ComposerLabels.place(cwd: unit.dir ?? "~", host: store.label(term.host)), help: "Folder and machine", editable: true, symbol: "folder")
             if !runtime.isEmpty {
                 chip(.agent, ComposerLabels.agent(runtime: runtime, account: account, multiple: multiple), help: multiple ? "Switch account" : "Agent", editable: live && multiple, brand: ComposerLabels.brand(runtime))
-                chip(.model, ComposerLabels.model(pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", agent: agent, provider: pending("provider") ?? unit.provider ?? "") + (unit.hasPending ? " · pending" : ""),
+                chip(.model, ComposerLabels.model(pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", agent: agent, provider: selectedProvider) + (unit.hasPending ? " · pending" : ""),
                      help: unit.model_warning ?? (unit.hasPending ? "Change applies when the agent is next idle" : "Model and effort"), editable: live)
             }
             if busy { ASpinner(size: 10, color: P.text3) }
@@ -212,12 +213,12 @@ struct UnitComposerBar: View {
                 switchAccount(next)
             }, close: { show(nil) })
         case .model:
-            ModelFinder(agent: agent, model: pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", provider: pending("provider") ?? unit.provider ?? "", defaultTitle: "Keep " + ComposerLabels.model(unit.model ?? "", effort: "", agent: agent),
+            ModelFinder(agent: agent, model: pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", provider: selectedProvider, defaultTitle: "Keep " + ComposerLabels.model(unit.model ?? "", effort: "", agent: agent, provider: unit.provider ?? ""),
                         hint: "Applies when the agent is next idle. Hold ⌥ to apply now.", choose: { model, provider, keys in
                 show(nil)
-                guard !model.isEmpty, model != unit.model || provider != (unit.provider ?? "") else { return }
-                apply(["--model", model, "--provider", provider], now: keys.contains(.alternate),
-                      done: ComposerLabels.model(model, effort: "", agent: agent))
+                guard let flags = UnitSettings.modelFlags(model, provider: provider, currentModel: pending("model") ?? unit.model ?? "", currentProvider: selectedProvider) else { return }
+                apply(flags, now: keys.contains(.alternate),
+                      done: ComposerLabels.model(model, effort: "", agent: agent, provider: provider))
             }, setEffort: { effort in
                 guard !effort.isEmpty, effort != unit.effort else { return }
                 show(nil)
@@ -277,7 +278,7 @@ struct UnitComposerBar: View {
 
 extension AirshipStore {
     @discardableResult func applyUnitSetting(_ flags: [String], unit: Unit, host: String, now: Bool, done: String) async -> Envelope {
-        let result = await action(["set", unit.displayName] + flags + ["--apply", now ? "now" : "idle"], host: host, silent: true)
+        let result = await action(UnitSettings.argv(unit.displayName, flags: flags, now: now), host: host, silent: true)
         if result.succeeded, message(of: result).isEmpty {
             setToast(Toast(message: done + (now ? " now" : " from the next turn"), error: false))
         }

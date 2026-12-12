@@ -269,6 +269,7 @@ pub(in crate::service) async fn execute_job(
                 pending.armed
                     && pending.spec.model == job.spec.model
                     && pending.spec.effort == job.spec.effort
+                    && pending.spec.launch.provider == job.spec.launch.provider
             })
     {
         airship_engine::observations::request(

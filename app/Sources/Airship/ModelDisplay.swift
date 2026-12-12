@@ -47,8 +47,16 @@ enum RuntimeName {
 }
 
 enum ProviderModelChoices {
-    static func runtimes(provider: String, model: String, roster: HostRoster?) -> [String] {
-        (roster?.runtimes ?? [:]).filter { _, runtime in
+    static func runtimes(provider: String, model: String, wireAPI: String? = nil, roster: HostRoster?) -> [String] {
+        guard let runtimes = roster?.runtimes else {
+            guard !provider.isEmpty, !model.isEmpty else { return [] }
+            switch wireAPI ?? "responses" {
+            case "responses": return ["codex"]
+            case "anthropic": return ["claude"]
+            default: return []
+            }
+        }
+        return runtimes.filter { _, runtime in
             runtime.models?.contains { $0.provider == provider && $0.id == model } == true
         }.keys.sorted()
     }

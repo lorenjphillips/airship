@@ -256,3 +256,34 @@ fn probes_use_the_wire_protocol_path_and_authentication() -> TestResult {
         Ok(())
     })
 }
+
+#[test]
+fn legacy_manual_model_lists_load_from_controller_and_host_documents() -> TestResult {
+    let fixture = Fixture::new()?;
+    let home = fixture.paths.home();
+    let path = home.join("config.json");
+    let mut legacy = provider();
+    legacy.models = (0..4096).map(|i| format!("synthetic-{i}")).collect();
+    fs::write(
+        &path,
+        json!({"self":"local","hosts":{"local":{}},
+        "providers":{"example":legacy}})
+        .to_string(),
+    )?;
+    let controller = Document::load(home).map_err(|error| error.message)?;
+    let published = controller
+        .host_document("local", 1, "", home)
+        .map_err(|error| error.message)?;
+    fs::write(home.join("host.json"), published.to_string())?;
+    fs::remove_file(path)?;
+    let host = Document::load(home).map_err(|error| error.message)?;
+    assert!(!host.controller);
+    for document in [controller, host] {
+        let providers = configured(&document.raw).map_err(|error| error.message)?;
+        assert_eq!(providers["example"].models, legacy.models);
+        assert_eq!(providers["example"].model_rows().len(), 50);
+    }
+    legacy.models.push("beyond-load-limit".into());
+    assert!(legacy.validate().is_err());
+    Ok(())
+}
