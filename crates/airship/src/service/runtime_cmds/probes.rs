@@ -255,7 +255,7 @@ pub async fn runtime_reads(service: &Service, invocation: &Invocation) -> Dispat
     )
     .await;
     let mut rows = json!({});
-    for ((name, _), result) in adapters.into_iter().zip(results) {
+    for ((name, adapter), result) in adapters.into_iter().zip(results) {
         let (tools, mut roster) = result?;
         for id in config["models"][&name]["extra"]
             .as_array()
@@ -272,6 +272,7 @@ pub async fn runtime_reads(service: &Service, invocation: &Invocation) -> Dispat
                 roster.include_configured(id, config["models"][&name]["windows"][id].as_u64());
             }
         }
+        include_provider_models(service, &config, adapter, &mut roster).await?;
         rows[&name] = json!({"installed":tools["installed"],"version":tools["version"],"min_version":tools["min_version"],"logged_in":tools["logged_in"],"roster_at":tools["roster_at"],"roster_source":"native","default_model":roster.default_model,"default_source":"runtime","models":roster.models.into_iter().filter(|model|flag(invocation,"all")||!model.hidden).collect::<Vec<_>>()});
     }
     Ok((json!({"hosts":[{"id":service.host,"runtimes":rows}]}), None))
@@ -344,4 +345,42 @@ pub(in crate::service) async fn saved_roster(
         serde_json::from_value(models).unwrap_or_default(),
         at,
     ))
+}
+
+pub(in crate::service) async fn include_provider_models(
+    service: &Service,
+    config: &Value,
+    adapter: ReadAdapter,
+    roster: &mut Roster,
+) -> Result<(), ErrorRecord> {
+    use airship_engine::runtimes::providers;
+    if adapter.endpoint_spec().is_none() {
+        return Ok(());
+    }
+    let configured = providers::configured(config)?;
+    let compatible: Vec<_> = configured
+        .values()
+        .filter(|provider| providers::supports(adapter, &provider.wire_api))
+        .collect();
+    if compatible.is_empty() {
+        return Ok(());
+    }
+    let request = providers::Request::CachedRoster(
+        compatible
+            .iter()
+            .map(|provider| (provider.id.clone(), provider.base_url.clone()))
+            .collect(),
+    );
+    let cached = match provider_request(service, request).await {
+        Ok(providers::Reply::CachedRoster(cached)) => cached,
+        _ => Default::default(),
+    };
+    for provider in compatible {
+        let fetched = cached
+            .get(&provider.id)
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        roster.include_provider(adapter, provider, fetched);
+    }
+    Ok(())
 }

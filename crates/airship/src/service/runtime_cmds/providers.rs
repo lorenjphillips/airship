@@ -239,6 +239,12 @@ pub(super) fn provider_from_invocation(
             "wire_api=chat is no longer supported; use a Responses-compatible gateway such as LiteLLM/OpenRouter",
         ));
     }
+    if provider.models.len() > airship_engine::runtimes::providers::MANUAL_MODEL_LIMIT {
+        return Err(error(
+            "invalid_value",
+            "at most 50 manual provider models may be added",
+        ));
+    }
     provider.validate()?;
     provider.validate_endpoint()?;
     Ok(provider)

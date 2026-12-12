@@ -5,8 +5,10 @@ struct LaunchModel: Codable, Equatable, Identifiable, Sendable {
     var id: String?
     var label: String?
     var provider: String?
+    var provider_name: String?
     var efforts: [String]?
     var hidden: Bool?
+    var choiceID: String { (provider ?? "").isEmpty ? id ?? "" : (provider ?? "") + "\u{1f}" + (id ?? "") }
     var name: String {
         let text = label?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return !text.isEmpty && text != id ? text : ModelDisplay.readable(id ?? "")
@@ -21,12 +23,13 @@ struct LaunchAgent: Codable, Equatable, Sendable {
     var signed_in: Bool?
     var version: String?
     var default_model: String?
+    var default_provider: String?
     var default_effort: String?
     var models: [LaunchModel]?
 
     var accountName: String { AccountID.name(account ?? "") }
-    var usable: Bool { installed != false && signed_in != false }
-    func model(_ id: String) -> LaunchModel? { models?.first { $0.id == id } }
+    var usable: Bool { installed != false && (signed_in != false || !(default_provider ?? "").isEmpty) }
+    func model(_ id: String, provider: String = "") -> LaunchModel? { models?.first { $0.id == id && ($0.provider ?? "") == provider } }
 }
 
 struct LaunchCapacity: Codable, Equatable, Sendable {
@@ -258,8 +261,8 @@ struct LaunchSnapshot: Codable, Equatable, Sendable {
             let chosen = defaults.row(runtime, "orchestrator")
             return LaunchAgent(runtime: runtime, account: AccountID.make(runtime: runtime, name: ""), label: RuntimeName.label(runtime),
                                installed: row?.installed, signed_in: row?.logged_in, version: row?.version,
-                               default_model: chosen?.model ?? row?.default_model, default_effort: chosen?.effort,
-                               models: (row?.models ?? []).map { LaunchModel(id: $0.id, label: $0.label, provider: $0.provider, efforts: $0.efforts, hidden: $0.hidden) })
+                               default_model: chosen?.model ?? row?.default_model, default_provider: chosen?.provider, default_effort: chosen?.effort,
+                               models: (row?.models ?? []).map { LaunchModel(id: $0.id, label: $0.label, provider: $0.provider, provider_name: $0.provider_name, efforts: $0.efforts, hidden: $0.hidden) })
         }
         return LaunchHost(host: host, reachable: true, agents: agents)
     }

@@ -73,3 +73,25 @@ fn provider_add_accepts_anthropic_and_rejects_chat_with_gateway_remedy() -> Resu
     assert!(failure.message.contains("Responses-compatible gateway"));
     Ok(())
 }
+
+#[test]
+fn providers_add_caps_manual_model_input() -> Result<(), ErrorRecord> {
+    let mut models: Vec<_> = (0..50).map(|i| format!("synthetic-{i}")).collect();
+    let mut invocation = Invocation {
+        command: CommandId::ProvidersAdd,
+        arguments: json!({"id":"example","name":"Example","base_url":"https://example.invalid/v1",
+            "wire_api":"responses","model":models})
+        .as_object()
+        .cloned()
+        .unwrap_or_default(),
+        options: Default::default(),
+    };
+    assert_eq!(provider_from_invocation(&invocation)?.models.len(), 50);
+    models.push("synthetic-extra".into());
+    invocation.arguments.insert("model".into(), json!(models));
+    let failure = provider_from_invocation(&invocation)
+        .err()
+        .ok_or_else(|| error("internal", "oversized model input accepted"))?;
+    assert_eq!(failure.code, "invalid_value");
+    Ok(())
+}

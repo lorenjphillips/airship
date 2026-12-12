@@ -301,23 +301,15 @@ pub(super) fn resolve(
             .and_then(Value::as_str),
     );
     let provider = if let Some(id) = provider_id {
-        let adapter = runtimes
-            .get(&runtime)
-            .ok_or_else(|| error("provider_unsupported", "runtime has no provider adapter"))?
-            .read_adapter();
+        let adapter = runtimes.get(&runtime).map(|runtime| runtime.read_adapter());
         let config = airship_engine::config::document::Document::load(home)?.resolved(
             Some(host),
             "",
             home,
         )?;
-        let provider = airship_engine::runtimes::providers::configured(&config)?
-            .remove(&id)
-            .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
-        airship_engine::runtimes::providers::require_support(adapter, &provider)?;
-        Some(
-            serde_json::to_value(provider)
-                .map_err(|_| error("internal", "provider serialization failed"))?,
-        )
+        Some(airship_engine::runtimes::providers::launch_metadata(
+            &config, adapter, &id,
+        )?)
     } else {
         None
     };
@@ -380,10 +372,8 @@ pub(super) fn resolve(
                 roster: &[],
             },
         },
-        runtimes
-            .get(&runtime)
-            .filter(|_| provider.is_none())
-            .map(|runtime| runtime.read_adapter()),
+        runtimes.get(&runtime).map(|runtime| runtime.read_adapter()),
+        provider.is_some(),
     )?;
     let model = resolution.saved.model;
     let effort = resolution.saved.effort;

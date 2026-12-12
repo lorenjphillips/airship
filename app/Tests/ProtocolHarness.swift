@@ -37,6 +37,16 @@ import Foundation
         precondition(ModelDisplay(model: "", runtime: "custom", models: []).name == "Default model")
         precondition(ModelDisplay(model: "alpha", provider: "other", runtime: "codex", models: []).brand == nil)
 
+        let providerRoster = HostRoster(id: "box-a", runtimes: ["synthetic": RuntimeRoster(models: roster)])
+        precondition(ProviderModelChoices.runtimes(provider: "remote", model: "model_alpha-2-3", roster: providerRoster) == ["synthetic"])
+        precondition(ProviderModelChoices.runtimes(provider: "missing", model: "model_alpha-2-3", roster: providerRoster).isEmpty)
+        let multiRuntimeRoster = HostRoster(id: "box-a", runtimes: ["synthetic-a": RuntimeRoster(models: roster), "synthetic-b": RuntimeRoster(models: roster), "other": RuntimeRoster(models: [])])
+        precondition(ProviderModelChoices.runtimes(provider: "remote", model: "model_alpha-2-3", roster: multiRuntimeRoster) == ["synthetic-a", "synthetic-b"])
+        precondition(ProviderModelChoices.useArguments(runtime: "synthetic", provider: "remote", model: "alpha") == ["models", "use", "synthetic", "alpha", "--provider", "remote"])
+        precondition(ProviderModelChoices.keyArguments(provider: "remote") == ["providers", "key", "remote", "--stdin"])
+        let grouped = ProviderModelChoices.sorted([ModelEntry(provider: "a", provider_name: "Lab", id: "z"), ModelEntry(provider: "b", provider_name: "Lab", id: "a"), ModelEntry(provider: "a", provider_name: "Lab", id: "a")])
+        precondition(grouped.compactMap(\.provider) == ["a", "a", "b"])
+
         let passthrough = CLIArgs.full(["lane", "run", "job", "--", "tool", "--host", "payload", "--json"], host: "box-a")
         precondition(passthrough == ["lane", "run", "job", "--host", "box-a", "--json", "--", "tool", "--host", "payload", "--json"])
         let answer = CLIArgs.full(["answer", "d-example", "--text", "--", "--operator"], host: "box-a")

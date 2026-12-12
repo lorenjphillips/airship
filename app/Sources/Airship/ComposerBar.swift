@@ -46,6 +46,7 @@ struct ModelFinder: View {
     let agent: LaunchAgent?
     let model: String
     let effort: String
+    var provider = ""
     var defaultTitle = "Default"
     var hint: String? = nil
     let choose: (_ model: String, _ provider: String, _ keys: FinderKeys) -> Void
@@ -53,15 +54,16 @@ struct ModelFinder: View {
     let close: () -> Void
 
     var body: some View {
-        let efforts = ModelRows.efforts(agent: agent, model: model)
+        let efforts = ModelRows.efforts(agent: agent, model: model, provider: provider)
         AFinder(placeholder: "Model", width: Space.scaled(340), listHeight: Space.scaled(280),
                 sections: { state in
-                    [FinderSection(id: "models", items: ModelRows.items(agent: agent, selected: model, effort: effort, defaultTitle: defaultTitle, query: state.query))]
+                    ModelRows.sections(agent: agent, selected: model, provider: provider, effort: effort, defaultTitle: defaultTitle, query: state.query)
                 }, onStep: { _, delta in
                     guard !efforts.isEmpty else { return false }
                     setEffort(ModelRows.step(effort, by: delta, efforts: efforts)); return true
                 }, onSelect: { item, keys in
-                    choose(item.id, agent?.model(item.id)?.provider ?? "", keys)
+                    let selected = ModelRows.selection(item.id, agent: agent)
+                    choose(selected.model, selected.provider, keys)
                 }, onClose: close) {
             if !efforts.isEmpty || hint != nil {
                 Hairline()
@@ -107,7 +109,7 @@ struct DraftComposerBar: View {
             chip(.place, ComposerLabels.place(cwd: target.cwd, host: store.label(target.host)) + (target.worktree ? " · worktree" : ""), help: "Project folder and machine",
                  symbol: "folder", dot: host.map { !$0.isReachable ? P.badDot : $0.capacity?.free == false ? P.warnDot : P.okDot })
             chip(.agent, ComposerLabels.agent(runtime: target.runtime, account: target.account, multiple: multiple), help: "Agent and account", brand: ComposerLabels.brand(target.runtime))
-            chip(.model, ComposerLabels.model(LaunchResolver.effectiveModel(target, agent: agent), effort: LaunchResolver.effectiveEffort(target, agent: agent), agent: agent), help: "Model and effort")
+            chip(.model, ComposerLabels.model(LaunchResolver.effectiveModel(target, agent: agent), effort: LaunchResolver.effectiveEffort(target, agent: agent), agent: agent, provider: LaunchResolver.effectiveProvider(target, agent: agent)), help: "Model and effort")
         }
         .onReceive(NotificationCenter.default.publisher(for: .airshipSessionChip)) { note in
             guard editable else { return }
@@ -142,7 +144,7 @@ struct DraftComposerBar: View {
                 if !keys.contains(.keepOpen) { show(nil) }
             }, close: { show(nil) })
         case .model:
-            ModelFinder(agent: agent, model: draft.target.model, effort: draft.target.effort, choose: { model, provider, keys in
+            ModelFinder(agent: agent, model: draft.target.model, effort: draft.target.effort, provider: draft.target.provider, choose: { model, provider, keys in
                 store.editDraft(draft) { $0.model = model; $0.provider = provider }
                 if !keys.contains(.keepOpen) { show(nil) }
             }, setEffort: { effort in store.editDraft(draft) { $0.effort = effort } }, close: { show(nil) })
@@ -167,13 +169,14 @@ struct UnitComposerBar: View {
     private var multiple: Bool { LaunchResolver.multipleAccounts(snapshot, host: term.host, runtime: runtime) }
     private var live: Bool { unit.isAlive && store.canMutate(term.host) && !busy }
     private func pending(_ field: String) -> String? { unit.pending?[field]?.string.flatMap { $0.isEmpty ? nil : $0 } }
+    private var selectedProvider: String { unit.pending?["provider"]?.string ?? unit.provider ?? "" }
 
     var body: some View {
         HStack(spacing: Space.x4) {
             chip(.place, ComposerLabels.place(cwd: unit.dir ?? "~", host: store.label(term.host)), help: "Folder and machine", editable: true, symbol: "folder")
             if !runtime.isEmpty {
                 chip(.agent, ComposerLabels.agent(runtime: runtime, account: account, multiple: multiple), help: multiple ? "Switch account" : "Agent", editable: live && multiple, brand: ComposerLabels.brand(runtime))
-                chip(.model, ComposerLabels.model(pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", agent: agent) + (unit.hasPending ? " · pending" : ""),
+                chip(.model, ComposerLabels.model(pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", agent: agent, provider: selectedProvider) + (unit.hasPending ? " · pending" : ""),
                      help: unit.model_warning ?? (unit.hasPending ? "Change applies when the agent is next idle" : "Model and effort"), editable: live)
             }
             if busy { ASpinner(size: 10, color: P.text3) }
@@ -210,12 +213,12 @@ struct UnitComposerBar: View {
                 switchAccount(next)
             }, close: { show(nil) })
         case .model:
-            ModelFinder(agent: agent, model: pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", defaultTitle: "Keep " + ComposerLabels.model(unit.model ?? "", effort: "", agent: agent),
+            ModelFinder(agent: agent, model: pending("model") ?? unit.model ?? "", effort: pending("effort") ?? unit.effort ?? "", provider: selectedProvider, defaultTitle: "Keep " + ComposerLabels.model(unit.model ?? "", effort: "", agent: agent, provider: unit.provider ?? ""),
                         hint: "Applies when the agent is next idle. Hold ⌥ to apply now.", choose: { model, provider, keys in
                 show(nil)
-                guard !model.isEmpty, model != unit.model else { return }
-                apply(["--model", model] + (provider.isEmpty ? [] : ["--provider", provider]), now: keys.contains(.alternate),
-                      done: ComposerLabels.model(model, effort: "", agent: agent))
+                guard let flags = UnitSettings.modelFlags(model, provider: provider, currentModel: pending("model") ?? unit.model ?? "", currentProvider: selectedProvider) else { return }
+                apply(flags, now: keys.contains(.alternate),
+                      done: ComposerLabels.model(model, effort: "", agent: agent, provider: provider))
             }, setEffort: { effort in
                 guard !effort.isEmpty, effort != unit.effort else { return }
                 show(nil)
@@ -275,7 +278,7 @@ struct UnitComposerBar: View {
 
 extension AirshipStore {
     @discardableResult func applyUnitSetting(_ flags: [String], unit: Unit, host: String, now: Bool, done: String) async -> Envelope {
-        let result = await action(["set", unit.displayName] + flags + ["--apply", now ? "now" : "idle"], host: host, silent: true)
+        let result = await action(UnitSettings.argv(unit.displayName, flags: flags, now: now), host: host, silent: true)
         if result.succeeded, message(of: result).isEmpty {
             setToast(Toast(message: done + (now ? " now" : " from the next turn"), error: false))
         }

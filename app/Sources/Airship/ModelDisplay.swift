@@ -45,3 +45,34 @@ enum RuntimeName {
 
     static func label(_ runtime: String) -> String { runtime == "claude" ? "Claude Code" : runtime == "codex" ? "Codex" : runtime.capitalized }
 }
+
+enum ProviderModelChoices {
+    static func runtimes(provider: String, model: String, wireAPI: String? = nil, roster: HostRoster?) -> [String] {
+        guard let runtimes = roster?.runtimes else {
+            guard !provider.isEmpty, !model.isEmpty else { return [] }
+            switch wireAPI ?? "responses" {
+            case "responses": return ["codex"]
+            case "anthropic": return ["claude"]
+            default: return []
+            }
+        }
+        return runtimes.filter { _, runtime in
+            runtime.models?.contains { $0.provider == provider && $0.id == model } == true
+        }.keys.sorted()
+    }
+
+    static func sorted(_ models: [ModelEntry]) -> [ModelEntry] {
+        models.sorted {
+            ($0.provider_name ?? "", $0.provider ?? "", $0.priority ?? 100, $0.id ?? "") <
+            ($1.provider_name ?? "", $1.provider ?? "", $1.priority ?? 100, $1.id ?? "")
+        }
+    }
+
+    static func useArguments(runtime: String, provider: String, model: String) -> [String] {
+        ["models", "use", runtime, model, "--provider", provider]
+    }
+
+    static func keyArguments(provider: String) -> [String] {
+        ["providers", "key", provider, "--stdin"]
+    }
+}

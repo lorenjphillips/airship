@@ -37,7 +37,7 @@ struct LaunchTarget: Codable, Equatable, Sendable {
         if worktree { args.append("--worktree") }
         if !model.isEmpty {
             args += ["--model", model]
-            if !provider.isEmpty { args += ["--provider", provider] }
+            args += ["--provider", provider]
         }
         if !effort.isEmpty { args += ["--effort", effort] }
         if let requestID { args += ["--request-id", requestID] }
@@ -155,12 +155,12 @@ enum LaunchResolver {
         guard let agent = host.agent(runtime: target.runtime, account: target.account) else { return target }
         let models = agent.models ?? []
         if hostChanged || runtimeChanged {
-            if !target.model.isEmpty, !models.isEmpty, agent.model(target.model) == nil { target.model = ""; target.provider = "" }
+            if !target.model.isEmpty, !models.isEmpty, agent.model(target.model, provider: target.provider) == nil { target.model = ""; target.provider = "" }
         }
-        if let model = agent.model(effectiveModel(target, agent: agent)), let efforts = model.efforts, !target.effort.isEmpty, !efforts.contains(target.effort) {
+        if let model = agent.model(effectiveModel(target, agent: agent), provider: effectiveProvider(target, agent: agent)), let efforts = model.efforts, !target.effort.isEmpty, !efforts.contains(target.effort) {
             target.effort = ""
         }
-        if let model = agent.model(target.model) { target.provider = model.provider ?? "" }
+        if let model = agent.model(target.model, provider: target.provider) { target.provider = model.provider ?? "" }
         return target
     }
 
@@ -172,13 +172,17 @@ enum LaunchResolver {
         target.effort.isEmpty ? agent?.default_effort ?? "" : target.effort
     }
 
+    static func effectiveProvider(_ target: LaunchTarget, agent: LaunchAgent?) -> String {
+        target.model.isEmpty ? agent?.default_provider ?? "" : target.provider
+    }
+
     static func issue(_ target: LaunchTarget, snapshot: LaunchSnapshot) -> LaunchIssue? {
         guard let host = snapshot.host(target.host) else { return nil }
         if !host.isReachable { return .unreachable }
         if host.capacity?.free == false { return .full }
         guard let agent = host.agent(runtime: target.runtime, account: target.account) else { return nil }
         if agent.installed == false { return .notInstalled }
-        if agent.signed_in == false { return .signedOut }
+        if agent.signed_in == false && effectiveProvider(target, agent: agent).isEmpty { return .signedOut }
         return nil
     }
 

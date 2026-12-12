@@ -524,9 +524,24 @@ Provider commands use the `providers` schema. `providers ls` returns
 has `{id,label,provider,provider_name,sources}`. Sources include `provider` plus
 `manual` or `fetched`; runtime rosters include these entries only for capable
 adapters. Model identity is the `(provider,id)` pair, with null provider meaning
-the runtime's own provider. Unit, history and model-resolution objects add optional
-`provider`. `providers models ID [--refresh]` returns `{id,models:[]}`;
-`providers test ID` returns `{id,connected:true,model_count}` after one GET models request (`{base}/models` for Responses, `{base}/v1/models` for Anthropic with `Authorization: Bearer` and `anthropic-version: 2023-06-01`).
+the runtime's own provider. `providers add` accepts at most 50 manual model IDs.
+Existing configs with up to 4096 manual IDs still load, and rosters use the first
+50 manual IDs even without a successful model-list probe. Runtime rosters merge
+manual IDs with the cache for the current endpoint, deduplicate by provider and ID,
+and include at most 4096 custom entries. Roster reads do not probe endpoints or
+validate credentials. Inherited percentage limits for custom models are resolved
+when the context window is known. Launch agents include optional
+`default_provider` alongside `default_model`. Selecting
+`models use RUNTIME default --provider ''` clears both
+overrides so the model and provider inherit together. For a running unit,
+`set UNIT --model MODEL --provider ID` queues a model and provider change.
+`--provider ''` selects the runtime's native provider. Omit `--provider` to retain
+the unit's current or pending provider. Unit, history and model-resolution objects
+add optional `provider`.
+`providers models ID [--refresh]` returns `{id,models:[]}`;
+`providers test ID` returns `{id,connected:true,model_count}` after one GET models
+request (`{base}/models` for Responses, `{base}/v1/models` for Anthropic with
+`Authorization: Bearer` and `anthropic-version: 2023-06-01`).
 `providers add` returns `{provider,host}`, `rm` returns `{removed}`, and `key`
 returns `{id,key_present}`. Keys never occur in these outputs.
 

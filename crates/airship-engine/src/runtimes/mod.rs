@@ -52,6 +52,26 @@ pub struct LaunchSpec {
     pub move_trust: Option<bool>,
 }
 
+impl LaunchSpec {
+    pub fn provider_id(&self) -> Option<&str> {
+        let provider = self.provider.as_ref()?;
+        provider.as_str().or_else(|| provider["id"].as_str())
+    }
+
+    pub fn inherit_context_observation(&mut self, spec: &Self) {
+        for key in [
+            "AIRSHIP_CONTEXT_OBSERVATION_RESET",
+            "AIRSHIP_OBSERVED_CONTEXT_WINDOW",
+        ] {
+            if let Some(value) = spec.env.get(key) {
+                self.env.insert(key.into(), value.clone());
+            } else {
+                self.env.remove(key);
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct LaunchPlan {
     pub argv: Vec<String>,

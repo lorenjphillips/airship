@@ -252,6 +252,8 @@ fn launch_options_come_from_saved_rosters_and_host_state() -> TestResult {
         assert_eq!(host["agents"][0]["models"], json!([]));
 
         let model = roster::Model {
+            provider: None,
+            provider_name: None,
             id: "sample-model".into(),
             label: "Sample".into(),
             window: None,
@@ -382,6 +384,133 @@ fn launch_options_come_from_saved_rosters_and_host_state() -> TestResult {
                 ("codex:work", Some(true), Some(true), Some("sample-model")),
             ]
         );
+        Ok(())
+    })
+}
+
+#[test]
+fn provider_models_flow_from_manual_and_endpoint_cache_to_launch_options() -> TestResult {
+    assert_provider_models_in_runtime_rosters("synthetic", ReadAdapter::Codex, "responses")
+}
+
+#[test]
+fn anthropic_provider_models_appear_in_claude_runtime_rosters() -> TestResult {
+    assert_provider_models_in_runtime_rosters("claude", ReadAdapter::Claude, "anthropic")
+}
+
+fn assert_provider_models_in_runtime_rosters(
+    runtime: &str,
+    adapter: ReadAdapter,
+    wire_api: &str,
+) -> TestResult {
+    run(async {
+        use airship_engine::runtimes::providers;
+        let fixture = Fixture::new()?;
+        let mut service = service(&fixture.0).await?;
+        let context = service.units.as_mut().ok_or("runtime context missing")?;
+        context.read_adapters.insert(runtime.into(), adapter);
+        let path = service.home.join("config.json");
+        let mut config: Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+        config["providers"] = json!({"endpoint":{"id":"endpoint","name":"Example endpoint",
+            "base_url":"https://example.invalid/v1","wire_api":wire_api,"models":["manual-model"]}});
+        std::fs::write(&path, serde_json::to_vec(&config)?)?;
+        let (manual, _) = super::super::launch::options(&service)
+            .await
+            .map_err(failure)?;
+        let models = &manual["hosts"][0]["agents"][0]["models"];
+        assert_eq!(models[0]["id"], "manual-model");
+        assert_eq!(models[0]["provider"], "endpoint");
+        assert_eq!(models[0]["provider_name"], "Example endpoint");
+        assert_eq!(manual["hosts"][0]["agents"][0]["runtime"], runtime);
+        config["models"][runtime]["default"] =
+            json!({"model":"manual-model","provider":"endpoint"});
+        std::fs::write(&path, serde_json::to_vec(&config)?)?;
+        let (defaults, _) = super::super::launch::options(&service)
+            .await
+            .map_err(failure)?;
+        assert_eq!(
+            defaults["hosts"][0]["agents"][0]["default_model"],
+            "manual-model"
+        );
+        assert_eq!(
+            defaults["hosts"][0]["agents"][0]["default_provider"],
+            "endpoint"
+        );
+        let (defaults, _) = super::super::runtime_cmds::dispatch(&service)
+            .await
+            .map_err(failure)?;
+        let defaults = &defaults["runtimes"][runtime]["agent"];
+        assert_eq!(defaults["provider"], "endpoint");
+        assert_eq!(defaults["model"], "manual-model");
+        assert_eq!(defaults["ctx_window"], Value::Null);
+        assert_eq!(defaults["ctx_limit"], Value::Null);
+        service
+            .writer
+            .submit(DbRequest::Providers(providers::Request::Save {
+                id: "endpoint".into(),
+                endpoint: "https://example.invalid/v1".into(),
+                models: vec!["fetched-model".into(), "manual-model".into()],
+            }))
+            .await?;
+        let (cached, _) = super::super::launch::options(&service)
+            .await
+            .map_err(failure)?;
+        assert_eq!(
+            cached["hosts"][0]["agents"][0]["models"]
+                .as_array()
+                .map(Vec::len),
+            Some(2)
+        );
+        assert_eq!(
+            cached["hosts"][0]["agents"][0]["models"][0]["id"],
+            "fetched-model"
+        );
+        for (key, data) in [
+            (
+                format!("tools:{runtime}"),
+                json!({"installed":false,"version":"fixture"}),
+            ),
+            (
+                format!("models:{runtime}"),
+                json!({"models":[],"default_model":null}),
+            ),
+        ] {
+            service
+                .writer
+                .submit(DbRequest::RuntimeCache(roster::CacheRequest::Put {
+                    key,
+                    version: "fixture".into(),
+                    data,
+                }))
+                .await?;
+        }
+        let query = Invocation {
+            command: CommandId::ModelsLs,
+            arguments: [("runtime".into(), json!(runtime))].into_iter().collect(),
+            options: Default::default(),
+        };
+        let (listed, _) = super::super::runtime_cmds::runtime_reads(&service, &query)
+            .await
+            .map_err(failure)?;
+        let listed = &listed["hosts"][0]["runtimes"][runtime]["models"];
+        assert_eq!(listed.as_array().map(Vec::len), Some(2));
+        assert_eq!(listed[0]["provider_name"], "Example endpoint");
+        assert_eq!(
+            listed[1]["sources"],
+            json!(["fetched", "manual", "provider"])
+        );
+        config["providers"]["endpoint"]["base_url"] = json!("https://other.invalid/v1");
+        std::fs::write(&path, serde_json::to_vec(&config)?)?;
+        let (changed, _) = super::super::launch::options(&service)
+            .await
+            .map_err(failure)?;
+        assert_eq!(changed["hosts"][0]["agents"][0]["models"], *models);
+        config["providers"] = json!({});
+        std::fs::write(&path, serde_json::to_vec(&config)?)?;
+        let (removed, _) = super::super::launch::options(&service)
+            .await
+            .map_err(failure)?;
+        assert_eq!(removed["hosts"][0]["agents"][0]["models"], json!([]));
         Ok(())
     })
 }

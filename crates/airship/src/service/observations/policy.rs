@@ -59,12 +59,6 @@ async fn attempt(
     let unit = units::resolve_target(&snapshot.units, name)
         .filter(|unit| unit.closed.is_none())
         .ok_or_else(|| error("unit_not_found", "unit was not found"))?;
-    if invocation.arguments.contains_key("provider") {
-        return Err(error(
-            "provider_unsupported",
-            "provider policy changes are unavailable",
-        ));
-    }
     let mut spec = pending(service, &unit.id)
         .await?
         .filter(|pending| !pending.applied && pending.failure.is_none())
@@ -80,18 +74,18 @@ async fn attempt(
         spec.launch.effort = Some(effort.into());
     }
     let projection = projection(service, unit).await?;
-    if !["model", "effort", "ctx_limit"]
+    if !["model", "effort", "ctx_limit", "provider"]
         .iter()
         .any(|field| invocation.arguments.contains_key(*field))
     {
         return Err(error(
             "invalid_value",
-            "a model, effort or context limit is required",
+            "a model, effort, context limit or provider is required",
         ));
     }
     use airship_engine::config::models::{self, Limit};
     let adapter = context.read_adapters.get(&spec.runtime).cloned();
-    let context = if let Some(percent) = spec
+    let context_limit = if let Some(percent) = spec
         .inputs
         .ctx_limit_source
         .as_deref()
@@ -114,7 +108,7 @@ async fn attempt(
             .effort_source
             .clone()
             .unwrap_or_else(|| "default".into()),
-        context,
+        context: context_limit,
         context_source: spec.inputs.ctx_limit_source.clone(),
     };
     let overrides = models::Overrides {
@@ -136,8 +130,51 @@ async fn attempt(
             .transpose()?,
         environment_context: None,
     };
-    let raw = super::super::units::raw_config(&service.home)?;
-    let same_model = spec.model == unit.spec.model;
+    use airship_engine::runtimes::providers;
+    if let Some(id) = invocation.arguments.get("provider").and_then(Value::as_str)
+        && spec.launch.provider_id() != Some(id).filter(|id| !id.is_empty())
+    {
+        spec.launch.provider = if id.is_empty() {
+            None
+        } else {
+            let config = airship_engine::config::document::Document::load(&service.home)?
+                .resolved(Some(&service.host), "", &service.home)?;
+            Some(providers::launch_metadata(&config, adapter, id)?)
+        };
+    }
+    let current_provider = unit.spec.launch.provider_id();
+    let provider = spec.launch.provider_id();
+    let custom_provider = provider.is_some();
+    let same_model = spec.model == unit.spec.model && provider == current_provider;
+    let mut raw = super::super::units::raw_config(&service.home)?;
+    if custom_provider {
+        if let Some(runtime) = raw["models"][&spec.runtime].as_object_mut() {
+            runtime.remove("windows");
+        }
+        if let Some(runtime) = raw["hosts"][&service.host]["models"][&spec.runtime].as_object_mut()
+        {
+            runtime.remove("windows");
+        }
+    }
+    if same_model {
+        spec.launch.inherit_context_observation(&unit.spec.launch);
+    } else if custom_provider
+        || current_provider.is_some()
+        || spec
+            .launch
+            .env
+            .contains_key("AIRSHIP_CONTEXT_OBSERVATION_RESET")
+    {
+        let alias_collision = current_provider
+            .zip(provider)
+            .is_some_and(|(old, new)| old != new && old.replace('-', "_") == new.replace('-', "_"));
+        let identity = json!({"model":spec.model,"provider":provider,"provider_alias_collision":alias_collision});
+        spec.launch.env.remove("AIRSHIP_OBSERVED_CONTEXT_WINDOW");
+        spec.launch.env.insert(
+            "AIRSHIP_CONTEXT_OBSERVATION_RESET".into(),
+            identity.to_string(),
+        );
+    }
     let efforts = spec.effort.clone().into_iter().collect::<Vec<_>>();
     let request = models::Request {
         config: &raw,
@@ -168,11 +205,11 @@ async fn attempt(
             roster: &[],
         },
     };
-    let resolved = if same_model {
-        request.resolve()?
-    } else {
-        airship_engine::runtimes::roster::resolve_launch(request, adapter)?
-    };
+    let resolved = airship_engine::runtimes::roster::resolve_launch(
+        request,
+        adapter.filter(|_| !same_model),
+        custom_provider,
+    )?;
     spec.inputs.ctx_limit = resolved.context_limit;
     spec.inputs.ctx_window = resolved.window;
     spec.inputs.ctx_limit_source = resolved.saved.context_source;
@@ -263,6 +300,7 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
         && unit.session_id == pending.fence.session
         && unit.spec.model == pending.spec.model
         && unit.spec.effort == pending.spec.effort
+        && unit.spec.launch.provider == pending.spec.launch.provider
         && unit.spec.permissions == pending.spec.permissions
         && unit.spec.launch.permission == pending.spec.launch.permission
         && serde_json::to_value(&unit.spec.inputs).map_err(|e| error("internal", e.to_string()))?
@@ -287,6 +325,7 @@ pub async fn apply(service: &Service, unit: &Unit) -> Result<(), ErrorRecord> {
         && pending.spec.launch.permission == unit.spec.launch.permission
         && pending.spec.model == unit.spec.model
         && pending.spec.effort == unit.spec.effort
+        && pending.spec.launch.provider == unit.spec.launch.provider
         && service
             .units
             .as_ref()

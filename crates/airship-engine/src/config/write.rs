@@ -585,16 +585,12 @@ pub(crate) fn apply(
         && let Action::Edit(edit) = &request.action
         && let Some(id) = edit.key.strip_prefix("providers.")
         && edit.value.is_none()
+        && crate::runtimes::providers::in_use(connection, id)?
     {
-        let in_use: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM units WHERE closed IS NULL AND (json_extract(spec,'$.launch.provider.id')=?1 OR json_extract(spec,'$.launch.provider')=?1)) OR EXISTS(SELECT 1 FROM runner_steps AS steps JOIN units ON units.id=steps.unit WHERE units.closed IS NULL AND steps.unfinished=1 AND json_extract(steps.payload,'$.provider')=?1 AND steps.revision=(SELECT max(revision) FROM runner_steps WHERE unit=steps.unit AND key=steps.key))",
-            [id], |row| row.get(0))?;
-        if in_use {
-            return Ok(Err(document::error(
-                "provider_in_use",
-                "provider is used by a managed unit",
-            )));
-        }
+        return Ok(Err(document::error(
+            "provider_in_use",
+            "provider is used by a managed unit",
+        )));
     }
     if matches!(
         &request.action,

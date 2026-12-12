@@ -201,12 +201,18 @@ pub(super) async fn options(service: &Service) -> DispatchResult {
         }
         let defaults =
             roster::defaults_row(&config, &service.host, runtime, "agent", *adapter, &models)?;
+        runtime_cmds::include_provider_models(service, &resolved, *adapter, &mut models).await?;
         let rows: Vec<Value> = models
             .models
             .iter()
             .map(|model| {
-                json!({"id": model.id, "label": model.label, "efforts": model.efforts,
-                    "default_effort": model.default_effort, "hidden": model.hidden})
+                let mut row = json!({"id": model.id, "label": model.label, "efforts": model.efforts,
+                    "default_effort": model.default_effort, "hidden": model.hidden});
+                if model.provider.is_some() {
+                    row["provider"] = json!(model.provider);
+                    row["provider_name"] = json!(model.provider_name);
+                }
+                row
             })
             .collect();
         for (account, default, identity) in
@@ -222,6 +228,7 @@ pub(super) async fn options(service: &Service) -> DispatchResult {
                 "label": label(runtime),
                 "installed": tools["installed"], "signed_in": signed_in,
                 "version": tools["version"], "default_model": defaults["model"],
+                "default_provider": defaults["provider"],
                 "default_effort": defaults["effort"], "models": rows,
             }));
         }

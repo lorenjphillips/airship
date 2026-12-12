@@ -81,6 +81,8 @@ impl Pending {
         spec.inputs = self.spec.inputs.clone();
         spec.launch.model = self.spec.launch.model.clone();
         spec.launch.effort = self.spec.launch.effort.clone();
+        spec.launch.provider = self.spec.launch.provider.clone();
+        spec.launch.inherit_context_observation(&self.spec.launch);
         spec.launch.permission = self.spec.launch.permission.clone();
         spec.launch.prompt = None;
         Ok(Begin {

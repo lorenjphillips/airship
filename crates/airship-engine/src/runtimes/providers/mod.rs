@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+pub const MANUAL_MODEL_LIMIT: usize = 50;
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Provider {
@@ -110,10 +112,10 @@ impl Provider {
 
     pub fn model_rows_with(&self, fetched: &[String]) -> Vec<Value> {
         let mut models = BTreeMap::<&str, Vec<&str>>::new();
-        for id in &self.models {
+        for id in self.models.iter().take(MANUAL_MODEL_LIMIT) {
             models.entry(id).or_default().push("manual");
         }
-        for id in fetched {
+        for id in fetched.iter().take(4096) {
             models.entry(id).or_default().push("fetched");
         }
         models
@@ -121,7 +123,8 @@ impl Provider {
             .map(|(id, mut sources)| {
                 sources.sort_unstable();
                 sources.dedup();
-                json!({"id":id,"provider":self.id,"sources":sources})
+                sources.push("provider");
+                json!({"id":id,"label":id,"provider":self.id,"provider_name":self.name,"sources":sources})
             })
             .collect()
     }
@@ -150,6 +153,26 @@ pub fn configured(config: &Value) -> Result<BTreeMap<String, Provider>, ErrorRec
         }
     }
     Ok(result)
+}
+
+pub fn launch_metadata(
+    config: &Value,
+    adapter: Option<super::ReadAdapter>,
+    id: &str,
+) -> Result<Value, ErrorRecord> {
+    let adapter = adapter
+        .filter(|adapter| adapter.endpoint_spec().is_some())
+        .ok_or_else(|| {
+            error(
+                "provider_unsupported",
+                "runtime has no provider adapter; select a supported runtime",
+            )
+        })?;
+    let provider = configured(config)?
+        .remove(id)
+        .ok_or_else(|| error("provider_not_found", "provider metadata is not configured"))?;
+    require_support(adapter, &provider)?;
+    serde_json::to_value(provider).map_err(|_| error("internal", "provider serialization failed"))
 }
 
 #[cfg(test)]
@@ -186,6 +209,7 @@ pub enum Request {
         id: String,
         endpoint: String,
     },
+    CachedRoster(Vec<(String, String)>),
     Save {
         id: String,
         endpoint: String,
@@ -197,6 +221,7 @@ pub enum Reply {
     InUse(bool),
     Execution(ExecutionPermit),
     Cached(Vec<String>),
+    CachedRoster(BTreeMap<String, Vec<String>>),
     Saved,
 }
 
@@ -251,6 +276,15 @@ pub(crate) fn bytes(request: &Request) -> storage::Result<usize> {
         }
         Request::Prepare(id) | Request::InUse(id) => id.len(),
         Request::Cached { id, endpoint } => id.len() + endpoint.len(),
+        Request::CachedRoster(providers) => {
+            if providers.len() > 256 {
+                return Err(storage::Error::InvalidRequest("provider_models"));
+            }
+            providers
+                .iter()
+                .map(|(id, endpoint)| id.len() + endpoint.len())
+                .sum()
+        }
         Request::Save {
             id,
             endpoint,
@@ -274,14 +308,31 @@ pub(crate) fn apply(
         if !valid_id(id) {
             return Err(storage::Error::InvalidRequest("provider_id"));
         }
-        let in_use:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE closed IS NULL AND (json_extract(spec,'$.launch.provider.id')=?1 OR json_extract(spec,'$.launch.provider')=?1)) OR EXISTS(SELECT 1 FROM runner_steps AS steps JOIN units ON units.id=steps.unit WHERE units.closed IS NULL AND steps.unfinished=1 AND json_extract(steps.payload,'$.provider')=?1 AND steps.revision=(SELECT max(revision) FROM runner_steps WHERE unit=steps.unit AND key=steps.key))",[id],|row|row.get(0))?;
-        return Ok(Ok(Reply::InUse(in_use)));
+        return Ok(Ok(Reply::InUse(in_use(connection, id)?)));
     }
     if matches!(
         &request,
         Request::RecordLaunch { .. } | Request::Execution { .. }
     ) {
         return execution_request(connection, paths, request, now);
+    }
+    if let Request::CachedRoster(providers) = request {
+        let mut remaining = 4096;
+        let mut roster = BTreeMap::new();
+        for (id, endpoint) in providers {
+            let mut models = cached_models(connection, &id, &endpoint).unwrap_or_default();
+            models.sort_unstable();
+            models.dedup();
+            models.truncate(remaining);
+            remaining -= models.len();
+            if !models.is_empty() {
+                roster.insert(id, models);
+            }
+            if remaining == 0 {
+                break;
+            }
+        }
+        return Ok(Ok(Reply::CachedRoster(roster)));
     }
     let id = match &request {
         Request::Prepare(id) | Request::Cached { id, .. } | Request::Save { id, .. } => id,
@@ -333,19 +384,9 @@ pub(crate) fn apply(
             if endpoint != provider.base_url {
                 return Ok(Ok(Reply::Cached(Vec::new())));
             }
-            let models: Option<String> = connection
-                .query_row(
-                    "SELECT models FROM provider_models WHERE id=?1 AND endpoint=?2",
-                    params![id, endpoint],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            Ok(Ok(Reply::Cached(
-                models
-                    .map(|models| serde_json::from_str(&models))
-                    .transpose()?
-                    .unwrap_or_default(),
-            )))
+            Ok(Ok(Reply::Cached(cached_models(
+                connection, &id, &endpoint,
+            )?)))
         }
         Request::Save {
             id,
@@ -367,6 +408,34 @@ pub(crate) fn apply(
         }
         _ => Err(storage::Error::InvalidRequest("provider_execution")),
     }
+}
+
+pub(crate) fn in_use(connection: &Connection, id: &str) -> storage::Result<bool> {
+    Ok(connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units WHERE closed IS NULL AND (json_extract(spec,'$.launch.provider.id')=?1 OR json_extract(spec,'$.launch.provider')=?1))
+            OR EXISTS(SELECT 1 FROM runner_steps AS steps JOIN units ON units.id=steps.unit WHERE units.closed IS NULL AND steps.unfinished=1 AND json_extract(steps.payload,'$.provider')=?1 AND steps.revision=(SELECT max(revision) FROM runner_steps WHERE unit=steps.unit AND key=steps.key))
+            OR EXISTS(SELECT 1 FROM runtime_pending_policy AS policy JOIN units ON units.id=policy.unit WHERE units.closed IS NULL AND json_extract(policy.payload,'$.applied')=0 AND json_extract(policy.payload,'$.failure') IS NULL AND json_extract(policy.payload,'$.spec.launch.provider.id')=?1)",
+        [id],
+        |row| row.get(0),
+    )?)
+}
+
+fn cached_models(
+    connection: &Connection,
+    id: &str,
+    endpoint: &str,
+) -> storage::Result<Vec<String>> {
+    let models: Option<String> = connection
+        .query_row(
+            "SELECT models FROM provider_models WHERE id=?1 AND endpoint=?2",
+            params![id, endpoint],
+            |row| row.get(0),
+        )
+        .optional()?;
+    Ok(models
+        .map(|models| serde_json::from_str(&models))
+        .transpose()?
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

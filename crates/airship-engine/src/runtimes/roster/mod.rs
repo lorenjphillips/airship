@@ -1,4 +1,5 @@
 mod native;
+mod providers;
 pub use native::{
     has_native_roster, help_metadata, load_native, native_argv, native_files, native_version,
     parse_help_models, permission_flags, read_native_file, toml_model, tool_row,
@@ -14,6 +15,10 @@ use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
 pub struct Model {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_name: Option<String>,
     pub id: String,
     pub label: String,
     pub window: Option<u64>,
@@ -69,6 +74,8 @@ impl Roster {
             models.insert(
                 id.to_owned(),
                 Model {
+                    provider: None,
+                    provider_name: None,
                     id: id.into(),
                     label: entry["display_name"].as_str().unwrap_or(id).into(),
                     window,
@@ -107,7 +114,11 @@ impl Roster {
 
     pub fn include_configured(&mut self, id: &str, window: Option<u64>) {
         let window = window.filter(|window| *window > 0);
-        if let Some(model) = self.models.iter_mut().find(|model| model.id == id) {
+        if let Some(model) = self
+            .models
+            .iter_mut()
+            .find(|model| model.provider.is_none() && model.id == id)
+        {
             if !model.sources.iter().any(|source| source == "config") {
                 model.sources.push("config".into());
             }
@@ -118,6 +129,8 @@ impl Roster {
             return;
         }
         self.models.push(Model {
+            provider: None,
+            provider_name: None,
             id: id.into(),
             label: id.into(),
             window,
@@ -140,7 +153,11 @@ pub fn visible(runtime: &str, test: bool) -> bool {
 pub fn resolve_launch(
     mut request: Request<'_>,
     adapter: Option<super::ReadAdapter>,
+    custom_provider: bool,
 ) -> Result<crate::config::models::Resolved, ErrorRecord> {
+    if custom_provider {
+        return request.resolve_with_deferred_percentage(true);
+    }
     if let Some(super::ReadAdapter::Claude) = adapter {
         let selected = request.model();
         request.policy.window = Some(super::claude::usage::context_window(
@@ -169,6 +186,7 @@ pub fn defaults_row(
     let models: Vec<_> = roster
         .models
         .iter()
+        .filter(|model| model.provider.is_none())
         .map(|model| RosterModel {
             id: model.id.clone(),
             window: model.window,
@@ -228,7 +246,8 @@ pub fn defaults_row(
                 roster: if provider.is_none() { &models } else { &[] },
             },
         },
-        provider.is_none().then_some(adapter),
+        Some(adapter),
+        provider.is_some(),
     )?;
     let model = resolved.saved.model.as_deref().or_else(|| {
         provider

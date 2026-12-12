@@ -61,8 +61,7 @@ struct ModelPopup: View {
     @State private var custom = false
 
     private var sorted: [ModelEntry] {
-        models.filter { $0.id != nil && (provider != nil || $0.provider == nil) && (showHidden || $0.hidden != true || $0.id == model) }
-            .sorted { ($0.provider_name ?? "", $0.priority ?? 100, $0.id ?? "") < ($1.provider_name ?? "", $1.priority ?? 100, $1.id ?? "") }
+        ProviderModelChoices.sorted(models.filter { $0.id != nil && (provider != nil || $0.provider == nil) && (showHidden || $0.hidden != true || $0.id == model) })
     }
     private var display: ModelDisplay { ModelDisplay(model: model, provider: provider?.wrappedValue ?? "", runtime: runtime, models: models) }
     private var value: String {
@@ -74,9 +73,9 @@ struct ModelPopup: View {
         var previousGroup: String? = nil
         for m in sorted {
             let presentation = ModelDisplay(model: m.id ?? "", provider: m.provider ?? "", runtime: runtime, models: models)
-            let group = presentation.providerName
+            let group = m.provider ?? ""
             let groupChanged = previousGroup != group
-            out.append(AMenuItem(presentation.name, id: (m.provider ?? "") + ":" + (m.id ?? ""), modelDisplay: presentation, sectionTitle: groupChanged ? group : nil) {
+            out.append(AMenuItem(presentation.name, id: (m.provider ?? "") + ":" + (m.id ?? ""), modelDisplay: presentation, sectionTitle: groupChanged ? presentation.providerName : nil) {
                 model = m.id ?? ""; provider?.wrappedValue = m.provider ?? ""
             })
             previousGroup = group
@@ -93,7 +92,7 @@ struct ModelPopup: View {
                 AButton("Done", kind: .quiet, size: .sm, key: "⏎") { custom = false }
             }
         } else {
-            APopup(value: value, items: items, selected: (provider?.wrappedValue ?? "") + ":" + model, size: size, help: display.help, modelDisplay: model.isEmpty ? nil : display)
+            APopup(value: value, items: items, selected: model.isEmpty ? "" : (provider?.wrappedValue ?? "") + ":" + model, size: size, help: display.help, modelDisplay: model.isEmpty ? nil : display)
         }
     }
 }
@@ -163,6 +162,7 @@ struct DefaultsSettings: View {
     private func row(_ rt: String, _ role: String, scope: String = "") -> DefaultRow {
         let raw = scope.isEmpty ? config : config?["hosts"]?[scope]
         return DefaultRow(model: raw?["models"]?[rt]?[role]?["model"]?.string,
+                          provider: raw?["models"]?[rt]?[role]?["provider"]?.string,
                           effort: raw?["models"]?[rt]?[role]?["effort"]?.string)
     }
     private func models(_ rt: String) -> [ModelEntry] { roster.hosts?.first(where: { $0.id == host })?.runtimes?[rt]?.models ?? [] }
@@ -288,7 +288,7 @@ private struct DefaultModelCell: View {
     @State private var saveGeneration = 0
 
     var body: some View {
-        let selected = models.first { $0.id == selection.model }
+        let selected = models.first { $0.id == selection.model && ($0.provider ?? "") == selection.provider }
         VStack(alignment: .leading, spacing: Space.x6) {
             if !compact { HStack(spacing: Space.x8) {
                 Text(role.capitalized).textStyle(.captionMedium).foregroundStyle(P.text2)
@@ -297,7 +297,7 @@ private struct DefaultModelCell: View {
                 ASavedMark(shown: saved)
             } }
             HStack(spacing: Space.x8) {
-                ModelPopup(model: $selection.model, models: models, runtime: runtime, defaultLabel: inherited ? "Inherit model" : compact ? "Default model" : "Inherit", size: .sm)
+                ModelPopup(model: $selection.model, models: models, runtime: runtime, defaultLabel: inherited ? "Inherit model" : compact ? "Default model" : "Inherit", provider: $selection.provider, size: .sm)
                 EffortControl(effort: $selection.effort, efforts: selected?.efforts ?? [], defaultLabel: inherited ? "Inherit effort" : compact ? "Default effort" : "Inherit", size: .sm, compact: true)
             }
             if !compact || inherited { WindowCaption(model: selected, onlyAssumed: true) { tokens in
@@ -307,23 +307,31 @@ private struct DefaultModelCell: View {
         }
         .animation(Motion.fast, value: saved)
         .task(id: defaults) {
-            selection.model = defaults?.model ?? ""; selection.effort = defaults?.effort ?? ""
+            selection.model = defaults?.model ?? ""; selection.provider = defaults?.provider ?? ""; selection.effort = defaults?.effort ?? ""
             seeded = selection
         }
-        .onChange(of: selection.model) { _, value in
-            guard let seeded, seeded.model != value else { return }
-            if let model = models.first(where: { $0.id == value && ($0.provider ?? "") == selection.provider }), !selection.effort.isEmpty,
+        .onChange(of: [selection.model, selection.provider]) { _, _ in
+            guard let seeded, seeded.model != selection.model || seeded.provider != selection.provider else { return }
+            if let model = models.first(where: { $0.id == selection.model && ($0.provider ?? "") == selection.provider }), !selection.effort.isEmpty,
                model.efforts?.contains(selection.effort) == false { selection.effort = "" }
-            save("model", value)
+            save("model", selection.model)
         }
         .onChange(of: selection.effort) { _, value in save("effort", value) }
     }
     private func save(_ field: String, _ value: String) {
-        guard let seeded, (field == "model" ? seeded.model : seeded.effort) != value else { return }
+        guard let seeded, (field == "model" ? seeded.model != value || seeded.provider != selection.provider : seeded.effort != value) else { return }
+        let requested = selection
+        let args = field == "model"
+            ? ProviderModelChoices.useArguments(runtime: runtime, provider: requested.provider, model: value.isEmpty ? "default" : value) + ["--role", role]
+            : ModelSelection.defaultArgv(runtime: runtime, role: role, field: field, value: value)
         Task {
-            let e = await store.action(ModelSelection.defaultArgv(runtime: runtime, role: role, field: field, value: value), host: host)
+            let e = await store.action(args, host: host)
             message = e.error?.message ?? (e.warnings ?? []).compactMap(\.message).joined(separator: " · ")
-            if e.succeeded { self.seeded = selection; onSaved?(); await flashSaved() }
+            if e.succeeded {
+                if field == "model" { self.seeded?.model = value; self.seeded?.provider = requested.provider }
+                else { self.seeded?.effort = value }
+                onSaved?(); await flashSaved()
+            }
         }
     }
     private func flashSaved() async {
