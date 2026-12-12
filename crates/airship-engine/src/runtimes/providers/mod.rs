@@ -66,7 +66,7 @@ impl Provider {
             || authority.contains('%')
             || !matches!(self.wire_api.as_str(), "responses" | "anthropic" | "chat")
             || self.headers.len() > 32
-            || self.models.len() > 4096
+            || self.models.len() > 50
         {
             return Err(invalid());
         }
@@ -110,10 +110,10 @@ impl Provider {
 
     pub fn model_rows_with(&self, fetched: &[String]) -> Vec<Value> {
         let mut models = BTreeMap::<&str, Vec<&str>>::new();
-        for id in &self.models {
+        for id in self.models.iter().take(50) {
             models.entry(id).or_default().push("manual");
         }
-        for id in fetched {
+        for id in fetched.iter().take(4096) {
             models.entry(id).or_default().push("fetched");
         }
         models
@@ -121,7 +121,8 @@ impl Provider {
             .map(|(id, mut sources)| {
                 sources.sort_unstable();
                 sources.dedup();
-                json!({"id":id,"provider":self.id,"sources":sources})
+                sources.push("provider");
+                json!({"id":id,"label":id,"provider":self.id,"provider_name":self.name,"sources":sources})
             })
             .collect()
     }

@@ -11,6 +11,7 @@ use models::model_edits;
 pub use models::model_write;
 mod probes;
 pub(super) use probes::cached_roster;
+pub(super) use probes::include_provider_models;
 use probes::native_environment;
 pub(super) use probes::native_probe;
 use probes::probe_context;

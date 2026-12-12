@@ -67,7 +67,14 @@ pub(super) fn model_edits(
         if !provider.is_empty() && !airship_engine::secrets::valid_id(provider) {
             return Err(error("invalid_value", "invalid provider id"));
         }
-        edits.push(edit(format!("{prefix}.provider"), Some(json!(provider))));
+        edits.push(edit(
+            format!("{prefix}.provider"),
+            Some(if model == "default" && provider.is_empty() {
+                Value::Null
+            } else {
+                json!(provider)
+            }),
+        ));
     }
     Ok(edits)
 }

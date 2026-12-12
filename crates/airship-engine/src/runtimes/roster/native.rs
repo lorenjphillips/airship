@@ -226,6 +226,8 @@ pub fn load_native(
                 } else {
                     let window = super::super::claude::usage::context_window(Some(id), None);
                     roster.models.push(Model {
+                        provider: None,
+                        provider_name: None,
                         id: id.into(),
                         label: id.into(),
                         window: Some(window),

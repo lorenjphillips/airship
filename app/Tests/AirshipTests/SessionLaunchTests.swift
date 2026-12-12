@@ -35,7 +35,7 @@ import XCTest
     func testStartIsOneCommandWithPromptAccountAndRequestID() {
         let target = LaunchTarget(host: "studio", cwd: "~/src/example", runtime: "codex", account: "codex:work", model: "alpha-small", effort: "low")
         XCTAssertEqual(target.argv(role: "orchestrator", requestID: "id-1", prompt: "Fix it", multipleAccounts: true),
-                       ["start", "example-d1", "--role", "orchestrator", "--host", "studio", "--runtime", "codex", "--account", "work", "--cwd", "~/src/example", "--model", "alpha-small", "--effort", "low", "--request-id", "id-1", "--prompt", "Fix it"])
+                       ["start", "example-d1", "--role", "orchestrator", "--host", "studio", "--runtime", "codex", "--account", "work", "--cwd", "~/src/example", "--model", "alpha-small", "--provider", "", "--effort", "low", "--request-id", "id-1", "--prompt", "Fix it"])
         XCTAssertEqual(LaunchTarget(host: "box-a").argv(role: "agent", requestID: nil, prompt: " ", multipleAccounts: false), ["start", "--role", "agent", "--host", "box-a", "--cwd", "~", "--idle"])
     }
 

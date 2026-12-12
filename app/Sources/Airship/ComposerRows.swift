@@ -15,8 +15,8 @@ enum ComposerLabels {
         return multiple && !label.isEmpty ? name + " · " + clipped(label, 18) : name
     }
 
-    static func model(_ id: String, effort: String, agent: LaunchAgent?) -> String {
-        let name = clipped(id.isEmpty ? "Default model" : agent?.model(id)?.name ?? ModelDisplay.readable(id), 28)
+    static func model(_ id: String, effort: String, agent: LaunchAgent?, provider: String = "") -> String {
+        let name = clipped(id.isEmpty ? "Default model" : agent?.model(id, provider: provider)?.name ?? ModelDisplay.readable(id), 28)
         return effort.isEmpty ? name : name + " · " + effort.capitalized
     }
 
@@ -56,18 +56,18 @@ enum AgentRows {
 }
 
 enum ModelRows {
-    static func items(agent: LaunchAgent?, selected: String, effort: String, defaultTitle: String, query: String) -> [FinderItem] {
-        let models = agent?.models ?? []
+    static func items(agent: LaunchAgent?, selected: String, provider: String = "", effort: String, defaultTitle: String, query: String) -> [FinderItem] {
+        let models = (agent?.models ?? []).sorted { ($0.provider_name ?? "", $0.provider ?? "") < ($1.provider_name ?? "", $1.provider ?? "") }
         let brand = ComposerLabels.brand(agent?.runtime ?? "")
         let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
-        let fallback = agent?.default_model.flatMap { id in id.isEmpty ? nil : agent?.model(id)?.name ?? ModelDisplay.readable(id) }
+        let fallback = agent?.default_model.flatMap { id in id.isEmpty ? nil : agent?.model(id, provider: agent?.default_provider ?? "")?.name ?? ModelDisplay.readable(id) }
         var rows = [FinderItem(id: "", title: defaultTitle, subtitle: fallback, icon: .brand(brand), checked: selected.isEmpty)]
         rows += models.filter { $0.id != nil && $0.id?.hasPrefix("<") != true && (searching || $0.hidden != true || $0.id == selected) }.map { model in
-            FinderItem(id: model.id ?? "", title: model.name, subtitle: model.name == model.id ? nil : model.id,
-                       detail: model.id == selected && !effort.isEmpty ? effort.capitalized : nil, icon: .brand(brand), checked: model.id == selected, monoSubtitle: true)
+            FinderItem(id: model.choiceID, title: model.name, subtitle: model.name == model.id ? nil : model.id, badge: model.provider_name,
+                       detail: model.id == selected && (model.provider ?? "") == provider && !effort.isEmpty ? effort.capitalized : nil, icon: .brand(model.provider == nil ? brand : nil), checked: model.id == selected && (model.provider ?? "") == provider, monoSubtitle: true)
         }
-        if !selected.isEmpty, agent?.model(selected) == nil {
-            rows.append(FinderItem(id: selected, title: ModelDisplay.readable(selected), subtitle: selected, icon: .brand(brand), checked: true, monoSubtitle: true))
+        if !selected.isEmpty, agent?.model(selected, provider: provider) == nil {
+            rows.append(FinderItem(id: provider.isEmpty ? selected : provider + "\u{1f}" + selected, title: ModelDisplay.readable(selected), subtitle: selected, icon: .brand(brand), checked: true, monoSubtitle: true))
         }
         guard searching else { return rows }
         let typed = query.trimmingCharacters(in: .whitespaces)
@@ -78,9 +78,34 @@ enum ModelRows {
         return matches
     }
 
-    static func efforts(agent: LaunchAgent?, model: String) -> [String] {
+    static func sections(agent: LaunchAgent?, selected: String, provider: String, effort: String, defaultTitle: String, query: String) -> [FinderSection] {
+        let rows = items(agent: agent, selected: selected, provider: provider, effort: effort, defaultTitle: defaultTitle, query: query)
+        var sections: [FinderSection] = []
+        for row in rows {
+            let model = agent?.models?.first { $0.choiceID == row.id }
+            let group = model?.provider ?? ""
+            if let index = sections.firstIndex(where: { $0.id == group }) {
+                sections[index].items.append(row)
+            } else {
+                sections.append(FinderSection(id: group, title: model?.provider_name, items: [row]))
+            }
+        }
+        return sections
+    }
+
+    static func efforts(agent: LaunchAgent?, model: String, provider: String = "") -> [String] {
         let id = model.isEmpty ? agent?.default_model ?? "" : model
-        return agent?.model(id)?.efforts ?? []
+        return agent?.model(id, provider: model.isEmpty ? agent?.default_provider ?? "" : provider)?.efforts ?? []
+    }
+
+    static func selection(_ choice: String, agent: LaunchAgent?) -> (model: String, provider: String) {
+        if let model = agent?.models?.first(where: { $0.choiceID == choice }) {
+            return (model.id ?? "", model.provider ?? "")
+        }
+        if let separator = choice.firstIndex(of: "\u{1f}") {
+            return (String(choice[choice.index(after: separator)...]), String(choice[..<separator]))
+        }
+        return (choice, "")
     }
 
     static func step(_ effort: String, by delta: Int, efforts: [String]) -> String {

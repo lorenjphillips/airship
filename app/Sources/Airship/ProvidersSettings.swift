@@ -3,6 +3,9 @@ import SwiftUI
 struct ProvidersSettings: View {
     @Environment(AirshipStore.self) var store
     var fixture: String? = nil
+    @State private var roster: HostRoster?
+    @State private var replacingProvider: String?
+    @State private var replacementKey = ""
     @State private var providers: [ProviderRecord] = []
     @State private var host = ""
     @State private var identifier = ""
@@ -20,7 +23,7 @@ struct ProvidersSettings: View {
         Form {
             Section {
                 APopup(value: host.isEmpty ? "This Mac" : store.label(host), items: store.hosts.map { id in
-                    AMenuItem(store.label(id), id: id) { host = id; Task { await load() } }
+                    AMenuItem(store.label(id), id: id) { host = id; replacingProvider = nil; replacementKey = ""; Task { await load() } }
                 }, selected: host, help: "Provider credentials stay on this machine")
                 if providers.isEmpty && !busy {
                     Text("No providers configured").foregroundStyle(P.text2)
@@ -38,16 +41,30 @@ struct ProvidersSettings: View {
                             AButton("Fetch models", kind: .secondary, size: .sm, help: "Fetch models from this endpoint") {
                                 perform(["providers", "models", provider.id ?? "", "--refresh"], success: "Models loaded")
                             }
+                            AButton("Replace key", kind: .secondary, size: .sm, help: "Save a new key on this machine") {
+                                replacementKey = ""; replacingProvider = provider.id
+                            }
                             AButton("Remove", kind: .destructive, size: .sm, help: "Remove provider configuration and this machine's key") {
                                 perform(["providers", "rm", provider.id ?? ""], success: "Provider removed", controller: true)
+                            }
+                        }
+                        if let id = provider.id, replacingProvider == id {
+                            HStack(spacing: Space.x8) {
+                                ASecretField(text: $replacementKey)
+                                AButton("Save key", kind: .primary, size: .sm) { replaceKey(id) }
+                                    .disabled(replacementKey.isEmpty)
+                                AButton("Cancel", kind: .quiet, size: .sm) { replacementKey = ""; replacingProvider = nil }
                             }
                         }
                         ForEach(provider.models ?? []) { model in
                             HStack {
                                 Text(model.id ?? "").textStyle(.mono)
                                 Spacer()
-                                AButton("Use model", kind: .quiet, size: .sm, help: "Use this model for new sessions on this machine") {
-                                    perform(["models", "use", provider.wire_api == "anthropic" ? "claude" : "codex", model.id ?? "", "--provider", provider.id ?? ""], success: "Default model updated", controller: true)
+                                let runtimes = ProviderModelChoices.runtimes(provider: provider.id ?? "", model: model.id ?? "", roster: roster)
+                                ForEach(runtimes, id: \.self) { runtime in
+                                    AButton(runtimes.count == 1 ? "Use model" : "Use in " + RuntimeName.label(runtime), kind: .quiet, size: .sm, help: "Use this model for new \(RuntimeName.label(runtime)) sessions on this machine") {
+                                        perform(ProviderModelChoices.useArguments(runtime: runtime, provider: provider.id ?? "", model: model.id ?? ""), success: "Default model updated", controller: true)
+                                    }
                                 }
                             }
                         }
@@ -66,7 +83,7 @@ struct ProvidersSettings: View {
                         AMenuItem(value == "responses" ? "OpenAI Responses" : "Anthropic Messages", id: value) { wireAPI = value }
                     }, selected: wireAPI)
                 }
-                AField("Models", text: $manualModels, placeholder: "Optional model ids, separated by commas", mono: true)
+                AField("Models", text: $manualModels, placeholder: "Up to 50 model IDs, separated by commas", mono: true)
                 AButton("Save provider", kind: .primary, loading: busy, help: "Save the provider and send the key through stdin") { save() }
                     .disabled(identifier.isEmpty || name.isEmpty || baseURL.isEmpty || key.isEmpty || busy)
             }
@@ -79,11 +96,16 @@ struct ProvidersSettings: View {
             host = store.inventory.first(where: \.isLocal)?.id ?? store.hosts.first ?? ""
             await load()
         }
-        .onDisappear { key = "" }
+        .onDisappear { key = ""; replacementKey = ""; replacingProvider = nil }
     }
 
     private func load() async {
-        let result = await store.cli.run(["providers", "ls"], host: host.isEmpty ? nil : host)
+        let selectedHost = host
+        let result = await store.cli.run(["providers", "ls"], host: selectedHost.isEmpty ? nil : selectedHost)
+        let models = await store.cli.run(["models", "ls", "--all"], host: selectedHost.isEmpty ? nil : selectedHost)
+        guard host == selectedHost else { return }
+        roster = models.data(as: ModelsList.self)?.hosts?.first { selectedHost.isEmpty || $0.id == selectedHost }
+        if !models.succeeded { failure = models; command = "airship models ls --all" }
         providers = result.data(as: ProvidersList.self)?.providers ?? []
         if !result.succeeded { failure = result; command = "airship providers ls" }
         if let fixture, store.mock, let mock = store.cli as? MockCLI,
@@ -102,6 +124,19 @@ struct ProvidersSettings: View {
             let result = await store.cli.run(argv, host: controller ? nil : selectedHost)
             command = "airship " + Shell.join(argv)
             if result.succeeded { message = success; await load() } else { failure = result }
+            busy = false
+        }
+    }
+
+    private func replaceKey(_ id: String) {
+        let args = ProviderModelChoices.keyArguments(provider: id)
+        let credential = replacementKey
+        let selectedHost = host
+        replacementKey = ""; replacingProvider = nil; failure = nil; message = ""; busy = true
+        command = "airship " + Shell.join(args)
+        Task {
+            let result = await store.cli.runInput(args, host: selectedHost.isEmpty ? nil : selectedHost, input: credential)
+            if result.succeeded { message = "Key saved on this machine; test the connection to verify it"; await load() } else { failure = result }
             busy = false
         }
     }

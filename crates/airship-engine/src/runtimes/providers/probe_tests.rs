@@ -109,7 +109,7 @@ fn http_bounds_framing_and_endpoint_validation() -> TestResult {
     }
     let rows = provider().model_rows_with(&["manual-model".into(), "fetched-model".into()]);
     assert_eq!(rows.len(), 2);
-    assert_eq!(rows[1]["sources"], json!(["fetched", "manual"]));
+    assert_eq!(rows[1]["sources"], json!(["fetched", "manual", "provider"]));
     Ok(())
 }
 pub(super) struct Fixture {

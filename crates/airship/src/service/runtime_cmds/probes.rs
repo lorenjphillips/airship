@@ -255,7 +255,7 @@ pub async fn runtime_reads(service: &Service, invocation: &Invocation) -> Dispat
     )
     .await;
     let mut rows = json!({});
-    for ((name, _), result) in adapters.into_iter().zip(results) {
+    for ((name, adapter), result) in adapters.into_iter().zip(results) {
         let (tools, mut roster) = result?;
         for id in config["models"][&name]["extra"]
             .as_array()
@@ -272,6 +272,7 @@ pub async fn runtime_reads(service: &Service, invocation: &Invocation) -> Dispat
                 roster.include_configured(id, config["models"][&name]["windows"][id].as_u64());
             }
         }
+        include_provider_models(service, &config, adapter, &mut roster).await?;
         rows[&name] = json!({"installed":tools["installed"],"version":tools["version"],"min_version":tools["min_version"],"logged_in":tools["logged_in"],"roster_at":tools["roster_at"],"roster_source":"native","default_model":roster.default_model,"default_source":"runtime","models":roster.models.into_iter().filter(|model|flag(invocation,"all")||!model.hidden).collect::<Vec<_>>()});
     }
     Ok((json!({"hosts":[{"id":service.host,"runtimes":rows}]}), None))
@@ -344,4 +345,40 @@ pub(in crate::service) async fn saved_roster(
         serde_json::from_value(models).unwrap_or_default(),
         at,
     ))
+}
+
+pub(in crate::service) async fn include_provider_models(
+    service: &Service,
+    config: &Value,
+    adapter: ReadAdapter,
+    roster: &mut Roster,
+) -> Result<(), ErrorRecord> {
+    use airship_engine::runtimes::providers;
+    for provider in providers::configured(config)?.values() {
+        if roster
+            .models
+            .iter()
+            .filter(|model| model.provider.is_some())
+            .count()
+            >= 4096
+        {
+            break;
+        }
+        if !providers::supports(adapter, &provider.wire_api) {
+            continue;
+        }
+        let providers::Reply::Cached(fetched) = provider_request(
+            service,
+            providers::Request::Cached {
+                id: provider.id.clone(),
+                endpoint: provider.base_url.clone(),
+            },
+        )
+        .await?
+        else {
+            return Err(error("internal", "unexpected provider cache reply"));
+        };
+        roster.include_provider(adapter, provider, &fetched);
+    }
+    Ok(())
 }

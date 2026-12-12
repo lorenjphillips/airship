@@ -524,9 +524,18 @@ Provider commands use the `providers` schema. `providers ls` returns
 has `{id,label,provider,provider_name,sources}`. Sources include `provider` plus
 `manual` or `fetched`; runtime rosters include these entries only for capable
 adapters. Model identity is the `(provider,id)` pair, with null provider meaning
-the runtime's own provider. Unit, history and model-resolution objects add optional
-`provider`. `providers models ID [--refresh]` returns `{id,models:[]}`;
-`providers test ID` returns `{id,connected:true,model_count}` after one GET models request (`{base}/models` for Responses, `{base}/v1/models` for Anthropic with `Authorization: Bearer` and `anthropic-version: 2023-06-01`).
+the runtime's own provider. Each provider accepts at most 50 manual model IDs;
+these remain available without a successful model-list probe. Runtime rosters merge
+manual IDs with the cache for the current endpoint, deduplicate by provider and ID,
+and include at most 4096 custom entries. Roster reads do not probe endpoints or
+validate credentials. Launch agents include optional `default_provider` alongside
+`default_model`. Selecting `models use RUNTIME default --provider ''` clears both
+overrides so the model and provider inherit together. Unit, history and
+model-resolution objects add optional `provider`.
+`providers models ID [--refresh]` returns `{id,models:[]}`;
+`providers test ID` returns `{id,connected:true,model_count}` after one GET models
+request (`{base}/models` for Responses, `{base}/v1/models` for Anthropic with
+`Authorization: Bearer` and `anthropic-version: 2023-06-01`).
 `providers add` returns `{provider,host}`, `rm` returns `{removed}`, and `key`
 returns `{id,key_present}`. Keys never occur in these outputs.
 

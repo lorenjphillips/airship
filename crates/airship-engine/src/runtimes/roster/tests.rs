@@ -165,3 +165,70 @@ fn custom_provider_does_not_borrow_native_roster_window() -> Result<(), ErrorRec
     assert_eq!(row["provider"], "endpoint-a");
     Ok(())
 }
+
+#[test]
+fn provider_roster_preserves_identity_metadata_and_native_defaults() -> Result<(), ErrorRecord> {
+    use crate::runtimes::{ReadAdapter, providers::Provider};
+    let mut provider = Provider {
+        id: "endpoint".into(),
+        name: "Example endpoint".into(),
+        base_url: "https://example.invalid/v1".into(),
+        wire_api: "responses".into(),
+        headers: BTreeMap::new(),
+        models: vec!["shared-model".into()],
+    };
+    let mut roster = Roster::default();
+    roster.include_configured("shared-model", Some(1234));
+    roster.default_model = Some("shared-model".into());
+    let fetched = vec!["shared-model".into(), "fetched-model".into()];
+    roster.include_provider(ReadAdapter::Claude, &provider, &fetched);
+    assert_eq!(roster.models.len(), 1);
+    provider.wire_api = "chat".into();
+    roster.include_provider(ReadAdapter::Codex, &provider, &fetched);
+    assert_eq!(roster.models.len(), 1);
+    provider.wire_api = "responses".into();
+    roster.include_provider(ReadAdapter::Codex, &provider, &fetched);
+    roster.include_provider(ReadAdapter::Codex, &provider, &fetched);
+    assert_eq!(roster.models.len(), 3);
+    let row = &roster.models[2];
+    assert_eq!(row.provider.as_deref(), Some("endpoint"));
+    assert_eq!(row.provider_name.as_deref(), Some("Example endpoint"));
+    assert_eq!(row.sources, ["fetched", "manual", "provider"]);
+    assert!(row.window.is_none() && row.efforts.is_empty());
+    roster.include_configured("shared-model", Some(5678));
+    assert_eq!(roster.models[0].window, Some(5678));
+    assert!(roster.models[2].window.is_none());
+    assert_eq!(roster.default_model.as_deref(), Some("shared-model"));
+    provider.id = "second".into();
+    roster.include_provider(ReadAdapter::Codex, &provider, &[]);
+    assert_eq!(roster.models.len(), 4);
+    assert_eq!(roster.models[3].sources, ["manual", "provider"]);
+    Ok(())
+}
+
+#[test]
+fn provider_manual_and_roster_limits_are_bounded() {
+    use crate::runtimes::{ReadAdapter, providers::Provider};
+    let mut provider = Provider {
+        id: "endpoint".into(),
+        name: "Example".into(),
+        base_url: "https://example.invalid/v1".into(),
+        wire_api: "responses".into(),
+        headers: BTreeMap::new(),
+        models: (0..50).map(|n| format!("manual-{n}")).collect(),
+    };
+    assert!(provider.validate().is_ok());
+    let mut roster = Roster::default();
+    roster.include_provider(ReadAdapter::Codex, &provider, &[]);
+    assert_eq!(roster.models.len(), 50);
+    provider.models.push("over-limit".into());
+    assert!(provider.validate().is_err());
+    let fetched = (0..5000)
+        .map(|n| format!("fetched-{n}"))
+        .collect::<Vec<_>>();
+    roster.include_provider(ReadAdapter::Codex, &provider, &fetched);
+    assert_eq!(roster.models.len(), 4096);
+    provider.id = "another".into();
+    roster.include_provider(ReadAdapter::Codex, &provider, &fetched);
+    assert_eq!(roster.models.len(), 4096);
+}
