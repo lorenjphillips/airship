@@ -9,13 +9,13 @@ final class PreparationHeartbeat: @unchecked Sendable {
     private let lock = NSLock()
     private var responsive = false
     var observedHeartbeat: Bool { lock.withLock { responsive } }
-    func prepare(_ events: [TranscriptEvent]) {
+    func prepare(_ events: [TranscriptEvent]) -> [TranscriptEvent] {
         if events.count > 1 {
             started.signal()
             let received = heartbeat.wait(timeout: .now() + 2) == .success
             lock.withLock { responsive = received }
         }
-        ChatPreparation.shared.prepare(events)
+        return ChatPreparation.shared.prepare(events)
     }
 }
 @main struct TranscriptHarness {
@@ -75,22 +75,41 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let first = String(repeating: "a", count: mib)
         let second = String(repeating: "b", count: mib)
         let large = String(repeating: "c", count: 2 * mib + 1)
-        func message(_ text: String) -> TranscriptEvent { TranscriptEvent(id: "message", text: text) }
-        prepared.prepare([message(first), message(second), message(second)])
+        func message(_ id: String, _ text: String) -> TranscriptEvent { TranscriptEvent(id: id, text: text) }
+        let page = prepared.prepare([message("a", first), message("b", second), message("c", large), message("d", first)])
         let peak = prepared.byteCount
-        precondition(peak == 4 * mib)
-        prepared.prepare([message(large)])
-        precondition(prepared.take(large) == nil && prepared.byteCount == peak)
-        prepared.prepare([message("é")])
-        precondition(prepared.take(first) == nil && prepared.byteCount == 2 * mib + 4)
+        precondition(peak == 4 * mib && page[0].prepared === page[3].prepared)
+        let other = prepared.prepare([message("a", "é"), message("b", second)])
+        precondition(prepared.byteCount == 2 * mib + 4)
         print("Prepared payload bytes before and after eviction", peak, prepared.byteCount)
-        precondition(prepared.take(second)?.blocks == [.paragraph(second)])
-        precondition(prepared.take("é") != nil && prepared.byteCount == 0)
-        let active = ChatItem(message(large))
-        precondition(active.event.text == large && active.document.blocks == [.paragraph(large)])
-        precondition(active.payloadBytes == 7 + 2 * large.utf8.count)
+        let active = ChatHistory()
+        active.replace(TranscriptPage(events: other))
+        precondition(active.items[0].markdown === other[0].prepared)
+        active.reconcile(TranscriptPage(events: page))
+        for (item, event) in zip(active.items, page) {
+            precondition(item.markdown === event.prepared && item.event.prepared == nil)
+            precondition(item.document.blocks == [.paragraph(event.text!)])
+            precondition(item.payloadBytes == 1 + 2 * event.text!.utf8.count)
+        }
+        let pressure = prepared.prepare([message("x", first), message("y", second), message("z", "third"), message("w", first)])
+        precondition(pressure[0].prepared === pressure[3].prepared && prepared.byteCount <= ChatPreparation.byteLimit)
+        active.browse()
+        active.reconcile(TranscriptPage(events: [pressure[0]]))
+        active.follow()
+        precondition(active.items.last?.markdown === pressure[0].prepared)
+        active.browse()
+        active.apply(prepared.prepare([message("pending", first)]))
+        precondition(active.deferredBytes == 7 + 2 * mib)
+        active.apply([message("pending", "new")])
+        precondition(active.deferredBytes == 10)
+        var oversizedEvent = page[2]
+        oversizedEvent.id = "oversize"
+        active.apply([oversizedEvent])
+        precondition(active.needsLatest && active.deferredBytes == 0)
         let diff = ChatItem(TranscriptEvent(id: "d", tool: TranscriptTool(result: .init(diff: "é\nx"))))
         precondition(diff.payloadBytes == 8)
+        diff.update(TranscriptEvent(id: "d", text: "ok", tool: TranscriptTool(result: .init(diff: "a"))))
+        precondition(diff.payloadBytes == 7)
     }
 
     @MainActor static func opaqueCursors() async throws {
@@ -326,7 +345,12 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let preparing = Transcript(path: costly.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), prepare: { probe.prepare($0) }) { lines in
             for line in lines {
                 if case .event(let event) = line { costlyFrames.append(event.id) }
-                if case .page(let page) = line { costlyFrames.append("page-\(page.events?.count ?? 0)") }
+                if case .page(let page) = line {
+                    let received = ChatHistory()
+                    received.replace(page)
+                    precondition(received.items.first?.markdown === page.events?.first?.prepared)
+                    costlyFrames.append("page-\(page.events?.count ?? 0)")
+                }
             }
         }
         preparing.start()

@@ -4,7 +4,7 @@ struct TranscriptEvent: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var ts: Double?
     var kind: String?
-    var text: String?
+    var text: String? { didSet { prepared = nil } }
     var truncated: Bool?
     var model: String?
     var tool: TranscriptTool?
@@ -13,6 +13,10 @@ struct TranscriptEvent: Codable, Equatable, Identifiable, Sendable {
     var launch_id: String?
     var conversation_revision: UInt64?
     var session_id: String?
+    var prepared: PreparedMarkdown?
+    private enum CodingKeys: String, CodingKey {
+        case id, ts, kind, text, truncated, model, tool, attachments, unit_id, launch_id, conversation_revision, session_id
+    }
 }
 extension TranscriptEvent {
     static func == (left: Self, right: Self) -> Bool {
@@ -201,7 +205,7 @@ final class Transcript: @unchecked Sendable {
     private let target: TermTarget
     private let selector: String
     private let handler: Handler
-    private let prepare: @Sendable ([TranscriptEvent]) -> Void
+    private let prepareEvents: @Sendable ([TranscriptEvent]) -> [TranscriptEvent]
     private var process: Process?
     private var input: FileHandle?
     private var output: FileHandle?
@@ -224,10 +228,10 @@ final class Transcript: @unchecked Sendable {
     private var deliveringBytes = 0
 
     init(path: String, target: TermTarget, selector: String? = nil, loadTail: Bool = false, tail: Int = 200,
-         prepare: @escaping @Sendable ([TranscriptEvent]) -> Void = { ChatPreparation.shared.prepare($0) },
+         prepare: @escaping @Sendable ([TranscriptEvent]) -> [TranscriptEvent] = { ChatPreparation.shared.prepare($0) },
          onLines: @escaping Handler) {
         self.path = path; self.target = target; self.selector = selector ?? target.target; awaitsPage = loadTail; handler = onLines
-        self.prepare = prepare; self.tail = tail
+        prepareEvents = prepare; self.tail = tail
     }
     deinit { delivery?.cancel(); teardown() }
     func start() {
@@ -326,16 +330,18 @@ final class Transcript: @unchecked Sendable {
             }
             let line = Data(buffer[..<newline]); buffer.removeSubrange(...newline); scanned = 0
             if let parsed = TranscriptParser.parse(line) {
-                if case .page(let page) = parsed {
+                switch parsed {
+                case .page(var page):
                     receivedPage = true; initialDeadline?.cancel(); initialDeadline = nil
+                    func prepare(_ events: [TranscriptEvent]) { page.events = prepareEvents(events) }
                     prepare(page.events ?? [])
-                }
-                if case .failure = parsed {
+                    lines.append(.page(page))
+                case .failure:
                     reportedFailure = true; stopped = true; self.generation += 1; teardown()
                     deliver(lines + [parsed, .ended], generation: generation, bytes: bytes + line.count)
                     return
+                default: lines.append(parsed)
                 }
-                lines.append(parsed)
                 bytes += line.count
             }
         }

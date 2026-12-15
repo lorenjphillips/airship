@@ -10,9 +10,10 @@ If backward paging or deferred-event overflow drops a part of the live tail, aut
 
 Count UTF-8 bytes for event strings, including tool metadata, result text, diffs and attachment metadata. An attachment contributes only its descriptor. Charge parsed Markdown strings and split diff lines separately from their source, even if Swift shares storage. These measurements exclude collection overhead, navigation state and transient parsing allocations. They do not predict process RSS.
 
-- Deferred events use one quarter of the inactive budget so one browsing thread cannot fill the cache with pending traffic alone. A replacement changes the charge for its ID. Drop the oldest events until both limits hold. Even a single oversized event sets the fresh-tail requirement. Displayed messages stay complete.
-- Inactive histories share 16 MiB across eight conversations and 3,200 displayed rows. Charge the launch prompt, displayed rows and deferred events together at deactivation. Restore the destination before admitting the outgoing history. Skip a history that cannot fit alone, otherwise evict the least recently used histories until all limits hold.
-- The shared Markdown preparation cache holds up to 400 entries and 4 MiB combined for source keys and parsed text. This gives speculative work the same allowance as one deferred queue. Evict in insertion order and release the charge on consumption. Skip oversized entries and let the active row parse the full message on a miss.
+- Deferred events use one quarter of the inactive budget so one browsing thread cannot fill the cache with pending traffic alone. Charge prepared Markdown alongside its deferred event. A replacement changes the charge for its ID. Drop the oldest events until both limits hold. Even a single oversized event sets the fresh-tail requirement. Displayed messages stay complete.
+- Inactive histories share 16 MiB across eight conversations and 3,200 displayed rows. Cache the payload cost of each displayed row on creation and update. At deactivation, add those costs to the launch prompt and deferred events, stopping once the history exceeds 16 MiB. Restore the destination before admitting the outgoing history. Skip a history that cannot fit alone, otherwise evict the least recently used histories until all limits hold.
+- The transcript reader prepares Markdown for the last 400 events of each incoming page. Each event carries its immutable document through the existing bounded delivery queue. Equal text within the page shares one parse. A new or updated row adopts the document directly, and changing the event text invalidates its preparation. The preparation stays local to the client and is omitted from encoded events.
+- The shared cache reuses documents across pages. It holds up to 400 entries and 4 MiB combined for source keys and parsed text. Oversized entries bypass the cache. Eviction follows insertion order and leaves in-flight events intact. A discarded page releases its own references without a separate pending registry.
 
 ### Synthetic measurements
 
@@ -22,6 +23,8 @@ With `AIRSHIP_TEST_NO_SERVICES=1 app/Tests/check.sh transcript` and closed stdin
 | --- | ---: | ---: |
 | A 9 MiB displayed tool and 3 MiB deferred tool share the cache with an older 4 MiB history. Adding 1 MiB evicts the older history. | 16,777,216 B | 13,631,488 B |
 | Two 1 MiB plain paragraphs fill the preparation cache including parsed text. Adding `é` evicts the first paragraph. | 4,194,304 B | 2,097,156 B |
+
+The harness checks document identity after another page with overlapping event IDs evicts a 1 MiB paragraph. It also checks a 2 MiB plus one byte paragraph whose combined charge exceeds 4 MiB, repeated text during eviction, and delivery through browsing and follow.
 
 A 17 MiB tool event remained complete while active and bypassed inactive retention without evicting other histories. Growing a pending tool from 1 to 3 MiB alongside a 2 MiB event evicted the older event, preserved the earlier cursor and required a fresh page. Reconciliation restored a full 5 MiB event and cleared the deferred charge.
 

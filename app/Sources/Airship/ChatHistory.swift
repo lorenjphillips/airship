@@ -47,7 +47,7 @@ extension TranscriptEvent {
         for attachment in attachments ?? [] {
             bytes += stringBytes(attachment.name, attachment.host_path, attachment.kind, attachment.delivery, attachment.host)
         }
-        return bytes
+        return bytes + (prepared?.bytes ?? 0)
     }
 
     func sameContent(as other: TranscriptEvent) -> Bool {
@@ -60,32 +60,51 @@ extension TranscriptEvent {
     let id: String
     private(set) var event: TranscriptEvent
     private(set) var kind: String?
-    private(set) var document: MarkdownDocument
+    private(set) var markdown: PreparedMarkdown
+    var document: MarkdownDocument { markdown.document }
     private(set) var diff: [String]
 
+    @ObservationIgnored private(set) var payloadBytes = 0
     init(_ event: TranscriptEvent) {
         id = event.id
-        self.event = event
         kind = event.kind
-        document = ChatPreparation.shared.take(event.text ?? "") ?? MarkdownDocument.parse(event.text ?? "")
+        markdown = event.prepared ?? PreparedMarkdown(.parse(event.text ?? ""))
+        var source = event
+        source.prepared = nil
+        self.event = source
         diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? []
+        refreshCost()
     }
 
     func update(_ event: TranscriptEvent) {
         if self.event.text != event.text {
-            document = document.updating(from: self.event.text ?? "", to: event.text ?? "")
+            markdown = event.prepared ?? PreparedMarkdown(document.updating(from: self.event.text ?? "", to: event.text ?? ""))
         }
         if self.event.tool?.result?.diff != event.tool?.result?.diff {
             diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? []
         }
         if kind != event.kind { kind = event.kind }
-        self.event = event
+        var source = event
+        source.prepared = nil
+        self.event = source
+        refreshCost()
     }
 
-    var payloadBytes: Int { event.payloadBytes + document.blocks.blockBytes + diff.stringBytes }
+    private func refreshCost() {
+        payloadBytes = event.payloadBytes + markdown.bytes + diff.stringBytes
+    }
 
     static func == (lhs: ChatItem, rhs: ChatItem) -> Bool {
         lhs === rhs || lhs.event.sameContent(as: rhs.event)
+    }
+}
+
+final class PreparedMarkdown: Sendable {
+    let document: MarkdownDocument
+    let bytes: Int
+    init(_ document: MarkdownDocument) {
+        self.document = document
+        bytes = document.blocks.blockBytes
     }
 }
 
@@ -95,34 +114,30 @@ final class ChatPreparation: @unchecked Sendable {
     static let byteLimit = 4 * 1_048_576
     private var bytes = 0
     var byteCount: Int { lock.withLock { bytes } }
-    private var documents: [String: (document: MarkdownDocument, cost: Int)] = [:]
+    private var documents: [String: PreparedMarkdown] = [:]
     private var order: [String] = []
-    func prepare(_ events: [TranscriptEvent]) {
-        for event in events.suffix(ChatHistory.limit) {
-            guard let text = event.text, !text.isEmpty, text.utf8.count <= Self.byteLimit,
-                  lock.withLock({ documents[text] == nil }) else { continue }
-            let parsed = MarkdownDocument.parse(text)
-            let cost = text.utf8.count + parsed.blocks.blockBytes
+    func prepare(_ events: [TranscriptEvent]) -> [TranscriptEvent] {
+        var result = events
+        var page: [String: PreparedMarkdown] = [:]
+        for index in events.indices.suffix(ChatHistory.limit) {
+            guard let text = events[index].text, !text.isEmpty else { continue }
+            let parsed = page[text] ?? lock.withLock { documents[text] } ?? PreparedMarkdown(.parse(text))
+            result[index].prepared = parsed
+            page[text] = parsed
+            let cost = text.utf8.count + parsed.bytes
             guard cost <= Self.byteLimit else { continue }
             lock.withLock {
                 guard documents[text] == nil else { return }
-                documents[text] = (parsed, cost)
+                documents[text] = parsed
                 order.append(text)
                 bytes += cost
                 while order.count > ChatHistory.limit || bytes > Self.byteLimit {
-                    if let removed = documents.removeValue(forKey: order.removeFirst()) { bytes -= removed.cost }
+                    let key = order.removeFirst()
+                    if let removed = documents.removeValue(forKey: key) { bytes -= key.utf8.count + removed.bytes }
                 }
             }
         }
-    }
-    func take(_ text: String) -> MarkdownDocument? {
-        guard text.utf8.count <= Self.byteLimit else { return nil }
-        return lock.withLock {
-            guard let parsed = documents.removeValue(forKey: text) else { return nil }
-            order.removeAll { $0 == text }
-            bytes -= parsed.cost
-            return parsed.document
-        }
+        return result
     }
 }
 
@@ -160,9 +175,14 @@ final class ChatPreparation: @unchecked Sendable {
         guard !text.isEmpty, !items.contains(where: { $0.kind == "user" }) else { return }
         launchPrompt = LaunchPrompt(text: text, binding: binding)
     }
-    var byteCount: Int {
-        let prompt = stringBytes(launchPrompt?.text, launchPrompt?.binding.unitID, launchPrompt?.binding.launchID)
-        return items.reduce(prompt + deferredBytes) { $0 + $1.payloadBytes }
+    var byteCount: Int { payloadBytes(upTo: .max) }
+    func payloadBytes(upTo limit: Int) -> Int {
+        var bytes = deferredBytes + stringBytes(launchPrompt?.text, launchPrompt?.binding.unitID, launchPrompt?.binding.launchID)
+        for item in items {
+            if bytes > limit { break }
+            bytes += item.payloadBytes
+        }
+        return bytes
     }
 
     private func clearDeferred() {
@@ -364,7 +384,7 @@ struct InactiveChatCache {
     mutating func retain(_ history: ChatHistory, for key: String) {
         entries.removeAll { $0.key == key }
         guard !history.items.isEmpty || history.launchPrompt != nil else { return }
-        let bytes = history.byteCount
+        let bytes = history.payloadBytes(upTo: Self.byteLimit)
         guard bytes <= Self.byteLimit else { return }
         entries.append((key, history, bytes))
         while entries.count > 8 || byteCount > Self.byteLimit || entries.reduce(0, { $0 + $1.history.items.count }) > 3200 {
