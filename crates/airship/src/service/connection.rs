@@ -477,22 +477,7 @@ pub(super) async fn connection(mut stream: UnixStream, service: Arc<Service>) ->
                         },
                     },
                 };
-                let resync = matches!(message, Message::ResyncRequired { .. });
-                if let Err(failure) = wire::send(&mut stream, message).await {
-                    wire::send(
-                        &mut stream,
-                        Message::ResyncRequired {
-                            id: id.clone(),
-                            reason: failure.to_string(),
-                            earliest_cursor: Cursor {
-                                generation: service.generation.clone(),
-                                seq: 0,
-                            },
-                        },
-                    )
-                    .await?;
-                    return Ok(());
-                }
+                let resync = send_watch_frame(&mut stream, message).await?;
                 if resync {
                     return Ok(());
                 }
@@ -696,4 +681,31 @@ pub(super) async fn finish(
     })
     .await?;
     Ok(())
+}
+
+async fn send_watch_frame(
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    message: Message,
+) -> io::Result<bool> {
+    let resync = matches!(message, Message::ResyncRequired { .. });
+    wire::send(stream, message).await?;
+    Ok(resync)
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn stalled_watch_write_ends_after_one_frame_deadline() {
+    let (mut stream, _unread) = tokio::io::duplex(16);
+    let start = tokio::time::Instant::now();
+    let result = send_watch_frame(
+        &mut stream,
+        Message::SnapshotChunk {
+            id: "status".into(),
+            chunk_index: 0,
+            data: json!({"units":[]}),
+        },
+    )
+    .await;
+    assert!(result.is_err());
+    assert_eq!(start.elapsed(), Duration::from_secs(30));
 }

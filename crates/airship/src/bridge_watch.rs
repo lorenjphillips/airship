@@ -253,13 +253,14 @@ fn watch_frame(
     last: &mut Value,
 ) -> (&'static str, Value) {
     let (kind, data) = match result {
-        Ok(envelope) if envelope.ok => {
-            match envelope.data["hosts"]
-                .as_array()
-                .and_then(|rows| rows.iter().find(|row| row["id"] == host))
-                .cloned()
+        Ok(mut envelope) if envelope.ok => {
+            match envelope
+                .data
+                .get_mut("hosts")
+                .and_then(Value::as_array_mut)
+                .and_then(|rows| rows.iter_mut().find(|row| row["id"] == host))
             {
-                Some(data) if force || data != *last => ("host", data),
+                Some(data) if force || data != last => ("host", data.take()),
                 Some(_) => ("host_beat", Value::Null),
                 None => (
                     "host_error",

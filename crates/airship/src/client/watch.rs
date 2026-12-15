@@ -22,10 +22,10 @@ pub(super) fn write_event_line(output: &mut impl Write, line: &EventLine) -> io:
     output.flush()
 }
 
-fn emit_remote(host: &str, kind: &str, data: &Value) -> io::Result<()> {
+fn emit_remote(host: &str, kind: &str, data: Value) -> io::Result<()> {
     let mut event = json!({"type":kind,"host":host,"ts":service::now()});
     match kind {
-        "host" => event["data"] = data.clone(),
+        "host" => event["data"] = data,
         "host_error" => {
             event["error"] = data["error"].clone();
             event["reachable"] = data["reachable"].clone();
@@ -108,99 +108,103 @@ async fn watch_once(
         &mut stream,
         Message::Subscribe {
             id: "status".into(),
-            view: view.clone(),
+            view,
             cursor: None,
         },
     )
     .await
     .map_err(|_| unavailable())?;
     let (mut reader, mut stream) = stream.into_split();
-    let (tx, mut messages) = tokio::sync::mpsc::channel(8);
-    let mut readers = tokio::task::JoinSet::new();
-    readers.spawn(async move {
-        loop {
-            let message = wire::receive_subscription(
-                &mut reader,
-                std::sync::Arc::new(tokio::sync::Semaphore::new(
-                    airship_protocol::ipc::MAX_FRAME_LEN,
-                )),
-            )
-            .await
-            .map(|(message, _)| message);
-            let closed = message.is_err();
-            if tx.send(message).await.is_err() || closed {
-                break;
-            }
-        }
-    });
-    let mut heartbeat = tokio::time::interval(interval.max(Duration::from_secs(2)));
-    heartbeat.tick().await;
+    let mut heartbeat = None;
     let mut snapshot = Value::Null;
     let mut last = Value::Null;
     loop {
-        let refreshed = async {
-            if !*refresh_open {
-                std::future::pending::<()>().await;
-            }
-            refresh.recv().await
+        let Some(message) = next_message(
+            &mut reader,
+            &mut stream,
+            refresh,
+            refresh_open,
+            &mut heartbeat,
+            &host,
+        )
+        .await?
+        else {
+            return Ok(false);
         };
-        match race(messages.recv(), race(refreshed, heartbeat.tick())).await {
-            Left(message) => {
-                let message = message
-                    .ok_or_else(unavailable)?
-                    .map_err(|_| unavailable())?;
-                let data = match message {
-                    Message::Event {
-                        entity_id,
-                        event_type,
-                        data,
-                        ..
-                    } if routed => {
-                        if let Err(failure) = emit_remote(&entity_id, &event_type, &data) {
-                            if failure.kind() == io::ErrorKind::BrokenPipe {
-                                return Ok(false);
-                            }
-                            return Err(error("internal", failure.to_string()));
-                        }
-                        continue;
-                    }
-                    Message::SnapshotBegin { .. } => {
-                        snapshot = Value::Null;
-                        continue;
-                    }
-                    Message::SnapshotChunk { data, .. } => {
-                        snapshot = data;
-                        continue;
-                    }
-                    Message::SnapshotEnd { .. } => {
-                        budget.completed();
-                        complete_status_snapshot(&host, &mut snapshot)?
-                    }
-                    Message::Event {
-                        data, event_type, ..
-                    } => {
-                        if data == last && event_type != "refresh" {
-                            continue;
-                        }
-                        data
-                    }
-                    Message::ResyncRequired { .. } => {
-                        budget.retry()?;
-                        return Ok(true);
-                    }
-                    _ => continue,
-                };
-                if let Err(failure) = emit(&host, "host", Some(&data)) {
+        let data = match message {
+            Message::Event {
+                entity_id,
+                event_type,
+                data,
+                ..
+            } if routed => {
+                if let Err(failure) = emit_remote(&entity_id, &event_type, data) {
                     if failure.kind() == io::ErrorKind::BrokenPipe {
                         return Ok(false);
                     }
                     return Err(error("internal", failure.to_string()));
                 }
-                last = data;
+                continue;
             }
-            Right(Left(Some(()))) => {
+            Message::SnapshotBegin { .. } => {
+                snapshot = Value::Null;
+                continue;
+            }
+            Message::SnapshotChunk { data, .. } => {
+                snapshot = data;
+                continue;
+            }
+            Message::SnapshotEnd { .. } => {
+                budget.completed();
+                complete_status_snapshot(&host, &mut snapshot)?
+            }
+            Message::Event {
+                data, event_type, ..
+            } => {
+                if data == last && event_type != "refresh" {
+                    continue;
+                }
+                data
+            }
+            Message::ResyncRequired { .. } => {
+                budget.retry()?;
+                return Ok(true);
+            }
+            _ => continue,
+        };
+        if let Err(failure) = emit(&host, "host", Some(&data)) {
+            if failure.kind() == io::ErrorKind::BrokenPipe {
+                return Ok(false);
+            }
+            return Err(error("internal", failure.to_string()));
+        }
+        last = data;
+
+        if !routed && heartbeat.is_none() {
+            heartbeat = Some(watch_heartbeat(interval));
+        }
+    }
+}
+
+async fn next_message(
+    reader: &mut (impl tokio::io::AsyncRead + Unpin),
+    stream: &mut (impl tokio::io::AsyncWrite + Unpin),
+    refresh: &mut tokio::sync::mpsc::Receiver<()>,
+    refresh_open: &mut bool,
+    heartbeat: &mut Option<tokio::time::Interval>,
+    host: &str,
+) -> Result<Option<Message>, ErrorRecord> {
+    let mut incoming = std::pin::pin!(wire::receive_waiting(reader));
+    loop {
+        tokio::select! {
+            message = &mut incoming => return message.map(Some).map_err(|_| unavailable()),
+            requested = refresh.recv(), if *refresh_open => {
+                if requested.is_none() {
+                    *refresh_open = false;
+                    continue;
+                }
                 wire::send(
-                    &mut stream,
+                    stream,
                     Message::Subscribe {
                         id: "status".into(),
                         view: json!({"command":"status", "refresh":true}),
@@ -210,17 +214,103 @@ async fn watch_once(
                 .await
                 .map_err(|_| unavailable())?;
             }
-            Right(Left(None)) => *refresh_open = false,
-            Right(Right(_)) => {
-                if last != Value::Null
-                    && let Err(failure) = emit(&host, "host_beat", None)
-                {
+
+            _ = async {
+                match heartbeat {
+                    Some(timer) => { timer.tick().await; }
+                    None => std::future::pending().await,
+                }
+            } => {
+                if let Err(failure) = emit(host, "host_beat", None) {
                     if failure.kind() == io::ErrorKind::BrokenPipe {
-                        return Ok(false);
+                        return Ok(None);
                     }
                     return Err(error("internal", failure.to_string()));
                 }
             }
         }
     }
+}
+
+fn watch_heartbeat(interval: Duration) -> tokio::time::Interval {
+    let period = interval.max(Duration::from_secs(2));
+    let mut timer = tokio::time::interval_at(tokio::time::Instant::now() + period, period);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn slow_watch_output_skips_missed_heartbeats() {
+    let mut heartbeat = watch_heartbeat(Duration::from_secs(2));
+    tokio::time::advance(Duration::from_secs(60)).await;
+    let mut ready = 0;
+    while tokio::time::timeout(Duration::ZERO, heartbeat.tick())
+        .await
+        .is_ok()
+    {
+        ready += 1;
+    }
+    assert_eq!(ready, 1);
+}
+
+#[cfg(test)]
+#[tokio::test(start_paused = true)]
+async fn watch_refresh_preserves_partial_frame_and_stdin_eof_does_not_disconnect()
+-> Result<(), Box<dyn std::error::Error>> {
+    use airship_protocol::ipc::{Record, encode};
+    use tokio::io::AsyncWriteExt;
+
+    let message = Message::SnapshotChunk {
+        id: "status".into(),
+        chunk_index: 0,
+        data: json!({"units":[]}),
+    };
+    let bytes = encode(&Record::new(message.clone()))?;
+    let (mut server, client) = tokio::io::duplex(4096);
+    let (mut reader, mut writer) = tokio::io::split(client);
+    let (tx, mut refresh) = tokio::sync::mpsc::channel(1);
+    let mut open = true;
+    let mut heartbeat = None;
+    server.write_all(&bytes[..2]).await?;
+    let peer = async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        tx.send(()).await?;
+        drop(tx);
+        let request = wire::receive(&mut server).await?;
+        assert!(
+            matches!(request, Message::Subscribe { view, .. } if view == json!({"command":"status","refresh":true}))
+        );
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        server.write_all(&bytes[2..]).await?;
+        server.shutdown().await?;
+        Ok::<_, Box<dyn std::error::Error>>(())
+    };
+    let (sent, received) = tokio::join!(
+        peer,
+        next_message(
+            &mut reader,
+            &mut writer,
+            &mut refresh,
+            &mut open,
+            &mut heartbeat,
+            "fixture"
+        )
+    );
+    sent?;
+    assert_eq!(received, Ok(Some(message)));
+    assert!(!open);
+    assert!(
+        next_message(
+            &mut reader,
+            &mut writer,
+            &mut refresh,
+            &mut open,
+            &mut heartbeat,
+            "fixture"
+        )
+        .await
+        .is_err()
+    );
+    Ok(())
 }
