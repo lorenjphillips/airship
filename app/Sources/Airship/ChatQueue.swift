@@ -6,27 +6,42 @@ struct ChatQueue: View {
     let unit: Unit?
     @Bindable var chat: ChatSession
     private var snapshot: MessageQueue { chat.queue(unit) }
-    private var pending: [QueuedMessage] { (snapshot.messages ?? []).filter { $0.status == "pending" } }
-    private var visible: [QueuedMessage] { chat.visibleQueueMessages(unit) }
-    private var sending: Bool { (snapshot.messages ?? []).contains { $0.status == "delivering" } }
+    private var available: Bool { store.canSend(target) }
+    @State private var refreshing = false
     private var rowHeight: CGFloat { Space.scaled(30) }
     var body: some View {
-        if !visible.isEmpty {
+        let visible = chat.visibleQueueMessages(unit)
+        let inline = chat.inlineMessage(unit)
+        if !visible.isEmpty || inline != nil || chat.editingMessage != nil || chat.inputs.contains(where: { !$0.settled && $0.phase == .queued }) {
+            let summary = QueueSummary(visible: visible, inline: inline, current: chat.isCurrentConversation)
+            let pending = (snapshot.messages ?? []).filter { $0.status == "pending" }
             VStack(alignment: .leading, spacing: 0) {
                 HStack(spacing: Space.x8) {
-                    Text("Queue · \(visible.filter { $0.status != "delivered" }.count)").textStyle(.captionMedium).foregroundStyle(P.text2).monospacedDigit().help("Messages are sent in order at the next ready point. Tab reaches Edit, Earlier, Later and Remove; Space activates a control.")
+                    Text((available ? "Queue · " : "Saved queue · ") + summary.label).textStyle(.captionMedium).foregroundStyle(P.text2).monospacedDigit()
+                        .fixedSize(horizontal: false, vertical: true)
+                        .help("Waiting counts sends for this conversation. Tab reaches queue controls. Space activates a control.")
                     Spacer(minLength: 0)
                     if visible.count > 4 { Text("Scroll for \(visible.count - 4) more").textStyle(.caption).foregroundStyle(P.text3) }
-                }.padding(.horizontal, Space.x8).frame(height: rowHeight)
-                Hairline()
-                ScrollView {
-                    VStack(spacing: 0) {
-                        ForEach(Array(visible.enumerated()), id: \.element.id) { index, message in
-                            row(message, index: index)
+                    AButton("Refresh queue", kind: .quiet, size: .sm, loading: refreshing, help: "Check this session’s queue without sending anything") {
+                        refreshing = true
+                        Task {
+                            defer { refreshing = false }
+                            await Self.refresh(target, chat: chat, store: store)
                         }
-                    }
-                }.frame(height: min(CGFloat(visible.count), 4) * rowHeight)
+                    }.fixedSize().disabled(refreshing || chat.queueBusy || chat.inspecting)
+                }.padding(.horizontal, Space.x8).frame(minHeight: rowHeight)
+                if !visible.isEmpty {
+                    Hairline()
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(Array(visible.enumerated()), id: \.element.id) { index, message in
+                                row(message, index: index, total: visible.count, ahead: summary.ahead(of: message), pending: pending)
+                            }
+                        }
+                    }.frame(height: min(CGFloat(visible.count), 4) * rowHeight)
+                }
                 if let message = chat.editingMessage {
+                    let editable = pending.contains { $0.id == message.id && chat.isCurrentConversation($0) }
                     Hairline()
                     VStack(alignment: .leading, spacing: Space.x4) {
                         ATextArea(text: $chat.queueEditText, placeholder: "Message").frame(height: Space.scaled(60))
@@ -35,19 +50,28 @@ struct ChatQueue: View {
                             AButton("Cancel", kind: .quiet, size: .sm) { chat.editingMessage = nil }
                             AButton("Save", kind: .secondary, size: .sm) {
                                 chat.changeQueue("edit", message: message, revision: chat.queueEditRevision, target: target, store: store)
-                            }.disabled(chat.queueBusy || !(snapshot.messages ?? []).contains { $0.id == message.id && $0.status == "pending" } || chat.queueEditText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                            }.disabled(chat.queueBusy || !available || !editable || chat.queueEditText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                         }
                     }.padding(Space.x6)
                 }
             }.background(P.surface, in: RoundedRectangle(cornerRadius: Radius.r3)).stroked(P.border, radius: Radius.r3)
         }
     }
-    @ViewBuilder private func row(_ message: QueuedMessage, index: Int) -> some View {
+    static func refresh(_ target: TermTarget, chat: ChatSession, store: AirshipStore) async {
+        guard store.active, store.terminal?.id == target.id, store.chat === chat,
+              chat.contextSession == nil, !chat.queueBusy, !chat.inspecting else { return }
+        chat.queueBusy = true
+        defer { chat.queueBusy = false }
+        if chat.queueCommand == ["queue", "ls", chat.requestTarget(target, store: store)] { chat.queueFailure = nil }
+        await chat.inspectQueue(target, store: store)
+    }
+
+    @ViewBuilder private func row(_ message: QueuedMessage, index: Int, total: Int, ahead: Int, pending: [QueuedMessage]) -> some View {
         let current = chat.isCurrentConversation(message)
         let state = message.queueState(current: current)
-        let reason = message.waitReason(unit: unit, ahead: (pending.firstIndex { $0.id == message.id } ?? 0) + (sending ? 1 : 0), current: current)
+        let reason = message.waitReason(unit: unit, ahead: ahead, current: current, available: available)
         HStack(spacing: Space.x8) {
-            AChip(state.label, tone: state.tone, hint: reason, loading: state == .sending).frame(width: Space.scaled(72), alignment: .leading)
+            AChip(state.label, tone: state.tone, hint: reason, loading: state == .sending || state == .placing).frame(width: Space.scaled(72), alignment: .leading)
             Text(message.text.replacingOccurrences(of: "\n", with: " ")).textStyle(.small).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).help(message.text)
             if let attachments = message.attachments, !attachments.isEmpty { QueueAttachments(items: attachments) }
             Spacer(minLength: Space.x4)
@@ -67,9 +91,9 @@ struct ChatQueue: View {
                     AIconButton("pencil", size: .sm, help: "Edit queued message") {
                         chat.editingMessage = message; chat.queueEditText = message.text; chat.queueEditRevision = snapshot.revision
                     }.disabled(!current)
-                    AIconButton("arrow.up", size: .sm, help: "Move queued message earlier") { move(message, by: -1) }
+                    AIconButton("arrow.up", size: .sm, help: "Move queued message earlier") { move(message, in: pending, by: -1) }
                         .disabled(pending.first?.id == message.id || !current)
-                    AIconButton("arrow.down", size: .sm, help: "Move queued message later") { move(message, by: 1) }
+                    AIconButton("arrow.down", size: .sm, help: "Move queued message later") { move(message, in: pending, by: 1) }
                         .disabled(pending.last?.id == message.id || !current)
                     AIconButton("xmark", size: .sm, help: "Remove queued message") {
                         chat.changeQueue("cancel", message: message, target: target, store: store)
@@ -79,13 +103,13 @@ struct ChatQueue: View {
                         chat.changeQueue("cancel", message: message, target: target, store: store)
                     }
                 }
-            }
+            }.disabled(!available)
         }.padding(.horizontal, Space.x8).frame(height: rowHeight)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel("Queued message \(index + 1) of \(visible.count), \(reason)")
+        .accessibilityLabel("Queue entry \(index + 1) of \(total), \(state.label), \(reason)")
         .disabled(chat.queueBusy)
     }
-    private func move(_ message: QueuedMessage, by delta: Int) {
+    private func move(_ message: QueuedMessage, in pending: [QueuedMessage], by delta: Int) {
         var ids = pending.map(\.id)
         guard let index = ids.firstIndex(of: message.id), ids.indices.contains(index + delta) else { return }
         ids.swapAt(index, index + delta)
@@ -96,21 +120,23 @@ struct ChatQueue: View {
 private extension QueuedMessage.QueueState {
     var label: String {
         switch self {
-        case .queued: "Queued"
+        case .queued: "Waiting"
+        case .draft: "Draft"
+        case .placing: "Placing"
         case .sending: "Sending"
         case .uncertain: "Uncertain"
         case .placed: "Placed"
-        case .kept: "Kept"
+        case .kept: "Held"
         case .attention: "Attention"
         case .other: "Unknown"
         }
     }
     var tone: Tone {
         switch self {
-        case .sending: .info
+        case .sending, .placing: .info
         case .uncertain, .attention: .warn
         case .placed: .ok
-        case .queued, .kept, .other: .neutral
+        case .queued, .draft, .kept, .other: .neutral
         }
     }
 }

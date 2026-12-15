@@ -56,34 +56,75 @@ import Foundation
         func reason(_ activity: String?, blocked: Blocked? = nil, ahead: Int = 0, message: QueuedMessage? = nil, current: Bool = true) -> String {
             (message ?? pending).waitReason(unit: Unit(name: "worker", activity: activity, blocked: blocked), ahead: ahead, current: current)
         }
-        precondition(reason("working") == "Waits for the current turn to finish" && reason("running") == "Waits for the current turn to finish")
+        precondition(reason("working") == "Agent busy · waits for this turn to finish" && reason("running") == "Agent busy · waits for this turn to finish")
         precondition(reason("needs_you") == "Waits for you to answer the agent" && reason("working", blocked: Blocked(kind: "dialog")) == "Waits for you to answer the agent")
         precondition(reason("idle", blocked: Blocked(kind: "limit")) == "Waits for the usage limit to reset")
-        precondition(reason("starting") == "Waits for the agent to start" && reason("moving") == "Waits for the move to finish" && reason("stopped") == "Waits for the session to start again")
-        precondition(reason("idle") == "Sends at the next ready point" && pending.waitReason(unit: nil, ahead: 0, current: true) == "Sends at the next ready point")
+        precondition(reason("starting") == "Waits for the agent to start" && reason("moving") == "Waits for the move to finish" && reason("stopped") == "Session unavailable · waits for restart")
+        precondition(reason("idle") == "Sends at the next ready point" && pending.waitReason(unit: nil, ahead: 0, current: true) == "Session unavailable · showing saved queue")
         precondition(reason("working", ahead: 1) == "Waits for the message ahead of it" && reason("working", ahead: 3) == "Waits for 3 messages ahead of it")
-        precondition(reason("working", current: false) == "Kept from the previous conversation; not sent" && pending.queueState(current: false) == .kept)
+        precondition(reason("working", current: false) == "Previous conversation · held without sending" && pending.queueState(current: false) == .kept)
         precondition(reason("working", message: row("first", "delivering")) == "Sending now" && row("first", "delivering").queueState(current: true) == .sending)
         precondition(row("first", "delivery_unknown").queueState(current: false) == .uncertain)
         var failed = pending; failed.error = CLIError(code: "attachment_changed")
-        precondition(failed.queueState(current: true) == .attention && reason("idle", message: failed) == "Waits for a missing attachment")
+        precondition(failed.queueState(current: true) == .attention && reason("idle", message: failed) == "Check the attachment")
         failed.error = CLIError(code: "busy")
         precondition(reason("idle", message: failed) == "Waits for you to check it")
         failed.error = CLIError(code: "busy", message: "Input belongs to the previous conversation; it will not be sent")
         precondition(failed.queueState(current: true) == .attention && failed.queueState(current: false) == .kept, "A replaced conversation's row is kept, not flagged, even though the engine stamps it with an error")
-        precondition(reason("working", message: failed, current: false) == "Kept from the previous conversation; not sent" && failed.error?.sentence("Fallback") == "Input belongs to the previous conversation; it will not be sent")
+        precondition(reason("working", message: failed, current: false) == "Previous conversation · held without sending" && failed.error?.sentence("Fallback") == "Input belongs to the previous conversation; it will not be sent")
         var stranded = row("first", "delivering"); stranded.error = failed.error
         precondition(stranded.queueState(current: false) == .kept && reason("idle", message: stranded, current: false) == "From the previous conversation")
         var unknown = row("first", "delivery_unknown"); unknown.error = failed.error
-        precondition(unknown.queueState(current: false) == .uncertain && reason("idle", message: unknown, current: false) == "Delivery was not confirmed; it is not sent again")
+        precondition(unknown.queueState(current: false) == .uncertain && reason("idle", message: unknown, current: false) == "Delivery unconfirmed · won’t retry")
         var placed = row("first", "delivered"); placed.draft = true
         precondition(placed.queueState(current: true) == .placed && pending.queueState(current: true) == .queued)
+    }
+
+    static func projection() {
+        func summary(_ rows: [QueuedMessage], inline: QueuedMessage? = nil) -> QueueSummary {
+            QueueSummary(visible: rows, inline: inline) { $0.conversation_revision == 2 }
+        }
+        let pending = row("wait", revision: 2)
+        let held = (1...19).map { row("old-\($0)", revision: 1) }
+        let twenty = summary(held + [pending])
+        precondition(twenty.label == "1 waiting · 19 held" && twenty.ahead(of: pending) == 0)
+        let uncertain = row("unknown", "delivery_unknown", revision: 1)
+        var attention = row("check", revision: 2)
+        attention.error = CLIError(code: "attachment_changed")
+        var placed = row("placed", "delivered", revision: 2)
+        placed.draft = true
+        let sending = row("send", "delivering", revision: 2)
+        let next = row("next", revision: 2)
+        let mix = summary([held[0], uncertain, placed, attention, sending, pending, next])
+        precondition(mix.label == "2 waiting · 1 sending · 1 held · 1 uncertain · 1 for review · 1 placed in Terminal")
+        precondition(mix.ahead(of: pending) == 1 && mix.ahead(of: next) == 2)
+        precondition(summary([placed], inline: pending).label == "1 waiting · 1 placed in Terminal")
+        precondition(summary([], inline: sending).label == "0 waiting · 1 sending")
+        precondition(summary([uncertain, attention]).label == "0 waiting · 1 uncertain · 1 for review")
+        var draft = row("draft", revision: 2)
+        draft.draft = true
+        precondition(summary([draft]).label == "0 waiting · 1 awaiting placement")
+        draft.status = "delivering"
+        precondition(summary([draft]).label == "0 waiting · 1 placing")
+        precondition(summary([row("future", "future", revision: 2)]).label == "0 waiting · 1 unknown")
+
+        var released = pending
+        released.error = CLIError(kind: "not_ready", code: "busy", details: .object([
+            "attempt_id": .string("attempt"), "input_outcome": .string("not_attempted")
+        ]))
+        precondition(summary([released]).label == "1 waiting")
+        precondition(released.waitReason(unit: Unit(activity: "idle"), ahead: 0, current: true).contains("no input attempted"))
+        precondition(released.waitReason(unit: Unit(activity: "working"), ahead: 0, current: true, available: false) == "Session unavailable · showing saved queue")
+        precondition(pending.waitReason(unit: Unit(activity: "unknown"), ahead: 0, current: true) == "Session readiness unknown")
+        released.error?.details = nil
+        precondition(summary([released]).label == "0 waiting · 1 for review")
     }
 
     static func main() {
         retries()
         sentences()
         reasons()
+        projection()
         print("PASS queue")
     }
 }
