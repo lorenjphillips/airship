@@ -601,11 +601,11 @@ import Observation
         let args = ["queue", "ls", selector]
         let result = await read(args, host: target.host, store: store)
         guard store.active, reading == token, !Task.isCancelled else { return }
-        if result.succeeded, let queue = result.data(as: MessageQueue.self) {
+        if result.succeeded, let queue = result.data(as: MessageQueue.self), queue.belongs(to: target.target) {
             if let latest = drafts.get(scope).inputs?.first(where: { $0.id == input.id }), latest.phase == .delivered || latest.settled || (latest.queueRevision ?? 0) > (updated.queueRevision ?? 0) { updated = latest }
             if let message = queue.messages?.first(where: { updated.matches($0) }) { updated.observe(message, revision: queue.revision, authoritative: true) }
             retainQueue(queue, target: target, scope: scope)
-        } else if draftTarget == target.id, draftKey == scope { queueFailure = result; queueCommand = args }
+        } else if draftTarget == target.id, draftKey == scope { queueFailure = result.queueReadFailure; queueCommand = args }
         if !updated.fenced { updated.failure = nil }
         finishInput(updated, target: target)
     }
@@ -614,9 +614,9 @@ import Observation
         let active = token
         let result = await read(["queue", "ls", requestTarget(target, store: store)], host: target.host, store: store)
         guard active == token, draftTarget == target.id else { return }
-        if result.succeeded, let queue = result.data(as: MessageQueue.self) {
-            observeQueue(queue, target: target)
-        } else { queueFailure = result; queueCommand = ["queue", "ls", requestTarget(target, store: store)] }
+        if result.succeeded, let queue = result.data(as: MessageQueue.self), queue.belongs(to: target.target) {
+            queueFailure = nil; observeQueue(queue, target: target)
+        } else { queueFailure = result.queueReadFailure; queueCommand = ["queue", "ls", requestTarget(target, store: store)] }
     }
 
     func interrupt(_ target: TermTarget, store: AirshipStore) {
@@ -635,7 +635,7 @@ import Observation
         retainQueue(snapshot, target: target, scope: key(target))
     }
     private func retainQueue(_ snapshot: MessageQueue, target: TermTarget, scope: String) {
-        guard (snapshot.revision ?? 0) >= (queueSnapshots[scope]?.revision ?? 0) else { return }
+        guard snapshot.belongs(to: target.target), (snapshot.revision ?? 0) >= (queueSnapshots[scope]?.revision ?? 0) else { return }
         if queueSnapshots[scope] == nil, queueSnapshots.count >= 128 {
             queueSnapshots = queueSnapshots.filter { $0.key == draftKey }
         }
@@ -651,7 +651,7 @@ import Observation
         if inputs.last?.failure == nil && !inputs.contains(where: \.fenced) { sendFailure = nil }
         observeInputs(target: target)
     }
-    private func observeInputs(target: TermTarget) {
+    func observeInputs(target: TermTarget) {
         guard currentTarget == target.id, draftTarget == target.id, contextSession == nil else { return }
         let snapshot = queue(nil)
         inputs.removeAll { input in
@@ -669,22 +669,20 @@ import Observation
     func inputLabel(_ input: ConversationInput) -> String {
         input.binding.sameConversation(as: draftBinding) ? input.label : input.label + " · Previous conversation"
     }
-    func inspectionArguments() -> [String] {
-        if let operation = inputs.last(where: \.fenced)?.operationID ?? sendFailure?.error?.details?["operation_id"]?.string { return ["operation", "show", operation] }
-        if let unit = inputs.last(where: \.fenced)?.unitID { return ["queue", "ls", unit] }
-        return ["operation", "ls", "--state", "unknown"]
-    }
     func isCurrentConversation(_ message: QueuedMessage) -> Bool {
         message.conversation_revision == draftBinding.revision
     }
-    func isDraftPlacement(_ message: QueuedMessage) -> Bool {
-        message.draft == true || inputs.contains { $0.matches(message) && $0.placesDraft }
-    }
     func queue(_ unit: Unit?) -> MessageQueue {
-        draftKey.flatMap { queueSnapshots[$0] } ?? MessageQueue()
+        guard let draftKey, let snapshot = queueSnapshots[draftKey] else { return MessageQueue() }
+        if let unit {
+            guard unit.unit_id == draftBinding.unitID, snapshot.belongs(to: unit.displayName) else { return MessageQueue() }
+        }
+        return snapshot
     }
     func changeQueue(_ action: String, message: QueuedMessage? = nil, order: [String] = [], revision: Int? = nil, target: TermTarget, store: AirshipStore) {
-        guard store.canCompose(target), !queueBusy else { return }
+        guard store.terminal?.id == target.id, draftTarget == target.id,
+              store.unitForDisplay(target)?.conversationBinding == draftBinding,
+              store.canCompose(target), !queueBusy else { return }
         if action == "edit", let message, !isCurrentConversation(message) { return }
         let scope = key(target), selector = requestTarget(target, store: store)
         var change = QueueChange(action: action, selector: selector, message: message, order: order, text: queueEditText, revision: revision ?? queue(nil).revision ?? 0)
@@ -694,7 +692,7 @@ import Observation
             var settled = result.succeeded, latest: MessageQueue?
             if !settled {
                 let fresh = await read(["queue", "ls", selector], host: target.host, store: store)
-                latest = fresh.succeeded ? fresh.data(as: MessageQueue.self) : nil
+                if fresh.succeeded, let queue = fresh.data(as: MessageQueue.self), queue.belongs(to: target.target) { latest = queue }
                 if let latest { retainQueue(latest, target: target, scope: scope) }
                 if let latest, draftTarget == target.id, draftKey == scope { queueEditRevision = latest.revision }
                 switch latest.map({ change.retry(after: result, on: $0, editable: isCurrentConversation) }) {

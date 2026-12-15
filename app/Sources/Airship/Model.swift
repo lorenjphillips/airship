@@ -829,10 +829,6 @@ struct QueuedMessage: Codable, Equatable, Identifiable {
     var draft: Bool?
     var control_receipt: JSONValue?
 }
-struct MessageQueue: Codable, Equatable {
-    var revision: Int? = 0
-    var messages: [QueuedMessage]? = []
-}
 
 extension QueuedMessage {
     var controlReceipt: ConversationControlReceipt? {

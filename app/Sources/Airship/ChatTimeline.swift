@@ -29,6 +29,15 @@ import Observation
         return prompt
     }
 
+    func inspectionArguments() -> [String] {
+        if let operation = inputs.last(where: \.fenced)?.operationID ?? sendFailure?.error?.details?["operation_id"]?.string { return ["operation", "show", operation] }
+        if let unit = inputs.last(where: \.fenced)?.unitID { return ["queue", "ls", unit] }
+        return ["operation", "ls", "--state", "unknown"]
+    }
+    func isDraftPlacement(_ message: QueuedMessage) -> Bool {
+        message.draft == true || inputs.contains { $0.matches(message) && $0.placesDraft }
+    }
+
     func inlineMessage(_ unit: Unit?) -> QueuedMessage? {
         let queued = (queue(unit).messages ?? []).filter { $0.status != "delivered" }
         guard queued.count == 1, let message = queued.first, editingMessage == nil,
@@ -67,5 +76,11 @@ import Observation
         let unit = store.unitForDisplay(target)
         let parts = [target.id, unit?.conversationBinding.identity ?? "", unit?.runtime ?? "", unit?.started.map { String($0) } ?? ""]
         return parts.joined(separator: "|")
+    }
+}
+
+extension Envelope {
+    var queueReadFailure: Envelope {
+        succeeded ? .local("invalid_queue", "Could not verify the queue for this thread.", hint: "Refresh the queue and try again.") : self
     }
 }

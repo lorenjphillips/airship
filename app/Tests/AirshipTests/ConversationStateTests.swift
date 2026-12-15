@@ -114,6 +114,39 @@ import XCTest
         }
     }
 
+    func testQueueOwnerSurvivesSwitchAndRejectsForeignHigherRevision() async throws {
+        let cli = MockCLI(fixtures: nil)
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: cli)
+        defer { store.shutdown() }
+        let rows = (1...20).map { QueuedMessage(id: "note-\($0)", text: "Older update", conversation_revision: 0) }
+        let old = MessageQueue(unit: "older", revision: 40, messages: rows)
+        let current = MessageQueue(unit: "current", revision: 0)
+        let older = Unit(name: "older", queue: old, unit_id: "u-old", conversation_revision: 0)
+        let active = Unit(name: "current", queue: current, unit_id: "u-new", conversation_revision: 0)
+        store.frames["studio"] = HostStatus(id: "studio", units: [older, active])
+        store.openTerminal("studio", "older")
+        let previous = try XCTUnwrap(store.terminal)
+        XCTAssertEqual(store.chat.visibleQueueMessages(older).count, 20)
+        XCTAssertTrue(store.chat.visibleQueueMessages(active).isEmpty)
+        store.openTerminal("studio", "current")
+        let target = try XCTUnwrap(store.terminal)
+        store.chat.draft = "Next question"
+        store.chat.observeInputs(target: previous)
+        store.chat.observeQueue(old, target: target)
+        let payload = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(old))
+        cli.useChatResponse("queue", .success(payload))
+        await store.chat.inspectQueue(target, store: store)
+        XCTAssertTrue(store.chat.visibleQueueMessages(active).isEmpty)
+        XCTAssertEqual(store.chat.queueFailure?.code, "invalid_queue")
+        XCTAssertEqual(store.chat.queue(nil), current)
+        let next = MessageQueue(unit: "current", revision: 1, messages: [QueuedMessage(id: "next", conversation_revision: 0)])
+        store.chat.observeQueue(next, target: target)
+        XCTAssertEqual(store.chat.visibleQueueMessages(active).map(\.id), ["next"])
+        XCTAssertEqual(store.chat.draft, "Next question")
+        store.openTerminal("studio", "older")
+        XCTAssertEqual(store.chat.queue(older), old)
+    }
+
     func testDeliveredQueueRowsStayHiddenAfterPagingAndSwitching() async {
         let cli = MockCLI(fixtures: nil)
         cli.useChatResponse("transcript", .success(.object(["session_id": .string("session"), "events": .array([])])))
