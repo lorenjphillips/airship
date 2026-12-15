@@ -405,10 +405,17 @@ pub struct NativeReceipt {
     pub display_text: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+pub struct FrameworkMessage {
+    pub min_gap: u64,
+    pub completions: Vec<(String, String)>,
+}
+
 pub enum Request {
     Unsettled(String),
     Control(controls::Request),
     Mutate(Box<Mutation>),
+    FrameworkSend(Box<Mutation>, FrameworkMessage),
     Queue(String),
     TurnToken(String),
     Decisions,
@@ -501,13 +508,16 @@ impl Request {
             | Self::PendingUnits
             | Self::WorkUnits
             | Self::Receipts { .. } => false,
-            Self::Mutate(mutation) => !mutation.dry_run,
+            Self::Mutate(mutation) | Self::FrameworkSend(mutation, _) => !mutation.dry_run,
             _ => true,
         }
     }
     pub(crate) fn bytes(&self) -> Result<usize> {
         let bytes = match self {
             Self::Control(request) => request.bytes()?,
+            Self::FrameworkSend(mutation, message) => {
+                serde_json::to_vec(&(&mutation.action, message))?.len() + 4096
+            }
             Self::Mutate(mutation) => serde_json::to_vec(&mutation.action)?.len() + 4096,
             Self::Intent(intent) => {
                 serde_json::to_vec(&(&intent.native_text, &intent.attachments))?.len() + 4096

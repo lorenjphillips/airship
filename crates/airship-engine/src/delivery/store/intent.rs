@@ -278,9 +278,6 @@ pub(super) fn intent_with_move(
     Ok(Reply::Attempt(Some(Box::new(attempt))))
 }
 
-pub(super) fn mutation_fn(db: &mut Connection, value: Mutation, now: u64) -> Result<Reply> {
-    mutation(db, value, now)
-}
 pub(super) fn intent(db: &mut Connection, value: Intent, now: u64) -> Result<Reply> {
     intent_with_move(db, value, now, None)
 }

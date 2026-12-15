@@ -797,15 +797,15 @@ pub(super) fn run(role: &str, mut spec: Value, dir: &Path, host: &mut impl Host)
         host,
         state,
     };
-    let outcome = (|| {
-        runner.base()?;
-        if role == "gate" {
-            runner.gate()
-        } else {
-            runner.agent_runner(role)
-        }
-    })();
-    let result = outcome.unwrap_or_else(|message|json!({"status":"failed","summary":message,"chips":[{"text":"failed","tone":"bad"}]}));
+    let outcome = match runner.base() {
+        Ok(()) if role == "gate" => runner.gate(),
+        Ok(()) => runner.agent_runner(role),
+        Err(error) => Err(error),
+    };
+    let mut result = outcome.unwrap_or_else(|message|json!({"status":"failed","summary":message,"chips":[{"text":"failed","tone":"bad"}]}));
+    if let Some(launch) = runner.spec.get("launch_id") {
+        result["launch_id"] = launch.clone();
+    }
     save(&dir.join("result.json"), &result)?;
     Ok(result)
 }

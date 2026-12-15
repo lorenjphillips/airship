@@ -270,3 +270,68 @@ fn native_agent_turn_outlives_the_bounded_command_path() -> Result<(), Box<dyn s
     assert_eq!(result["summary"], "no changes", "{result}");
     Ok(())
 }
+
+#[test]
+fn native_lane_done_publishes_saved_success_and_failure_before_exit()
+-> Result<(), Box<dyn std::error::Error>> {
+    use serde_json::{Value, json};
+    use std::{
+        fs,
+        os::unix::fs::PermissionsExt,
+        process::{Command, Stdio},
+    };
+    let root = std::env::temp_dir().join(airship_engine::units::new_launch_id()?);
+    fs::create_dir(&root)?;
+    let result = (|| {
+        for (name, script, code, status) in [
+            ("green", "exit 0", 0, "done"),
+            ("red", "exit 1", 1, "failed"),
+        ] {
+            let dir = root.join(name);
+            fs::create_dir(&dir)?;
+            let launch = airship_engine::units::new_launch_id()?;
+            for (file, body) in [
+                ("git", "echo fixture"),
+                (
+                    "fixture",
+                    r#"
+case "$1" in
+    _rehydrate) exit 0 ;;
+    _finish) [ "$2" = "$AIRSHIP_UNIT" ] && [ -s result.json ] || exit 3
+        cat result.json >> recorded
+        echo '{"ok":true}' ;;
+    *) exit 2 ;;
+esac"#,
+                ),
+            ] {
+                fs::write(dir.join(file), format!("#!/bin/sh\n{body}\n"))?;
+                fs::set_permissions(dir.join(file), fs::Permissions::from_mode(0o700))?;
+            }
+            let spec =
+                json!({"unit":name,"base":"HEAD","cwd":dir,"settings":{"gate.command":script}});
+            fs::write(dir.join("spec.json"), spec.to_string())?;
+            let output = Command::new(env!("CARGO_BIN_EXE_airship"))
+                .args(["--framework-builtin", "default.gate"])
+                .env_clear()
+                .env("HOME", &dir)
+                .env("AIRSHIP_HOME", &dir)
+                .env("AIRSHIP_TEST_NO_SERVICES", "1")
+                .env("AIRSHIP_BIN", dir.join("fixture"))
+                .env("AIRSHIP_LAUNCH", &launch)
+                .env("AIRSHIP_UNIT", name)
+                .env("AIRSHIP_SPEC", dir.join("spec.json"))
+                .env("AIRSHIP_UNIT_DIR", &dir)
+                .env("PATH", format!("{}:/bin:/usr/bin", dir.display()))
+                .current_dir(&dir)
+                .stdin(Stdio::null())
+                .output()?;
+            assert_eq!(output.status.code(), Some(code), "{output:?}");
+            let recorded: Value = serde_json::from_slice(&fs::read(dir.join("recorded"))?)?;
+            assert_eq!(recorded["status"], status);
+            assert_eq!(recorded["launch_id"], launch);
+        }
+        Ok::<_, Box<dyn std::error::Error>>(())
+    })();
+    fs::remove_dir_all(root)?;
+    result
+}

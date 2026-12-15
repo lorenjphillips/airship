@@ -235,17 +235,14 @@ async fn finish(
             "finish target must be the caller's own runner",
         ));
     }
-    if let Some(saved) = read(service, unit, "_finish").await?
+    let prior = read(service, unit, "_finish").await?;
+    if let Some(saved) = &prior
         && saved.phase == "finished"
+        && saved.launch_id == unit.launch_id
     {
-        if saved.launch_id != unit.launch_id {
-            return Err(error(
-                "exec_outside_runner",
-                "finish belongs to a stale launch",
-            ));
-        }
         return saved
             .result
+            .clone()
             .ok_or_else(|| error("internal", "finish receipt missing"));
     }
     let directory = service
@@ -266,6 +263,13 @@ async fn finish(
     }
     let result: Value = serde_json::from_slice(&bytes)
         .map_err(|failure| error("invalid_value", failure.to_string()))?;
+    let replacement = prior.is_some_and(|step| step.launch_id != unit.launch_id);
+    if (replacement || result.get("launch_id").is_some()) && result["launch_id"] != unit.launch_id {
+        return Err(error(
+            "exec_outside_runner",
+            "finish belongs to a stale launch",
+        ));
+    }
     if !result.is_object()
         || !matches!(
             result["status"].as_str(),
@@ -277,9 +281,13 @@ async fn finish(
             "runner result requires a recognized status",
         ));
     }
-    let mut step = match current(service, unit).await? {
-        Some(step) => step,
-        None => {
+    let receipt = json!({"unit":unit.name,"finished":true,"result":result});
+    let step = match current(service, unit).await? {
+        Some(step) if step.key == "_finish" => step,
+        active => {
+            if let Some(step) = active {
+                finish_step(service, caller, unit, step, receipt.clone()).await?;
+            }
             begin(
                 service,
                 caller,
@@ -289,17 +297,26 @@ async fn finish(
                     runtime: "runner",
                     provider: None,
                     session: String::new(),
-                    again: false,
+                    again: replacement,
                 },
             )
             .await?
         }
     };
+    finish_step(service, caller, unit, step, receipt).await
+}
+
+async fn finish_step(
+    service: &Service,
+    caller: &VerifiedCaller,
+    unit: &Unit,
+    mut step: Step,
+    receipt: Value,
+) -> Result<Value, ErrorRecord> {
     admit(caller, unit, &step, RunnerRoute::Finish { key: &step.key })?;
     if step.phase == "intent" || step.phase == "unfinished" {
         step = transition(service, caller, &step, "running", None).await?;
     }
-    let receipt = json!({"unit":unit.name,"finished":true,"result":result});
     if step.execution.is_some() {
         finish_execution(service, caller, unit, &step, receipt).await
     } else {

@@ -5,6 +5,7 @@ pub async fn dispatch(
     caller: &mut VerifiedCaller,
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
+    framework: Option<delivery::FrameworkMessage>,
 ) -> DispatchResult {
     let dry_run = invocation.options.get("dry_run") == Some(&Value::Bool(true));
     if matches!(
@@ -654,7 +655,7 @@ pub async fn dispatch(
     {
         return settings::approve(service, caller, &proposal, key, invocation).await;
     }
-    let (result, mut receipt) = admit(
+    let (result, mut receipt) = jobs::admit_message(
         service,
         caller,
         action,
@@ -665,6 +666,7 @@ pub async fn dispatch(
             .get("client")
             .and_then(Value::as_str)
             .unwrap_or("cli"),
+        framework,
     )
     .await?;
     if invocation.command == CommandId::Send

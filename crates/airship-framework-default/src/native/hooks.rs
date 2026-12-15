@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 pub(super) fn dry_roles(request: &Value) -> Value {
     let data = &request["input"];
@@ -306,59 +306,22 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             continue;
         }
         let name = string(&unit["name"]);
+        let owner = text(unit, "unit_id", &name);
         let owned = all
             .iter()
             .copied()
-            .filter(|u| u["parent"] == name)
+            .filter(|u| !owner.is_empty() && u["parent"] == owner && u["role"] == "lane")
             .collect::<Vec<_>>();
-        let previous = state.get(&name).cloned().unwrap_or(json!({}));
+        let state_key = if id == "lane-done" { owner } else { &name };
+        let previous = state.get(state_key).cloned().unwrap_or(json!({}));
         if !previous.is_object() {
             return Err("unit hook state must be a JSON object".into());
         }
         let mut update = previous.clone();
         let mut message = String::new();
+        let mut completions = Vec::new();
         if id == "lane-done" {
-            let mut seen = rows(&previous["seen"])
-                .iter()
-                .map(string)
-                .collect::<BTreeSet<_>>();
-            let mut lines = vec![];
-            for lane in &owned {
-                let token = format!(
-                    "{}:{}",
-                    lane.get("id")
-                        .map(string)
-                        .unwrap_or_else(|| string(&lane["name"])),
-                    lane.get("started").map(string).unwrap_or_default()
-                );
-                let result = &lane["result"];
-                if truth(result) && !seen.contains(&token) {
-                    let mut line = format!(
-                        "{} {}: {}",
-                        string(&lane["name"]),
-                        text(result, "status", "done"),
-                        text(result, "summary", "")
-                    );
-                    let blocked = rows(&result["blocked"])
-                        .iter()
-                        .map(|b| {
-                            format!(
-                                "{} — recommend {}",
-                                string(&b["question"]),
-                                string(&b["recommend"])
-                            )
-                        })
-                        .collect::<Vec<_>>();
-                    if !blocked.is_empty() {
-                        line.push_str(&format!("; {}", blocked.join("; ")));
-                    }
-                    lines.push(line);
-                    seen.insert(token);
-                }
-            }
-            message = lines.join("\n");
-            let seen = seen.into_iter().collect::<Vec<_>>();
-            update["seen"] = json!(&seen[seen.len().saturating_sub(200)..]);
+            (message, completions) = completions::batch(&owned, &mut update);
         } else {
             let sent = previous["sent"]
                 .as_f64()
@@ -444,7 +407,11 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             }
         }
         if !message.is_empty() && !message.to_lowercase().contains("[answer") {
-            let action = json!({"unit":name,"kind":"send","text":message});
+            let mut action = json!({"unit":name,"kind":"send","text":message});
+            if !completions.is_empty() {
+                action["unit_id"] = json!(owner);
+                action["completions"] = json!(completions);
+            }
             action_bytes += serde_json::to_vec(&action)
                 .map_err(|e| e.to_string())?
                 .len();
@@ -452,7 +419,9 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                 return Err("hook output exceeds 1 MiB".into());
             }
             actions.push(action);
-            state[&name] = update;
+            if update != previous {
+                state[state_key] = update;
+            }
         }
     }
     Ok((json!({"actions":actions}), state))

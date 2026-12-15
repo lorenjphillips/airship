@@ -24,6 +24,8 @@ pub struct State {
     pub alias_launches: BTreeMap<String, String>,
     #[serde(default)]
     pub framework_sent_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_launch: Option<String>,
     pub disabled: bool,
     pub in_place: bool,
     pub origin: Option<String>,
@@ -81,11 +83,6 @@ pub enum Request {
         unit: String,
         alias: String,
         launch: String,
-    },
-    FrameworkMessage {
-        unit: String,
-        launch: String,
-        min_gap: u64,
     },
     AdoptionComplete {
         operation: String,
@@ -148,7 +145,6 @@ impl Request {
             Self::Mutate(mutation) => !mutation.dry_run,
             Self::WorkFailure { .. }
             | Self::RetireAlias { .. }
-            | Self::FrameworkMessage { .. }
             | Self::AdoptionComplete { .. }
             | Self::Adopted { .. }
             | Self::Claim(_)
@@ -170,7 +166,6 @@ impl Request {
                 alias,
                 launch,
             } => unit.len() + alias.len() + launch.len(),
-            Self::FrameworkMessage { unit, launch, .. } => unit.len() + launch.len() + 128,
             Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
             Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
             Self::Read(unit) | Self::Claim(unit) => unit.len(),

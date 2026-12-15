@@ -8,6 +8,18 @@ pub(in crate::service) async fn admit(
     dry_run: bool,
     client: &str,
 ) -> DispatchResult {
+    admit_message(service, caller, action, key, dry_run, client, None).await
+}
+
+pub(super) async fn admit_message(
+    service: &Service,
+    caller: &VerifiedCaller,
+    action: Action,
+    key: airship_protocol::ipc::RequestKey,
+    dry_run: bool,
+    client: &str,
+    framework: Option<delivery::FrameworkMessage>,
+) -> DispatchResult {
     let operator = matches!(
         action,
         Action::Answer { .. }
@@ -37,7 +49,12 @@ pub(in crate::service) async fn admit(
             None
         },
     };
-    match request(service, Request::Mutate(Box::new(mutation))).await? {
+    let mutation = Box::new(mutation);
+    let admission = match framework {
+        Some(message) => Request::FrameworkSend(mutation, message),
+        None => Request::Mutate(mutation),
+    };
+    match request(service, admission).await? {
         Reply::Accepted {
             operation,
             result,

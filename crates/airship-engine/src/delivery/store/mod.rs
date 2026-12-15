@@ -5,7 +5,6 @@ mod intent;
 use intent::intent;
 use intent::intent_fn;
 use intent::intent_with_move;
-use intent::mutation_fn;
 mod receipts;
 pub(crate) use receipts::ClearBoundary;
 pub(crate) use receipts::bind_first_input;

@@ -159,27 +159,6 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             )?;
             Reply::State(Box::new(saved))
         }
-        Request::FrameworkMessage {
-            unit,
-            launch,
-            min_gap,
-        } => {
-            super::move_hooks::require_available(&transaction, &unit)?;
-            let valid:bool=transaction.query_row("SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase='live')",params![unit,launch],|row|row.get(0))?;
-            let mut saved = state(&transaction, &unit)?;
-            if !valid
-                || saved.disabled
-                || saved.refresh.is_some()
-                || saved.framework_sent_at != 0
-                    && now < saved.framework_sent_at.saturating_add(min_gap)
-            {
-                return Err(Error::RevisionChanged);
-            }
-            saved.framework_sent_at = now;
-            transaction.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![unit,serde_json::to_string(&saved)?])?;
-            Reply::State(Box::new(saved))
-        }
-
         Request::AdoptionComplete {
             operation,
             replacement,
