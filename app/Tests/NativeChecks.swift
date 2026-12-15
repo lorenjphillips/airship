@@ -80,7 +80,7 @@ final class NativeChecks {
         func sources(_ names: [String]) -> [String] { (names + (names.contains("Model") ? ["ConversationBinding"] : [])).map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path } }
         func harness(_ name: String) -> String { app.appendingPathComponent("Tests/" + name + ".swift").path }
         let protocolSources = sources(["Model", "CLI", "Feed", "CLIInstall"])
-        try compile("protocol", sources: protocolSources + sources(["ModelDisplay"]) + [labels, harness("ProtocolHarness")])
+        try compile("protocol", sources: protocolSources + sources(["ModelDisplay"]) + [labels, harness("ProtocolHarness")], arguments: [work.path])
         let signIn = try write("RuntimeSignInModel.swift", "import Foundation\nimport Observation\n" + slice(text("Sources/Airship/RuntimeSignIn.swift"), from: "struct RuntimeSignInState:", to: "@MainActor extension AirshipStore"))
         let setupRows = try write("SetupRows.swift", slice(text("Sources/Airship/Onboarding.swift"), from: "enum SetupRowState", to: "struct SetupFailure"))
         try compile("runtime-sign-in", sources: protocolSources + sources(["ModelDisplay"]) + [labels, signIn, setupRows, harness("RuntimeSignInHarness")])
