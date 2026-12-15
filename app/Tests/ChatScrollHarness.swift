@@ -1,6 +1,6 @@
 import SwiftUI
 
-@main struct ChatScrollHarness {
+enum ChatScrollHarness {
     static func sample(_ y: CGFloat, height: CGFloat = 10000, viewport: CGFloat = 600) -> ChatScrollRegion {
         ChatScrollRegion(ScrollGeometry(contentOffset: CGPoint(x: 0, y: y),
                                         contentSize: CGSize(width: 720, height: height),
@@ -8,7 +8,7 @@ import SwiftUI
                                         containerSize: CGSize(width: 720, height: viewport)))
     }
 
-    @MainActor static func main() {
+    @MainActor static func run() {
         var height: CGFloat = 600
         var writes = 0
         for index in 0..<100000 {
@@ -76,6 +76,27 @@ import SwiftUI
         scroll.reset()
         move(.top)
         precondition(!history.browsing && pages == 2)
+        phase(.interacting, .top)
+        phase(.idle, .top)
+        precondition(history.browsing && pages == 2)
+
+        for geometryFirst in [false, true] {
+            phase(.tracking, .middle)
+            move(.middle)
+            let before = pages
+            if geometryFirst { move(.top) }
+            move(.unavailable)
+            precondition(pages == before)
+            phase(.interacting, .top)
+            precondition(pages == before + 1)
+            move(.top)
+            move(.middle)
+            move(.top)
+            phase(.idle, .top)
+            phase(.interacting, .top)
+            phase(.idle, .top)
+            precondition(pages == before + 1)
+        }
         print("Chat scroll passed 100000 passive samples, 100000 gesture samples, paging, search, follow and reset")
     }
 }
