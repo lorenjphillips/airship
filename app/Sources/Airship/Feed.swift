@@ -75,6 +75,15 @@ enum IntervalPolicy {
 
 struct FrameDiff {
     private(set) var last: [String: HostStatus] = [:]
+    private var timestamps: [String: Double] = [:]
+
+    mutating func accepts(_ host: String, timestamp: Double?) -> Bool {
+        guard let timestamp else { return true }
+        if let newest = timestamps[host], timestamp < newest { return false }
+        timestamps[host] = timestamp
+        return true
+    }
+
     static func content(_ status: HostStatus) -> HostStatus {
         var value = status
         value.ts = nil; value.stale_s = nil; value.framework?.stale_s = nil
@@ -89,12 +98,152 @@ struct FrameDiff {
     mutating func forget(_ host: String) { last.removeValue(forKey: host) }
 }
 
+final class FeedFrames {
+    let limit: Int
+    private var partial = Data()
+
+    init(limit: Int = 16 * 1_048_576) { self.limit = limit }
+
+    func consume(_ chunk: Data, receive: (Data) -> Bool) -> Bool {
+        var rest = chunk[...]
+        while !rest.isEmpty {
+            let end = rest.firstIndex(of: UInt8(ascii: "\n")) ?? rest.endIndex
+            let fragment = rest[..<end]
+            guard fragment.count <= limit - partial.count else { return false }
+            if end == rest.endIndex {
+                partial.append(fragment)
+                break
+            }
+            if partial.isEmpty {
+                if !fragment.isEmpty && !receive(fragment) { break }
+            } else {
+                partial.append(fragment)
+                let frame = partial
+                partial = Data()
+                if !receive(frame) { break }
+            }
+            rest = rest[(end + 1)...]
+        }
+        return true
+    }
+}
+
+final class FeedInput {
+    private let source: DispatchSourceRead
+    private let frames = FeedFrames()
+    private var bytes = [UInt8](repeating: 0, count: 64 * 1024)
+    private let receive: (Data) -> Void
+    private let ended: (_ oversized: Bool) -> Void
+
+    init?(_ output: FileHandle, queue: DispatchQueue, receive: @escaping (Data) -> Void,
+          ended: @escaping (Bool) -> Void) {
+        let fd = output.fileDescriptor
+        guard fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0 else { return nil }
+        self.receive = receive
+        self.ended = ended
+        source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        source.setCancelHandler { try? output.close() }
+        source.setEventHandler { [weak self] in self?.readAvailable() }
+        source.activate()
+    }
+
+    func cancel() { source.cancel() }
+
+    func readAvailable(exited: Bool = false) {
+        while !source.isCancelled {
+            let count = read(Int32(source.handle), &bytes, bytes.count)
+            if count < 0 && errno == EINTR { continue }
+            if count < 0 && errno == EAGAIN && !exited { return }
+            guard count > 0 else {
+                cancel()
+                return ended(false)
+            }
+            let valid = frames.consume(Data(bytes.prefix(count))) { line in
+                receive(line)
+                return !source.isCancelled
+            }
+            guard valid else {
+                cancel()
+                return ended(true)
+            }
+            if !exited { return }
+        }
+    }
+}
+
+enum FeedUpdate {
+    case interval(Int)
+    case down
+    case line(FeedLine)
+}
+
 final class FeedDelivery: @unchecked Sendable {
+    private enum Key: Hashable {
+        case interval, down, resync, final, invalid
+        case snapshot(String), error(String), beat(String)
+    }
+
     private let lock = NSLock()
-    private var generation = 0
-    func advance() { lock.withLock { generation += 1 } }
-    func capture() -> Int { lock.withLock { generation } }
-    func accepts(_ value: Int) -> Bool { lock.withLock { generation == value } }
+    private var session = 0
+    private var revision = 0
+    private var sequence = 0
+    private var scheduled = false
+    private var pending: [Key: (Int, FeedUpdate)] = [:]
+
+    func stop() {
+        lock.withLock {
+            session += 1
+            revision += 1
+            pending.removeAll()
+        }
+    }
+
+    func capture() -> Int { lock.withLock { session } }
+    func accepts(_ value: Int) -> Bool { lock.withLock { revision == value } }
+
+    func enqueue(_ update: FeedUpdate, session token: Int) -> Bool {
+        lock.withLock {
+            guard session == token else { return false }
+            let key: Key
+            switch update {
+            case .interval: key = .interval
+            case .down: key = .down
+            case .line(.resync):
+                revision += 1
+                pending.removeAll()
+                key = .resync
+            case .line(.final): key = .final
+            case .line(.invalid): key = .invalid
+            case .line(.host(let id, let status, _)):
+                pending.removeValue(forKey: .beat(id))
+                if status.reachable == false && status.units == nil {
+                    key = .error(id)
+                } else {
+                    pending.removeValue(forKey: .error(id))
+                    key = .snapshot(id)
+                }
+            case .line(.hostError(let id, _, _)):
+                pending.removeValue(forKey: .beat(id))
+                key = .error(id)
+            case .line(.beat(let id, _)): key = .beat(id)
+            }
+            sequence += 1
+            pending[key] = (sequence, update)
+            guard !scheduled else { return false }
+            scheduled = true
+            return true
+        }
+    }
+
+    func take() -> (Int, [FeedUpdate]) {
+        let (epoch, batch) = lock.withLock {
+            scheduled = false
+            let batch = pending
+            pending = [:]
+            return (revision, batch)
+        }
+        return (epoch, batch.values.sorted { $0.0 < $1.0 }.map { $0.1 })
+    }
 }
 
 final class Feed: @unchecked Sendable {
@@ -110,8 +259,8 @@ final class Feed: @unchecked Sendable {
     private let delivery = FeedDelivery()
     private var process: Process?
     private var stdin: FileHandle?
-    private var stdout: FileHandle?
-    private var buffer = Data()
+    private var reader: FeedInput?
+    private var session = 0
     private var diff = FrameDiff()
     private var attempt = 0
     private var stopped = true
@@ -131,8 +280,10 @@ final class Feed: @unchecked Sendable {
     }
 
     func start(interval: Int) {
+        let token = delivery.capture()
         queue.async {
             guard self.stopped else { return }
+            self.session = token
             self.interval = interval
             self.stopped = false
             self.launch()
@@ -140,10 +291,9 @@ final class Feed: @unchecked Sendable {
     }
 
     func stop() {
-        delivery.advance()
+        delivery.stop()
         queue.async {
             self.stopped = true
-            self.delivery.advance()
             self.generation += 1
             self.pendingSwitch?.cancel()
             self.mockTimer?.cancel()
@@ -202,9 +352,9 @@ final class Feed: @unchecked Sendable {
     }
 
     private func teardown() {
-        stdout?.readabilityHandler = nil
-        try? stdout?.close()
-        stdout = nil
+        reader?.cancel()
+        reader = nil
+        diff = FrameDiff()
         try? stdin?.close()
         stdin = nil
         process?.terminationHandler = nil
@@ -213,13 +363,10 @@ final class Feed: @unchecked Sendable {
     }
 
     private func launch() {
-        let activeInterval = interval, handler = onInterval
-        let delivery = delivery, epoch = delivery.capture()
-        DispatchQueue.main.async { MainActor.assumeIsolated { if delivery.accepts(epoch) { handler(activeInterval) } } }
+        deliver(.interval(interval))
         lastRestart = Date()
         if let fixtures { return playMock(fixtures) }
-        guard let path else { return deliverState(false) }
-        diff = FrameDiff()
+        guard let path else { return deliver(.down) }
         let gen = generation
         let p = Process()
         p.executableURL = URL(fileURLWithPath: path)
@@ -234,61 +381,42 @@ final class Feed: @unchecked Sendable {
         p.standardInput = inPipe
         p.standardOutput = outPipe
         p.standardError = FileHandle.nullDevice
-        buffer = Data()
-        outPipe.fileHandleForReading.readabilityHandler = { [weak self] fh in
-            let chunk = fh.availableData
-            if chunk.isEmpty { fh.readabilityHandler = nil; return }
-            guard let self else { fh.readabilityHandler = nil; return }
-            self.queue.async {
-                guard gen == self.generation else { return }
-                self.consume(chunk)
-            }
-        }
         p.terminationHandler = { [weak self] _ in
-            outPipe.fileHandleForReading.readabilityHandler = nil
-            guard let self else { return }
-            self.queue.async {
-                guard gen == self.generation, !self.stopped else { return }
-                self.teardown()
-                self.scheduleRestart(generation: gen)
+            self?.queue.async { [weak self] in
+                guard let self, self.generation == gen else { return }
+                self.reader?.readAvailable(exited: true)
             }
         }
         do {
             try p.run()
             process = p
             stdin = inPipe.fileHandleForWriting
-            stdout = outPipe.fileHandleForReading
+            reader = FeedInput(outPipe.fileHandleForReading, queue: queue, receive: { [weak self] line in
+                self?.handle(line)
+            }, ended: { [weak self] oversized in
+                guard let self, self.generation == gen else { return }
+                if oversized { self.deliver(.line(.invalid("status frame exceeds stream limit"))) }
+                self.teardown()
+                self.scheduleRestart(generation: gen)
+            })
+            if reader == nil {
+                teardown()
+                scheduleRestart(generation: gen)
+            }
         } catch {
             NSLog("Airship: feed failed to start: \(error.localizedDescription)")
-            outPipe.fileHandleForReading.readabilityHandler = nil
             scheduleRestart(generation: gen)
         }
     }
 
     private func scheduleRestart(generation gen: Int) {
-        deliverState(false)
+        deliver(.down)
         let delay = Backoff.delay(attempt: attempt)
         attempt += 1
         queue.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, gen == self.generation, !self.stopped else { return }
             self.generation += 1
-            self.delivery.advance()
             self.launch()
-        }
-    }
-
-    private func consume(_ chunk: Data) {
-        buffer.append(chunk)
-        if buffer.count > 16 * 1_048_576 {
-            deliver(.invalid("status frame exceeds stream limit"))
-            deliverState(false)
-            relaunch()
-            return
-        }
-        while let nl = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-            let line = buffer[buffer.startIndex..<nl]
-            buffer.removeSubrange(buffer.startIndex...nl)
-            if !line.isEmpty { handle(Data(line)) }
         }
     }
 
@@ -299,15 +427,14 @@ final class Feed: @unchecked Sendable {
             NSLog("Airship: feed decode error: \(why)")
             return
         case .host(let id, let status, let ts):
+            guard diff.accepts(id, timestamp: ts) else { return }
             attempt = 0
-            deliverState(true)
-            if !diff.isNew(id, status) { return deliver(.beat(id: id, ts: ts)) }
+            if !diff.isNew(id, status) { return deliver(.line(.beat(id: id, ts: ts))) }
         case .beat:
             attempt = 0
-            deliverState(true)
-        case .hostError(let id, _, _):
+        case .hostError(let id, _, let ts):
+            guard diff.accepts(id, timestamp: ts) else { return }
             diff.forget(id)
-            deliverState(true)
         case .resync:
             resynchronize()
             return
@@ -317,35 +444,50 @@ final class Feed: @unchecked Sendable {
                 return
             }
         }
-        deliver(parsed)
+        deliver(.line(parsed))
     }
 
     private func resynchronize() {
-        delivery.advance()
         generation += 1
-        diff = FrameDiff()
-        deliver(.resync)
+        deliver(.line(.resync))
         teardown()
         scheduleRestart(generation: generation)
     }
 
-    private func deliver(_ line: FeedLine) {
-        let h = onLine, delivery = delivery, epoch = delivery.capture()
-        DispatchQueue.main.async { MainActor.assumeIsolated { if delivery.accepts(epoch) { h(line) } } }
+    private func deliver(_ update: FeedUpdate) {
+        guard delivery.enqueue(update, session: session) else { return }
+        DispatchQueue.main.async { [weak self] in
+            self?.drain()
+        }
     }
 
-    private func deliverState(_ up: Bool) {
-        let h = onState, delivery = delivery, epoch = delivery.capture()
-        DispatchQueue.main.async { MainActor.assumeIsolated { if delivery.accepts(epoch) { h(up) } } }
+    @MainActor private func drain() {
+        let (revision, updates) = delivery.take()
+        for update in updates {
+            guard delivery.accepts(revision) else { return }
+            switch update {
+            case .interval(let value): onInterval(value)
+            case .down: onState(false)
+            case .line(let line):
+                switch line {
+                case .host, .hostError, .beat:
+                    onState(true)
+                    guard delivery.accepts(revision) else { return }
+                default: break
+                }
+                onLine(line)
+            }
+        }
     }
 
     private func playMock(_ dir: URL) {
         let url = dir.appendingPathComponent("status.jsonl")
         guard let text = try? String(contentsOf: url, encoding: .utf8) else {
             NSLog("Airship: no fixture at \(url.path)")
-            return deliverState(false)
+            return deliver(.down)
         }
         mockHosts = []
+        let gen = generation
         for raw in text.split(separator: "\n") where !raw.trimmingCharacters(in: .whitespaces).isEmpty {
             var line = Data(raw.utf8)
             if let v = try? JSONDecoder().decode(JSONValue.self, from: line),
@@ -356,6 +498,7 @@ final class Feed: @unchecked Sendable {
             default: break
             }
             handle(line)
+            guard generation == gen else { return }
         }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + .seconds(interval), repeating: .seconds(interval))
@@ -365,6 +508,6 @@ final class Feed: @unchecked Sendable {
     }
 
     private func emitMockBeats() {
-        for id in mockHosts { deliver(.beat(id: id, ts: Date().timeIntervalSince1970)) }
+        for id in mockHosts { deliver(.line(.beat(id: id, ts: Date().timeIntervalSince1970))) }
     }
 }

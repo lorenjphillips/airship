@@ -97,12 +97,146 @@ import Foundation
         let admitted = await waiting.value
         precondition(!admitted, "Cancelled reads leave the action gate without waiting for another command")
         await gate.leave()
+        checkFeedBackpressure()
+        checkFeedFragments()
+        try checkFeedPipeBackpressure()
+        try await checkFeedResync()
         try await checkFeed()
         try await checkFeedExit()
         try await checkStoppedFeedDelivery()
         try await checkClosedFeedInput()
         try await checkSaturatedFeedInput()
         print("Swift protocol and process regressions passed")
+    }
+
+    static func checkFeedBackpressure() {
+        let delivery = FeedDelivery()
+        let session = delivery.capture()
+        var scheduled = 0
+        func send(_ update: FeedUpdate) {
+            if delivery.enqueue(update, session: session) { scheduled += 1 }
+        }
+        let error = BriefError(code: "transport", message: "offline")
+        send(.interval(5))
+        send(.line(.host(id: "b", status: HostStatus(id: "b"), ts: 0)))
+        for n in 1...10_000 {
+            var status = HostStatus(id: "a")
+            status.label = "snapshot-\(n)"
+            send(.line(.hostError(id: "a", error: error, ts: Double(n))))
+            send(.line(.host(id: "a", status: status, ts: Double(n))))
+            send(.line(.beat(id: "a", ts: Double(n))))
+            send(.line(.hostError(id: "b", error: error, ts: Double(n))))
+            send(.line(.beat(id: "b", ts: Double(n))))
+        }
+        send(.line(.final(.local("failed", "diagnostic"))))
+        send(.down)
+        let (epoch, batch) = delivery.take()
+        precondition(scheduled == 1 && batch.count == 8)
+        guard case .interval(5) = batch[0],
+              case .line(.host("b", _, 0)) = batch[1],
+              case .line(.host("a", let latest, 10_000)) = batch[2],
+              case .line(.beat("a", 10_000)) = batch[3],
+              case .line(.hostError("b", _, 10_000)) = batch[4],
+              case .line(.beat("b", 10_000)) = batch[5],
+              case .line(.final(let envelope)) = batch[6],
+              case .down = batch[7] else { fatalError("Feed order changed during a stall") }
+        precondition(latest.label == "snapshot-10000" && envelope.code == "failed")
+        send(.line(.beat(id: "old", ts: 1)))
+        send(.line(.resync))
+        send(.down)
+        send(.interval(15))
+        send(.line(.beat(id: "new", ts: 2)))
+        let (next, resumed) = delivery.take()
+        precondition(!delivery.accepts(epoch) && delivery.accepts(next))
+        precondition(scheduled == 2 && resumed.count == 4)
+        guard case .line(.resync) = resumed[0], case .down = resumed[1],
+              case .interval(15) = resumed[2], case .line(.beat("new", 2)) = resumed[3]
+        else { fatalError("Lost resync across reconnect") }
+        send(.down)
+        delivery.stop()
+        send(.interval(5))
+        precondition(!delivery.accepts(next) && delivery.take().1.isEmpty)
+        precondition(delivery.enqueue(.interval(15), session: delivery.capture()))
+        var diff = FrameDiff()
+        precondition(diff.accepts("a", timestamp: 5))
+        precondition(!diff.accepts("a", timestamp: 4) && diff.accepts("b", timestamp: 2))
+    }
+
+    static func checkFeedPipeBackpressure() throws {
+        let pipe = Pipe()
+        let queue = DispatchQueue(label: "feed-test")
+        let entered = DispatchSemaphore(value: 0), resume = DispatchSemaphore(value: 0)
+        let finished = DispatchSemaphore(value: 0)
+        var count = 0
+        let input = FeedInput(pipe.fileHandleForReading, queue: queue, receive: { line in
+            dispatchPrecondition(condition: .onQueue(queue))
+            if count == 0 {
+                entered.signal()
+                precondition(resume.wait(timeout: .now() + 3) == .success)
+            }
+            precondition(line == Data("x".utf8))
+            count += 1
+        }, ended: { oversized in
+            precondition(!oversized)
+            finished.signal()
+        })
+        guard let input else { fatalError("Pipe monitor failed") }
+        defer { input.cancel() }
+        let writer = pipe.fileHandleForWriting
+        let fd = writer.fileDescriptor
+        precondition(fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK) == 0)
+        try writer.write(contentsOf: Data("x\n".utf8))
+        precondition(entered.wait(timeout: .now() + 3) == .success)
+        let block = Array(String(repeating: "x\n", count: 256).utf8)
+        var written = 0
+        while written < 4 * 1_048_576 {
+            let n = write(fd, block, block.count)
+            if n < 0 && errno == EAGAIN { break }
+            precondition(n == block.count)
+            written += n
+        }
+        precondition(written > 0 && written < 4 * 1_048_576, "A stalled decoder must backpressure stdout")
+        try writer.close()
+        resume.signal()
+        precondition(finished.wait(timeout: .now() + 3) == .success)
+        precondition(count == 1 + written / 2, "All complete lines must drain before EOF")
+    }
+
+    static func checkFeedFragments() {
+        let frame = Data(#"{"event":{"type":"host","host":"box-a","data":{"label":"飛行"}}}"#.utf8)
+        let input = FeedFrames(limit: frame.count)
+        var received: [Data] = []
+        func accept(_ data: Data) -> Bool { received.append(data); return true }
+        for byte in frame {
+            precondition(input.consume(Data([byte]), receive: accept))
+        }
+        precondition(received.isEmpty)
+        precondition(input.consume(Data("\n\n".utf8) + frame + Data("\na\nb".utf8), receive: accept))
+        precondition(input.consume(Data("c\n".utf8), receive: accept))
+        precondition(received == [frame, frame, Data("a".utf8), Data("bc".utf8)])
+        precondition(input.consume(frame, receive: accept))
+        precondition(!input.consume(Data("x\n".utf8), receive: accept) && received.count == 4)
+    }
+
+    @MainActor static func checkFeedResync() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship")
+        let body = #"""
+        #!/bin/sh
+        printf '%s\n' '{"event":{"type":"resync_required"}}' '{"event":{"type":"host_beat","host":"obsolete"}}'
+        """#
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        var events: [String] = []
+        let feed = Feed(path: script.path, fixtures: nil, onLine: {
+            if case .resync = $0 { events.append("resync") } else { events.append("obsolete") }
+        }, onState: { events.append($0 ? "up" : "down") })
+        defer { feed.stop() }
+        feed.start(interval: 5)
+        for _ in 0..<100 where !events.contains("down") { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(events == ["resync", "down"])
     }
 
     @MainActor static func checkFeed() async throws {
@@ -169,6 +303,19 @@ import Foundation
         feed.stop()
         try await Task.sleep(nanoseconds: 100_000_000)
         precondition(delivered == 0, "Callbacks queued before stop must not reach the closed app generation")
+
+        var closing: Feed?
+        var stopped = false
+        closing = Feed(path: script.path, fixtures: nil, onLine: { _ in delivered += 1 }, onState: { up in
+            if up {
+                closing?.stop()
+                stopped = true
+            }
+        })
+        defer { closing?.stop(); closing = nil }
+        closing?.start(interval: 5)
+        for _ in 0..<100 where !stopped { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(stopped && delivered == 0, "Stopping in a state callback must invalidate the rest of the drain")
     }
 
     @MainActor static func checkClosedFeedInput() async throws {
