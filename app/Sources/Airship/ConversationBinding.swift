@@ -19,3 +19,11 @@ struct ConversationBinding: Codable, Equatable {
         message.status == "delivering" && !Self(unitID: unitID, revision: message.conversation_revision).isEarlierConversation(than: self)
     }
 }
+
+struct MessageQueue: Codable, Equatable {
+    var unit: String?
+    var revision: Int? = 0
+    var messages: [QueuedMessage]? = []
+
+    func belongs(to name: String) -> Bool { unit == nil || unit == name }
+}

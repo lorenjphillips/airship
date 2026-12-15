@@ -140,7 +140,7 @@ struct ChatPane: View {
                 }
                 .background {
                     ChatRevisionObserver(history: chat.history) {
-                        chat.observeQueue(chat.queue(unit), target: term)
+                        chat.observeInputs(target: term)
                         chat.find.update(chat.history.items)
                         if let anchor = chat.contextAnchor {
                             chat.contextAnchor = nil
