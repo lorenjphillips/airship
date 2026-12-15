@@ -103,6 +103,7 @@ import Foundation
         try await checkFeedResync()
         try await checkFeed()
         try await checkFeedExit()
+        try await checkStalledReconnect()
         try await checkStoppedFeedDelivery()
         try await checkClosedFeedInput()
         try await checkSaturatedFeedInput()
@@ -117,7 +118,7 @@ import Foundation
             if delivery.enqueue(update, session: session) { scheduled += 1 }
         }
         let error = BriefError(code: "transport", message: "offline")
-        send(.interval(5))
+        send(.launch(5))
         send(.line(.host(id: "b", status: HostStatus(id: "b"), ts: 0)))
         for n in 1...10_000 {
             var status = HostStatus(id: "a")
@@ -131,32 +132,41 @@ import Foundation
         send(.line(.final(.local("failed", "diagnostic"))))
         send(.down)
         let (epoch, batch) = delivery.take()
-        precondition(scheduled == 1 && batch.count == 8)
-        guard case .interval(5) = batch[0],
+        precondition(scheduled == 1 && batch.count == 9)
+        guard case .launch(5) = batch[0],
               case .line(.host("b", _, 0)) = batch[1],
-              case .line(.host("a", let latest, 10_000)) = batch[2],
-              case .line(.beat("a", 10_000)) = batch[3],
-              case .line(.hostError("b", _, 10_000)) = batch[4],
-              case .line(.beat("b", 10_000)) = batch[5],
-              case .line(.final(let envelope)) = batch[6],
-              case .down = batch[7] else { fatalError("Feed order changed during a stall") }
+              case .line(.hostError("a", _, 10_000)) = batch[2],
+              case .line(.host("a", let latest, 10_000)) = batch[3],
+              case .line(.beat("a", 10_000)) = batch[4],
+              case .line(.hostError("b", _, 10_000)) = batch[5],
+              case .line(.beat("b", 10_000)) = batch[6],
+              case .line(.final(let envelope)) = batch[7],
+              case .down = batch[8] else { fatalError("Feed order changed during a stall") }
         precondition(latest.label == "snapshot-10000" && envelope.code == "failed")
+        send(.launch(5))
+        let inFlight = batch.compactMap { delivery.current($0, from: epoch) }
+        precondition(inFlight.count == 4)
+        guard case .line(.hostError("a", _, _)) = inFlight[0],
+              case .line(.hostError("b", _, _)) = inFlight[1],
+              case .line(.final(let diagnostic)) = inFlight[2],
+              case .down = inFlight[3], diagnostic == envelope
+        else { fatalError("Reconnect during a drain must preserve disconnects and diagnostics only") }
         send(.line(.beat(id: "old", ts: 1)))
         send(.line(.resync))
         send(.down)
-        send(.interval(15))
+        send(.launch(15))
         send(.line(.beat(id: "new", ts: 2)))
         let (next, resumed) = delivery.take()
-        precondition(!delivery.accepts(epoch) && delivery.accepts(next))
+        precondition(delivery.current(.down, from: epoch) == nil && delivery.current(.down, from: next) != nil)
         precondition(scheduled == 2 && resumed.count == 4)
         guard case .line(.resync) = resumed[0], case .down = resumed[1],
-              case .interval(15) = resumed[2], case .line(.beat("new", 2)) = resumed[3]
+              case .launch(15) = resumed[2], case .line(.beat("new", 2)) = resumed[3]
         else { fatalError("Lost resync across reconnect") }
         send(.down)
         delivery.stop()
-        send(.interval(5))
-        precondition(!delivery.accepts(next) && delivery.take().1.isEmpty)
-        precondition(delivery.enqueue(.interval(15), session: delivery.capture()))
+        send(.launch(5))
+        precondition(delivery.current(.down, from: next) == nil && delivery.take().1.isEmpty)
+        precondition(delivery.enqueue(.launch(15), session: delivery.capture()))
         var diff = FrameDiff()
         precondition(diff.accepts("a", timestamp: 5))
         precondition(!diff.accepts("a", timestamp: 4) && diff.accepts("b", timestamp: 2))
@@ -286,6 +296,50 @@ import Foundation
             try await Task.sleep(nanoseconds: 20_000_000)
             precondition(failures == 1, "A stopped feed must not deliver another generation")
         }
+    }
+
+    @MainActor static func checkStalledReconnect() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let script = dir.appendingPathComponent("airship")
+        let ready = dir.appendingPathComponent("ready")
+        let body = #"""
+        #!/bin/sh
+        cd "$(dirname "$0")" || exit 1
+        if [ ! -f started ]; then
+            : > started
+            printf '%s\n' '{"event":{"type":"host","host":"old","data":{}}}' \
+                '{"event":{"type":"host_beat","host":"old"}}' \
+                '{"event":{"type":"host","host":"recovering","data":{"reachable":false}}}' \
+                '{"ok":false,"error":{"code":"transport","message":"lost"},"data":{"hosts":[{"id":"old"}]}}'
+            exit 1
+        fi
+        printf '%s\n' '{"event":{"type":"host","host":"recovering","data":{"reachable":true}}}'
+        : > ready
+        read -r line
+        """#
+        try body.write(to: script, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: script.path)
+        var events: [String] = []
+        let feed = Feed(path: script.path, fixtures: nil, onLine: {
+            switch $0 {
+            case .host("recovering", let status, _): events.append(status.reachable == false ? "offline" : "recovered")
+            case .final(let envelope) where envelope.code == "transport" && envelope.data == nil: events.append("lost")
+            default: events.append("unexpected")
+            }
+        }, onState: { events.append($0 ? "up" : "down") }, onInterval: { _ in events.append("launch") })
+        defer { feed.stop() }
+        func stallUntilReconnect() {
+            for _ in 0..<500 where !FileManager.default.fileExists(atPath: ready.path) {
+                Thread.sleep(forTimeInterval: 0.01)
+            }
+            precondition(FileManager.default.fileExists(atPath: ready.path))
+        }
+        feed.start(interval: 5)
+        stallUntilReconnect()
+        for _ in 0..<100 where !events.contains("recovered") { try await Task.sleep(for: .milliseconds(5)) }
+        precondition(events == ["up", "offline", "lost", "down", "launch", "up", "recovered"], "Unexpected reconnect order: \(events)")
     }
 
     @MainActor static func checkStoppedFeedDelivery() async throws {

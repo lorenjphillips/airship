@@ -171,21 +171,42 @@ final class FeedInput {
     }
 }
 
+private extension HostStatus {
+    var isFeedDisconnect: Bool { reachable == false && units == nil }
+}
+
 enum FeedUpdate {
-    case interval(Int)
+    case launch(Int)
     case down
     case line(FeedLine)
+
+    var afterReconnect: FeedUpdate? {
+        switch self {
+        case .launch, .line(.beat): return nil
+        case .line(.host(_, let status, _)):
+            return status.isFeedDisconnect ? self : nil
+        case .line(.final(var envelope)):
+            envelope.data = nil
+            return .line(.final(envelope))
+        default: return self
+        }
+    }
 }
 
 final class FeedDelivery: @unchecked Sendable {
     private enum Key: Hashable {
-        case interval, down, resync, final, invalid
+        case launch, down, resync, final, invalid
         case snapshot(String), error(String), beat(String)
+    }
+
+    struct Epoch {
+        fileprivate var revision = 0
+        fileprivate var launch = 0
     }
 
     private let lock = NSLock()
     private var session = 0
-    private var revision = 0
+    private var epoch = Epoch()
     private var sequence = 0
     private var scheduled = false
     private var pending: [Key: (Int, FeedUpdate)] = [:]
@@ -193,35 +214,40 @@ final class FeedDelivery: @unchecked Sendable {
     func stop() {
         lock.withLock {
             session += 1
-            revision += 1
+            epoch.revision += 1
             pending.removeAll()
         }
     }
 
     func capture() -> Int { lock.withLock { session } }
-    func accepts(_ value: Int) -> Bool { lock.withLock { revision == value } }
+    func current(_ update: FeedUpdate, from batch: Epoch) -> FeedUpdate? {
+        lock.withLock {
+            guard epoch.revision == batch.revision else { return nil }
+            return epoch.launch == batch.launch ? update : update.afterReconnect
+        }
+    }
 
     func enqueue(_ update: FeedUpdate, session token: Int) -> Bool {
         lock.withLock {
             guard session == token else { return false }
             let key: Key
             switch update {
-            case .interval: key = .interval
+            case .launch:
+                epoch.launch += 1
+                pending = pending.compactMapValues { order, update in
+                    update.afterReconnect.map { (order, $0) }
+                }
+                key = .launch
             case .down: key = .down
             case .line(.resync):
-                revision += 1
+                epoch.revision += 1
                 pending.removeAll()
                 key = .resync
             case .line(.final): key = .final
             case .line(.invalid): key = .invalid
             case .line(.host(let id, let status, _)):
                 pending.removeValue(forKey: .beat(id))
-                if status.reachable == false && status.units == nil {
-                    key = .error(id)
-                } else {
-                    pending.removeValue(forKey: .error(id))
-                    key = .snapshot(id)
-                }
+                key = status.isFeedDisconnect ? .error(id) : .snapshot(id)
             case .line(.hostError(let id, _, _)):
                 pending.removeValue(forKey: .beat(id))
                 key = .error(id)
@@ -235,14 +261,14 @@ final class FeedDelivery: @unchecked Sendable {
         }
     }
 
-    func take() -> (Int, [FeedUpdate]) {
-        let (epoch, batch) = lock.withLock {
+    func take() -> (Epoch, [FeedUpdate]) {
+        let (captured, batch) = lock.withLock {
             scheduled = false
             let batch = pending
             pending = [:]
-            return (revision, batch)
+            return (epoch, batch)
         }
-        return (epoch, batch.values.sorted { $0.0 < $1.0 }.map { $0.1 })
+        return (captured, batch.values.sorted { $0.0 < $1.0 }.map { $0.1 })
     }
 }
 
@@ -363,7 +389,7 @@ final class Feed: @unchecked Sendable {
     }
 
     private func launch() {
-        deliver(.interval(interval))
+        deliver(.launch(interval))
         lastRestart = Date()
         if let fixtures { return playMock(fixtures) }
         guard let path else { return deliver(.down) }
@@ -462,17 +488,17 @@ final class Feed: @unchecked Sendable {
     }
 
     @MainActor private func drain() {
-        let (revision, updates) = delivery.take()
-        for update in updates {
-            guard delivery.accepts(revision) else { return }
+        let (epoch, updates) = delivery.take()
+        for queued in updates {
+            guard let update = delivery.current(queued, from: epoch) else { continue }
             switch update {
-            case .interval(let value): onInterval(value)
+            case .launch(let value): onInterval(value)
             case .down: onState(false)
             case .line(let line):
                 switch line {
                 case .host, .hostError, .beat:
                     onState(true)
-                    guard delivery.accepts(revision) else { return }
+                    guard delivery.current(update, from: epoch) != nil else { continue }
                 default: break
                 }
                 onLine(line)
