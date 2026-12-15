@@ -232,8 +232,9 @@ final class NativeChecks {
 
     func transcript() throws {
         let labels = try write("ActivityLabels.swift", slice(text("Sources/Airship/Activity.swift"), from: "enum Activity:", to: "    var color: Color {") + "}\n")
-        let sources = ["Model", "ConversationBinding", "CLI", "Feed", "CLIInstall", "Transcript", "Markdown", "ChatHistory"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
-        try compile("transcript", sources: sources + [labels, app.appendingPathComponent("Tests/TranscriptHarness.swift").path], arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
+        let sources = ["Model", "ConversationBinding", "CLI", "Feed", "CLIInstall", "Transcript", "Markdown", "ChatHistory", "ChatScroll"].map { app.appendingPathComponent("Sources/Airship/" + $0 + ".swift").path }
+        let harnesses = ["TranscriptHarness", "ChatScrollHarness"].map { app.appendingPathComponent("Tests/" + $0 + ".swift").path }
+        try compile("transcript", sources: sources + [labels] + harnesses, arguments: [app.appendingPathComponent("Fixtures/transcript-5000.json").path])
     }
 
     func notifications() throws {

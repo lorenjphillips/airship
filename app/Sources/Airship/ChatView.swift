@@ -39,12 +39,10 @@ struct ChatPane: View {
     let term: TermTarget
     @Bindable var chat: ChatSession
     @State private var viewportHeight: CGFloat = 600
-    @State private var atBottom = true
-    @State private var userScrolling = false
+    @State private var scroll = ChatScroll()
     @State private var pinTop = false
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var composerFocused = false
-    @State private var slashHeight: CGFloat = 0
     private var commands: ComposerCommands { chat.composerCommands }
     private var commandIdentity: String { ComposerCommands.identity(term, store: store) }
     private var slashQuery: String? { ComposerMatch.query(chat.draft) }
@@ -106,7 +104,7 @@ struct ChatPane: View {
                         ForEach(chat.history.items) { item in
                             ChatEventRow(item: item, expanded: expanded.contains(item.id) != (previewExpanded && item.event.tool?.category == "edit"), findQuery: findQuery, currentMatch: currentMatch?.event == item.id ? currentMatch?.range : nil, onToggle: { toggle(item.id) }) {
                                 Task { await chat.full(item.event, target: term, store: store) }
-                            }.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18))).id(item.id)
+                            }.equatable().padding(.bottom, Space.scaled(CGFloat(gaps[item.id] ?? 18)))
                         }
                         if let notice = chat.interruptNotice {
                             ChatEventRow(item: ChatItem(TranscriptEvent(id: "interrupt-notice", kind: "notice", text: notice))).padding(.bottom, 12).id("interrupt-notice")
@@ -128,23 +126,17 @@ struct ChatPane: View {
                 .padding(.top, 1)
                 .scrollPosition($position)
                 .onScrollTargetVisibilityChange(idType: String.self, threshold: 0.01) { ids in
-                    if chat.history.browsing { chat.history.scrollAnchor = ids.first }
+                    if chat.history.browsing, let first = ids.first { chat.history.scrollAnchor = first }
                 }
                 .onAppear { restorePosition() }
                 .onChange(of: ObjectIdentifier(chat.history)) { _, _ in restorePosition() }
                 .defaultScrollAnchor(.bottom, for: .initialOffset)
-                .defaultScrollAnchor(pinTop ? .top : .bottom, for: .sizeChanges)
-                .onScrollPhaseChange { _, phase in
-                    userScrolling = phase == .interacting || phase == .tracking || phase == .decelerating
-                    if phase == .idle && atBottom && chat.contextSession == nil { chat.history.follow() }
+                .defaultScrollAnchor(pinTop || chat.history.browsing ? .top : .bottom, for: .sizeChanges)
+                .onScrollPhaseChange { _, phase, context in
+                    scroll.phase(phase, at: ChatScrollRegion(context.geometry), history: chat.history, context: chat.contextSession != nil, page: page)
                 }
-                .onScrollGeometryChange(for: ChatScrollGeometry.self) { geometry in
-                    ChatScrollGeometry(offset: geometry.contentOffset.y, bottom: geometry.contentSize.height - geometry.visibleRect.maxY < 48, top: geometry.visibleRect.minY < 50, outside: geometry.contentSize.height > 0 && geometry.visibleRect.minY >= geometry.contentSize.height)
-                } action: { old, new in
-                    atBottom = new.bottom
-                    if new.outside, let last = chat.history.items.last { position.scrollTo(id: last.id, anchor: .bottom) }
-                    if userScrolling && new.offset < old.offset - 2 && !new.bottom { chat.history.browse() }
-                    if userScrolling && new.top && !old.top && chat.history.browsing { page() }
+                .onScrollGeometryChange(for: ChatScrollRegion.self) { ChatScrollRegion($0) } action: { _, region in
+                    scroll.moved(to: region, history: chat.history, page: page)
                 }
                 .background {
                     ChatRevisionObserver(history: chat.history) {
@@ -185,7 +177,11 @@ struct ChatPane: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { viewportHeight = $0 }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured in
+            if measured > 0, let height = ChatLayout.heightChange(from: viewportHeight, to: measured) {
+                viewportHeight = height
+            }
+        }
         .background(P.canvas)
         .clipped()
         .accessibilityLabel("Conversation with \(store.displayTitle(term))")
@@ -215,6 +211,7 @@ struct ChatPane: View {
     }
 
     private func restorePosition() {
+        scroll.reset()
         if chat.history.browsing, let anchor = chat.history.scrollAnchor {
             position.scrollTo(id: anchor, anchor: .top)
         } else { position.scrollTo(edge: .bottom) }
@@ -242,7 +239,7 @@ struct ChatPane: View {
         Task {
             try? await Task.sleep(nanoseconds: 350_000_000)
             pinTop = false
-            if !atBottom, chat.contextSession == nil { chat.history.browse() }
+            if scroll.region.awayFromBottom, chat.contextSession == nil { chat.history.browse() }
         }
     }
     @ViewBuilder private func notices(limit noticeLimit: CGFloat) -> some View {
@@ -349,7 +346,11 @@ struct ChatPane: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 12) { notices(limit: noticeLimit) }
                         .padding(3)
-                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { noticeHeight = $0 }
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { measured in
+                            if let height = ChatLayout.heightChange(from: noticeHeight, to: measured) {
+                                noticeHeight = height
+                            }
+                        }
                 }
                 .frame(height: min(noticeHeight, noticeLimit))
                 .defaultScrollAnchor(.top)
@@ -391,8 +392,7 @@ struct ChatPane: View {
                         Task { await commands.load(term, identity: commandIdentity, store: store, refresh: true) }
                     }
                     .fixedSize(horizontal: false, vertical: true)
-                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { slashHeight = $0 }
-                    .offset(y: -slashHeight - 8).zIndex(10)
+                    .alignmentGuide(.top) { $0[.bottom] + 8 }.zIndex(10)
                 }
             }
         }
@@ -428,8 +428,6 @@ private struct ChatRevisionObserver: View {
     let action: () -> Void
     var body: some View { Color.clear.onChange(of: history.revision) { _, _ in action() } }
 }
-
-private struct ChatScrollGeometry: Equatable { var offset: CGFloat; var bottom: Bool; var top: Bool; var outside: Bool }
 
 struct ChatEventRow: View, Equatable {
     @Environment(AirshipStore.self) private var store
