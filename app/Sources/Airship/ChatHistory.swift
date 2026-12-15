@@ -11,7 +11,45 @@ struct LaunchPrompt {
     }
 }
 
+private func stringBytes(_ strings: String?...) -> Int {
+    strings.reduce(0) { $0 + ($1?.utf8.count ?? 0) }
+}
+
+private extension MarkdownBlock {
+    var payloadBytes: Int {
+        switch self {
+        case .paragraph(let text), .heading(_, let text): return text.utf8.count
+        case .code(let language, let text): return stringBytes(language, text)
+        case .list(_, _, let items): return items.reduce(0) { $0 + $1.blockBytes }
+        case .quote(let blocks): return blocks.blockBytes
+        case .table(let header, _, let rows):
+            return rows.reduce(header.stringBytes) { $0 + $1.stringBytes }
+        case .rule: return 0
+        }
+    }
+}
+
+private extension Array where Element == MarkdownBlock {
+    var blockBytes: Int { reduce(0) { $0 + $1.payloadBytes } }
+}
+
+private extension Array where Element == String {
+    var stringBytes: Int { reduce(0) { $0 + $1.utf8.count } }
+}
+
 extension TranscriptEvent {
+    var payloadBytes: Int {
+        var bytes = stringBytes(id, kind, text, model, unit_id, launch_id, session_id)
+        if let tool {
+            bytes += stringBytes(tool.call_id, tool.name, tool.category, tool.title, tool.status,
+                                 tool.result?.text, tool.result?.diff)
+        }
+        for attachment in attachments ?? [] {
+            bytes += stringBytes(attachment.name, attachment.host_path, attachment.kind, attachment.delivery, attachment.host)
+        }
+        return bytes + (prepared?.bytes ?? 0)
+    }
+
     func sameContent(as other: TranscriptEvent) -> Bool {
         id == other.id && ts == other.ts && kind == other.kind && text == other.text && truncated == other.truncated
             && model == other.model && tool == other.tool && attachments == other.attachments
@@ -22,26 +60,38 @@ extension TranscriptEvent {
     let id: String
     private(set) var event: TranscriptEvent
     private(set) var kind: String?
-    private(set) var document: MarkdownDocument
+    private(set) var markdown: PreparedMarkdown
+    var document: MarkdownDocument { markdown.document }
     private(set) var diff: [String]
 
+    @ObservationIgnored private(set) var payloadBytes = 0
     init(_ event: TranscriptEvent) {
         id = event.id
-        self.event = event
         kind = event.kind
-        document = ChatPreparation.shared.take(event.text ?? "") ?? MarkdownDocument.parse(event.text ?? "")
+        markdown = event.prepared ?? PreparedMarkdown(.parse(event.text ?? ""))
+        var source = event
+        source.prepared = nil
+        self.event = source
         diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? []
+        refreshCost()
     }
 
     func update(_ event: TranscriptEvent) {
         if self.event.text != event.text {
-            document = document.updating(from: self.event.text ?? "", to: event.text ?? "")
+            markdown = event.prepared ?? PreparedMarkdown(document.updating(from: self.event.text ?? "", to: event.text ?? ""))
         }
         if self.event.tool?.result?.diff != event.tool?.result?.diff {
             diff = event.tool?.result?.diff?.components(separatedBy: "\n") ?? []
         }
         if kind != event.kind { kind = event.kind }
-        self.event = event
+        var source = event
+        source.prepared = nil
+        self.event = source
+        refreshCost()
+    }
+
+    private func refreshCost() {
+        payloadBytes = event.payloadBytes + markdown.bytes + diff.stringBytes
     }
 
     static func == (lhs: ChatItem, rhs: ChatItem) -> Bool {
@@ -49,28 +99,45 @@ extension TranscriptEvent {
     }
 }
 
+final class PreparedMarkdown: Sendable {
+    let document: MarkdownDocument
+    let bytes: Int
+    init(_ document: MarkdownDocument) {
+        self.document = document
+        bytes = document.blocks.blockBytes
+    }
+}
+
 final class ChatPreparation: @unchecked Sendable {
     static let shared = ChatPreparation()
     private let lock = NSLock()
-    private var documents: [String: MarkdownDocument] = [:]
+    static let byteLimit = 4 * 1_048_576
+    private var bytes = 0
+    var byteCount: Int { lock.withLock { bytes } }
+    private var documents: [String: PreparedMarkdown] = [:]
     private var order: [String] = []
-    func prepare(_ events: [TranscriptEvent]) {
-        for event in events.suffix(ChatHistory.limit) {
-            guard let text = event.text, !text.isEmpty, lock.withLock({ documents[text] == nil }) else { continue }
-            let parsed = MarkdownDocument.parse(text)
+    func prepare(_ events: [TranscriptEvent]) -> [TranscriptEvent] {
+        var result = events
+        var page: [String: PreparedMarkdown] = [:]
+        for index in events.indices.suffix(ChatHistory.limit) {
+            guard let text = events[index].text, !text.isEmpty else { continue }
+            let parsed = page[text] ?? lock.withLock { documents[text] } ?? PreparedMarkdown(.parse(text))
+            result[index].prepared = parsed
+            page[text] = parsed
+            let cost = text.utf8.count + parsed.bytes
+            guard cost <= Self.byteLimit else { continue }
             lock.withLock {
                 guard documents[text] == nil else { return }
-                documents[text] = parsed; order.append(text)
-                if order.count > ChatHistory.limit { documents.removeValue(forKey: order.removeFirst()) }
+                documents[text] = parsed
+                order.append(text)
+                bytes += cost
+                while order.count > ChatHistory.limit || bytes > Self.byteLimit {
+                    let key = order.removeFirst()
+                    if let removed = documents.removeValue(forKey: key) { bytes -= key.utf8.count + removed.bytes }
+                }
             }
         }
-    }
-    func take(_ text: String) -> MarkdownDocument? {
-        lock.withLock {
-            guard let parsed = documents.removeValue(forKey: text) else { return nil }
-            order.removeAll { $0 == text }
-            return parsed
-        }
+        return result
     }
 }
 
@@ -87,7 +154,9 @@ final class ChatPreparation: @unchecked Sendable {
         return before.map { ["--before", $0] } ?? []
     }
     private var indices: [String: Int] = [:]
+    static let deferredByteLimit = 4 * 1_048_576
     private var held: [TranscriptEvent] = []
+    private(set) var deferredBytes = 0
     private var anchors: [String: String] = [:]
     private var anchorAttempt = 0
     private(set) var epoch = 0
@@ -106,7 +175,42 @@ final class ChatPreparation: @unchecked Sendable {
         guard !text.isEmpty, !items.contains(where: { $0.kind == "user" }) else { return }
         launchPrompt = LaunchPrompt(text: text, binding: binding)
     }
-    var byteCount: Int { items.reduce(launchPrompt?.text.utf8.count ?? 0) { $0 + ($1.event.text?.utf8.count ?? 0) + ($1.event.tool?.result?.diff?.utf8.count ?? 0) } }
+    var byteCount: Int { payloadBytes(upTo: .max) }
+    func payloadBytes(upTo limit: Int) -> Int {
+        var bytes = deferredBytes + stringBytes(launchPrompt?.text, launchPrompt?.binding.unitID, launchPrompt?.binding.launchID)
+        for item in items {
+            if bytes > limit { break }
+            bytes += item.payloadBytes
+        }
+        return bytes
+    }
+
+    private func clearDeferred() {
+        held = []
+        deferredBytes = 0
+    }
+
+    private func deferEvent(_ event: TranscriptEvent) {
+        if let waiting = held.firstIndex(where: { $0.id == event.id }) {
+            deferredBytes -= held[waiting].payloadBytes
+            held[waiting] = event
+        } else {
+            held.append(event)
+        }
+        deferredBytes += event.payloadBytes
+    }
+
+    private func trimDeferred() {
+        var dropped = 0
+        while held.count - dropped > Self.limit || deferredBytes > Self.deferredByteLimit {
+            deferredBytes -= held[dropped].payloadBytes
+            dropped += 1
+        }
+        if dropped > 0 {
+            held.removeFirst(dropped)
+            needsLatest = true
+        }
+    }
 
     func reconcile(_ page: TranscriptPage) {
         if !items.isEmpty, (page.events ?? []).isEmpty { return }
@@ -121,7 +225,7 @@ final class ChatPreparation: @unchecked Sendable {
     }
 
     func reset() {
-        items = []; indices = [:]; held = []; anchors = [:]; anchorAttempt = 0; expanded = []
+        items = []; indices = [:]; clearDeferred(); anchors = [:]; anchorAttempt = 0; expanded = []
         scrollAnchor = nil; recoveryAnchor = nil; needsLatest = false; gaps = [:]
         before = nil; browsing = false; revision += 1; epoch += 1; session = nil
     }
@@ -134,7 +238,7 @@ final class ChatPreparation: @unchecked Sendable {
         guard !needsLatest else { return }
         let waiting = held
         guard browsing || !waiting.isEmpty else { return }
-        browsing = false; held = []
+        browsing = false; clearDeferred()
         if !waiting.isEmpty { apply(waiting) }
         let count = items.count
         trim(force: true)
@@ -159,12 +263,12 @@ final class ChatPreparation: @unchecked Sendable {
             if let index = indices[event.id] {
                 if !items[index].event.sameContent(as: event) { rhythmChanged = rhythmChanged || items[index].kind != event.kind; items[index].update(event); preparations += 1; changed = true }
             } else if browsing && !earlier {
-                if let waiting = held.firstIndex(where: { $0.id == event.id }) { held[waiting] = event } else { held.append(event) }
+                deferEvent(event)
             } else {
                 additions.append(ChatItem(event)); preparations += 1; changed = true
             }
         }
-        if held.count > Self.limit { held.removeFirst(held.count - Self.limit); needsLatest = true }
+        trimDeferred()
         guard changed else { return }
         let count = items.count
         if !additions.isEmpty {
@@ -199,7 +303,7 @@ final class ChatPreparation: @unchecked Sendable {
         learn(page)
         before = page.before
         if (page.events?.count ?? 0) > Self.limit { before = nil; recoveryAnchor = items.first?.id }
-        browsing = false; held = []; revision += 1
+        browsing = false; clearDeferred(); revision += 1
     }
 
     func prepend(_ page: TranscriptPage) {
@@ -264,5 +368,27 @@ final class ChatPreparation: @unchecked Sendable {
         if step && nextStep { return 6 }
         if step || nextStep { return 14 }
         return 18
+    }
+}
+
+struct InactiveChatCache {
+    static let byteLimit = 16 * 1_048_576
+    private var entries: [(key: String, history: ChatHistory, bytes: Int)] = []
+    var byteCount: Int { entries.reduce(0) { $0 + $1.bytes } }
+
+    mutating func take(_ key: String) -> ChatHistory? {
+        guard let index = entries.firstIndex(where: { $0.key == key }) else { return nil }
+        return entries.remove(at: index).history
+    }
+
+    mutating func retain(_ history: ChatHistory, for key: String) {
+        entries.removeAll { $0.key == key }
+        guard !history.items.isEmpty || history.launchPrompt != nil else { return }
+        let bytes = history.payloadBytes(upTo: Self.byteLimit)
+        guard bytes <= Self.byteLimit else { return }
+        entries.append((key, history, bytes))
+        while entries.count > 8 || byteCount > Self.byteLimit || entries.reduce(0, { $0 + $1.history.items.count }) > 3200 {
+            entries.removeFirst()
+        }
     }
 }

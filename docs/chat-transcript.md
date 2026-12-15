@@ -2,9 +2,33 @@
 
 The transcript uses the remaining height in the chat's vertical stack. Its composer is a sibling, not a safe-area inset that participates in measuring the scroll content. The outer viewport reports height only when its size changes; it does not propose list sizes through a GeometryReader. Scroll targets, initial bottom alignment, explicit find anchors and visibility tracking remain in place. Earlier paging restores the visible row after prepending and evicting distant rows.
 
-Retain at most 500 displayed events (400 plus 100 rows of slack) and 400 deferred live events per conversation. Live overflow trims from the front; earlier paging trims from the back. A usable server page token is preferred. When none aligns with the bounded window, recover an older page with `transcript --around <first-retained-event>`; never manufacture an opaque cursor or keep growing while waiting for one. Expanded IDs, spacing and paging anchors are pruned with the retained rows. A page larger than the window also needs event-anchor recovery.
+Retain at most 500 displayed events (400 plus 100 rows of slack) and up to 400 deferred live events totaling at most 4 MiB per conversation. Live overflow trims from the front; earlier paging trims from the back. A usable server page token is preferred. When none aligns with the bounded window, recover an older page with `transcript --around <first-retained-event>`; never manufacture an opaque cursor or keep growing while waiting for one. Expanded IDs, spacing and paging anchors are pruned with the retained rows. A page larger than the window also needs event-anchor recovery.
 
-If backward paging or deferred-event overflow drops a part of the live tail, automatic follow stays in browsing mode. Jump to latest restarts the follower with a fresh tail page. This avoids displaying disconnected history as one continuous range. The existing eight-conversation / 3,200-row / 16 MiB inactive-cache eviction policy remains in effect. Individual full messages can still be large; these limits bound retained event counts rather than promise a fixed process RSS.
+If backward paging or deferred-event overflow drops a part of the live tail, automatic follow stays in browsing mode. Jump to latest restarts the follower with a fresh tail page. This avoids displaying disconnected history as one continuous range.
+
+## Retained payload budgets
+
+Count UTF-8 bytes for event strings, including tool metadata, result text, diffs and attachment metadata. An attachment contributes only its descriptor. Charge parsed Markdown strings and split diff lines separately from their source, even if Swift shares storage. These measurements exclude collection overhead, navigation state and transient parsing allocations. They do not predict process RSS.
+
+- Deferred events use one quarter of the inactive budget so one browsing thread cannot fill the cache with pending traffic alone. Charge prepared Markdown alongside its deferred event. A replacement changes the charge for its ID. Drop the oldest events until both limits hold. Even a single oversized event sets the fresh-tail requirement. Displayed messages stay complete.
+- Inactive histories share 16 MiB across eight conversations and 3,200 displayed rows. Cache the payload cost of each displayed row on creation and update. At deactivation, add those costs to the launch prompt and deferred events, stopping once the history exceeds 16 MiB. Restore the destination before admitting the outgoing history. Skip a history that cannot fit alone, otherwise evict the least recently used histories until all limits hold.
+- The transcript reader prepares Markdown for the last 400 events of each incoming page. Each event carries its immutable document through the existing bounded delivery queue. Equal text within the page shares one parse. A new or updated row adopts the document directly, and changing the event text invalidates its preparation. The preparation stays local to the client and is omitted from encoded events.
+- The shared cache reuses documents across pages. It holds up to 400 entries and 4 MiB combined for source keys and parsed text. Oversized entries bypass the cache. Eviction follows insertion order and leaves in-flight events intact. A discarded page releases its own references without a separate pending registry.
+
+### Synthetic measurements
+
+With `AIRSHIP_TEST_NO_SERVICES=1 app/Tests/check.sh transcript` and closed stdin, the harness measured the following retained payloads.
+
+| Case | Before | After |
+| --- | ---: | ---: |
+| A 9 MiB displayed tool and 3 MiB deferred tool share the cache with an older 4 MiB history. Adding 1 MiB evicts the older history. | 16,777,216 B | 13,631,488 B |
+| Two 1 MiB plain paragraphs fill the preparation cache including parsed text. Adding `é` evicts the first paragraph. | 4,194,304 B | 2,097,156 B |
+
+The harness checks document identity after another page with overlapping event IDs evicts a 1 MiB paragraph. It also checks a 2 MiB plus one byte paragraph whose combined charge exceeds 4 MiB, repeated text during eviction, and delivery through browsing and follow.
+
+A 17 MiB tool event remained complete while active and bypassed inactive retention without evicting other histories. Growing a pending tool from 1 to 3 MiB alongside a 2 MiB event evicted the older event, preserved the earlier cursor and required a fresh page. Reconciliation restored a full 5 MiB event and cleared the deferred charge.
+
+## Paging and layout validation
 
 PR #43 resolution: Return to latest clears browsing before reopening both search context and an evicted live tail. A search hit may belong to the current session, so session equality cannot distinguish its retained older page from a fresh tail; leaving browsing enabled would defer the replacement page and keep `needsLatest` set. Both paths share the reset and reopen operation. The session-level recovery harness exercises current-session search, six backward pages that evict the tail, and Return to latest for both synthetic runtimes; it also covers the same eviction without search context. It requires the fresh tail to replace retained older rows with no deferred events, browsing state or latest-page requirement left behind.
 

@@ -9,16 +9,109 @@ final class PreparationHeartbeat: @unchecked Sendable {
     private let lock = NSLock()
     private var responsive = false
     var observedHeartbeat: Bool { lock.withLock { responsive } }
-    func prepare(_ events: [TranscriptEvent]) {
+    func prepare(_ events: [TranscriptEvent]) -> [TranscriptEvent] {
         if events.count > 1 {
             started.signal()
             let received = heartbeat.wait(timeout: .now() + 2) == .success
             lock.withLock { responsive = received }
         }
-        ChatPreparation.shared.prepare(events)
+        return ChatPreparation.shared.prepare(events)
     }
 }
 @main struct TranscriptHarness {
+    @MainActor static func payloadBudgets() {
+        let mib = 1_048_576
+        func tool(_ id: String, bytes: Int) -> TranscriptEvent {
+            let result = TranscriptTool.Result(text: String(repeating: "x", count: bytes - id.utf8.count - 4))
+            return TranscriptEvent(id: id, kind: "tool", tool: TranscriptTool(result: result))
+        }
+        func history(_ bytes: Int) -> ChatHistory {
+            let history = ChatHistory()
+            history.replace(TranscriptPage(session_id: "chat", events: [tool("active", bytes: bytes)], before: "opaque"))
+            precondition(history.byteCount == bytes)
+            return history
+        }
+        let browsing = history(9 * mib)
+        browsing.browse()
+        browsing.apply([tool("a", bytes: 2 * mib), tool("b", bytes: 2 * mib)])
+        precondition(browsing.pending == 2 && browsing.deferredBytes == 4 * mib && !browsing.needsLatest)
+        browsing.apply([tool("b", bytes: mib)])
+        precondition(browsing.pending == 2 && browsing.deferredBytes == 3 * mib)
+        browsing.apply([tool("b", bytes: 3 * mib)])
+        precondition(browsing.pending == 1 && browsing.deferredBytes == 3 * mib && browsing.needsLatest)
+        browsing.follow()
+        precondition(browsing.browsing && browsing.items.count == 1 && browsing.earlierArguments == ["--before", "opaque"])
+        precondition(browsing.byteCount == 12 * mib)
+
+        var cache = InactiveChatCache()
+        cache.retain(history(4 * mib), for: "old")
+        cache.retain(browsing, for: "reading")
+        let full = cache.byteCount
+        precondition(full == 16 * mib)
+        cache.retain(history(mib), for: "new")
+        precondition(cache.take("old") == nil && cache.byteCount == 13 * mib)
+        let oversized = history(17 * mib)
+        cache.retain(oversized, for: "huge")
+        precondition(cache.take("huge") == nil && cache.byteCount == 13 * mib)
+        precondition(oversized.items.first?.event.tool?.result?.text?.utf8.count == 17 * mib - 10)
+        print("Inactive payload bytes before and after eviction", full, cache.byteCount, "including deferred", browsing.deferredBytes)
+        precondition(cache.take("reading") === browsing && cache.byteCount == mib)
+        browsing.resume()
+        browsing.reconcile(TranscriptPage(session_id: "chat", events: [tool("latest", bytes: 5 * mib)]))
+        precondition(!browsing.browsing && !browsing.needsLatest && browsing.deferredBytes == 0)
+        precondition(browsing.items.first?.id == "latest" && browsing.byteCount == 5 * mib)
+        browsing.browse()
+        browsing.apply([tool("huge", bytes: 5 * mib)])
+        precondition(browsing.pending == 0 && browsing.needsLatest && browsing.deferredBytes == 0)
+        browsing.apply([tool("small", bytes: mib)])
+        browsing.reset()
+        precondition(browsing.byteCount == 0 && !browsing.needsLatest)
+        browsing.browse()
+        browsing.apply([tool("small", bytes: mib)])
+        browsing.follow()
+        precondition(browsing.byteCount == mib && browsing.deferredBytes == 0 && browsing.items.count == 1)
+
+        let prepared = ChatPreparation()
+        let first = String(repeating: "a", count: mib)
+        let second = String(repeating: "b", count: mib)
+        let large = String(repeating: "c", count: 2 * mib + 1)
+        func message(_ id: String, _ text: String) -> TranscriptEvent { TranscriptEvent(id: id, text: text) }
+        let page = prepared.prepare([message("a", first), message("b", second), message("c", large), message("d", first)])
+        let peak = prepared.byteCount
+        precondition(peak == 4 * mib && page[0].prepared === page[3].prepared)
+        let other = prepared.prepare([message("a", "é"), message("b", second)])
+        precondition(prepared.byteCount == 2 * mib + 4)
+        print("Prepared payload bytes before and after eviction", peak, prepared.byteCount)
+        let active = ChatHistory()
+        active.replace(TranscriptPage(events: other))
+        precondition(active.items[0].markdown === other[0].prepared)
+        active.reconcile(TranscriptPage(events: page))
+        for (item, event) in zip(active.items, page) {
+            precondition(item.markdown === event.prepared && item.event.prepared == nil)
+            precondition(item.document.blocks == [.paragraph(event.text!)])
+            precondition(item.payloadBytes == 1 + 2 * event.text!.utf8.count)
+        }
+        let pressure = prepared.prepare([message("x", first), message("y", second), message("z", "third"), message("w", first)])
+        precondition(pressure[0].prepared === pressure[3].prepared && prepared.byteCount <= ChatPreparation.byteLimit)
+        active.browse()
+        active.reconcile(TranscriptPage(events: [pressure[0]]))
+        active.follow()
+        precondition(active.items.last?.markdown === pressure[0].prepared)
+        active.browse()
+        active.apply(prepared.prepare([message("pending", first)]))
+        precondition(active.deferredBytes == 7 + 2 * mib)
+        active.apply([message("pending", "new")])
+        precondition(active.deferredBytes == 10)
+        var oversizedEvent = page[2]
+        oversizedEvent.id = "oversize"
+        active.apply([oversizedEvent])
+        precondition(active.needsLatest && active.deferredBytes == 0)
+        let diff = ChatItem(TranscriptEvent(id: "d", tool: TranscriptTool(result: .init(diff: "é\nx"))))
+        precondition(diff.payloadBytes == 8)
+        diff.update(TranscriptEvent(id: "d", text: "ok", tool: TranscriptTool(result: .init(diff: "a"))))
+        precondition(diff.payloadBytes == 7)
+    }
+
     @MainActor static func opaqueCursors() async throws {
         func events(_ prefix: String, _ count: Int) -> [TranscriptEvent] { (0..<count).map { TranscriptEvent(id: "\(prefix)-\($0)", kind: "assistant", text: "Row \($0)") } }
         let history = ChatHistory()
@@ -130,6 +223,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
     }
 
     @MainActor static func main() async throws {
+        payloadBudgets()
         incrementalMarkdown()
         rowInvalidation()
         let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
@@ -252,7 +346,12 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let preparing = Transcript(path: costly.path, target: TermTarget(host: "studio", target: "planner", title: "planner"), prepare: { probe.prepare($0) }) { lines in
             for line in lines {
                 if case .event(let event) = line { costlyFrames.append(event.id) }
-                if case .page(let page) = line { costlyFrames.append("page-\(page.events?.count ?? 0)") }
+                if case .page(let page) = line {
+                    let received = ChatHistory()
+                    received.replace(page)
+                    precondition(received.items.first?.markdown === page.events?.first?.prepared)
+                    costlyFrames.append("page-\(page.events?.count ?? 0)")
+                }
             }
         }
         preparing.start()
