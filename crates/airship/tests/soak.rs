@@ -209,3 +209,63 @@ fn service_memory_and_job_count_stay_bounded_under_watch_load()
     let _ = reader.join();
     Ok(())
 }
+
+#[test]
+fn closed_output_releases_local_and_routed_watches() -> Result<(), Box<dyn std::error::Error>> {
+    let mut fixture = Fixture::start("watch-close", "250")?;
+    let before = fixture.gauges().ok_or("missing initial gauges")?;
+    let connections = before["connections"]
+        .as_u64()
+        .ok_or("missing connection count")?;
+    let mut watchers = Vec::new();
+    for host in ["local", "all"] {
+        let index = fixture.spawn(
+            &[
+                "status",
+                "--host",
+                host,
+                "--watch",
+                "--interval",
+                "2",
+                "--json",
+            ],
+            Stdio::piped(),
+        )?;
+        watchers.push(index);
+    }
+    let started = Instant::now();
+    loop {
+        let gauges = fixture.gauges().ok_or("service stopped answering")?;
+        if gauges["status_watchers"] == 1
+            && gauges["connections"]
+                .as_u64()
+                .is_some_and(|n| n >= connections + 2)
+        {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(5), "{gauges}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for index in &watchers {
+        drop(fixture.children[*index].stdout.take());
+    }
+    let closed = Instant::now();
+    loop {
+        let mut exited = true;
+        for index in &watchers {
+            match fixture.children[*index].try_wait()? {
+                Some(status) => assert!(status.success(), "watch exited with {status}"),
+                None => exited = false,
+            }
+        }
+        let gauges = fixture.gauges().ok_or("service stopped answering")?;
+        if exited
+            && gauges["connections"] == before["connections"]
+            && gauges["status_watchers"] == before["status_watchers"]
+        {
+            return Ok(());
+        }
+        assert!(closed.elapsed() < Duration::from_secs(6), "{gauges}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
