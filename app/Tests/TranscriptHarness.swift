@@ -19,6 +19,80 @@ final class PreparationHeartbeat: @unchecked Sendable {
     }
 }
 @main struct TranscriptHarness {
+    @MainActor static func payloadBudgets() {
+        let mib = 1_048_576
+        func tool(_ id: String, bytes: Int) -> TranscriptEvent {
+            let result = TranscriptTool.Result(text: String(repeating: "x", count: bytes - id.utf8.count - 4))
+            return TranscriptEvent(id: id, kind: "tool", tool: TranscriptTool(result: result))
+        }
+        func history(_ bytes: Int) -> ChatHistory {
+            let history = ChatHistory()
+            history.replace(TranscriptPage(session_id: "chat", events: [tool("active", bytes: bytes)], before: "opaque"))
+            precondition(history.byteCount == bytes)
+            return history
+        }
+        let browsing = history(9 * mib)
+        browsing.browse()
+        browsing.apply([tool("a", bytes: 2 * mib), tool("b", bytes: 2 * mib)])
+        precondition(browsing.pending == 2 && browsing.deferredBytes == 4 * mib && !browsing.needsLatest)
+        browsing.apply([tool("b", bytes: mib)])
+        precondition(browsing.pending == 2 && browsing.deferredBytes == 3 * mib)
+        browsing.apply([tool("b", bytes: 3 * mib)])
+        precondition(browsing.pending == 1 && browsing.deferredBytes == 3 * mib && browsing.needsLatest)
+        browsing.follow()
+        precondition(browsing.browsing && browsing.items.count == 1 && browsing.earlierArguments == ["--before", "opaque"])
+        precondition(browsing.byteCount == 12 * mib)
+
+        var cache = InactiveChatCache()
+        cache.retain(history(4 * mib), for: "old")
+        cache.retain(browsing, for: "reading")
+        let full = cache.byteCount
+        precondition(full == 16 * mib)
+        cache.retain(history(mib), for: "new")
+        precondition(cache.take("old") == nil && cache.byteCount == 13 * mib)
+        let oversized = history(17 * mib)
+        cache.retain(oversized, for: "huge")
+        precondition(cache.take("huge") == nil && cache.byteCount == 13 * mib)
+        precondition(oversized.items.first?.event.tool?.result?.text?.utf8.count == 17 * mib - 10)
+        print("Inactive payload bytes before and after eviction", full, cache.byteCount, "including deferred", browsing.deferredBytes)
+        precondition(cache.take("reading") === browsing && cache.byteCount == mib)
+        browsing.resume()
+        browsing.reconcile(TranscriptPage(session_id: "chat", events: [tool("latest", bytes: 5 * mib)]))
+        precondition(!browsing.browsing && !browsing.needsLatest && browsing.deferredBytes == 0)
+        precondition(browsing.items.first?.id == "latest" && browsing.byteCount == 5 * mib)
+        browsing.browse()
+        browsing.apply([tool("huge", bytes: 5 * mib)])
+        precondition(browsing.pending == 0 && browsing.needsLatest && browsing.deferredBytes == 0)
+        browsing.apply([tool("small", bytes: mib)])
+        browsing.reset()
+        precondition(browsing.byteCount == 0 && !browsing.needsLatest)
+        browsing.browse()
+        browsing.apply([tool("small", bytes: mib)])
+        browsing.follow()
+        precondition(browsing.byteCount == mib && browsing.deferredBytes == 0 && browsing.items.count == 1)
+
+        let prepared = ChatPreparation()
+        let first = String(repeating: "a", count: mib)
+        let second = String(repeating: "b", count: mib)
+        let large = String(repeating: "c", count: 2 * mib + 1)
+        func message(_ text: String) -> TranscriptEvent { TranscriptEvent(id: "message", text: text) }
+        prepared.prepare([message(first), message(second), message(second)])
+        let peak = prepared.byteCount
+        precondition(peak == 4 * mib)
+        prepared.prepare([message(large)])
+        precondition(prepared.take(large) == nil && prepared.byteCount == peak)
+        prepared.prepare([message("é")])
+        precondition(prepared.take(first) == nil && prepared.byteCount == 2 * mib + 4)
+        print("Prepared payload bytes before and after eviction", peak, prepared.byteCount)
+        precondition(prepared.take(second)?.blocks == [.paragraph(second)])
+        precondition(prepared.take("é") != nil && prepared.byteCount == 0)
+        let active = ChatItem(message(large))
+        precondition(active.event.text == large && active.document.blocks == [.paragraph(large)])
+        precondition(active.payloadBytes == 7 + 2 * large.utf8.count)
+        let diff = ChatItem(TranscriptEvent(id: "d", tool: TranscriptTool(result: .init(diff: "é\nx"))))
+        precondition(diff.payloadBytes == 8)
+    }
+
     @MainActor static func opaqueCursors() async throws {
         func events(_ prefix: String, _ count: Int) -> [TranscriptEvent] { (0..<count).map { TranscriptEvent(id: "\(prefix)-\($0)", kind: "assistant", text: "Row \($0)") } }
         let history = ChatHistory()
@@ -130,6 +204,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
     }
 
     @MainActor static func main() async throws {
+        payloadBudgets()
         incrementalMarkdown()
         rowInvalidation()
         let data = try Data(contentsOf: URL(fileURLWithPath: CommandLine.arguments[1]))
