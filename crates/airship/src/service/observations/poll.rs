@@ -161,6 +161,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     }
     previous["started"] = json!(unit.started);
     previous["session_id"] = json!(unit.session_id);
+    let position = reader.read_position();
     let fault_home = service.home.clone();
     let result = tokio::task::spawn_blocking(move || -> Result<_, ErrorRecord> {
         let mut terminal = terminal
@@ -250,6 +251,17 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 next: 0,
                 verification: None,
             });
+        let continuing = |reader| {
+            Sample::Current((
+                reader,
+                deferred(&saved, &previous, adapter, &frame),
+                pane.exit_status,
+                pane.dead,
+                None,
+                activity_at,
+            ))
+        };
+        let resuming_read = pending.tree_ready && pending.next == pending.processes.len();
         if running && !pending.tree_ready {
             let process = &root
                 .as_ref()
@@ -265,24 +277,10 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         .lock()
                         .map_err(|_| error("internal", "discovery state unavailable"))? =
                         Some(pending);
-                    return Ok(Sample::Current((
-                        reader,
-                        deferred(&saved, &previous, adapter, &frame),
-                        pane.exit_status,
-                        pane.dead,
-                        None,
-                        activity_at,
-                    )));
+                    return Ok(continuing(reader));
                 }
                 Err(_) => {
-                    return Ok(Sample::Current((
-                        reader,
-                        deferred(&saved, &previous, adapter, &frame),
-                        pane.exit_status,
-                        pane.dead,
-                        None,
-                        activity_at,
-                    )));
+                    return Ok(continuing(reader));
                 }
             }
         }
@@ -297,7 +295,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 ));
             }
             return Ok(Sample::retry(
-                Some(reader),
+                reader,
                 pending,
                 "runtime file observation unavailable",
             ));
@@ -309,14 +307,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         .lock()
                         .map_err(|_| error("internal", "discovery state unavailable"))? =
                         Some(pending);
-                    return Ok(Sample::Current((
-                        reader,
-                        deferred(&saved, &previous, adapter, &frame),
-                        pane.exit_status,
-                        pane.dead,
-                        None,
-                        activity_at,
-                    )));
+                    return Ok(continuing(reader));
                 }
                 let process = &pending.processes[pending.next];
                 let paths =
@@ -337,7 +328,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                         }
                         Err(_) => {
                             return Ok(Sample::retry(
-                                Some(reader),
+                                reader,
                                 pending,
                                 "runtime file observation unavailable",
                             ));
@@ -356,32 +347,13 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                     ));
                 }
             }
-            if !budget.available() && pending.verification.is_none() {
-                *discovery
-                    .lock()
-                    .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
-                return Ok(Sample::Current((
-                    reader,
-                    deferred(&saved, &previous, adapter, &frame),
-                    pane.exit_status,
-                    pane.dead,
-                    None,
-                    activity_at,
-                )));
-            }
         }
         let processes = pending.processes.clone();
         let opened = std::mem::take(&mut pending.opened);
         let verified_turn = pending
             .verification
             .take()
-            .filter(|verification| {
-                file_stamp(Path::new(&verification.path)) == Some(verification.stamp)
-                    && verification.frame == frame
-                    && verification.activity_at == activity_at
-                    && !verification.opened.is_empty()
-                    && verification.opened.iter().all(|file| opened.contains(file))
-            })
+            .filter(|verification| verification.matches(&frame, activity_at, &opened))
             .map(|verification| verification.turn);
         let already_verified = verified_turn.is_some();
         if !already_verified && !budget.available() {
@@ -431,11 +403,9 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                     "runtime transcript changed",
                 )
             })?;
-            let files = opened
-                .iter()
-                .filter(|opened| opened.path == Path::new(&path))
-                .cloned()
-                .collect();
+            if position.is_some() && stamp.2 != turn.offset {
+                return Ok(continuing(reader));
+            }
             let settled = settled(&previous, &turn);
             pending.next = 0;
             pending.tree_ready = false;
@@ -443,7 +413,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 turn,
                 path,
                 stamp,
-                opened: files,
+                opened,
                 frame: frame.clone(),
                 activity_at,
             });
@@ -453,14 +423,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             if settled {
                 return Ok(Sample::Verifying(reader));
             }
-            return Ok(Sample::Current((
-                reader,
-                deferred(&saved, &previous, adapter, &frame),
-                pane.exit_status,
-                pane.dead,
-                None,
-                activity_at,
-            )));
+            return Ok(continuing(reader));
         }
         if adapter.requires_open_files()
             && let Some(path) = turn.observation.transcript.as_deref()
@@ -484,7 +447,24 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
             pending.next = 0;
             pending.tree_ready = false;
             pending.verification = None;
-            return Ok(Sample::retry(None, pending, "runtime observation changed"));
+            return Ok(Sample::retry(
+                reader,
+                pending,
+                "runtime observation changed",
+            ));
+        }
+        if !resuming_read
+            && turn.continuation
+            && turn.source_present
+            && !turn.reset
+            && !budget.available()
+            && position.is_some()
+            && position == reader.read_position()
+        {
+            pending.opened = opened;
+            *discovery
+                .lock()
+                .map_err(|_| error("internal", "discovery state unavailable"))? = Some(pending);
         }
         let binding = if !transcript_bound && running && turn.complete {
             turn.observation
@@ -528,9 +508,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         }
         Ok(Sample::Retry(retry)) => {
             let (reader, pending, failure) = *retry;
-            if let Some(reader) = reader {
-                readers.insert(unit.launch_id.clone(), reader);
-            }
+            readers.insert(unit.launch_id.clone(), reader);
             *context
                 .observers
                 .discovery
@@ -658,7 +636,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 .map_err(storage_error)?;
         turn.reset = true;
     }
-    if turn.reset {
+    if turn.reset
+        || turn.complete
+            && turn.history_seen
+            && turn.retained.is_some()
+            && projection.data["degraded"] == observations::TRANSCRIPT_STORE_BOUND
+    {
         projection.data["degraded"] = Value::Null;
     }
     if let Some(diagnostic) = turn.diagnostic.as_ref().filter(|diagnostic| {
@@ -750,6 +733,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     )
     .await;
     let progressed = matches!(&committed, Ok(Reply::Committed { changed: true, .. }));
+    let advanced = turn.continuation && reader.read_position() > position;
     let followup = reader.needs_followup();
     readers.insert(unit.launch_id.clone(), reader);
     if let Err(failure) = committed {
@@ -791,7 +775,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         files.followup(
             &unit.launch_id,
             followup || turn.continuation || turn.reconciliation,
-            progressed,
+            progressed || advanced,
         );
     }
     context.observers.changed.notify_one();

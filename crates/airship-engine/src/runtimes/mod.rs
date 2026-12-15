@@ -353,5 +353,14 @@ pub enum Reader {
     },
 }
 
+impl Reader {
+    pub fn read_position(&self) -> Option<(u64, u64)> {
+        match self {
+            Self::Codex { reader, .. } => Some(reader.progress()),
+            _ => None,
+        }
+    }
+}
+
 #[cfg(test)]
 mod budget_tests;

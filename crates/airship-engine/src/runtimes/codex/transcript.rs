@@ -1,3 +1,5 @@
+mod verification;
+
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::{File, Metadata};
 use std::io::{Read, Seek, SeekFrom};
@@ -30,6 +32,7 @@ pub struct Batch {
 pub struct Parser {
     sid: String,
     full: bool,
+    rolling: bool,
     events: VecDeque<TranscriptEvent>,
     calls: BTreeMap<String, TranscriptEvent>,
     retained_bytes: usize,
@@ -45,6 +48,7 @@ impl Parser {
         Self {
             sid: sid.into(),
             full: false,
+            rolling: false,
             events: VecDeque::new(),
             calls: BTreeMap::new(),
             retained_bytes: 0,
@@ -138,8 +142,14 @@ impl Parser {
         {
             if let Some(old) = self.events.pop_front() {
                 self.retained_bytes = self.retained_bytes.saturating_sub(event_size(&old));
+                let pending = self.calls.len();
                 self.calls.retain(|_, v| v.id != old.id);
-                self.reconcile = true;
+                self.reconcile |= !self.rolling
+                    || self.calls.len() != pending
+                    || old
+                        .tool
+                        .as_ref()
+                        .is_some_and(|tool| tool["status"] == "running");
             } else {
                 break;
             }
@@ -878,6 +888,12 @@ impl Reader {
             current: false,
         }
     }
+    pub(crate) fn observing(sid: &str) -> Self {
+        let mut reader = Self::new(sid);
+        reader.parser.rolling = true;
+        reader
+    }
+
     fn consume(&mut self, bytes: &[u8], batch: &mut Batch) {
         self.digest.update(bytes);
         for byte in bytes {
@@ -1047,38 +1063,22 @@ impl Reader {
                 })
                 || self.path.as_deref().is_some_and(|p| p != path);
             if !reset && self.cursor > 0 && self.stamp.as_ref() != Some(&stamp) {
-                if self
-                    .verification
-                    .as_ref()
-                    .is_none_or(|(target, _, _)| target != &stamp)
-                {
-                    self.verification = Some((stamp.clone(), 0, Sha256::new()));
-                }
-                if let Some((_, offset, digest)) = self.verification.as_mut() {
-                    file.seek(SeekFrom::Start(*offset))?;
-                    let mut chunk = [0; 8192];
-                    while *offset < self.cursor && budget.available() {
-                        let take = chunk
-                            .len()
-                            .min(budget.remaining())
-                            .min((self.cursor - *offset) as usize);
-                        file.read_exact(&mut chunk[..take])?;
-                        digest.update(&chunk[..take]);
-                        *offset += take as u64;
-                        batch.bytes_read += take;
-                        budget.consume(take);
-                    }
-                    if *offset < self.cursor {
-                        batch.pending = true;
-                        batch.reconcile = true;
-                        return Ok(());
-                    }
-                    reset = digest.clone().finalize() != self.digest.clone().finalize();
-                }
-                self.verification = None;
+                let Some(matches) = self.verify_prefix(&mut file, &stamp, budget, &mut batch)?
+                else {
+                    batch.pending = true;
+                    batch.reconcile = true;
+                    batch
+                        .diagnostics
+                        .push("rollout prefix verification pending".into());
+                    return Ok(());
+                };
+                reset = !matches;
             }
             if reset {
-                self.parser = Parser::new(&self.parser.sid);
+                self.parser = Parser {
+                    rolling: self.parser.rolling,
+                    ..Parser::new(&self.parser.sid)
+                };
                 self.cursor = 0;
                 self.offset = 0;
                 self.partial.clear();

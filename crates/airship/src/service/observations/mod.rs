@@ -473,11 +473,11 @@ struct Discovery {
 enum Sample<T> {
     Current(T),
     Verifying(Reader),
-    Retry(Box<(Option<Reader>, Discovery, ErrorRecord)>),
+    Retry(Box<(Reader, Discovery, ErrorRecord)>),
 }
 
 impl<T> Sample<T> {
-    fn retry(reader: Option<Reader>, pending: Discovery, reason: &str) -> Self {
+    fn retry(reader: Reader, pending: Discovery, reason: &str) -> Self {
         Self::Retry(Box::new((
             reader,
             pending,
@@ -510,13 +510,33 @@ impl Discovery {
 struct Verification {
     turn: airship_engine::runtimes::ReadTurn,
     path: String,
-    stamp: (u64, u64, u64, i64, i64, i64, i64),
+    stamp: FileStamp,
     opened: Vec<airship_engine::runtimes::OpenFile>,
     frame: String,
     activity_at: u64,
 }
 
-fn file_stamp(path: &Path) -> Option<(u64, u64, u64, i64, i64, i64, i64)> {
+impl Verification {
+    fn matches(
+        &self,
+        frame: &str,
+        activity_at: u64,
+        opened: &[airship_engine::runtimes::OpenFile],
+    ) -> bool {
+        self.frame == frame
+            && self.activity_at == activity_at
+            && self
+                .opened
+                .iter()
+                .any(|file| file.path == Path::new(&self.path))
+            && (self.opened == opened
+                || self.opened.iter().all(|file| opened.contains(file))
+                    && opened.iter().all(|file| self.opened.contains(file)))
+            && file_stamp(Path::new(&self.path)) == Some(self.stamp)
+    }
+}
+
+fn file_stamp(path: &Path) -> Option<FileStamp> {
     use std::os::unix::fs::MetadataExt;
     let metadata = std::fs::metadata(path).ok()?;
     Some((
@@ -585,6 +605,9 @@ fn deferred(
         observation.activity = "needs_you".into();
         observation.reason = blocked.text.clone();
         observation.turn_active = Some(false);
+    } else if observation.turn_active == Some(true) {
+        observation.activity = "working".into();
+        observation.reason.clear();
     }
     airship_engine::runtimes::ReadTurn {
         title: None,

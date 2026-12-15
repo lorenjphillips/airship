@@ -244,6 +244,15 @@ fn discovery_continuation_observes_current_screen() -> Result<(), Box<dyn std::e
     let cleared = deferred(&unit, &state, ReadAdapter::Claude, "❯ ");
     assert!(cleared.observation.blocked.is_none());
     assert_eq!(cleared.observation.activity, "unknown");
+    let working = deferred(
+        &unit,
+        &state,
+        ReadAdapter::Codex,
+        "• Working (esc to interrupt)\n❯ ",
+    );
+    assert_eq!(working.observation.activity, "working");
+    assert_eq!(working.observation.turn_active, Some(true));
+    assert!(working.continuation && !working.complete && !working.first_input_ready);
     Ok(())
 }
 
@@ -500,6 +509,25 @@ fn codex_discovery_resumes_after_verification_budget_expires()
         assert_eq!(turn.observation.activity, "idle");
         assert_eq!(turn.observation.session_id.as_deref(), Some(session));
         assert_eq!(turn.observation.transcript.as_deref(), path.to_str());
+        let verification = Verification {
+            turn,
+            path: path.display().to_string(),
+            stamp: file_stamp(&path).ok_or("missing stamp")?,
+            opened: resumed.opened.clone(),
+            frame: "❯ ".into(),
+            activity_at: 1,
+        };
+        assert!(verification.matches("❯ ", 1, &resumed.opened));
+        assert!(!verification.matches("❯ draft", 1, &resumed.opened));
+        assert!(!verification.matches("❯ ", 2, &resumed.opened));
+        assert!(!verification.matches("❯ ", 1, &[]));
+        let other = OpenFile {
+            path: directory.join("rollout-11111111-2222-3333-4444-555555555555.jsonl"),
+            ..resumed.opened[0].clone()
+        };
+        assert!(!verification.matches("❯ ", 1, &[resumed.opened[0].clone(), other]));
+        std::fs::write(&path, b"changed")?;
+        assert!(!verification.matches("❯ ", 1, &resumed.opened));
         Ok(())
     })();
     std::fs::remove_dir_all(&root)?;

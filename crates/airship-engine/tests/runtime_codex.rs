@@ -1073,3 +1073,270 @@ fn codex_completed_items_carry_diffs_searches_and_images() {
         );
     }
 }
+
+struct ObservedRollout {
+    root: Scratch,
+    processes: [airship_engine::host::process::ProcessIdentity; 1],
+    opened: [runtimes::OpenFile; 1],
+    state: Value,
+}
+
+impl ObservedRollout {
+    fn new() -> Result<Self> {
+        use airship_engine::host::process::{NativeStartIdentity, ProcessIdentity};
+        let root = Scratch::new()?;
+        let process = ProcessIdentity {
+            pid: 900001,
+            uid: 501,
+            boot_id: "fixture".into(),
+            start: NativeStartIdentity::LinuxTicks(123),
+        };
+        let directory = root.0.join("sessions");
+        fs::create_dir(&directory)?;
+        let path = directory.join(format!("rollout-{SID}.jsonl"));
+        write_records(&path, &[meta(SID, &root.0)])?;
+        let identity = codex::session::FileIdentity::at(&path)?;
+        let opened = [runtimes::OpenFile {
+            process: process.clone(),
+            path,
+            device: identity.device,
+            inode: identity.inode,
+        }];
+        Ok(Self {
+            root,
+            processes: [process],
+            opened,
+            state: json!({"session_id":SID}),
+        })
+    }
+
+    fn input(&self) -> runtimes::ReadInput<'_> {
+        runtimes::ReadInput {
+            config: &self.root.0,
+            cwd: &self.root.0,
+            launch: "fixture-launch",
+            pane: "%1",
+            pane_pid: self.processes[0].pid,
+            processes: &self.processes,
+            opened: &self.opened,
+            expected_session: Some(SID),
+            frame: "❯ ",
+            running: true,
+            recent: true,
+            now: 1000,
+            state: &self.state,
+        }
+    }
+
+    fn append(&self) -> Result<fs::File> {
+        Ok(fs::OpenOptions::new()
+            .append(true)
+            .open(&self.opened[0].path)?)
+    }
+}
+
+fn budget(bytes: usize) -> runtimes::ReadBudget {
+    runtimes::ReadBudget::new(bytes, std::time::Duration::from_millis(10))
+}
+
+fn assert_pending(turn: &runtimes::ReadTurn) {
+    assert!(!turn.complete && turn.continuation && !turn.first_input_ready);
+    assert!(turn.retained.is_none() && turn.tokens.is_none() && turn.window.is_none());
+    assert_eq!(
+        airship_engine::delivery::ready(true, "live", turn.complete, &turn.observation),
+        "busy"
+    );
+}
+
+#[test]
+fn codex_observation_survives_interrupted_discovery() -> Result {
+    let rollout = ObservedRollout::new()?;
+    let mut file = rollout.append()?;
+    for i in 0..64 {
+        writeln!(file, "{}", message(i, &"p".repeat(1024)))?;
+    }
+    let mut reader = runtimes::ReadAdapter::Codex.reader(Some(SID));
+    let mut input = rollout.input();
+    let partial = reader.poll_with_budget(&input, &mut budget(16384));
+    assert_pending(&partial);
+    assert!(partial.offset > 0);
+    let interrupted = reader.poll_with_budget(&input, &mut budget(1));
+    assert_pending(&interrupted);
+    assert_eq!(interrupted.offset, partial.offset);
+    assert!(interrupted.observation.session_id.is_none());
+    let resumed = reader.poll_with_budget(&input, &mut budget(16384));
+    assert_pending(&resumed);
+    assert!(
+        resumed.offset > partial.offset,
+        "discovery discarded the parsed prefix"
+    );
+    input.expected_session = Some("11111111-2222-3333-4444-555555555555");
+    let mismatch = reader.poll(&input);
+    assert!(!mismatch.complete && !mismatch.first_input_ready);
+    assert!(mismatch.input_error.is_some() && mismatch.observation.session_id.is_none());
+    Ok(())
+}
+
+#[test]
+fn codex_observation_growing_prefix_requires_a_stable_verification() -> Result {
+    let rollout = ObservedRollout::new()?;
+    let mut file = rollout.append()?;
+    writeln!(file, "{}", message(0, "original"))?;
+    for i in 1..65 {
+        writeln!(file, "{}", message(i, &"p".repeat(1024)))?;
+    }
+    let mut reader = runtimes::ReadAdapter::Codex.reader(Some(SID));
+    let mut input = rollout.input();
+    let mut initial = reader.poll(&input);
+    for _ in 0..32 {
+        if initial.complete {
+            break;
+        }
+        initial = reader.poll(&input);
+    }
+    assert!(initial.complete);
+    input.frame = "• Working (esc to interrupt)\n❯ ";
+    let mut consumed = 0;
+    for i in 65..85 {
+        writeln!(file, "{}", message(i, "appended"))?;
+        let mut limit = budget(16384);
+        let turn = reader.poll_with_budget(&input, &mut limit);
+        consumed += 16384 - limit.remaining();
+        assert_pending(&turn);
+        assert!(!turn.reset && turn.input_error.is_none());
+        assert!(turn.events.is_empty());
+        assert_eq!(turn.observation.activity, "working");
+        assert_eq!(turn.observation.session_id.as_deref(), Some(SID));
+    }
+    assert!(
+        consumed < 20 * 8192 + 32768,
+        "reread {consumed} bytes during growth"
+    );
+    for _ in 0..3 {
+        let position = reader.read_position();
+        let next = reader.poll_with_budget(&input, &mut budget(16384));
+        assert_pending(&next);
+        assert_eq!(next.offset, initial.offset);
+        assert!(reader.read_position() > position);
+    }
+    let path = &rollout.opened[0].path;
+    let replacement = fs::read_to_string(path)?.replace("original", "modified");
+    fs::write(path, replacement)?;
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"task_complete"}})
+    )?;
+    input.frame = "❯ ";
+    let mut reset = false;
+    for _ in 0..64 {
+        let turn = reader.poll_with_budget(&input, &mut budget(16384));
+        reset |= turn.reset;
+        if turn.complete {
+            assert!(reset);
+            assert!(turn.events.iter().any(|event| event.text == "modified"));
+            assert!(!turn.events.iter().any(|event| event.text == "original"));
+            assert_eq!(turn.offset, file.metadata()?.len());
+            assert_eq!(
+                airship_engine::delivery::ready(true, "live", turn.complete, &turn.observation),
+                ""
+            );
+            return Ok(());
+        }
+        assert!(!turn.first_input_ready);
+    }
+    Err("stable rollout never verified".into())
+}
+
+#[test]
+fn codex_observation_retains_a_bounded_tail_after_long_history() -> Result {
+    let rollout = ObservedRollout::new()?;
+    let mut file = rollout.append()?;
+    let text = "p".repeat(4096);
+    for i in 0..1100 {
+        writeln!(file, "{}", message(i, &text))?;
+    }
+    writeln!(file, "{}", message(1100, "latest reply"))?;
+    writeln!(
+        file,
+        "{}",
+        json!({"type":"event_msg","payload":{"type":"task_complete"}})
+    )?;
+    let mut reader = runtimes::ReadAdapter::Codex.reader(Some(SID));
+    let input = rollout.input();
+    let mut stored = std::collections::BTreeMap::new();
+    for _ in 0..512 {
+        let turn = reader.poll_with_budget(&input, &mut budget(65536));
+        assert!(!turn.first_input_ready && turn.history_seen);
+        assert!(turn.input_error.is_none(), "{:?}", turn.input_error);
+        for event in &turn.events {
+            stored.insert(event.id.clone(), serde_json::to_vec(event)?.len());
+        }
+        if let Some(ids) = &turn.retained {
+            stored.retain(|id, _| ids.contains(id));
+        }
+        assert!(stored.len() <= transcript::EVENT_LIMIT);
+        assert!(stored.values().sum::<usize>() <= transcript::RETAIN_LIMIT);
+        if turn.complete {
+            assert_eq!(turn.observation.session_id.as_deref(), Some(SID));
+            assert_eq!(turn.observation.last_message, "latest reply");
+            assert_eq!(turn.offset, file.metadata()?.len());
+            assert_eq!(
+                airship_engine::delivery::ready(true, "live", turn.complete, &turn.observation),
+                ""
+            );
+            assert!(runtimes::ReadAdapter::Codex.ready(&turn.observation, input.state));
+            assert!(
+                turn.events
+                    .last()
+                    .is_some_and(|event| event.text == "latest reply")
+            );
+            return Ok(());
+        }
+        assert_pending(&turn);
+    }
+    Err("long rollout never settled".into())
+}
+
+#[test]
+fn codex_observation_eviction_cannot_hide_a_running_tool() -> Result {
+    for running in [false, true] {
+        let rollout = ObservedRollout::new()?;
+        let mut file = rollout.append()?;
+        if running {
+            writeln!(file, "{}", script_call("unfinished", "synthetic"))?;
+        }
+        for i in 0..=transcript::EVENT_LIMIT {
+            writeln!(file, "{}", message(i, "reply"))?;
+        }
+        writeln!(
+            file,
+            "{}",
+            json!({"type":"event_msg","payload":{"type":"task_complete"}})
+        )?;
+        let mut reader = runtimes::ReadAdapter::Codex.reader(Some(SID));
+        let input = rollout.input();
+        let mut turn = reader.poll(&input);
+        for _ in 0..64 {
+            if !turn.continuation {
+                break;
+            }
+            assert_pending(&turn);
+            turn = reader.poll(&input);
+        }
+        assert!(!turn.first_input_ready);
+        assert_eq!(turn.offset, file.metadata()?.len());
+        assert_eq!(turn.complete, !running);
+        assert_eq!(turn.input_error.is_some(), running);
+        if running {
+            assert!(turn.reconciliation && turn.retained.is_none());
+            assert_eq!(
+                airship_engine::delivery::ready(true, "live", turn.complete, &turn.observation),
+                "busy"
+            );
+        } else {
+            assert_eq!(turn.events.len(), transcript::EVENT_LIMIT);
+        }
+    }
+    Ok(())
+}

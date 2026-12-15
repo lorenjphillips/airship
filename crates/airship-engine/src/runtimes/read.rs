@@ -112,7 +112,9 @@ impl ReadAdapter {
                 source: None,
             },
             Self::Codex => Reader::Codex {
-                reader: Box::new(codex::transcript::Reader::new(session.unwrap_or_default())),
+                reader: Box::new(codex::transcript::Reader::observing(
+                    session.unwrap_or_default(),
+                )),
                 path: None,
             },
         }
@@ -317,6 +319,10 @@ impl Reader {
             turn.observation.ctx_tokens = None;
             turn.window = None;
             turn.tokens = None;
+            if matches!(self, Self::Codex { .. }) {
+                turn.first_input_ready = false;
+                turn.events.clear();
+            }
             turn.retained = None;
             turn.diagnostic
                 .get_or_insert_with(|| "observation budget exhausted".into());
@@ -554,9 +560,11 @@ impl Reader {
                         .opened
                         .iter()
                         .any(|file| file.path.starts_with(input.config.join("sessions")));
+                let discovering =
+                    selected.is_none() && identity_error.is_none() && !budget.available();
                 let selected_path = selected.as_ref().map(|selection| selection.path.clone());
-                if selected_path.as_ref() != path.as_ref() {
-                    **reader = codex::transcript::Reader::new(
+                if !discovering && selected_path.as_ref() != path.as_ref() {
+                    **reader = codex::transcript::Reader::observing(
                         selected
                             .as_ref()
                             .map(|selection| selection.session_id.as_str())
@@ -567,7 +575,7 @@ impl Reader {
                 let batch = selected
                     .as_ref()
                     .map(|selection| reader.read_with_budget(&selection.path, budget));
-                let offset = batch.as_ref().map_or(0, |batch| batch.offset);
+                let offset = reader.record_offset();
                 let bound = selected.as_ref().and_then(|selection| {
                     codex::session::BoundRollout::new(selection, &selection.binding, reader)
                 });
@@ -582,16 +590,15 @@ impl Reader {
                     },
                     input.state,
                 );
-                if bound.is_none()
-                    && input.expected_session.is_some()
-                    && observation.blocked.is_none()
-                {
-                    observation.activity = "unknown".into();
-                    observation.reason = if identity_error.is_some() {
-                        "Native conversation changed; the known session is retained. Restart returns to it; Close preserves queued work"
-                    } else {
-                        "Native conversation source unavailable; the runtime may have changed conversations. Restart resumes the known session; Close preserves queued work"
-                    }.into();
+                if bound.is_none() && input.expected_session.is_some() {
+                    reader.unbound_observation(
+                        &mut observation,
+                        input,
+                        selected.as_ref(),
+                        batch.as_ref(),
+                        discovering,
+                        identity_error.is_some(),
+                    );
                 }
                 let complete = bound.is_some()
                     && batch
@@ -616,10 +623,7 @@ impl Reader {
                         || input.expected_session.is_none()
                             && input.state["session_id"].is_null()
                             && selected.is_none()
-                            && !input
-                                .opened
-                                .iter()
-                                .any(|file| file.path.starts_with(input.config.join("sessions"))))
+                            && !source_present)
                     && ReadAdapter::Codex.first_input_ready(input.frame, &observation);
                 let reset = batch.as_ref().is_some_and(|batch| batch.reset);
                 let (events, continuation, reconciliation, diagnostic) = batch
@@ -636,22 +640,26 @@ impl Reader {
                     })
                     .unwrap_or((
                         Vec::new(),
-                        false,
-                        true,
-                        Some("verified open rollout unavailable".into()),
+                        discovering,
+                        !discovering,
+                        (!discovering).then(|| "verified open rollout unavailable".into()),
                     ));
                 let compressed = selected
                     .as_ref()
                     .is_some_and(|selection| selection.compressed);
-                let diagnostic = if selected
-                    .as_ref()
-                    .is_some_and(|selection| selection.compressed)
-                {
+                let diagnostic = if compressed {
                     Some(
                         "Compressed history unavailable: install zstd to read this session.".into(),
                     )
                 } else {
                     diagnostic
+                };
+                let events = if complete {
+                    reader.parser.snapshot()
+                } else if compressed {
+                    events
+                } else {
+                    Vec::new()
                 };
                 ReadTurn {
                     title: None,
@@ -666,19 +674,9 @@ impl Reader {
                     }),
                     history_seen: reader.parser.history_seen,
                     observation,
-                    events: if complete {
-                        reader.parser.snapshot()
-                    } else {
-                        events
-                    },
-                    retained: complete.then(|| {
-                        reader
-                            .parser
-                            .snapshot()
-                            .into_iter()
-                            .map(|event| event.id)
-                            .collect()
-                    }),
+                    retained: complete
+                        .then(|| events.iter().map(|event| event.id.clone()).collect()),
+                    events,
                     continuation,
                     complete,
                     reconciliation: reconciliation || compressed,

@@ -533,6 +533,9 @@ fn select_candidates(
         let mut remaining = budget.remaining();
         let meta = read_metadata(&path, &mut remaining);
         budget.consume(budget.remaining().saturating_sub(remaining));
+        if !budget.available() {
+            return Discovery::Unknown("rollout discovery budget: reconciliation required".into());
+        }
         let Some((meta, file)) = meta else {
             continue;
         };
@@ -682,5 +685,46 @@ impl BoundRollout {
     }
     pub fn for_pane(&self, current: &Binding) -> Option<(&super::RolloutState, &Path)> {
         (current == &self.binding).then_some((&self.state, self.path.as_path()))
+    }
+}
+
+impl super::transcript::Reader {
+    pub(crate) fn unbound_observation(
+        &self,
+        observation: &mut crate::runtimes::Observation,
+        input: &crate::runtimes::ReadInput<'_>,
+        selected: Option<&Selection>,
+        batch: Option<&super::transcript::Batch>,
+        discovering: bool,
+        mismatch: bool,
+    ) {
+        if observation.blocked.is_some() {
+            return;
+        }
+        observation.activity = "unknown".into();
+        if let Some(selection) = selected
+            && batch
+                .is_some_and(|batch| batch.pending || self.buffered_bytes() > 0 && !batch.reconcile)
+            && self.parser.state.session_id.as_deref() == input.expected_session
+            && !self.parser.reconcile
+            && !self.parser.usage.reconcile
+            && FileIdentity::at(&selection.path).as_ref().ok() == Some(&selection.file)
+        {
+            observation.session_id = Some(selection.session_id.clone());
+            observation.transcript = Some(selection.path.display().to_string());
+        }
+        if discovering || observation.session_id.is_some() {
+            if super::screen::busy(input.frame) {
+                observation.activity = "working".into();
+                observation.turn_active = Some(true);
+                observation.reason.clear();
+            } else {
+                observation.reason = "Verifying native conversation".into();
+            }
+        } else if mismatch {
+            observation.reason = "Native conversation changed; the known session is retained. Restart returns to it; Close preserves queued work".into();
+        } else {
+            observation.reason = "Native conversation source unavailable; the runtime may have changed conversations. Restart resumes the known session; Close preserves queued work".into();
+        }
     }
 }
