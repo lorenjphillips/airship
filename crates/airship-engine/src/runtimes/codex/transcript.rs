@@ -1,7 +1,9 @@
+mod verification;
+
+use crate::runtimes::SourceStamp as Stamp;
 use std::collections::{BTreeMap, VecDeque};
-use std::fs::{File, Metadata};
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
-use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -30,6 +32,7 @@ pub struct Batch {
 pub struct Parser {
     sid: String,
     full: bool,
+    rolling: bool,
     events: VecDeque<TranscriptEvent>,
     calls: BTreeMap<String, TranscriptEvent>,
     retained_bytes: usize,
@@ -45,6 +48,7 @@ impl Parser {
         Self {
             sid: sid.into(),
             full: false,
+            rolling: false,
             events: VecDeque::new(),
             calls: BTreeMap::new(),
             retained_bytes: 0,
@@ -138,8 +142,14 @@ impl Parser {
         {
             if let Some(old) = self.events.pop_front() {
                 self.retained_bytes = self.retained_bytes.saturating_sub(event_size(&old));
+                let pending = self.calls.len();
                 self.calls.retain(|_, v| v.id != old.id);
-                self.reconcile = true;
+                self.reconcile |= !self.rolling
+                    || self.calls.len() != pending
+                    || old
+                        .tool
+                        .as_ref()
+                        .is_some_and(|tool| tool["status"] == "running");
             } else {
                 break;
             }
@@ -807,29 +817,6 @@ fn event_size(event: &TranscriptEvent) -> usize {
 }
 
 #[derive(Clone, PartialEq, Eq)]
-struct Stamp {
-    dev: u64,
-    ino: u64,
-    size: u64,
-    mtime: i64,
-    mtime_ns: i64,
-    ctime: i64,
-    ctime_ns: i64,
-}
-impl From<&Metadata> for Stamp {
-    fn from(m: &Metadata) -> Self {
-        Self {
-            dev: m.dev(),
-            ino: m.ino(),
-            size: m.len(),
-            mtime: m.mtime(),
-            mtime_ns: m.mtime_nsec(),
-            ctime: m.ctime(),
-            ctime_ns: m.ctime_nsec(),
-        }
-    }
-}
-#[derive(Clone, PartialEq, Eq)]
 pub struct DecodedSource {
     path: PathBuf,
     session_id: String,
@@ -988,7 +975,7 @@ impl Reader {
             && self.partial.is_empty()
             && self.path.as_deref() == Some(selection.path.as_path())
             && self.stamp.as_ref().is_some_and(|stamp| {
-                stamp.dev == selection.file.device && stamp.ino == selection.file.inode
+                stamp.device == selection.file.device && stamp.inode == selection.file.inode
             })
             && selection.path.metadata().is_ok_and(|meta| {
                 self.stamp
@@ -1040,8 +1027,8 @@ impl Reader {
             let stamp = Stamp::from(&file.metadata()?);
             let mut reset = decoded_reset
                 || self.stamp.as_ref().is_some_and(|old| {
-                    old.dev != stamp.dev
-                        || old.ino != stamp.ino
+                    old.device != stamp.device
+                        || old.inode != stamp.inode
                         || stamp.size < self.cursor
                         || old != &stamp && stamp.size <= old.size
                 })
@@ -1052,7 +1039,13 @@ impl Reader {
                     .as_ref()
                     .is_none_or(|(target, _, _)| target != &stamp)
                 {
+                    let changed = self.verification.is_some();
                     self.verification = Some((stamp.clone(), 0, Sha256::new()));
+                    if changed {
+                        batch.pending = true;
+                        batch.reconcile = true;
+                        return Ok(());
+                    }
                 }
                 if let Some((_, offset, digest)) = self.verification.as_mut() {
                     file.seek(SeekFrom::Start(*offset))?;
@@ -1078,7 +1071,10 @@ impl Reader {
                 self.verification = None;
             }
             if reset {
-                self.parser = Parser::new(&self.parser.sid);
+                self.parser = Parser {
+                    rolling: self.parser.rolling,
+                    ..Parser::new(&self.parser.sid)
+                };
                 self.cursor = 0;
                 self.offset = 0;
                 self.partial.clear();

@@ -101,11 +101,13 @@ pub(crate) fn retained(
     Ok((count, 0))
 }
 
+pub const TRANSCRIPT_STORE_BOUND: &str = "transcript store bound reached";
+
 pub(crate) fn mark_bound(data: &mut Value) {
     data["first_input_ready"] = serde_json::json!(false);
     data["complete"] = serde_json::json!(false);
     data["reconciliation"] = serde_json::json!(true);
-    data["degraded"] = serde_json::json!("transcript store bound reached");
+    data["degraded"] = serde_json::json!(TRANSCRIPT_STORE_BOUND);
     data["diagnostic"] = data["degraded"].clone();
 }
 
