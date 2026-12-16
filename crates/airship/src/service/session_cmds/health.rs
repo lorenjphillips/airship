@@ -5,7 +5,7 @@ pub(in crate::service) async fn health(
     fast: bool,
     dry_run: bool,
 ) -> Result<Value, ErrorRecord> {
-    let Ok(_tick_guard) = service.tick_gate.try_lock() else {
+    let Ok(mut cursor) = service.tick_gate.try_lock() else {
         return Ok(json!({"host":service.host,"fast":fast,"skipped":true,"actions":[]}));
     };
     if !dry_run {
@@ -182,7 +182,7 @@ pub(in crate::service) async fn health(
         }
     }
     if !fast {
-        framework_pass(service, dry_run, &mut actions).await?;
+        framework_pass(service, dry_run, &mut actions, &mut cursor).await?;
     }
     if !dry_run && !fast {
         retire_aliases(service).await?;

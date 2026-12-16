@@ -6,7 +6,53 @@ fn operator(authorization: &Authorization) -> Result<()> {
     }
     Ok(())
 }
-pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Result<Reply> {
+fn framework_message(
+    tx: &Transaction<'_>,
+    unit: &str,
+    launch: &str,
+    message: &FrameworkMessage,
+    now: u64,
+) -> Result<()> {
+    use crate::units::{move_hooks, session_ops};
+    move_hooks::require_available(tx, unit)?;
+    let valid: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND phase='live')",
+        params![unit,launch], |row| row.get(0),
+    )?;
+    let mut saved = session_ops::state(tx, unit)?;
+    if !valid
+        || saved.disabled
+        || saved.refresh.is_some()
+        || saved.framework_sent_at != 0
+            && now < saved.framework_sent_at.saturating_add(message.min_gap)
+    {
+        return Err(Error::RevisionChanged);
+    }
+    let save = |id: &str, state: &session_ops::State| -> Result<()> {
+        tx.execute("INSERT INTO unit_session_state VALUES(?1,?2) ON CONFLICT(unit) DO UPDATE SET payload=excluded.payload",params![id,serde_json::to_string(state)?])?;
+        Ok(())
+    };
+    for (child, generation) in &message.completions {
+        let owned: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM units WHERE id=?1 AND launch_id=?2 AND closed IS NULL AND json_extract(spec,'$.parent')=?3)",
+            params![child, generation, unit], |row| row.get(0))?;
+        let mut state = session_ops::state(tx, child)?;
+        if !owned || child == unit || state.reported_launch.as_ref() == Some(generation) {
+            return Err(Error::RevisionChanged);
+        }
+        state.reported_launch = Some(generation.clone());
+        save(child, &state)?;
+    }
+    saved.framework_sent_at = now;
+    save(unit, &saved)
+}
+
+pub(super) fn mutation(
+    db: &mut Connection,
+    mutation: Mutation,
+    now: u64,
+    framework: Option<FrameworkMessage>,
+) -> Result<Reply> {
     let Mutation {
         authorization,
         generation,
@@ -49,6 +95,17 @@ pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Res
         return Err(Error::StoreBusy);
     }
     let operation = format!("op-{}", random_hex(16)?);
+    if let Some(message) = &framework {
+        let Action::Send {
+            unit,
+            launch: Some(launch),
+            ..
+        } = &action
+        else {
+            return Err(Error::InvalidRequest("framework send"));
+        };
+        framework_message(&tx, unit, launch, message, now)?;
+    }
     let mut kind = "queue";
     let result = match &action {
         Action::Send {
@@ -393,10 +450,17 @@ pub(super) fn mutation(db: &mut Connection, mutation: Mutation, now: u64) -> Res
     }
     tx.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,result,created_at,updated_at,policy_revision) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,'succeeded','confirmed',1,?9,?10,?10,?11)",params![generation,operation,key.random,integer(key.issued_at)?,authorization.principal_key,digest,canonical,kind,result.to_string(),integer(now)?,integer(policy)?])?;
     tx.execute(
-        "INSERT INTO delivery_jobs(operation,action) VALUES(?1,?2)",
-        params![operation, serde_json::to_string(&action)?],
+        "INSERT INTO delivery_jobs(operation,action,armed) VALUES(?1,?2,?3)",
+        params![
+            operation,
+            serde_json::to_string(&action)?,
+            framework.is_some()
+        ],
     )?;
     event(&tx, "delivery.accepted", &operation, 1, now)?;
+    if framework.is_some() {
+        event(&tx, "delivery.ready", &operation, 2, now)?;
+    }
     let seq = tx.query_row("SELECT coalesce(max(seq),0) FROM events", [], |row| {
         unsigned(row, 0)
     })?;

@@ -560,3 +560,6 @@ mod start_tests;
 #[cfg(test)]
 #[path = "../launch_tests.rs"]
 mod launch_tests;
+
+#[cfg(test)]
+mod completion_tests;

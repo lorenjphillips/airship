@@ -404,7 +404,22 @@ fn entry(args: &[String], input: &mut impl Read) -> native::Result<Output> {
         if let Some(mode) = std::env::var_os("AIRSHIP_MODE").filter(|s| !s.is_empty()) {
             spec["mode"] = Value::String(mode.to_string_lossy().into());
         }
+        let unit = std::env::var("AIRSHIP_UNIT_ID").map_err(|_| "missing runner identity")?;
+        spec["unit_id"] = Value::String(unit.clone());
+        spec["resume"] = Value::Bool(std::env::var("AIRSHIP_RESUME").as_deref() == Ok("1"));
+        spec["launch_id"] =
+            Value::String(std::env::var("AIRSHIP_LAUNCH").map_err(|_| "missing runner launch")?);
         let result = native::runner(mode, spec, &dir, &mut host)?;
+        let finish = [
+            host.bin.display().to_string(),
+            "_finish".into(),
+            unit,
+            "--json".into(),
+        ];
+        let receipt = host.command(&finish, None, Some(Duration::from_secs(30)))?;
+        if receipt.code != 0 {
+            return Err("could not record runner completion with airship _finish".into());
+        }
         let summary = result["summary"].as_str().unwrap_or("");
         let stderr = if host.warnings.is_empty() {
             String::new()

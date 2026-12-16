@@ -140,6 +140,7 @@ pub(in crate::service) async fn execute_job(
                 Prepared::build(
                     &paths,
                     &name,
+                    &saved.unit,
                     &saved.launch,
                     &saved.spec,
                     &runtime,

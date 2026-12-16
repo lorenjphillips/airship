@@ -107,6 +107,7 @@ impl Prepared {
     pub fn build(
         paths: &Paths,
         name: &str,
+        unit_id: &str,
         launch: &str,
         spec: &Spec,
         runtime: &dyn Runtime,
@@ -162,6 +163,7 @@ impl Prepared {
             for (key, value) in [
                 ("AIRSHIP_SPEC", unit.join("spec.json").display().to_string()),
                 ("AIRSHIP_UNIT_DIR", unit.display().to_string()),
+                ("AIRSHIP_UNIT_ID", unit_id.into()),
                 ("AIRSHIP_FRAMEWORK_DIR", runner.directory.clone()),
                 ("AIRSHIP_LAUNCH", launch.into()),
                 ("AIRSHIP_PARENT", spec.parent.clone().unwrap_or_default()),

@@ -306,10 +306,11 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             continue;
         }
         let name = string(&unit["name"]);
+        let owner = text(unit, "unit_id", &name);
         let owned = all
             .iter()
             .copied()
-            .filter(|u| u["parent"] == name)
+            .filter(|u| !owner.is_empty() && u["parent"] == owner && u["role"] == "lane")
             .collect::<Vec<_>>();
         let previous = state.get(&name).cloned().unwrap_or(json!({}));
         if !previous.is_object() {
@@ -317,22 +318,18 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
         }
         let mut update = previous.clone();
         let mut message = String::new();
+        let mut completions = vec![];
         if id == "lane-done" {
-            let mut seen = rows(&previous["seen"])
-                .iter()
-                .map(string)
-                .collect::<BTreeSet<_>>();
+            let mut seen = BTreeSet::new();
             let mut lines = vec![];
             for lane in &owned {
-                let token = format!(
-                    "{}:{}",
-                    lane.get("id")
-                        .map(string)
-                        .unwrap_or_else(|| string(&lane["name"])),
-                    lane.get("started").map(string).unwrap_or_default()
-                );
+                let token = (string(&lane["unit_id"]), string(&lane["launch_id"]));
                 let result = &lane["result"];
-                if truth(result) && !seen.contains(&token) {
+                if truth(result)
+                    && !token.0.is_empty()
+                    && !token.1.is_empty()
+                    && seen.insert(token.clone())
+                {
                     let mut line = format!(
                         "{} {}: {}",
                         string(&lane["name"]),
@@ -353,12 +350,13 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                         line.push_str(&format!("; {}", blocked.join("; ")));
                     }
                     lines.push(line);
-                    seen.insert(token);
+                    completions.push(token);
+                    if completions.len() == COMPLETION_BATCH {
+                        break;
+                    }
                 }
             }
             message = lines.join("\n");
-            let seen = seen.into_iter().collect::<Vec<_>>();
-            update["seen"] = json!(&seen[seen.len().saturating_sub(200)..]);
         } else {
             let sent = previous["sent"]
                 .as_f64()
@@ -444,7 +442,11 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             }
         }
         if !message.is_empty() && !message.to_lowercase().contains("[answer") {
-            let action = json!({"unit":name,"kind":"send","text":message});
+            let mut action = json!({"unit":name,"kind":"send","text":message});
+            if !completions.is_empty() {
+                action["unit_id"] = json!(owner);
+                action["completions"] = json!(completions);
+            }
             action_bytes += serde_json::to_vec(&action)
                 .map_err(|e| e.to_string())?
                 .len();
@@ -452,7 +454,9 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                 return Err("hook output exceeds 1 MiB".into());
             }
             actions.push(action);
-            state[&name] = update;
+            if update != previous {
+                state[&name] = update;
+            }
         }
     }
     Ok((json!({"actions":actions}), state))

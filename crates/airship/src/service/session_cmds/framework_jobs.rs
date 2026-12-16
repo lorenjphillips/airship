@@ -1,4 +1,74 @@
 use super::*;
+use airship_framework_default::native;
+use engine_units::Unit;
+use std::collections::{BTreeMap, BTreeSet};
+
+pub(in crate::service) async fn completion_input(
+    service: &Service,
+    units: &[Unit],
+    applicable: &[&Unit],
+    cursor: &mut usize,
+) -> Result<Value, ErrorRecord> {
+    let owners: BTreeSet<_> = applicable.iter().map(|u| u.id.as_str()).collect();
+    let mut recipients = BTreeSet::new();
+    let mut rows = vec![];
+    let mut page = units
+        .iter()
+        .filter(|u| u.closed.is_none() && u.spec.role == "lane" && u.spec.runner.is_some())
+        .filter_map(|lane| Some((lane, owners.get(lane.spec.parent.as_deref()?)?)))
+        .skip(*cursor)
+        .take(129)
+        .collect::<Vec<_>>();
+    *cursor = if page.len() > 128 { *cursor + 128 } else { 0 };
+    page.truncate(128);
+    for chunk in page.chunks(8) {
+        let ids = chunk.iter().map(|(lane, _)| lane.id.clone()).collect();
+        let Reply::Completions(results) =
+            session_ops::request(&service.writer, Request::Completions(ids))
+                .await
+                .map_err(failure)?
+        else {
+            return Err(error("internal", "missing completion batch"));
+        };
+        for &(lane, owner) in chunk {
+            let Some(saved) = results.get(&lane.launch_id) else {
+                continue;
+            };
+            let plain;
+            let result = if engine_units::plain::is_plain(&lane.spec) {
+                let Some(context) = &service.units else {
+                    continue;
+                };
+                let paths = context.launcher.paths.clone();
+                let unit = lane.clone();
+                let Ok(Ok(Some(done))) =
+                    tokio::task::spawn_blocking(move || engine_units::plain::result(&paths, &unit))
+                        .await
+                else {
+                    continue;
+                };
+                plain = json!({"status":if done["exit"] == 0 {"ok"}else{"failed"},"summary":format!("Command exited ({})",done["exit"])});
+                &plain
+            } else {
+                saved
+            };
+            let Some(result) = native::completion_result(result) else {
+                continue;
+            };
+            rows.push(json!({
+                "unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
+                "parent":lane.spec.parent,"role":lane.spec.role,"result":result
+            }));
+            recipients.insert(*owner);
+        }
+    }
+    let recipients = applicable
+        .iter()
+        .filter(|unit| recipients.contains(unit.id.as_str()))
+        .map(|unit| json!({"unit_id":unit.id,"name":unit.name,"role":unit.spec.role}))
+        .collect::<Vec<_>>();
+    Ok(json!({"units":recipients,"all":{"hosts":[{"id":service.host,"units":rows}]}}))
+}
 
 pub(in crate::service) async fn notification_channels(
     service: &Service,
@@ -106,6 +176,7 @@ pub(super) async fn framework_pass(
     service: &Service,
     dry_run: bool,
     actions: &mut Vec<Value>,
+    cursor: &mut usize,
 ) -> Result<(), ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
     let framework = match load_framework(service, None) {
@@ -115,13 +186,39 @@ pub(super) async fn framework_pass(
             return Ok(());
         }
     };
+    let checks = framework.document["ticks"]["checks"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let applies = |check: &Value, unit: &Unit| {
+        airship_engine::tick::framework::applies(
+            &check["applies_to"],
+            unit.spec
+                .runner
+                .as_ref()
+                .and_then(|runner| runner.specification["role"].as_str())
+                .unwrap_or(&unit.spec.role),
+            &unit.spec.role,
+        )
+    };
     let mut candidates = Vec::new();
+    let mut ready = BTreeMap::new();
+    let min_gap = framework.document["ticks"]["min_gap_minutes"]
+        .as_u64()
+        .unwrap_or(20)
+        .saturating_mul(60);
     let mut last_sent = json!({});
     for unit in snapshot
         .units
         .iter()
         .filter(|unit| unit.closed.is_none() && unit.phase == "live")
     {
+        if !checks
+            .clone()
+            .any(|check| check["enabled"] != false && applies(check, unit))
+        {
+            continue;
+        }
         let state = state(service, &unit.id).await?;
         if state.disabled
             || state.refresh.is_some()
@@ -132,10 +229,17 @@ pub(super) async fn framework_pass(
             continue;
         }
         last_sent[&unit.name] = json!(state.framework_sent_at);
-        if let Ok((reason, _)) = delivery::gate(service, unit).await
+        if let Ok((reason, projection)) = delivery::gate(service, unit).await
             && reason.is_empty()
         {
-            candidates.push(unit.clone());
+            candidates.push(unit);
+            let mut public = engine_units::public_unit(unit);
+            let observed = &projection.data["observation"];
+            if let Some(activity) = observed["activity"].as_str() {
+                public["activity"] = json!(activity);
+                public["since"] = observed["since"].clone();
+            }
+            ready.insert(&unit.id, public);
         }
     }
     let mut sent = std::collections::BTreeSet::new();
@@ -156,12 +260,7 @@ pub(super) async fn framework_pass(
             time = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         }
     }
-    for (index, check) in framework.document["ticks"]["checks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
+    for (index, check) in checks.enumerate() {
         if check["enabled"] == false {
             continue;
         }
@@ -175,29 +274,47 @@ pub(super) async fn framework_pass(
         if !framework_due(service, &framework, "tick.check", id, interval).await? {
             continue;
         }
+        let completion = native::completion_check(check);
         let applicable = candidates
             .iter()
+            .copied()
             .filter(|unit| {
-                airship_engine::tick::framework::applies(
-                    &check["applies_to"],
-                    unit.spec
-                        .runner
-                        .as_ref()
-                        .and_then(|runner| runner.specification["role"].as_str())
-                        .unwrap_or(&unit.spec.role),
-                    &unit.spec.role,
-                )
+                let last = last_sent[&unit.name].as_u64().unwrap_or(0);
+                !completion
+                    || !sent.contains(&unit.id)
+                        && (last == 0 || now() >= last.saturating_add(min_gap))
             })
+            .filter(|unit| applies(check, unit))
             .collect::<Vec<_>>();
         if dry_run {
             actions.push(json!({"step":"framework","check":id,"result":"planned","units":applicable.iter().map(|unit|&unit.name).collect::<Vec<_>>()}));
             continue;
         }
-        let public = applicable
-            .iter()
-            .map(|unit| engine_units::public_unit(unit))
-            .collect::<Vec<_>>();
-        let result=framework_hook(service,&framework,&format!("/ticks/checks/{index}/exec"),"tick.check",id,json!({"units":public,"all":{"hosts":[{"id":service.host,"units":snapshot.units.iter().map(engine_units::public_unit).collect::<Vec<_>>()}]},"last_sent":last_sent}),check["timeout_s"].as_u64().unwrap_or(60)).await;
+        let input = if completion {
+            completion_input(service, &snapshot.units, &applicable, cursor).await?
+        } else {
+            let public = applicable
+                .iter()
+                .map(|unit| &ready[&unit.id])
+                .collect::<Vec<_>>();
+            let all = snapshot
+                .units
+                .iter()
+                .filter(|unit| unit.closed.is_none())
+                .map(engine_units::public_unit)
+                .collect::<Vec<_>>();
+            json!({"units":public,"all":{"hosts":[{"id":service.host,"units":all}]},"last_sent":last_sent})
+        };
+        let result = framework_hook(
+            service,
+            &framework,
+            &format!("/ticks/checks/{index}/exec"),
+            "tick.check",
+            id,
+            input,
+            check["timeout_s"].as_u64().unwrap_or(60),
+        )
+        .await;
         let result = match result {
             Ok(result) => result,
             Err(failure) => {
@@ -248,6 +365,9 @@ pub(super) async fn framework_pass(
         }
         for action in result["actions"].as_array().into_iter().flatten() {
             let Some(unit) = applicable.iter().find(|unit| {
+                if completion {
+                    return action["unit_id"] == unit.id && action["unit"] == unit.name;
+                }
                 action["unit"].as_str().is_some_and(|name| {
                     name == unit.name
                         || name == unit.id
@@ -296,28 +416,54 @@ pub(super) async fn framework_pass(
             {
                 continue;
             }
-            if session_ops::request(
-                &service.writer,
-                Request::FrameworkMessage {
-                    unit: unit.id.clone(),
-                    launch: unit.launch_id.clone(),
-                    min_gap: framework.document["ticks"]["min_gap_minutes"]
-                        .as_u64()
-                        .unwrap_or(20)
-                        .saturating_mul(60),
-                },
-            )
-            .await
-            .is_err()
-            {
+            let completions: Vec<(String, String)> = if completion {
+                serde_json::from_value(action["completions"].clone()).unwrap_or_default()
+            } else {
+                vec![]
+            };
+            if completion && completions.is_empty() {
                 continue;
             }
-            sent.insert(unit.id.clone());
             let mut caller = service_caller(service)?;
             let key = RequestKey::generate(now()).map_err(storage_error)?;
-            match delivery::dispatch(service,&mut caller,&send_invocation(unit,&message,false),Some(airship_protocol::ipc::RequestKey {random:key.random,issued_at:key.issued_at})).await {
-                Ok((_,Some(receipt))) => {if let Some(operation)=receipt.delivery {delivery::run_job(service,&operation).await?;}},
-                Ok(_) => {},Err(failure)=>actions.push(json!({"unit":unit.name,"step":"framework","check":id,"result":"dropped","error":failure})),
+            let mut invocation = send_invocation(unit, &message, false);
+            invocation
+                .arguments
+                .insert("launch_id".into(), json!(unit.launch_id));
+            invocation.arguments.insert(
+                "conversation_revision".into(),
+                json!(unit.conversation_revision.to_string()),
+            );
+            let request = airship_protocol::ipc::RequestKey {
+                random: key.random,
+                issued_at: key.issued_at,
+            };
+            let send = airship_engine::delivery::FrameworkMessage {
+                min_gap,
+                completions,
+            };
+            let delivery = delivery::dispatch_with_framework(
+                service,
+                &mut caller,
+                &invocation,
+                Some(request),
+                Some(send),
+            )
+            .await;
+            match delivery {
+                Ok((_, Some(receipt))) => {
+                    sent.insert(unit.id.clone());
+                    if let Some(operation) = receipt.delivery
+                        && let Err(failure) = delivery::run_job(service, &operation).await
+                    {
+                        actions.push(json!({"unit":unit.name,"step":"framework","check":id,
+                            "result":"unconfirmed","operation":operation,"error":failure}));
+                    }
+                }
+                Ok(_) => {}
+                Err(failure) => actions.push(
+                    json!({"unit":unit.name,"step":"framework","check":id,"result":"dropped","error":failure})
+                ),
             }
         }
     }

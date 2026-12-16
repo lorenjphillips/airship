@@ -223,9 +223,24 @@ that controller remains in the inventory. A configured alias that fails is still
 ```
 
 - Configuration `model: null` inherits the next non-null value in config.md §7.2. A resolved unit `model: null` means no model flag is passed.
-- `parent` is the calling unit name for new `start` and `lane` launches, including
-  remote placement, or null for external operator launches. Framework resolvers cannot
-  override it. `exec` steps retain their existing runner and its parent.
+- `parent` is the caller’s stable `unit_id` for local `start` and `lane` launches,
+  `origin-host:unit_id` for remote placement, or null for external operator launches.
+  Framework resolvers cannot override it. `exec` steps retain their existing runner and its parent.
+- Built-in runners bind `runner.json` to the stable unit ID. A fresh lane starts
+  with empty checkpoints. Resuming with mismatched or unscoped checkpoints fails
+  safely and preserves them for inspection. The runner sends its ID to `_finish`
+  even after a rename. This records a separate launch receipt and leaves interrupted
+  steps recoverable. Gate tails retain at most 40 lines and 16 KiB. Serialized results
+  over 512 KiB fall back to a summary marked `truncated`, leaving room for the receipt.
+- The default `lane-done` check on an ordinary tick reports current-launch completions
+  for open local lanes to their owning orchestrator. Each pass checks up to 128
+  lanes, continuing on the next pass, with up to 12 results per owner in one message.
+  Each entry includes a name, status, short summary and up to two blocking questions with recommendations.
+  Readiness, automatic nudges and the framework send interval still apply. A refused
+  send leaves the results eligible. Queue admission records the reported launch on
+  each lane atomically with the message. Unconfirmed input stays with the original
+  delivery operation and cannot trigger a second wake for that launch. The pass
+  continues with other owners and maintenance even if delivery is unconfirmed.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.

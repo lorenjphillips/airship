@@ -1,4 +1,5 @@
 mod commands;
+pub(super) use commands::dispatch as dispatch_with_framework;
 mod jobs;
 mod review;
 pub(super) use jobs::admit;
@@ -48,7 +49,7 @@ pub async fn dispatch(
         .as_ref()
         .filter(|_| following)
         .map(|context| context.observers.transcripts.subscribe());
-    let mut reply = commands::dispatch(service, caller, invocation, key).await?;
+    let mut reply = commands::dispatch(service, caller, invocation, key, None).await?;
     if let Some(changes) = changes {
         wait_for_transcript(changes, &mut reply.0, text(invocation, "after")).await;
     }

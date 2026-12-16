@@ -555,6 +555,7 @@ pub(super) async fn launch_unit(
             airship_engine::units::Prepared::build(
                 &launcher.paths,
                 &unit.name,
+                &unit.id,
                 &unit.launch_id,
                 &unit.spec,
                 &runtime,

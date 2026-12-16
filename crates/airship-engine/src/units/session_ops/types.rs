@@ -24,6 +24,8 @@ pub struct State {
     pub alias_launches: BTreeMap<String, String>,
     #[serde(default)]
     pub framework_sent_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reported_launch: Option<String>,
     pub disabled: bool,
     pub in_place: bool,
     pub origin: Option<String>,
@@ -82,11 +84,6 @@ pub enum Request {
         alias: String,
         launch: String,
     },
-    FrameworkMessage {
-        unit: String,
-        launch: String,
-        min_gap: u64,
-    },
     AdoptionComplete {
         operation: String,
         replacement: String,
@@ -97,6 +94,7 @@ pub enum Request {
         launch: String,
         adoption: crate::host::tmux::Adoption,
     },
+    Completions(Vec<String>),
     Read(String),
     Claim(String),
     ClaimAtPolicy {
@@ -130,6 +128,7 @@ pub enum Request {
 #[derive(Clone, Debug)]
 pub enum Reply {
     Titles(Value),
+    Completions(BTreeMap<String, Value>),
     State(Box<State>),
     Work(Value),
     Intent(String),
@@ -140,7 +139,7 @@ pub enum Reply {
 impl Request {
     pub(in crate::units) fn changes_state(&self) -> bool {
         match self {
-            Self::Read(_) => false,
+            Self::Read(_) | Self::Completions(_) => false,
             Self::Titles(
                 crate::titles::Request::Read(_) | crate::titles::Request::Valid { .. },
             ) => false,
@@ -148,7 +147,6 @@ impl Request {
             Self::Mutate(mutation) => !mutation.dry_run,
             Self::WorkFailure { .. }
             | Self::RetireAlias { .. }
-            | Self::FrameworkMessage { .. }
             | Self::AdoptionComplete { .. }
             | Self::Adopted { .. }
             | Self::Claim(_)
@@ -170,9 +168,9 @@ impl Request {
                 alias,
                 launch,
             } => unit.len() + alias.len() + launch.len(),
-            Self::FrameworkMessage { unit, launch, .. } => unit.len() + launch.len() + 128,
             Self::AdoptionComplete { result, .. } => serde_json::to_vec(result)?.len() + 4096,
             Self::Adopted { adoption, .. } => serde_json::to_vec(adoption)?.len() + 4096,
+            Self::Completions(ids) => serde_json::to_vec(ids)?.len(),
             Self::Read(unit) | Self::Claim(unit) => unit.len(),
             Self::ClaimAtPolicy { operation, .. } => operation.len() + 8,
             Self::WorkResult { operation, result } => {

@@ -370,6 +370,9 @@ pub(super) async fn exec(
         .as_ref()
         .ok_or_else(|| error("internal", "unit context unavailable"))?;
     let key = option(invocation, "key").unwrap_or("agent");
+    if key == "_finish" {
+        return Err(error("invalid_value", "reserved runner completion key"));
+    }
     let saved = read(service, unit, key).await?;
     if let Some(saved) = &saved
         && saved.phase == "finished"

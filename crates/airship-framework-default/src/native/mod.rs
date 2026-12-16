@@ -1,3 +1,5 @@
+mod completions;
+pub use completions::{COMPLETION_BATCH, completion_check, completion_result};
 mod forge;
 mod hooks;
 mod runners;

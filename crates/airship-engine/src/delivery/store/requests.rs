@@ -59,7 +59,8 @@ pub(super) fn input_attempt(db: &Connection, id: &str) -> Result<Reply> {
 pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
     match request {
         Request::Control(request) => super::super::controls::apply(db, request, now),
-        Request::Mutate(mutation) => mutation_fn(db, *mutation, now),
+        Request::Mutate(value) => mutation(db, *value, now, None),
+        Request::FrameworkSend(value, message) => mutation(db, *value, now, Some(message)),
         Request::Job(operation) => {
             let (action,result):(String,String)=db.query_row("SELECT j.action,o.result FROM delivery_jobs j JOIN operations o ON o.id=j.operation WHERE j.operation=?1",[operation],|row|Ok((row.get(0)?,row.get(1)?)))?;
             Ok(Reply::Result(
