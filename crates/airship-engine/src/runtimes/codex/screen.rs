@@ -173,11 +173,10 @@ pub fn busy(frame: &str) -> bool {
         || composer_input(frame).is_some_and(|composer| {
             composer
                 .cleared
+                .trim_end()
                 .lines()
-                .rev()
-                .filter(|line| !line.trim().is_empty())
-                .take(3)
-                .any(queue_footer)
+                .next_back()
+                .is_some_and(queue_footer)
         })
 }
 
@@ -548,32 +547,49 @@ fn composer_prefix(line: &str) -> Option<(&str, &str)> {
 }
 
 pub(crate) fn composer_input(frame: &str) -> Option<Composer> {
-    if frame.contains("───")
-        && let Some(composer) = bordered_composer(frame)
-    {
-        return Some(composer);
+    let screen = visible(frame, false);
+    let mut composer = parse_composer(&screen)?;
+    if frame.contains('\x1b') && !composer.text.is_empty() && !composer.text.contains('\n') {
+        let (_, raw) = screen
+            .lines()
+            .zip(frame.lines())
+            .filter(|(line, _)| composer_prefix(line).is_some())
+            .last()?;
+        let undimmed = visible(raw, true);
+        if composer_prefix(&undimmed)?.1.trim().is_empty() {
+            composer.text.clear();
+        }
     }
-    super::super::delivery::composer_region(&visible(frame, true), composer_prefix, composer_footer)
+    Some(composer)
 }
 
-fn bordered_composer(frame: &str) -> Option<Composer> {
-    let screen = visible(frame, false);
-    let mut rows: Vec<_> = screen.lines().collect();
-    let end = rows
-        .iter()
-        .rposition(|row| row.starts_with("───") && row.chars().all(|c| c == '─'))?;
-    let start = rows[..end].iter().rposition(|row| *row == rows[end])? + 1;
-    if start == end || !status_footer(rows.get(end + 1)?, &rows[end + 2..]) {
+fn parse_composer(screen: &str) -> Option<Composer> {
+    if screen.contains("───") {
+        let rows: Vec<_> = screen.lines().collect();
+        for (index, [rule, next]) in rows.array_windows().enumerate() {
+            if !rule.starts_with("───") || !rule.chars().all(|c| c == '─') {
+                continue;
+            }
+            if composer_prefix(next).is_some() {
+                return bordered_composer(rows, index);
+            }
+            if status_footer(next, &[]) {
+                return None;
+            }
+        }
+    }
+    super::super::delivery::composer_region(screen, composer_prefix, composer_footer)
+}
+
+fn bordered_composer(mut rows: Vec<&str>, open: usize) -> Option<Composer> {
+    let start = open + 1;
+    let end = start + rows[start..].iter().position(|row| *row == rows[open])?;
+    if !status_footer(rows.get(end + 1)?, &rows[end + 2..]) {
         return None;
     }
     let (marker, _) = composer_prefix(rows[start])?;
-    let input = frame
-        .lines()
-        .skip(start)
-        .take(end - start)
-        .collect::<Vec<_>>()
-        .join("\n");
-    let text = visible(&input, true).strip_prefix(marker)?.to_owned();
+    rows[start] = rows[start].strip_prefix(marker)?;
+    let text = rows[start..end].join("\n");
     rows.splice(start..end, [marker]);
     Some(Composer {
         text,

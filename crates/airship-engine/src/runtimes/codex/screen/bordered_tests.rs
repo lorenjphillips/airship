@@ -63,13 +63,16 @@ fn bordered_chat_keeps_wrapped_text_and_queue_state() -> Result<(), &'static str
 #[test]
 fn bordered_dim_placeholder_waits_and_footer_shaped_input_remains_owned() {
     let adapter = ReadAdapter::Codex;
-    let frame = bordered("\x1b[2mAsk Codex to do anything\x1b[0m", AGENTS)
+    let placeholder = "\x1b[2mAsk Codex to do anything\x1b[0m";
+    let frame = bordered(placeholder, AGENTS)
         .replace("\x1b[38;5;240m", "\x1b[2m")
         .replace("\x1b[39m", "\x1b[0m");
     assert!(matches!(
         adapter.input_render(&frame, "payload"),
         InputRender::Pending(_)
     ));
+    let submitted = frame.replace(placeholder, "payload");
+    assert!(adapter.pasted_input_matches(&submitted, "payload", WIDTH));
     let text = "payload\n  fixture-model high · ~/workspace\n  ← for agents · ? for shortcuts";
     let frame = bordered(text, AGENTS);
     assert!(adapter.pasted_input_matches(&frame, text, WIDTH));
@@ -80,6 +83,94 @@ fn bordered_dim_placeholder_waits_and_footer_shaped_input_remains_owned() {
         WIDTH
     ));
     assert!(!busy(&bordered("tab to queue message", AGENTS)));
+}
+
+#[test]
+fn malformed_bordered_input_cannot_fall_back_to_a_later_prompt() {
+    let frame = bordered("another draft", AGENTS);
+    let rule = "─".repeat(WIDTH as usize);
+    for changed in [
+        format!("{frame}› payload\n"),
+        format!("{frame}› payload\n\n  ? for shortcuts\n"),
+        format!("{}› payload\n", frame.replacen(&rule, "", 1)),
+        format!("{rule}\n› another draft\n› payload\n"),
+    ] {
+        assert_eq!(
+            ReadAdapter::Codex.input_render(&changed, "payload"),
+            InputRender::Mismatch,
+            "{changed}"
+        );
+    }
+}
+
+#[test]
+fn embedded_rule_cannot_restart_the_composer() {
+    let rule = "─".repeat(WIDTH as usize);
+    let input = format!("another draft\n{rule}\n› payload");
+    assert_eq!(
+        ReadAdapter::Codex.input_render(&bordered(&input, AGENTS), "payload"),
+        InputRender::Mismatch
+    );
+}
+
+#[test]
+fn dim_content_alongside_real_input_is_part_of_the_draft() {
+    for input in [
+        "payload\n  \x1b[2manother draft\x1b[0m",
+        "payload\x1b[2m another draft\x1b[0m",
+        "\x1b[2manother draft\x1b[0m\n  payload",
+    ] {
+        for frame in [
+            bordered(input, AGENTS),
+            format!("› {input}\n\n  ? for shortcuts\n"),
+        ] {
+            assert_eq!(
+                ReadAdapter::Codex.input_render(&frame, "payload"),
+                InputRender::Mismatch,
+                "{frame}"
+            );
+        }
+    }
+}
+
+#[test]
+fn queue_hints_only_count_in_the_current_footer() {
+    for hint in [
+        "← for agents · tab to queue message",
+        "tab to queue message",
+    ] {
+        for tail in [
+            "\n  ? for shortcuts\n",
+            "",
+            "\n  fixture-model · ~/workspace\n",
+        ] {
+            let frame = format!("{hint}\n› payload\n{tail}");
+            assert!(!busy(&frame), "{frame}");
+        }
+        let frame = format!("› payload\n\n  fixture-model · ~/workspace\n  {hint}\n");
+        assert!(busy(&frame), "{frame}");
+        assert!(!busy(&frame.replace("~/workspace", "invalid")));
+    }
+}
+
+#[test]
+fn history_and_rules_above_the_composer_are_preserved() -> Result<(), &'static str> {
+    let rule = "─".repeat(WIDTH as usize);
+    let history = format!("› Previous request\n{rule}\n• Done\n› Follow up\n• Complete\n");
+    for hint in [WARNINGS, "? for shortcuts", ""] {
+        let frame = format!("{history}{}", bordered("payload", hint));
+        let clean = ReadAdapter::Codex
+            .pasted_input_frame(&frame, "payload", WIDTH)
+            .ok_or("missing composer")?;
+        assert_eq!(
+            clean,
+            format!("{history}{}", visible(&bordered("", hint), false))
+        );
+        assert!(!busy(&clean));
+    }
+    let legacy = format!("{history}› payload\n\n  ? for shortcuts\n");
+    assert!(ReadAdapter::Codex.pasted_input_matches(&legacy, "payload", WIDTH));
+    Ok(())
 }
 
 #[test]
