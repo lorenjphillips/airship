@@ -1,5 +1,5 @@
 use super::RolloutState;
-use crate::runtimes::{Blocked, Observation, dialog_identity::stable};
+use crate::runtimes::{Blocked, Observation, delivery::Composer, dialog_identity::stable};
 use serde_json::Value;
 
 pub fn visible(frame: &str, hide_dim: bool) -> String {
@@ -173,11 +173,10 @@ pub fn busy(frame: &str) -> bool {
         || composer_input(frame).is_some_and(|composer| {
             composer
                 .cleared
+                .trim_end()
                 .lines()
-                .rev()
-                .filter(|line| !line.trim().is_empty())
-                .take(3)
-                .any(|line| line.trim() == "tab to queue message")
+                .next_back()
+                .is_some_and(queue_footer)
         })
 }
 
@@ -547,8 +546,55 @@ fn composer_prefix(line: &str) -> Option<(&str, &str)> {
     Some((&line[..end], &line[end..]))
 }
 
-pub(crate) fn composer_input(frame: &str) -> Option<super::super::delivery::Composer> {
-    super::super::delivery::composer_region(&visible(frame, true), composer_prefix, composer_footer)
+pub(crate) fn composer_input(frame: &str) -> Option<Composer> {
+    let screen = visible(frame, false);
+    let mut composer = parse_composer(&screen)?;
+    if frame.contains('\x1b') && !composer.text.is_empty() && !composer.text.contains('\n') {
+        let (_, raw) = screen
+            .lines()
+            .zip(frame.lines())
+            .filter(|(line, _)| composer_prefix(line).is_some())
+            .last()?;
+        let undimmed = visible(raw, true);
+        if composer_prefix(&undimmed)?.1.trim().is_empty() {
+            composer.text.clear();
+        }
+    }
+    Some(composer)
+}
+
+fn parse_composer(screen: &str) -> Option<Composer> {
+    if screen.contains("───") {
+        let rows: Vec<_> = screen.lines().collect();
+        for (index, [rule, next]) in rows.array_windows().enumerate() {
+            if !rule.starts_with("───") || !rule.chars().all(|c| c == '─') {
+                continue;
+            }
+            if composer_prefix(next).is_some() {
+                return bordered_composer(rows, index);
+            }
+            if status_footer(next, &[]) {
+                return None;
+            }
+        }
+    }
+    super::super::delivery::composer_region(screen, composer_prefix, composer_footer)
+}
+
+fn bordered_composer(mut rows: Vec<&str>, open: usize) -> Option<Composer> {
+    let start = open + 1;
+    let end = start + rows[start..].iter().position(|row| *row == rows[open])?;
+    if !status_footer(rows.get(end + 1)?, &rows[end + 2..]) {
+        return None;
+    }
+    let (marker, _) = composer_prefix(rows[start])?;
+    rows[start] = rows[start].strip_prefix(marker)?;
+    let text = rows[start..end].join("\n");
+    rows.splice(start..end, [marker]);
+    Some(Composer {
+        text,
+        cleared: rows.join("\n") + "\n",
+    })
 }
 
 pub(crate) fn composer_separator(line: &str, marker: char) -> Option<char> {
@@ -583,22 +629,35 @@ fn warning_footer(line: &str) -> bool {
         && hint.eq_ignore_ascii_case("f2 to view")
 }
 
+fn hint_tail(tail: &str) -> bool {
+    tail.is_empty()
+        || (tail.starts_with("  ")
+            && (warning_footer(tail)
+                || tail
+                    .trim()
+                    .strip_suffix("% context left")
+                    .is_some_and(|percent| {
+                        !percent.is_empty()
+                            && percent.bytes().all(|byte| byte.is_ascii_digit())
+                            && percent.parse::<u8>().is_ok_and(|value| value <= 100)
+                    })))
+}
+
+fn status_hint(line: &str) -> &str {
+    let line = line.trim();
+    line.strip_prefix("← for agents · ").unwrap_or(line)
+}
+
 fn shortcut_footer(line: &str) -> bool {
     line.trim()
         .strip_prefix("? for shortcuts")
-        .is_some_and(|tail| {
-            tail.is_empty()
-                || (tail.starts_with("  ")
-                    && (warning_footer(tail)
-                        || tail
-                            .trim()
-                            .strip_suffix("% context left")
-                            .is_some_and(|percent| {
-                                !percent.is_empty()
-                                    && percent.bytes().all(|byte| byte.is_ascii_digit())
-                                    && percent.parse::<u8>().is_ok_and(|value| value <= 100)
-                            })))
-        })
+        .is_some_and(hint_tail)
+}
+
+fn queue_footer(line: &str) -> bool {
+    status_hint(line)
+        .strip_prefix("tab to queue message")
+        .is_some_and(hint_tail)
 }
 
 pub(crate) fn composer_footer(lines: &[&str]) -> bool {
@@ -619,7 +678,11 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
             .iter()
             .all(|line| line.trim().is_empty() || warning_footer(line));
     }
-    if index == 0 || !first.starts_with("  ") {
+    index > 0 && status_footer(first, &lines[index + 1..])
+}
+
+fn status_footer(first: &str, rest: &[&str]) -> bool {
+    if !first.starts_with("  ") {
         return false;
     }
     let mut segments = first.trim().split(" · ");
@@ -635,11 +698,9 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
     {
         return false;
     }
-    let mut remaining = lines[index + 1..]
-        .iter()
-        .filter(|line| !line.trim().is_empty());
+    let mut remaining = rest.iter().filter(|line| !line.trim().is_empty());
     remaining.next().is_none_or(|line| {
-        warning_footer(line) || shortcut_footer(line) || line.trim() == "tab to queue message"
+        warning_footer(line) || shortcut_footer(status_hint(line)) || queue_footer(line)
     }) && remaining.next().is_none()
 }
 
@@ -677,6 +738,9 @@ fn truthy(value: &Value) -> bool {
         _ => true,
     }
 }
+
+#[cfg(test)]
+mod bordered_tests;
 
 #[cfg(test)]
 mod tests {
