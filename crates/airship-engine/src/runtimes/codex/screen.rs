@@ -31,7 +31,9 @@ pub fn visible(frame: &str, hide_dim: bool) -> String {
                 }
                 codes.push(c);
             }
-        } else if !hide_dim || !dim {
+        } else if hide_dim && dim && !c.is_whitespace() {
+            out.push(' ');
+        } else {
             out.push(c);
         }
     }
@@ -144,8 +146,13 @@ fn options(region: &[String]) -> Vec<String> {
 }
 pub fn input_draft(frame: &str) -> String {
     let dialog = !menu(&lines(frame)).is_empty();
-    for s in frame.lines().rev().take(25) {
-        let raw = visible(s, true);
+    if !dialog
+        && frame.contains('\x1b')
+        && let Some(input) = composer_input(frame)
+    {
+        return input.text.trim().into();
+    }
+    for raw in visible(frame, true).lines().rev().take(25) {
         let s = raw.trim().trim_matches('│').trim();
         if let Some(draft) = pointer(s) {
             return if dialog && option(s).is_some() {
@@ -548,48 +555,55 @@ fn composer_prefix(line: &str) -> Option<(&str, &str)> {
 
 pub(crate) fn composer_input(frame: &str) -> Option<Composer> {
     let screen = visible(frame, false);
-    let mut composer = parse_composer(&screen)?;
-    if frame.contains('\x1b') && !composer.text.is_empty() && !composer.text.contains('\n') {
-        let (_, raw) = screen
-            .lines()
-            .zip(frame.lines())
-            .filter(|(line, _)| composer_prefix(line).is_some())
-            .last()?;
-        let undimmed = visible(raw, true);
-        if composer_prefix(&undimmed)?.1.trim().is_empty() {
-            composer.text.clear();
-        }
-    }
-    Some(composer)
-}
-
-fn parse_composer(screen: &str) -> Option<Composer> {
+    let rows: Vec<_> = screen.lines().collect();
+    let undimmed = frame.contains('\x1b').then(|| visible(frame, true));
+    let plain: Vec<_> = undimmed.as_deref().unwrap_or(&screen).lines().collect();
     if screen.contains("───") {
-        let rows: Vec<_> = screen.lines().collect();
         for (index, [rule, next]) in rows.array_windows().enumerate() {
             if !rule.starts_with("───") || !rule.chars().all(|c| c == '─') {
                 continue;
             }
             if composer_prefix(next).is_some() {
-                return bordered_composer(rows, index);
+                let start = index + 1;
+                let end = start + rows[start..].iter().position(|row| row == rule)?;
+                if !status_footer(rows.get(end + 1)?, &rows[end + 2..]) {
+                    return None;
+                }
+                return composer_body(rows, plain, start, end);
             }
             if status_footer(next, &[]) {
                 return None;
             }
         }
     }
-    super::super::delivery::composer_region(screen, composer_prefix, composer_footer)
+    let mut start = plain
+        .iter()
+        .rposition(|row| composer_prefix(row).is_some())?;
+    while start > 0 && composer_prefix(rows[start - 1]).is_some() {
+        start -= 1;
+    }
+    let end = (start + 1..rows.len())
+        .find(|&i| {
+            rows[i..].iter().any(|row| !row.trim().is_empty()) && composer_footer(&rows[i..])
+        })
+        .unwrap_or(rows.len());
+    composer_body(rows, plain, start, end)
 }
 
-fn bordered_composer(mut rows: Vec<&str>, open: usize) -> Option<Composer> {
-    let start = open + 1;
-    let end = start + rows[start..].iter().position(|row| *row == rows[open])?;
-    if !status_footer(rows.get(end + 1)?, &rows[end + 2..]) {
-        return None;
-    }
-    let (marker, _) = composer_prefix(rows[start])?;
-    rows[start] = rows[start].strip_prefix(marker)?;
-    let text = rows[start..end].join("\n");
+fn composer_body(
+    mut rows: Vec<&str>,
+    mut plain: Vec<&str>,
+    start: usize,
+    end: usize,
+) -> Option<Composer> {
+    let (marker, first) = composer_prefix(rows[start])?;
+    rows[start] = first;
+    plain[start] = composer_prefix(plain[start])?.1;
+    let text = if plain[start..end].iter().all(|row| row.trim().is_empty()) {
+        String::new()
+    } else {
+        rows[start..end].join("\n")
+    };
     rows.splice(start..end, [marker]);
     Some(Composer {
         text,
