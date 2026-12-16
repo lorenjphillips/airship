@@ -311,6 +311,39 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let pendingPID = Int32(try String(contentsOf: loadingPID, encoding: .utf8))!
         pending.stop(); try await Task.sleep(nanoseconds: 1_100_000_000)
         precondition(kill(pendingPID, 0) == -1, "closing during initial load left its process alive")
+        let recovery = StreamRecovery()
+        for _ in StreamRecovery.delays {
+            recovery.began(resetAttempts: false)
+            precondition(recovery.schedule {})
+            recovery.cancel()
+        }
+        recovery.began(resetAttempts: false)
+        precondition(!recovery.schedule {}, "Starting a follower without a page renewed the retry budget")
+        recovery.began(resetAttempts: true)
+        precondition(recovery.schedule {}, "Explicit retry did not renew the retry budget")
+        recovery.cancel()
+        let remote = TermTarget(host: "studio", target: "planner", title: "planner")
+        for (path, code) in [(loading.path, "timeout"), (dir.appendingPathComponent("absent").path, "internal")] {
+            var outcomes: [String] = []
+            let reader = Transcript(path: path, target: remote, loadTail: true, initialTimeout: .milliseconds(150)) { lines in
+                for line in lines {
+                    switch line {
+                    case .failure(let error): outcomes.append(error.code ?? "unknown")
+                    case .ended: outcomes.append("ended")
+                    default: outcomes.append("unexpected")
+                    }
+                }
+            }
+            reader.start()
+            for _ in 0..<100 {
+                if outcomes.contains("ended") { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            reader.stop()
+            guard outcomes == [code, "ended"] else {
+                throw NSError(domain: "Initial follower failure must enable recovery, received \(outcomes)", code: 1)
+            }
+        }
         let burst = dir.appendingPathComponent("burst"), burstPID = dir.appendingPathComponent("burst-pid")
         let burstBody = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(burstPID.path) + "\ni=0\nwhile [ $i -lt 4000 ]; do printf '%s\\n' " + Shell.q(eventLine) + "; i=$((i+1)); done\nwhile IFS= read -r line; do :; done\n"
         try burstBody.write(to: burst, atomically: true, encoding: .utf8)

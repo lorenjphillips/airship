@@ -53,3 +53,9 @@ PR #43 resolution validation:
 - `AIRSHIP_TEST_NO_SERVICES=1 make check-app` passed.
 - `AIRSHIP_TEST_NO_SERVICES=1 app/Tests/check.sh full` passed, including 116 transcript recovery checks and 690 conversation lifecycle checks, using disposable homes and synthetic transcript processes without GUI tests.
 - The first repository check exceeded the existing ChatSession line-count ratchet; the shared branch now reduces the file by one line. A subsequent two-thread run timed out in `first_prompt_titles_a_thread_before_its_session_binds` waiting for synthetic idle state. Both title tests passed alone with one test thread; `AIRSHIP_TEST_NO_SERVICES=1 RUST_TEST_THREADS=1 make check` then passed in full, including scrub. Final `make lint` and `git diff --check` passed.
+
+## First-page transport recovery (issue 138)
+
+Chat starts its 30-second first-page deadline when it launches the CLI. The CLI connects to the service before starting its own response timeout. If chat times out first or the CLI fails to launch, the follower must report the failure and end in the same batch. Ending releases the session's follower reference so a host reconnect or the existing bounded retry can start a fresh tail read. Manual Retry remains available. No message is replayed.
+
+For a visible live unit, automatic retries wait 0.4, 2, 6 and 15 seconds. Count the 20-second stability interval from the first accepted page. Counting time spent waiting for that page would renew the budget after every 30-second timeout. An explicit reopen or a new conversation starts a fresh budget. Record loss still requires explicit recovery.

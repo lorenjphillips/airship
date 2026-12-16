@@ -4,15 +4,22 @@ import SwiftUI
     static let delays: [TimeInterval] = [0.4, 2, 6, 15]
     static let settled: TimeInterval = 20
     private var attempts = 0
-    private var opened = Date.distantPast
+    private var firstPage: Date?
     private var task: Task<Void, Never>?
 
-    func began() { opened = Date() }
+    func began(resetAttempts: Bool) {
+        firstPage = nil
+        if resetAttempts { attempts = 0 }
+    }
+
+    func receivedPage() {
+        if firstPage == nil { firstPage = Date() }
+    }
 
     func cancel() { task?.cancel(); task = nil }
 
     func schedule(_ work: @escaping @MainActor () async -> Void) -> Bool {
-        if Date().timeIntervalSince(opened) >= Self.settled { attempts = 0 }
+        if let firstPage, Date().timeIntervalSince(firstPage) >= Self.settled { attempts = 0 }
         guard attempts < Self.delays.count else { return false }
         let delay = Self.delays[attempts]
         attempts += 1
