@@ -108,7 +108,50 @@ import Foundation
 }
 
 @main struct ConversationLifecycleHarness {
+    @MainActor static func queueRefresh() async {
+        let suite = "queue-refresh-" + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let runner = ConversationRunner(path: "", root: FileManager.default.temporaryDirectory, runtime: "synthetic")
+        let store = AirshipStore(env: ["AIRSHIP_MOCK": "1"], runner: runner, preferences: prefs)
+        let chat = store.chat
+        let pending = QueuedMessage(id: "first", text: "Waiting", conversation_revision: 2)
+        let held = (1...19).map { QueuedMessage(id: "old-\($0)", conversation_revision: 1) }
+        let saved = MessageQueue(revision: 3, messages: held + [pending])
+        let unit = Unit(name: runner.name, activity: "working", queue: saved, unit_id: runner.unitID, conversation_revision: 2)
+        store.frames["box-a"] = HostStatus(id: "box-a", reachable: true, units: [unit])
+        store.openTerminal("box-a", runner.name)
+        let target = store.terminal!
+        chat.draft = "Next unsent draft"
+        let file = DraftAttachment(path: "/synthetic/next.txt", name: "next.txt", size: 8, kind: "file")
+        chat.draftAttachments = [file]
+        chat.inputs = [ConversationInput(text: pending.text, command: ["send", runner.unitID], messageID: pending.id,
+                                         unitID: runner.unitID, conversationRevision: 2, phase: .queued)]
+        func summary() -> String {
+            QueueSummary(visible: chat.visibleQueueMessages(unit), inline: chat.inlineMessage(unit), current: chat.isCurrentConversation).label
+        }
+        precondition(summary() == "1 waiting · 19 held")
+        runner.queue = MessageQueue(revision: 4, messages: [pending])
+        let start = runner.calls.count
+        await ChatQueue.refresh(target, chat: chat, store: store)
+        precondition(Array(runner.calls.dropFirst(start)) == [["queue", "ls", runner.unitID]] && runner.callHosts.last == target.host)
+        precondition(chat.queue(unit) == runner.queue && !chat.queueBusy)
+        precondition(chat.draft == "Next unsent draft" && chat.draftAttachments == [file])
+        precondition(chat.inlineMessage(unit) == pending && chat.visibleQueueMessages(unit).isEmpty && summary() == "1 waiting")
+        chat.editingMessage = pending
+        chat.queueEditText = "Uncommitted edit"
+        precondition(chat.inlineMessage(unit) == nil && summary() == "1 waiting")
+        runner.queue = saved
+        await ChatQueue.refresh(target, chat: chat, store: store)
+        precondition(chat.queue(unit).revision == 4 && chat.queueEditText == "Uncommitted edit" && chat.editingMessage == pending)
+        store.closeTerminal()
+        let closed = runner.calls.count
+        await ChatQueue.refresh(target, chat: chat, store: store)
+        precondition(runner.calls.count == closed)
+    }
+
     @MainActor static func main() async throws {
+        await queueRefresh()
         guard let fixture = ProcessInfo.processInfo.environment["AIRSHIP_CONVERSATION_FIXTURE"], let directory = ProcessInfo.processInfo.environment["AIRSHIP_CONVERSATION_ROOT"] else { preconditionFailure("Contained fixture missing") }
         let root = URL(fileURLWithPath: directory)
         var checks = 0

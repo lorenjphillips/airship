@@ -87,40 +87,81 @@ extension Envelope {
 }
 
 extension QueuedMessage {
-    enum QueueState: Equatable { case queued, sending, uncertain, placed, kept, attention, other }
+    enum QueueState: Equatable { case queued, sending, uncertain, placed, kept, attention, other, draft, placing }
 
     func queueState(current: Bool) -> QueueState {
         if status == "delivery_unknown" { return .uncertain }
         if !current { return .kept }
-        if error != nil { return .attention }
-        return switch status {
-        case "pending": .queued
-        case "delivering": .sending
-        case "delivered": draft == true ? .placed : .other
-        default: .other
+        switch status {
+        case "pending":
+            if error != nil && notAttemptedID == nil { return .attention }
+            return draft == true ? .draft : .queued
+        case "delivering":
+            if error != nil { return .attention }
+            return draft == true ? .placing : .sending
+        case "delivered": return draft == true ? .placed : .other
+        default: return error == nil ? .other : .attention
         }
     }
 
-    func waitReason(unit: Unit?, ahead: Int, current: Bool) -> String {
+    func waitReason(unit: Unit?, ahead: Int, current: Bool, available: Bool = true) -> String {
         switch queueState(current: current) {
-        case .uncertain: return "Delivery was not confirmed; it is not sent again"
-        case .attention: return error?.code?.hasPrefix("attachment") == true ? "Waits for a missing attachment" : "Waits for you to check it"
-        case .kept: return status == "pending" ? "Kept from the previous conversation; not sent" : "From the previous conversation"
+        case .uncertain: return "Delivery unconfirmed · won’t retry"
+        case .attention: return error?.code?.hasPrefix("attachment") == true ? "Check the attachment" : "Waits for you to check it"
+        case .kept: return status == "pending" ? "Previous conversation · held without sending" : "From the previous conversation"
         case .sending: return "Sending now"
-        case .placed: return "Placed in Terminal; press Return there"
+        case .placed: return "Draft in Terminal · press Return there"
         case .other: return deliveryLabel
-        case .queued: break
+        case .placing: return "Placing draft in Terminal"
+        case .queued, .draft: break
         }
+        guard available, let unit else { return "Session unavailable · showing saved queue" }
         if ahead > 0 { return ahead == 1 ? "Waits for the message ahead of it" : "Waits for \(ahead) messages ahead of it" }
-        if unit?.blocked?.kind == "limit" { return "Waits for the usage limit to reset" }
-        if unit?.blocked != nil { return "Waits for you to answer the agent" }
-        switch unit?.activity ?? "" {
+        if unit.blocked?.kind == "limit" { return "Waits for the usage limit to reset" }
+        if unit.blocked != nil { return "Waits for you to answer the agent" }
+        switch unit.activity {
         case "needs_you", "asked": return "Waits for you to answer the agent"
-        case "working", "running": return "Waits for the current turn to finish"
+        case "working", "running": return "Agent busy · waits for this turn to finish"
         case "starting": return "Waits for the agent to start"
         case "moving": return "Waits for the move to finish"
-        case "stopped", "done", "failed": return "Waits for the session to start again"
-        default: return "Sends at the next ready point"
+        case "refreshing": return "Waits for context refresh to finish"
+        case "stopped", "done", "failed", "shell": return "Session unavailable · waits for restart"
+        case "idle":
+            if notAttemptedID != nil { return "Waiting for input readiness · no input attempted" }
+            return draft == true ? "Waits to place a draft in Terminal" : "Sends at the next ready point"
+        default: return "Session readiness unknown"
         }
+    }
+}
+
+struct QueueSummary {
+    typealias State = QueuedMessage.QueueState
+    private var counts: [State: Int] = [:]
+    private var positions: [String: Int] = [:]
+
+    init(visible: [QueuedMessage], inline: QueuedMessage?, current: (QueuedMessage) -> Bool) {
+        var ahead = 0
+        for message in visible + [inline].compactMap({ $0 }) where !message.id.isEmpty {
+            let isCurrent = current(message)
+            let state = message.queueState(current: isCurrent)
+            counts[state, default: 0] += 1
+            if state == .queued || state == .draft { positions[message.id] = ahead }
+            if (isCurrent && message.status == "pending") || state == .sending || state == .placing { ahead += 1 }
+        }
+    }
+
+    func ahead(of message: QueuedMessage) -> Int { positions[message.id] ?? 0 }
+
+    var label: String {
+        var parts = ["\(counts[.queued, default: 0]) waiting"]
+        let labels: [(State, String)] = [
+            (.sending, "sending"), (.kept, "held"), (.uncertain, "uncertain"),
+            (.attention, "for review"), (.draft, "awaiting placement"),
+            (.placing, "placing"), (.placed, "placed in Terminal"), (.other, "unknown")
+        ]
+        for (state, label) in labels {
+            if let count = counts[state] { parts.append("\(count) \(label)") }
+        }
+        return parts.joined(separator: " · ")
     }
 }

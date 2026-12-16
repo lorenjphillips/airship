@@ -50,14 +50,15 @@ struct PendingMessage: View {
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
             let inline = chat.inlineMessage(unit).flatMap { input.matches($0) ? $0 : nil }
-            let pending = inline?.status == "pending" ? inline : nil
-            PendingInputRow(text: input.queuedText ?? input.text, attachments: input.attachments.map(\.name), label: chat.inputLabel(input),
+            let pending = inline?.status == "pending" && !input.fenced ? inline : nil
+            let label = queueLabel(inline)
+            PendingInputRow(text: input.queuedText ?? input.text, attachments: input.attachments.map(\.name), label: label,
                             edit: pending.map { message in {
                                 chat.editingMessage = message; chat.queueEditText = message.text; chat.queueEditRevision = chat.queue(unit).revision
                             } }, remove: pending.map { message in {
                                 chat.changeQueue("cancel", message: message, target: term, store: store)
                             } })
-                .disabled(chat.queueBusy || !store.canCompose(term))
+                .disabled(chat.queueBusy || !store.canCompose(term) || !store.canSend(term))
             if let failure = input.failure {
                 let args = input.fenced ? chat.inspectionArguments() : input.id == chat.inputs.last?.id ? chat.failedSendCommand : input.command
                 ErrorBlock(message: failure.sentence("Message was not sent"), hint: failure.sendHint(uncertain: input.fenced), command: "airship " + Shell.join(CLIArgs.full(args, host: term.host)))
@@ -71,5 +72,14 @@ struct PendingMessage: View {
                 }
             }
         }
+    }
+
+    private func queueLabel(_ inline: QueuedMessage?) -> String {
+        guard let inline else {
+            return input.phase == .queued ? chat.inputLabel(input) + " · unconfirmed in queue" : chat.inputLabel(input)
+        }
+        if input.fenced { return chat.inputLabel(input) }
+        let reason = inline.waitReason(unit: unit, ahead: 0, current: true, available: store.canSend(term))
+        return inline.status == "pending" ? "Waiting · " + reason : reason
     }
 }
