@@ -510,7 +510,7 @@ impl Discovery {
 struct Verification {
     turn: airship_engine::runtimes::ReadTurn,
     path: String,
-    stamp: FileStamp,
+    stamp: airship_engine::runtimes::SourceStamp,
     opened: Vec<airship_engine::runtimes::OpenFile>,
     frame: String,
     activity_at: u64,
@@ -519,6 +519,7 @@ struct Verification {
 impl Verification {
     fn matches(
         &self,
+        reader: &Reader,
         frame: &str,
         activity_at: u64,
         opened: &[airship_engine::runtimes::OpenFile],
@@ -532,7 +533,7 @@ impl Verification {
             && (self.opened == opened
                 || self.opened.iter().all(|file| opened.contains(file))
                     && opened.iter().all(|file| self.opened.contains(file)))
-            && file_stamp(Path::new(&self.path)) == Some(self.stamp)
+            && reader.verification_stamp(Path::new(&self.path)).as_ref() == Some(&self.stamp)
     }
 }
 

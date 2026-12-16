@@ -337,7 +337,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 pending.opened.extend(
                     paths
                         .into_iter()
-                        .filter(|opened| opened.path.starts_with(&config)),
+                        .filter(|opened| adapter.observation_candidate(&config, &opened.path)),
                 );
                 pending.next += 1;
                 if pending.opened.len() > 1024 {
@@ -350,13 +350,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         }
         let processes = pending.processes.clone();
         let opened = std::mem::take(&mut pending.opened);
-        let verified_turn = pending
-            .verification
-            .take()
-            .filter(|verification| verification.matches(&frame, activity_at, &opened))
-            .map(|verification| verification.turn);
-        let already_verified = verified_turn.is_some();
-        if !already_verified && !budget.available() {
+        if !budget.available() {
             return Ok(Sample::Current((
                 reader,
                 defer_discovery(
@@ -368,8 +362,12 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 activity_at,
             )));
         }
-        let turn = if let Some(turn) = verified_turn {
-            turn
+        let verifying = pending.verification.is_some();
+        let turn = if let Some(verification) = pending.verification.take() {
+            if !verification.matches(&reader, &frame, activity_at, &opened) {
+                return Ok(continuing(reader));
+            }
+            verification.turn
         } else {
             reader.poll_with_budget(
                 &ReadInput {
@@ -390,22 +388,16 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
                 &mut budget,
             )
         };
-        if adapter.requires_open_files() && turn.complete && !already_verified {
+        if adapter.requires_open_files() && turn.complete && !verifying {
             let path = turn.observation.transcript.clone().ok_or_else(|| {
                 error(
                     "runtime_observation_unavailable",
                     "runtime transcript unavailable",
                 )
             })?;
-            let stamp = file_stamp(Path::new(&path)).ok_or_else(|| {
-                error(
-                    "runtime_observation_unavailable",
-                    "runtime transcript changed",
-                )
-            })?;
-            if position.is_some() && stamp.2 != turn.offset {
+            let Some(stamp) = reader.verification_stamp(Path::new(&path)) else {
                 return Ok(continuing(reader));
-            }
+            };
             let settled = settled(&previous, &turn);
             pending.next = 0;
             pending.tree_ready = false;
@@ -733,7 +725,7 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
     )
     .await;
     let progressed = matches!(&committed, Ok(Reply::Committed { changed: true, .. }));
-    let advanced = turn.continuation && reader.read_position() > position;
+    let advanced = followup_progress(&reader, position, turn.continuation, progressed);
     let followup = reader.needs_followup();
     readers.insert(unit.launch_id.clone(), reader);
     if let Err(failure) = committed {
@@ -775,10 +767,23 @@ pub async fn poll(service: &Service) -> Result<(), ErrorRecord> {
         files.followup(
             &unit.launch_id,
             followup || turn.continuation || turn.reconciliation,
-            progressed || advanced,
+            advanced,
         );
     }
     context.observers.changed.notify_one();
     policy::apply(service, &unit).await?;
     Ok(())
+}
+
+pub(super) fn followup_progress(
+    reader: &Reader,
+    before: Option<airship_engine::runtimes::ReadPosition>,
+    continuing: bool,
+    changed: bool,
+) -> bool {
+    if continuing && before.is_some() {
+        reader.read_position() > before
+    } else {
+        changed
+    }
 }

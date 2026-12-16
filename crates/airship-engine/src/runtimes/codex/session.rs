@@ -1,3 +1,5 @@
+mod headers;
+pub use headers::Headers;
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
@@ -16,7 +18,7 @@ pub fn valid_id(s: &str) -> bool {
             }
         })
 }
-fn filename_id(path: &Path) -> Option<String> {
+pub(crate) fn filename_id(path: &Path) -> Option<String> {
     let name = path.file_name()?.to_str()?;
     if !name.starts_with("rollout-") {
         return None;
@@ -63,15 +65,18 @@ pub(super) fn read_metadata(path: &Path, budget: &mut usize) -> Option<(Value, F
     let mut stream = BufReader::with_capacity(8192, file.take(*budget as u64));
     let n = stream.read_until(b'\n', &mut line).ok()?;
     *budget = budget.saturating_sub(n + stream.buffer().len());
+    Some((parse_header(&id, &line)?, identity))
+}
+fn parse_header(id: &str, line: &[u8]) -> Option<Value> {
     if line.last() != Some(&b'\n') {
         return None;
     }
-    let row: Value = serde_json::from_slice(&line).ok()?;
+    let row: Value = serde_json::from_slice(line).ok()?;
     let payload = row.get("payload")?;
-    if row["type"] != "session_meta" || payload["id"].as_str() != Some(id.as_str()) {
+    if row["type"] != "session_meta" || payload["id"].as_str() != Some(id) {
         return None;
     }
-    Some((payload.clone(), identity))
+    Some(payload.clone())
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Binding {
@@ -422,6 +427,7 @@ pub fn select_with_budget(
             .filter(|candidate| &candidate.binding == binding)
             .cloned(),
         budget,
+        &mut Headers::default(),
     )
 }
 
@@ -440,6 +446,7 @@ fn missing_session() -> Discovery {
 pub(crate) fn select_for_pane(
     input: &crate::runtimes::ReadInput<'_>,
     budget: &mut crate::runtimes::ReadBudget,
+    headers: &mut Headers,
 ) -> Discovery {
     if input.opened.len() > 1024 {
         return Discovery::Unknown("rollout candidate limit: reconciliation required".into());
@@ -470,12 +477,15 @@ pub(crate) fn select_for_pane(
             });
         }
     }
+    candidates.sort_by(|a, b| a.path.cmp(&b.path));
+    headers.retain(&candidates);
     select_candidates(
         input.config,
         input.cwd,
         input.expected_session,
         candidates.into_iter(),
         budget,
+        headers,
     )
 }
 
@@ -510,6 +520,7 @@ fn select_candidates(
     expected: Option<&str>,
     candidates: impl Iterator<Item = OpenRollout>,
     budget: &mut crate::runtimes::ReadBudget,
+    headers: &mut Headers,
 ) -> Discovery {
     let Ok(root) = root.join("sessions").canonicalize() else {
         return missing_session();
@@ -530,25 +541,16 @@ fn select_candidates(
         if !path.starts_with(&root) || !seen.insert(path.clone()) {
             continue;
         }
-        let mut remaining = budget.remaining();
-        let meta = read_metadata(&path, &mut remaining);
-        budget.consume(budget.remaining().saturating_sub(remaining));
+        let meta = headers.read(&path, budget);
         if !budget.available() {
             return Discovery::Unknown("rollout discovery budget: reconciliation required".into());
         }
         let Some((meta, file)) = meta else {
+            if !headers.done.contains_key(&path) && filename_id(&path).is_some() {
+                return Discovery::Unknown("rollout metadata unavailable".into());
+            }
             continue;
         };
-        let source = meta
-            .get("thread_source")
-            .or_else(|| meta.get("source"))
-            .unwrap_or(&Value::Null);
-        if source == "subagent"
-            || source.get("subagent").is_some()
-            || source.get("sub_agent").is_some()
-        {
-            continue;
-        }
         let compressed = path.extension().is_some_and(|s| s == "zst");
         if !compressed && !rollout_cwd_matches(&meta, &cwd, expected, &candidate.binding.runtime) {
             continue;

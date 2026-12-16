@@ -1,10 +1,36 @@
-use super::{Batch, Reader, Stamp};
-use crate::runtimes::ReadBudget;
-use sha2::{Digest, Sha256};
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom};
+use super::{Reader, Stamp};
+
+impl From<&std::fs::Metadata> for Stamp {
+    fn from(metadata: &std::fs::Metadata) -> Self {
+        Self::new(metadata)
+    }
+}
+
+impl super::Parser {
+    pub(crate) fn unresolved(&self) -> bool {
+        !self.calls.is_empty()
+            || self.events.iter().any(|event| {
+                event
+                    .tool
+                    .as_ref()
+                    .is_some_and(|tool| tool["status"] == "running")
+            })
+    }
+}
 
 impl Reader {
+    pub(crate) fn observing(sid: &str) -> Self {
+        let mut reader = Self::new(sid);
+        reader.parser.rolling = true;
+        reader
+    }
+
+    pub(crate) fn validated_stamp(&self, path: &std::path::Path) -> Option<Stamp> {
+        self.stamp.clone().filter(|stamp| {
+            self.current && self.path.as_deref() == Some(path) && stamp.size == self.offset
+        })
+    }
+
     pub(crate) fn record_offset(&self) -> u64 {
         self.offset
     }
@@ -16,40 +42,5 @@ impl Reader {
                 .as_ref()
                 .map_or(0, |(_, offset, _)| *offset),
         )
-    }
-
-    pub(super) fn verify_prefix(
-        &mut self,
-        file: &mut File,
-        stamp: &Stamp,
-        budget: &mut ReadBudget,
-        batch: &mut Batch,
-    ) -> io::Result<Option<bool>> {
-        let (target, offset, digest) = self
-            .verification
-            .get_or_insert_with(|| (stamp.clone(), 0, Sha256::new()));
-        if target != stamp {
-            self.verification = Some((stamp.clone(), 0, Sha256::new()));
-            return Ok(None);
-        }
-        file.seek(SeekFrom::Start(*offset))?;
-        let mut chunk = [0; 8192];
-        while *offset < self.cursor && budget.available() {
-            let take = chunk
-                .len()
-                .min(budget.remaining())
-                .min((self.cursor - *offset) as usize);
-            file.read_exact(&mut chunk[..take])?;
-            digest.update(&chunk[..take]);
-            *offset += take as u64;
-            batch.bytes_read += take;
-            budget.consume(take);
-        }
-        if *offset < self.cursor {
-            return Ok(None);
-        }
-        let matches = digest.clone().finalize() == self.digest.clone().finalize();
-        self.verification = None;
-        Ok(Some(matches))
     }
 }

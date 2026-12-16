@@ -1160,6 +1160,24 @@ fn codex_observation_survives_interrupted_discovery() -> Result {
     let partial = reader.poll_with_budget(&input, &mut budget(16384));
     assert_pending(&partial);
     assert!(partial.offset > 0);
+    let other = "11111111-2222-3333-4444-555555555555";
+    let path = rollout
+        .root
+        .0
+        .join(format!("sessions/rollout-{other}.jsonl"));
+    let mut header = meta(other, input.cwd);
+    header["payload"]["source"] = json!("subagent");
+    header["payload"]["padding"] = json!("p".repeat(1024));
+    write_records(&path, &[header])?;
+    let file_id = codex::session::FileIdentity::at(&path)?;
+    let mut opened = rollout.opened.to_vec();
+    opened.push(runtimes::OpenFile {
+        path: path.clone(),
+        device: file_id.device,
+        inode: file_id.inode,
+        process: input.processes[0].clone(),
+    });
+    input.opened = &opened;
     let interrupted = reader.poll_with_budget(&input, &mut budget(1));
     assert_pending(&interrupted);
     assert_eq!(interrupted.offset, partial.offset);
@@ -1170,7 +1188,28 @@ fn codex_observation_survives_interrupted_discovery() -> Result {
         resumed.offset > partial.offset,
         "discovery discarded the parsed prefix"
     );
-    input.expected_session = Some("11111111-2222-3333-4444-555555555555");
+    let mut fresh = runtimes::ReadAdapter::Codex.reader(Some(SID));
+    let slice = fs::metadata(&path)?.len() as usize + 32;
+    let mut limit = budget(slice);
+    assert_pending(&fresh.poll_with_budget(&input, &mut limit));
+    assert_eq!(limit.remaining(), 0);
+    let complete = (0..128)
+        .find_map(|_| {
+            let turn = fresh.poll_with_budget(&input, &mut budget(slice));
+            if !turn.complete {
+                assert_pending(&turn);
+            }
+            turn.complete.then_some(turn)
+        })
+        .ok_or("candidate headers starved transcript reads")?;
+    assert_eq!(complete.offset, file.metadata()?.len());
+    assert!(fresh.verification_stamp(&rollout.opened[0].path).is_some());
+    write_records(&path, &[meta(other, input.cwd)])?;
+    assert!(fresh.verification_stamp(&rollout.opened[0].path).is_none());
+    let ambiguous = fresh.poll(&input);
+    assert!(!ambiguous.complete && ambiguous.observation.session_id.is_none());
+    input.opened = &rollout.opened;
+    input.expected_session = Some(other);
     let mismatch = reader.poll(&input);
     assert!(!mismatch.complete && !mismatch.first_input_ready);
     assert!(mismatch.input_error.is_some() && mismatch.observation.session_id.is_none());
@@ -1300,14 +1339,17 @@ fn codex_observation_retains_a_bounded_tail_after_long_history() -> Result {
 
 #[test]
 fn codex_observation_eviction_cannot_hide_a_running_tool() -> Result {
-    for running in [false, true] {
+    for (evicted, retained) in [(false, false), (true, false), (false, true)] {
         let rollout = ObservedRollout::new()?;
         let mut file = rollout.append()?;
-        if running {
+        if evicted {
             writeln!(file, "{}", script_call("unfinished", "synthetic"))?;
         }
         for i in 0..=transcript::EVENT_LIMIT {
             writeln!(file, "{}", message(i, "reply"))?;
+        }
+        if retained {
+            writeln!(file, "{}", script_call("unfinished", "synthetic"))?;
         }
         writeln!(
             file,
@@ -1326,14 +1368,19 @@ fn codex_observation_eviction_cannot_hide_a_running_tool() -> Result {
         }
         assert!(!turn.first_input_ready);
         assert_eq!(turn.offset, file.metadata()?.len());
-        assert_eq!(turn.complete, !running);
-        assert_eq!(turn.input_error.is_some(), running);
-        if running {
-            assert!(turn.reconciliation && turn.retained.is_none());
+        assert_eq!(turn.complete, !evicted && !retained);
+        assert_eq!(turn.input_error.is_some(), evicted);
+        if evicted || retained {
+            assert_eq!(turn.reconciliation, evicted);
+            assert!(turn.retained.is_none());
             assert_eq!(
                 airship_engine::delivery::ready(true, "live", turn.complete, &turn.observation),
                 "busy"
             );
+            if retained {
+                writeln!(file, "{}", script_output("unfinished", "done"))?;
+                assert!((0..32).any(|_| reader.poll(&input).complete));
+            }
         } else {
             assert_eq!(turn.events.len(), transcript::EVENT_LIMIT);
         }

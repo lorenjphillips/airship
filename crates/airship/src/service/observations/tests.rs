@@ -490,7 +490,9 @@ fn codex_discovery_resumes_after_verification_budget_expires()
             .ok_or("lost discovery continuation")?;
         assert_eq!(resumed.next, resumed.processes.len());
         assert!(resumed.verification.is_none());
-        let turn = ReadAdapter::Codex.reader(None).poll(&ReadInput {
+        let adapter = ReadAdapter::Codex;
+        let mut reader = adapter.reader(None);
+        let turn = reader.poll(&ReadInput {
             config: &root,
             cwd: &root,
             launch: &resumed.launch,
@@ -512,22 +514,45 @@ fn codex_discovery_resumes_after_verification_budget_expires()
         let verification = Verification {
             turn,
             path: path.display().to_string(),
-            stamp: file_stamp(&path).ok_or("missing stamp")?,
+            stamp: reader.verification_stamp(&path).ok_or("missing stamp")?,
             opened: resumed.opened.clone(),
             frame: "❯ ".into(),
             activity_at: 1,
         };
-        assert!(verification.matches("❯ ", 1, &resumed.opened));
-        assert!(!verification.matches("❯ draft", 1, &resumed.opened));
-        assert!(!verification.matches("❯ ", 2, &resumed.opened));
-        assert!(!verification.matches("❯ ", 1, &[]));
+        assert!(verification.matches(&reader, "❯ ", 1, &resumed.opened));
+        assert!(!verification.matches(&reader, "❯ draft", 1, &resumed.opened));
+        assert!(!verification.matches(&reader, "❯ ", 2, &resumed.opened));
+        assert!(!verification.matches(&reader, "❯ ", 1, &[]));
         let other = OpenFile {
             path: directory.join("rollout-11111111-2222-3333-4444-555555555555.jsonl"),
             ..resumed.opened[0].clone()
         };
-        assert!(!verification.matches("❯ ", 1, &[resumed.opened[0].clone(), other]));
-        std::fs::write(&path, b"changed")?;
-        assert!(!verification.matches("❯ ", 1, &resumed.opened));
+        assert!(!verification.matches(&reader, "❯ ", 1, &[resumed.opened[0].clone(), other]));
+        assert!(adapter.observation_candidate(&root, &path));
+        for name in ["trace.log", "state.db", "sessions/log.jsonl"] {
+            assert!(!adapter.observation_candidate(&root, &root.join(name)));
+        }
+        let mut changed = resumed.opened.clone();
+        changed[0].process.pid += 1;
+        let mut files = FileWatches::new(Arc::new(tokio::sync::Notify::new()));
+        let before = reader.read_position();
+        for _ in 0..2 {
+            assert_eq!(files.select(&[&unit], 0, Some(&unit.launch_id)), Some(0));
+            assert!(!verification.matches(&reader, "❯ ", 1, &changed));
+            let progress = poll::followup_progress(&reader, before, true, true);
+            files.followup(&unit.launch_id, true, progress);
+            assert_eq!(files.select(&[&unit], 0, None), None);
+        }
+        assert_eq!(files.stalls.get(&unit.launch_id), Some(&2));
+        let original = std::fs::read_to_string(&path)?;
+        std::fs::write(&path, original.replace("cli", "api"))?;
+        std::fs::File::options()
+            .write(true)
+            .open(&path)?
+            .set_modified(std::time::SystemTime::UNIX_EPOCH)?;
+        assert_eq!(std::fs::metadata(&path)?.len(), verification.turn.offset);
+        assert!(reader.verification_stamp(&path).is_none());
+        assert!(!verification.matches(&reader, "❯ ", 1, &resumed.opened));
         Ok(())
     })();
     std::fs::remove_dir_all(&root)?;

@@ -349,14 +349,31 @@ pub enum Reader {
     },
     Codex {
         reader: Box<codex::transcript::Reader>,
+        headers: Box<codex::session::Headers>,
         path: Option<std::path::PathBuf>,
     },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ReadPosition((u64, u64), (usize, usize));
+
 impl Reader {
-    pub fn read_position(&self) -> Option<(u64, u64)> {
+    pub fn verification_stamp(&self, path: &std::path::Path) -> Option<SourceStamp> {
         match self {
-            Self::Codex { reader, .. } => Some(reader.progress()),
+            Self::Codex {
+                reader, headers, ..
+            } => reader
+                .validated_stamp(path)
+                .filter(|stamp| headers.matches(path, stamp)),
+            _ => SourceStamp::at(path),
+        }
+    }
+
+    pub fn read_position(&self) -> Option<ReadPosition> {
+        match self {
+            Self::Codex {
+                reader, headers, ..
+            } => Some(ReadPosition(reader.progress(), headers.progress())),
             _ => None,
         }
     }
@@ -364,3 +381,15 @@ impl Reader {
 
 #[cfg(test)]
 mod budget_tests;
+
+impl ReadAdapter {
+    pub fn observation_candidate(self, config: &std::path::Path, path: &std::path::Path) -> bool {
+        match self {
+            Self::Codex => {
+                path.starts_with(config.join("sessions"))
+                    && codex::session::filename_id(path).is_some()
+            }
+            _ => path.starts_with(config),
+        }
+    }
+}

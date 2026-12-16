@@ -116,6 +116,7 @@ impl ReadAdapter {
                     session.unwrap_or_default(),
                 )),
                 path: None,
+                headers: Default::default(),
             },
         }
     }
@@ -539,9 +540,13 @@ impl Reader {
                     offset: reader.offset,
                 }
             }
-            Self::Codex { reader, path } => {
+            Self::Codex {
+                reader,
+                path,
+                headers,
+            } => {
                 let mut identity_error = None;
-                let selected = match codex::session::select_for_pane(input, budget) {
+                let selected = match codex::session::select_for_pane(input, budget, headers) {
                     codex::session::Discovery::Selected(selection)
                         if input
                             .expected_session
@@ -559,7 +564,7 @@ impl Reader {
                     || input
                         .opened
                         .iter()
-                        .any(|file| file.path.starts_with(input.config.join("sessions")));
+                        .any(|f| ReadAdapter::Codex.observation_candidate(input.config, &f.path));
                 let discovering =
                     selected.is_none() && identity_error.is_none() && !budget.available();
                 let selected_path = selected.as_ref().map(|selection| selection.path.clone());
@@ -605,6 +610,7 @@ impl Reader {
                         .as_ref()
                         .is_some_and(|batch| !batch.pending && !batch.reconcile)
                     && reader.buffered_bytes() == 0
+                    && !reader.parser.unresolved()
                     && !reader.parser.reconcile
                     && !reader.parser.usage.reconcile;
                 let empty_source = complete && !reader.parser.history_seen;
@@ -644,9 +650,7 @@ impl Reader {
                         !discovering,
                         (!discovering).then(|| "verified open rollout unavailable".into()),
                     ));
-                let compressed = selected
-                    .as_ref()
-                    .is_some_and(|selection| selection.compressed);
+                let compressed = selected.as_ref().is_some_and(|s| s.compressed);
                 let diagnostic = if compressed {
                     Some(
                         "Compressed history unavailable: install zstd to read this session.".into(),
@@ -715,9 +719,9 @@ impl Reader {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceStamp {
-    device: u64,
-    inode: u64,
-    size: u64,
+    pub(super) device: u64,
+    pub(super) inode: u64,
+    pub(super) size: u64,
     modified: (i64, i64),
     changed: (i64, i64),
 }
