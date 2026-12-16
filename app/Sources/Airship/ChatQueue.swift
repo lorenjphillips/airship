@@ -8,11 +8,13 @@ struct ChatQueue: View {
     private var snapshot: MessageQueue { chat.queue(unit) }
     private var available: Bool { store.canSend(target) }
     @State private var refreshing = false
+    @State private var overflows = false
     private var rowHeight: CGFloat { Space.scaled(30) }
     var body: some View {
         let visible = chat.visibleQueueMessages(unit)
         let inline = chat.inlineMessage(unit)
         if !visible.isEmpty || inline != nil || chat.editingMessage != nil || chat.inputs.contains(where: { !$0.settled && $0.phase == .queued }) {
+            let hasUncertain = visible.contains { $0.status == "delivery_unknown" }
             let summary = QueueSummary(visible: visible, inline: inline, current: chat.isCurrentConversation)
             let pending = (snapshot.messages ?? []).filter { $0.status == "pending" }
             VStack(alignment: .leading, spacing: 0) {
@@ -21,7 +23,9 @@ struct ChatQueue: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .help("Waiting counts sends for this conversation. Tab reaches queue controls. Space activates a control.")
                     Spacer(minLength: 0)
-                    if visible.count > 4 { Text("Scroll for \(visible.count - 4) more").textStyle(.caption).foregroundStyle(P.text3) }
+                    if visible.count > 4 || (hasUncertain && overflows) {
+                        Text(hasUncertain ? "Scroll for more" : "Scroll for \(visible.count - 4) more").textStyle(.caption).foregroundStyle(P.text3)
+                    }
                     AButton("Refresh queue", kind: .quiet, size: .sm, loading: refreshing, help: "Check this session’s queue without sending anything") {
                         refreshing = true
                         Task {
@@ -38,7 +42,9 @@ struct ChatQueue: View {
                                 row(message, index: index, total: visible.count, ahead: summary.ahead(of: message), pending: pending)
                             }
                         }
-                    }.frame(height: min(CGFloat(visible.count), 4) * rowHeight)
+                    }
+                    .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height > $0.containerSize.height + 1 } action: { _, value in overflows = value }
+                    .frame(height: min(CGFloat(visible.count + (hasUncertain ? 2 : 0)), 4) * rowHeight)
                 }
                 if let message = chat.editingMessage {
                     let editable = pending.contains { $0.id == message.id && chat.isCurrentConversation($0) }
@@ -70,13 +76,27 @@ struct ChatQueue: View {
         let current = chat.isCurrentConversation(message)
         let state = message.queueState(current: current)
         let reason = message.waitReason(unit: unit, ahead: ahead, current: current, available: available)
+        VStack(alignment: .leading, spacing: 0) {
+            entry(message, state: state, current: current, reason: reason, pending: pending)
+            if state == .uncertain {
+                Text(reason).textStyle(.caption).foregroundStyle(P.text2)
+                    .lineLimit(nil).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, Space.x8).padding(.bottom, Space.x6)
+                    .accessibilityHidden(true)
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Queue entry \(index + 1) of \(total), \(state.label), \(reason)")
+        .disabled(chat.queueBusy)
+    }
+    private func entry(_ message: QueuedMessage, state: QueuedMessage.QueueState, current: Bool, reason: String, pending: [QueuedMessage]) -> some View {
         HStack(spacing: Space.x8) {
             AChip(state.label, tone: state.tone, hint: reason, loading: state == .sending || state == .placing).frame(width: Space.scaled(72), alignment: .leading)
             Text(message.text.replacingOccurrences(of: "\n", with: " ")).textStyle(.small).foregroundStyle(P.text).lineLimit(1).truncationMode(.tail).help(message.text)
             if let attachments = message.attachments, !attachments.isEmpty { QueueAttachments(items: attachments) }
             Spacer(minLength: Space.x4)
             let failure = state == .attention || state == .kept ? message.error : nil
-            if failure == nil || state == .kept {
+            if state != .uncertain && (failure == nil || state == .kept) {
                 Text(reason).textStyle(.caption).foregroundStyle(P.text3).lineLimit(1).truncationMode(.tail).layoutPriority(-1)
                     .help(message.error?.sentence(reason) ?? reason)
             }
@@ -99,16 +119,14 @@ struct ChatQueue: View {
                         chat.changeQueue("cancel", message: message, target: target, store: store)
                     }
                 } else if message.status == "delivery_unknown" {
-                    AButton("Dismiss", kind: .quiet, size: .sm, help: "Remove this entry without sending it again") {
+                    AButton("Dismiss from queue", kind: .quiet, size: .sm, help: QueuedMessage.dismissHelp) {
                         chat.changeQueue("cancel", message: message, target: target, store: store)
-                    }
+                    }.fixedSize()
                 }
             }.disabled(!available)
         }.padding(.horizontal, Space.x8).frame(height: rowHeight)
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Queue entry \(index + 1) of \(total), \(state.label), \(reason)")
-        .disabled(chat.queueBusy)
     }
+
     private func move(_ message: QueuedMessage, in pending: [QueuedMessage], by delta: Int) {
         var ids = pending.map(\.id)
         guard let index = ids.firstIndex(of: message.id), ids.indices.contains(index + delta) else { return }

@@ -87,6 +87,8 @@ extension Envelope {
 }
 
 extension QueuedMessage {
+    static let dismissHelp = "Dismissing this entry stops delivery checks and leaves Terminal text untouched."
+
     enum QueueState: Equatable { case queued, sending, uncertain, placed, kept, attention, other, draft, placing }
 
     func queueState(current: Bool) -> QueueState {
@@ -106,7 +108,8 @@ extension QueuedMessage {
 
     func waitReason(unit: Unit?, ahead: Int, current: Bool, available: Bool = true) -> String {
         switch queueState(current: current) {
-        case .uncertain: return "Delivery unconfirmed · won’t retry"
+        case .uncertain:
+            return "Delivery is unconfirmed. Airship won’t retry. Pasted text may still be in Terminal. Check Terminal before sending again. \(Self.dismissHelp)"
         case .attention: return error?.code?.hasPrefix("attachment") == true ? "Check the attachment" : "Waits for you to check it"
         case .kept: return status == "pending" ? "Previous conversation · held without sending" : "From the previous conversation"
         case .sending: return "Sending now"

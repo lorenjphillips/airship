@@ -75,9 +75,23 @@ import Foundation
         var stranded = row("first", "delivering"); stranded.error = failed.error
         precondition(stranded.queueState(current: false) == .kept && reason("idle", message: stranded, current: false) == "From the previous conversation")
         var unknown = row("first", "delivery_unknown"); unknown.error = failed.error
-        precondition(unknown.queueState(current: false) == .uncertain && reason("idle", message: unknown, current: false) == "Delivery unconfirmed · won’t retry")
+        precondition(unknown.queueState(current: false) == .uncertain && reason("idle", message: unknown, current: false).contains("Delivery is unconfirmed"))
         var placed = row("first", "delivered"); placed.draft = true
         precondition(placed.queueState(current: true) == .placed && pending.queueState(current: true) == .queued)
+    }
+
+    static func uncertainPaste() {
+        var message = row("long", "delivery_unknown")
+        message.text += String(repeating: "garden request\n", count: 2048)
+        let warning = message.waitReason(unit: nil, ahead: 0, current: true, available: false)
+        precondition(warning.contains("Delivery is unconfirmed") && warning.contains("won’t retry"))
+        precondition(warning.contains("Pasted text may still be in Terminal") && warning.contains("Check Terminal before sending again"))
+        precondition(QueuedMessage.dismissHelp.contains("stops delivery checks") && QueuedMessage.dismissHelp.contains("leaves Terminal text untouched"))
+        precondition(warning.contains(QueuedMessage.dismissHelp) && warning.count < 256 && !warning.contains("Synthetic"))
+        message.error = CLIError(code: "operation_outcome_unknown", details: .object(["reason": .string("paste_requested")]))
+        precondition(message.waitReason(unit: nil, ahead: 0, current: false) == warning)
+        let dismiss = QueueChange(action: "cancel", selector: "unit", message: message, revision: 3)
+        precondition(dismiss.arguments == ["queue", "cancel", "unit", "long", "--revision", "3"])
     }
 
     static func projection() {
@@ -125,6 +139,7 @@ import Foundation
     }
 
     static func main() {
+        uncertainPaste()
         retries()
         sentences()
         reasons()
