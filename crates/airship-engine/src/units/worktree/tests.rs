@@ -121,6 +121,7 @@ fn review_is_pinned_detached_compared_to_pr_base_and_restartable() -> Result {
         &["update-ref", "refs/heads/main", &fixture.commit],
     )?;
     let intent = fixture.plan("review-27", &fixture.request(true))?;
+    assert_eq!(intent.default_fetch_started, None);
     assert_eq!(intent.base, head);
     assert_eq!(intent.compare.as_deref(), Some(fixture.commit.as_str()));
     assert!(!intent.path.exists());
@@ -289,6 +290,46 @@ fn invalid_or_failed_fetch_never_creates_workspace_or_leaks_refs() -> Result {
 }
 
 #[test]
+fn default_fetch_records_the_cutoff_with_the_pin_before_resolution() -> Result {
+    let fixture = Fixture::new()?;
+    let mut request = Request::role(None, None, true, false);
+    let clock = || storage::Clock::now(&storage::SystemClock);
+    let before = clock();
+    fetch(
+        &fixture.paths,
+        "gate",
+        &fixture.source,
+        &mut request,
+        &fixture.git,
+    )?;
+    let pinned = clock();
+    let later = fixture.commit_in(&fixture.remote, "merge before registration")?;
+    let intent = resolve_request(
+        &fixture.paths,
+        "gate",
+        &fixture.source,
+        &request,
+        &fixture.git,
+    )?;
+    assert_eq!(intent.base, fixture.commit);
+    assert_ne!(intent.base, later);
+    let spec = fixture.spec(intent)?;
+    let saved = spec.worktree.as_ref().ok_or("missing intent")?;
+    let started = saved.default_fetch_started.ok_or("missing fetch time")?;
+    assert!((before..=pinned).contains(&started));
+    prepare(&fixture.paths, &spec)?;
+    assert_eq!(
+        fixture.run(&saved.path, &["rev-parse", "HEAD"])?,
+        fixture.commit
+    );
+    assert_eq!(
+        common_identity(&fixture.git, &saved.path)?,
+        saved.common_identity
+    );
+    Ok(())
+}
+
+#[test]
 fn role_workspaces_start_on_fresh_default_and_reuse_only_free_branches() -> Result {
     let fixture = Fixture::new()?;
     let fresh = fixture.commit_in(&fixture.remote, "fresh default")?;
@@ -392,6 +433,7 @@ fn explicit_role_base_is_preserved_for_detached_and_reused_workspaces() -> Resul
         );
         let spec = fixture.spec(fixture.plan(name, &request)?)?;
         let intent = spec.worktree.as_ref().ok_or("intent")?;
+        assert_eq!(intent.default_fetch_started, None);
         assert_eq!(intent.runner_base(), Some(release.as_str()));
         assert_eq!(&intent.base, expected_head);
         prepare(&fixture.paths, &spec)?;

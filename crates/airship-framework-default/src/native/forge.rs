@@ -33,7 +33,7 @@ pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) ->
                 }
             ),
         ],
-        "pr-list" | "pr-merged-since" => {
+        "pr-list" | "pr-merged-since" | "pr-merge-times" => {
             let mut args = vec![
                 "pr".into(),
                 "list".into(),
@@ -47,14 +47,18 @@ pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) ->
                 "--limit".into(),
                 "300".into(),
                 "--json".into(),
-                format!("{METADATA},mergedAt"),
+                if op == "pr-merge-times" {
+                    "number,mergedAt".into()
+                } else {
+                    format!("{METADATA},mergedAt")
+                },
             ];
             for key in ["head", "label"] {
                 if truth(&data[key]) {
                     args.extend([format!("--{key}"), string(&data[key])]);
                 }
             }
-            if op == "pr-merged-since" {
+            if op != "pr-list" {
                 args.extend([
                     "--search".into(),
                     format!("merged:>={}", string(&data["since"])),
@@ -134,7 +138,7 @@ pub(super) fn call(host: &mut impl Host, op: &str, spec: &Value, data: Value) ->
     }
     let mut result: Value = serde_json::from_str(&output.stdout).map_err(|e| e.to_string())?;
     if matches!(op, "issue-get" | "pr-get") && !result.is_object()
-        || matches!(op, "pr-list" | "pr-merged-since") && !result.is_array()
+        || matches!(op, "pr-list" | "pr-merged-since" | "pr-merge-times") && !result.is_array()
     {
         return Err("invalid forge response shape".into());
     }

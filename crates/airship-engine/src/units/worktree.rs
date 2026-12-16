@@ -22,13 +22,22 @@ pub struct Intent {
     existing_branch: bool,
     #[serde(default)]
     pub compare: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_fetch_started: Option<u64>,
     #[serde(default)]
     pub disposable: bool,
     #[serde(default)]
     reuse: bool,
     git: PathBuf,
     common: PathBuf,
-    common_identity: (u64, u64),
+    pub common_identity: (u64, u64),
+}
+
+#[derive(Clone, Debug)]
+struct Pin {
+    head: String,
+    compare: Option<String>,
+    default_fetch_started: Option<u64>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -45,7 +54,7 @@ pub struct Request {
     #[serde(skip)]
     pub reuse: bool,
     #[serde(skip)]
-    pinned: Option<(String, Option<String>)>,
+    pinned: Option<Pin>,
 }
 
 const DEFAULT_BASE: &str = "@default";
@@ -112,6 +121,11 @@ fn common(executable: &Path, source: &Path) -> storage::Result<PathBuf> {
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?)
     .canonicalize()?)
+}
+
+pub fn common_identity(executable: &Path, source: &Path) -> storage::Result<(u64, u64)> {
+    let metadata = fs::metadata(common(executable, source)?)?;
+    Ok((metadata.dev(), metadata.ino()))
 }
 
 struct Location {
@@ -271,6 +285,7 @@ pub fn fetch(
         "origin",
     ];
     args.extend(refspecs.iter().map(String::as_str));
+    let default_fetch_started = default.then(|| storage::Clock::now(&storage::SystemClock));
     remote_git(executable, &location.source, &args)?;
     let head = git(
         executable,
@@ -289,7 +304,11 @@ pub fn fetch(
         )?),
         None => default.then(|| head.clone()),
     };
-    request.pinned = Some((head, compare));
+    request.pinned = Some(Pin {
+        head,
+        compare,
+        default_fetch_started,
+    });
     Ok(())
 }
 
@@ -359,7 +378,7 @@ pub fn resolve_request(
         return Err(invalid("worktree_branch_checked_out"));
     }
     let base = match (request.base.as_deref(), &request.pinned) {
-        (Some("FETCH_HEAD"), Some((head, _))) => head.clone(),
+        (Some("FETCH_HEAD"), Some(pin)) => pin.head.clone(),
         (Some("FETCH_HEAD" | DEFAULT_BASE), None) => return Err(invalid("worktree_fetch")),
         (Some(base), _) => base.to_owned(),
         (None, _) => {
@@ -412,7 +431,7 @@ pub fn resolve_request(
     let compare = request
         .pinned
         .as_ref()
-        .and_then(|(_, compare)| compare.clone())
+        .and_then(|pin| pin.compare.clone())
         .or_else(|| request.fetch.is_empty().then(|| base.clone()));
     Ok(Intent {
         source,
@@ -426,6 +445,10 @@ pub fn resolve_request(
         detach: request.detach,
         existing_branch,
         compare,
+        default_fetch_started: request
+            .pinned
+            .as_ref()
+            .and_then(|pin| pin.default_fetch_started),
         disposable: false,
         reuse,
         git: executable.to_owned(),
