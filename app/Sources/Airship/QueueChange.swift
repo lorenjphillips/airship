@@ -142,10 +142,11 @@ struct QueueSummary {
     init(visible: [QueuedMessage], inline: QueuedMessage?, current: (QueuedMessage) -> Bool) {
         var ahead = 0
         for message in visible + [inline].compactMap({ $0 }) where !message.id.isEmpty {
-            let state = message.queueState(current: current(message))
+            let isCurrent = current(message)
+            let state = message.queueState(current: isCurrent)
             counts[state, default: 0] += 1
             if state == .queued || state == .draft { positions[message.id] = ahead }
-            if [.queued, .draft, .sending, .placing].contains(state) { ahead += 1 }
+            if (isCurrent && message.status == "pending") || state == .sending || state == .placing { ahead += 1 }
         }
     }
 
