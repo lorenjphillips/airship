@@ -80,35 +80,18 @@ import Foundation
         precondition(placed.queueState(current: true) == .placed && pending.queueState(current: true) == .queued)
     }
 
-    static func uncertainPaste() throws {
-        let payload = #"{"id":"long","status":"delivery_unknown","text":"[synthetic] ","error":{"code":"operation_outcome_unknown","details":{"input_stage":"paste_requested","submit_intended":false}}}"#
-        var message = try JSONDecoder().decode(QueuedMessage.self, from: Data(payload.utf8))
+    static func uncertainPaste() {
+        var message = row("long", "delivery_unknown")
         message.text += String(repeating: "garden request\n", count: 2048)
-        func explanation() -> String {
-            message.waitReason(unit: nil, ahead: 0, current: true, available: false)
-        }
-        let paste = explanation()
-        precondition(paste.contains("requested a paste") && paste.contains("didn’t request submission"))
-        precondition(paste.contains("won’t retry") && paste.contains("Pasted text may still be in Terminal"))
-        precondition(paste.contains("Check Terminal before sending again") && paste.contains("only removes the queue entry"))
-        precondition(paste.count < 256 && !paste.contains("synthetic"))
+        let warning = message.waitReason(unit: nil, ahead: 0, current: true, available: false)
+        precondition(warning.contains("Delivery is unconfirmed") && warning.contains("won’t retry"))
+        precondition(warning.contains("Pasted text may still be in Terminal") && warning.contains("Check Terminal before sending again"))
+        precondition(QueuedMessage.dismissHelp.contains("stops delivery checks") && QueuedMessage.dismissHelp.contains("leaves Terminal text untouched"))
+        precondition(warning.contains(QueuedMessage.dismissHelp) && warning.count < 256 && !warning.contains("Synthetic"))
+        message.error = CLIError(code: "operation_outcome_unknown", details: .object(["reason": .string("paste_requested")]))
+        precondition(message.waitReason(unit: nil, ahead: 0, current: false) == warning)
         let dismiss = QueueChange(action: "cancel", selector: "unit", message: message, revision: 3)
         precondition(dismiss.arguments == ["queue", "cancel", "unit", "long", "--revision", "3"])
-
-        message.error = nil
-        let legacy = explanation()
-        precondition(legacy.contains("Delivery is unconfirmed") && legacy.contains("Check Terminal before sending again"))
-        precondition(legacy.contains("won’t retry") && legacy.contains("only removes the queue entry"))
-        message.error = CLIError(code: "operation_outcome_unknown", message: paste)
-        for details: JSONValue in [
-            .object(["reason": .string("paste_requested")]),
-            .object(["input_stage": .string("paste_requested")]),
-            .object(["input_stage": .string("paste_requested"), "submit_intended": .bool(true)]),
-            .object(["input_stage": .string("future"), "submit_intended": .bool(false)])
-        ] {
-            message.error?.details = details
-            precondition(explanation() == legacy)
-        }
     }
 
     static func projection() {
@@ -155,8 +138,8 @@ import Foundation
         precondition(summary([released]).label == "0 waiting · 1 for review")
     }
 
-    static func main() throws {
-        try uncertainPaste()
+    static func main() {
+        uncertainPaste()
         retries()
         sentences()
         reasons()

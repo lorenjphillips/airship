@@ -8,6 +8,7 @@ struct ChatQueue: View {
     private var snapshot: MessageQueue { chat.queue(unit) }
     private var available: Bool { store.canSend(target) }
     @State private var refreshing = false
+    @State private var overflows = false
     private var rowHeight: CGFloat { Space.scaled(30) }
     var body: some View {
         let visible = chat.visibleQueueMessages(unit)
@@ -22,7 +23,9 @@ struct ChatQueue: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .help("Waiting counts sends for this conversation. Tab reaches queue controls. Space activates a control.")
                     Spacer(minLength: 0)
-                    if visible.count > 4 { Text(hasUncertain ? "Scroll for more" : "Scroll for \(visible.count - 4) more").textStyle(.caption).foregroundStyle(P.text3) }
+                    if visible.count > 4 || (hasUncertain && overflows) {
+                        Text(hasUncertain ? "Scroll for more" : "Scroll for \(visible.count - 4) more").textStyle(.caption).foregroundStyle(P.text3)
+                    }
                     AButton("Refresh queue", kind: .quiet, size: .sm, loading: refreshing, help: "Check this session’s queue without sending anything") {
                         refreshing = true
                         Task {
@@ -39,7 +42,9 @@ struct ChatQueue: View {
                                 row(message, index: index, total: visible.count, ahead: summary.ahead(of: message), pending: pending)
                             }
                         }
-                    }.frame(height: min(CGFloat(visible.count + (hasUncertain ? 2 : 0)), 4) * rowHeight)
+                    }
+                    .onScrollGeometryChange(for: Bool.self) { $0.contentSize.height > $0.containerSize.height + 1 } action: { _, value in overflows = value }
+                    .frame(height: min(CGFloat(visible.count + (hasUncertain ? 2 : 0)), 4) * rowHeight)
                 }
                 if let message = chat.editingMessage {
                     let editable = pending.contains { $0.id == message.id && chat.isCurrentConversation($0) }
@@ -114,7 +119,7 @@ struct ChatQueue: View {
                         chat.changeQueue("cancel", message: message, target: target, store: store)
                     }
                 } else if message.status == "delivery_unknown" {
-                    AButton("Dismiss from queue", kind: .quiet, size: .sm, help: "Remove only this queue entry. Text in Terminal stays there.") {
+                    AButton("Dismiss from queue", kind: .quiet, size: .sm, help: QueuedMessage.dismissHelp) {
                         chat.changeQueue("cancel", message: message, target: target, store: store)
                     }.fixedSize()
                 }

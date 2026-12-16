@@ -208,11 +208,9 @@ pub(super) fn uncertain_error(attempt: &Attempt, reason: &str) -> Value {
         "kind": "unreachable",
         "code": "operation_outcome_unknown",
         "message": "The runtime may have received this message, but delivery has not been confirmed.",
-        "hint": "Check Terminal before sending again. Pasted text may still be there. Airship won’t retry. Dismissing only removes the queue entry.",
+        "hint": "Airship won’t retry. Pasted text may still be in Terminal. Check Terminal before sending again. Dismissing this entry stops delivery checks and leaves Terminal text untouched.",
         "details": {
             "attempt_id": attempt.id,
-            "input_stage": attempt.input_stage,
-            "submit_intended": attempt.submit_intended,
             "reason": attempt.receipt_diagnostic.as_deref().unwrap_or(reason)
         }
     })
