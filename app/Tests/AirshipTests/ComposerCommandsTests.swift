@@ -1,7 +1,19 @@
+import CoreGraphics
 import XCTest
 @testable import Airship
 
 final class ComposerCommandsTests: XCTestCase {
+    @MainActor func testComposerPopoverLeadingEdge() {
+        for draft in [true, false] {
+            let menus: [(ComposerChipKey, CGFloat)] = [(.place, draft ? 520 : 300), (.agent, 440), (.model, 340)]
+            for (key, width) in menus {
+                let rect = key.menu(draft: draft).attachmentRect
+                XCTAssertEqual(rect.midX - Space.scaled(width) / 2, 0)
+                XCTAssertEqual(rect.maxY, SessionChip.height)
+            }
+        }
+    }
+
     func testFuzzyAndExactOrdering() {
         let rows: [ComposerCommand] = [.init(name: "review-changes", description: "Review"), .init(name: "review", description: "Review")]
         XCTAssertEqual(ComposerMatch.filter(rows, "review").map(\.name), ["review", "review-changes"])

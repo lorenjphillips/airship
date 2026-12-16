@@ -4,12 +4,36 @@ import AppKit
 enum ComposerChipKey: String, CaseIterable {
     case place = "where", agent, model
 
+    func menu(draft: Bool) -> ComposerMenu {
+        switch self {
+        case .place: draft ? .projects : .folderActions
+        case .agent: .agents
+        case .model: .models
+        }
+    }
+
     var shortcut: ShortcutID {
         switch self {
         case .place: .pickWhere
         case .agent: .pickAgent
         case .model: .pickModel
         }
+    }
+}
+
+enum ComposerMenu: CGFloat {
+    case projects = 520, folderActions = 300, agents = 440, models = 340
+
+    var width: CGFloat { Space.scaled(rawValue) }
+
+    @MainActor var attachmentRect: CGRect {
+        CGRect(x: 0, y: 0, width: width, height: SessionChip.height)
+    }
+}
+
+private extension SessionChip {
+    func menuPopover<Content: View>(_ menu: ComposerMenu, isPresented: Binding<Bool>, @ViewBuilder content: @escaping () -> Content) -> some View {
+        popover(isPresented: isPresented, attachmentAnchor: .rect(.rect(menu.attachmentRect)), arrowEdge: .top, content: content)
     }
 }
 
@@ -22,7 +46,7 @@ struct AgentFinder: View {
     let close: () -> Void
 
     var body: some View {
-        AFinder(placeholder: runtime == nil ? "Agent or account" : "Account", width: Space.scaled(440), listHeight: Space.scaled(260),
+        AFinder(placeholder: runtime == nil ? "Agent or account" : "Account", width: ComposerMenu.agents.width, listHeight: Space.scaled(260),
                 emptyText: "No agents reported for " + store.label(host),
                 sections: { state in
                     [FinderSection(id: "agents", items: FinderState.filter(AgentRows.items(host: host, snapshot: store.launchCatalog.snapshot, runtime: runtime, selected: selected), query: state.query))]
@@ -55,7 +79,7 @@ struct ModelFinder: View {
 
     var body: some View {
         let efforts = ModelRows.efforts(agent: agent, model: model, provider: provider)
-        AFinder(placeholder: "Model", width: Space.scaled(340), listHeight: Space.scaled(280),
+        AFinder(placeholder: "Model", width: ComposerMenu.models.width, listHeight: Space.scaled(280),
                 sections: { state in
                     ModelRows.sections(agent: agent, selected: model, provider: provider, effort: effort, defaultTitle: defaultTitle, query: state.query)
                 }, onStep: { _, delta in
@@ -123,7 +147,7 @@ struct DraftComposerBar: View {
 
     private func chip(_ key: ComposerChipKey, _ value: String, help: String, symbol: String? = nil, brand: String? = nil, dot: Color? = nil) -> some View {
         SessionChip(value: value, editable: editable, help: help, symbol: symbol, brand: brand, dot: dot, key: Shortcuts.key(key.shortcut), fixed: true) { show(key) }
-            .popover(isPresented: Binding(get: { open == key }, set: { if !$0, open == key { open = nil; refocus() } }), arrowEdge: .top) { finder(key) }
+            .menuPopover(key.menu(draft: true), isPresented: Binding(get: { open == key }, set: { if !$0, open == key { open = nil; refocus() } })) { finder(key) }
     }
 
     private func show(_ key: ComposerChipKey?) {
@@ -192,7 +216,7 @@ struct UnitComposerBar: View {
 
     private func chip(_ key: ComposerChipKey, _ value: String, help: String, editable: Bool, symbol: String? = nil, brand: String? = nil) -> some View {
         SessionChip(value: value, editable: editable, help: help, symbol: symbol, brand: brand, key: Shortcuts.key(key.shortcut), fixed: true) { show(key) }
-            .popover(isPresented: Binding(get: { open == key }, set: { if !$0, open == key { open = nil; refocus() } }), arrowEdge: .top) { finder(key) }
+            .menuPopover(key.menu(draft: false), isPresented: Binding(get: { open == key }, set: { if !$0, open == key { open = nil; refocus() } })) { finder(key) }
     }
 
     private func show(_ key: ComposerChipKey?) {
@@ -203,7 +227,7 @@ struct UnitComposerBar: View {
     @ViewBuilder private func finder(_ key: ComposerChipKey) -> some View {
         switch key {
         case .place:
-            AFinder(placeholder: "Folder actions", width: Space.scaled(300), sections: { state in
+            AFinder(placeholder: "Folder actions", width: ComposerMenu.folderActions.width, sections: { state in
                 [FinderSection(id: "place", items: FinderState.filter(placeItems, query: state.query))]
             }, onSelect: { item, _ in show(nil); place(item.id) }, onClose: { show(nil) })
         case .agent:
