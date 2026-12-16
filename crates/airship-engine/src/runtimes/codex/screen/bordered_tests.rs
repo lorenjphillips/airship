@@ -1,0 +1,137 @@
+use super::*;
+use crate::runtimes::{InputRender, ReadAdapter};
+
+const WIDTH: u32 = 136;
+const AGENTS: &str = "\x1b[1m←\x1b[22m for agents · \x1b[1m?\x1b[22m for shortcuts";
+const WARNINGS: &str = "⚠ \x1b[38;5;179m3 warnings\x1b[39m · \x1b[1mf2\x1b[22m to view";
+
+fn bordered(input: &str, hint: &str) -> String {
+    let rule = "─".repeat(WIDTH as usize);
+    format!(
+        "\x1b[38;5;240m{rule}\x1b[39m\n\x1b[1m›\x1b[22m {input}\n\x1b[38;5;240m{rule}\x1b[39m\n  \x1b[38;5;223mfixture-model high\x1b[39m · \x1b[38;5;151m~/workspace\x1b[39m · \x1b[38;5;225mTask title\x1b[39m\n  {hint}\n"
+    )
+}
+
+#[test]
+fn bordered_gate_tick_with_agent_shortcuts_and_warnings() -> Result<(), &'static str> {
+    let tick = "[airship-tick 12:00 gate-due] A repository gate is due. Run airship lane gate. Treat failure as the top-priority fix-forward.";
+    let hint = format!("{AGENTS}{}{WARNINGS}", " ".repeat(78));
+    let frame = bordered(tick, &hint);
+    let clean = ReadAdapter::Codex
+        .pasted_input_frame(&frame, tick, WIDTH)
+        .ok_or("gate tick did not render")?;
+    assert_eq!(clean, visible(&bordered("", &hint), false));
+    assert!(empty_composer(&clean));
+    assert!(matches!(
+        ReadAdapter::Codex.input_render(&bordered("[airship-tick 12:00", &hint), tick),
+        InputRender::Pending(_)
+    ));
+    Ok(())
+}
+
+#[test]
+fn bordered_chat_keeps_wrapped_text_and_queue_state() -> Result<(), &'static str> {
+    let text = "Please summarize the changes to the workspace, list the tests you ran, and explain how you verified the results. Include the remaining risks.";
+    let wrapped = text.replace("remaining risks", "remaining\n  risks");
+    for hint in [
+        AGENTS,
+        "? for shortcuts",
+        "? for shortcuts     94% context left",
+        WARNINGS,
+        "",
+        "tab to queue message",
+        "tab to queue message     ⚠ 1 warning · f2 to view",
+        "← for agents · tab to queue message",
+    ] {
+        let frame = format!("› Previous request\n• Done\n{}", bordered(&wrapped, hint));
+        let clean = ReadAdapter::Codex
+            .pasted_input_frame(&frame, text, WIDTH)
+            .ok_or(hint)?;
+        let queued = hint.contains("tab to queue message");
+        assert_eq!(busy(&frame), queued, "{hint}");
+        assert_eq!(busy(&clean), queued, "{hint}");
+        assert_eq!(empty_composer(&clean), !queued, "{hint}");
+        assert!(!ReadAdapter::Codex.pasted_input_matches(
+            &frame.replace("risks", "tasks"),
+            text,
+            WIDTH
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn bordered_dim_placeholder_waits_and_footer_shaped_input_remains_owned() {
+    let adapter = ReadAdapter::Codex;
+    let frame = bordered("\x1b[2mAsk Codex to do anything\x1b[0m", AGENTS)
+        .replace("\x1b[38;5;240m", "\x1b[2m")
+        .replace("\x1b[39m", "\x1b[0m");
+    assert!(matches!(
+        adapter.input_render(&frame, "payload"),
+        InputRender::Pending(_)
+    ));
+    let text = "payload\n  fixture-model high · ~/workspace\n  ← for agents · ? for shortcuts";
+    let frame = bordered(text, AGENTS);
+    assert!(adapter.pasted_input_matches(&frame, text, WIDTH));
+    assert!(!adapter.pasted_input_matches(&frame, "payload", WIDTH));
+    assert!(!adapter.pasted_input_matches(
+        "› payload\n  ← for agents · ? for shortcuts\n",
+        "payload",
+        WIDTH
+    ));
+    assert!(!busy(&bordered("tab to queue message", AGENTS)));
+}
+
+#[test]
+fn bordered_composer_rejects_edits_extra_drafts_and_unknown_footers() {
+    let text = "Review the changes";
+    let frame = bordered(text, AGENTS);
+    let rule = "─".repeat(WIDTH as usize);
+    for changed in [
+        frame.replace(text, "Review my changes"),
+        frame.replace(text, "Review the changes\n  another draft"),
+        frame.replace(text, "Review the changes\n  ? for shortcuts"),
+        frame.replace(text, "Review the changes\n  › another draft"),
+        frame.replace(text, "another draft\n› Review the changes"),
+        frame.replace(
+            text,
+            "Review the changes\n  fixture-model high · ~/workspace",
+        ),
+        frame.replacen(&rule, "", 1),
+        frame.replacen(&rule, &"─".repeat(80), 1),
+        frame.replace(&rule, "──text──"),
+        frame.replace("~/workspace", "unrecognized location"),
+        frame.replace(AGENTS, "← for agents · ? for shortcuts extra"),
+        frame.replace(
+            AGENTS,
+            "← for agents · ? for shortcuts     ⚠ 3 warnings · edit",
+        ),
+        frame.replace(AGENTS, "tab to queue message extra"),
+        format!("{frame}  another draft\n"),
+        format!("{frame}› another draft\n"),
+    ] {
+        assert_eq!(
+            ReadAdapter::Codex.input_render(&changed, text),
+            InputRender::Mismatch,
+            "{changed}"
+        );
+    }
+}
+
+#[test]
+fn bordered_chat_does_not_clear_an_open_dialog() -> Result<(), &'static str> {
+    let frame = bordered("Review the changes", AGENTS);
+    for (title, kind) in [
+        ("Allow this command?", "permission"),
+        ("Trust this folder?", "trust"),
+    ] {
+        let dialog = format!("{frame}{title}\n› 1. Yes, proceed\n  2. No, cancel\nEsc to cancel\n");
+        assert_eq!(detect(&dialog, 0).ok_or("missing dialog")?.kind, kind);
+        assert!(!empty_composer(&dialog));
+        assert_eq!(
+            ReadAdapter::Codex.input_render(&dialog, "Review the changes"),
+            InputRender::Mismatch
+        );
+    }
+    Ok(())
+}

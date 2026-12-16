@@ -1,5 +1,5 @@
 use super::RolloutState;
-use crate::runtimes::{Blocked, Observation, dialog_identity::stable};
+use crate::runtimes::{Blocked, Observation, delivery::Composer, dialog_identity::stable};
 use serde_json::Value;
 
 pub fn visible(frame: &str, hide_dim: bool) -> String {
@@ -177,7 +177,7 @@ pub fn busy(frame: &str) -> bool {
                 .rev()
                 .filter(|line| !line.trim().is_empty())
                 .take(3)
-                .any(|line| line.trim() == "tab to queue message")
+                .any(queue_footer)
         })
 }
 
@@ -547,8 +547,38 @@ fn composer_prefix(line: &str) -> Option<(&str, &str)> {
     Some((&line[..end], &line[end..]))
 }
 
-pub(crate) fn composer_input(frame: &str) -> Option<super::super::delivery::Composer> {
+pub(crate) fn composer_input(frame: &str) -> Option<Composer> {
+    if frame.contains("───")
+        && let Some(composer) = bordered_composer(frame)
+    {
+        return Some(composer);
+    }
     super::super::delivery::composer_region(&visible(frame, true), composer_prefix, composer_footer)
+}
+
+fn bordered_composer(frame: &str) -> Option<Composer> {
+    let screen = visible(frame, false);
+    let mut rows: Vec<_> = screen.lines().collect();
+    let end = rows
+        .iter()
+        .rposition(|row| row.starts_with("───") && row.chars().all(|c| c == '─'))?;
+    let start = rows[..end].iter().rposition(|row| *row == rows[end])? + 1;
+    if start == end || !status_footer(rows.get(end + 1)?, &rows[end + 2..]) {
+        return None;
+    }
+    let (marker, _) = composer_prefix(rows[start])?;
+    let input = frame
+        .lines()
+        .skip(start)
+        .take(end - start)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let text = visible(&input, true).strip_prefix(marker)?.to_owned();
+    rows.splice(start..end, [marker]);
+    Some(Composer {
+        text,
+        cleared: rows.join("\n") + "\n",
+    })
 }
 
 pub(crate) fn composer_separator(line: &str, marker: char) -> Option<char> {
@@ -583,22 +613,35 @@ fn warning_footer(line: &str) -> bool {
         && hint.eq_ignore_ascii_case("f2 to view")
 }
 
+fn hint_tail(tail: &str) -> bool {
+    tail.is_empty()
+        || (tail.starts_with("  ")
+            && (warning_footer(tail)
+                || tail
+                    .trim()
+                    .strip_suffix("% context left")
+                    .is_some_and(|percent| {
+                        !percent.is_empty()
+                            && percent.bytes().all(|byte| byte.is_ascii_digit())
+                            && percent.parse::<u8>().is_ok_and(|value| value <= 100)
+                    })))
+}
+
+fn status_hint(line: &str) -> &str {
+    let line = line.trim();
+    line.strip_prefix("← for agents · ").unwrap_or(line)
+}
+
 fn shortcut_footer(line: &str) -> bool {
     line.trim()
         .strip_prefix("? for shortcuts")
-        .is_some_and(|tail| {
-            tail.is_empty()
-                || (tail.starts_with("  ")
-                    && (warning_footer(tail)
-                        || tail
-                            .trim()
-                            .strip_suffix("% context left")
-                            .is_some_and(|percent| {
-                                !percent.is_empty()
-                                    && percent.bytes().all(|byte| byte.is_ascii_digit())
-                                    && percent.parse::<u8>().is_ok_and(|value| value <= 100)
-                            })))
-        })
+        .is_some_and(hint_tail)
+}
+
+fn queue_footer(line: &str) -> bool {
+    status_hint(line)
+        .strip_prefix("tab to queue message")
+        .is_some_and(hint_tail)
 }
 
 pub(crate) fn composer_footer(lines: &[&str]) -> bool {
@@ -619,7 +662,11 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
             .iter()
             .all(|line| line.trim().is_empty() || warning_footer(line));
     }
-    if index == 0 || !first.starts_with("  ") {
+    index > 0 && status_footer(first, &lines[index + 1..])
+}
+
+fn status_footer(first: &str, rest: &[&str]) -> bool {
+    if !first.starts_with("  ") {
         return false;
     }
     let mut segments = first.trim().split(" · ");
@@ -635,11 +682,9 @@ pub(crate) fn composer_footer(lines: &[&str]) -> bool {
     {
         return false;
     }
-    let mut remaining = lines[index + 1..]
-        .iter()
-        .filter(|line| !line.trim().is_empty());
+    let mut remaining = rest.iter().filter(|line| !line.trim().is_empty());
     remaining.next().is_none_or(|line| {
-        warning_footer(line) || shortcut_footer(line) || line.trim() == "tab to queue message"
+        warning_footer(line) || shortcut_footer(status_hint(line)) || queue_footer(line)
     }) && remaining.next().is_none()
 }
 
@@ -677,6 +722,9 @@ fn truthy(value: &Value) -> bool {
         _ => true,
     }
 }
+
+#[cfg(test)]
+mod bordered_tests;
 
 #[cfg(test)]
 mod tests {
