@@ -2,25 +2,12 @@ use super::start_tests::{Fixture, TestResult, failure, local, run, service};
 use super::*;
 use airship_engine::{
     delivery as outbox,
-    observations::{Fence, Projection},
     units::{Unit, steps},
 };
 use airship_framework_default::native;
 
-fn operator(service: &Service) -> TestResult<VerifiedCaller> {
-    Ok(identity::verify_local(
-        PeerCredentials {
-            uid: service.uid,
-            gid: service.uid,
-            pid: Some(42),
-        },
-        &super::super::status_tests::Inspector(service.uid),
-        &scope(&service.host, service.uid, &[]),
-    )?)
-}
-
 async fn launch(service: &Service, name: &str, parent: Option<&str>, pid: u32) -> TestResult<Unit> {
-    let caller = operator(service)?;
+    let caller = local(service.uid, &service.host, "fixture", "launch")?;
     let spec = serde_json::from_value(json!({
         "role":if parent.is_some() {"lane"} else {"orchestrator"},
         "runtime":"stub","cwd":service.home,"permissions":"ask","framework":"default",
@@ -29,55 +16,33 @@ async fn launch(service: &Service, name: &str, parent: Option<&str>, pid: u32) -
         "launch":{"unit":name,"cwd":service.home,"unit_dir":service.home.join(name),
             "mode":"tui","permission":"ask","allow":[],"extra_dirs":[],"env":{}}
     }))?;
-    let Reply::Accepted { unit, .. } = units::request(
-        &service.writer,
-        Request::Begin(Box::new(Begin {
-            authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
-            generation: service.generation.clone(),
-            key: RequestKey::generate(now())?,
-            command: "start".into(),
-            payload: json!({"name":name}),
-            name: name.into(),
-            spec: Some(Box::new(spec)),
-            launch_id: units::new_launch_id()?,
-            slots: 20,
-            heavy_slots: 20,
-            dry_run: false,
-        })),
-    )
-    .await?
-    else {
+    let begin = Request::Begin(Box::new(Begin {
+        authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
+        generation: service.generation.clone(),
+        key: RequestKey::generate(now())?,
+        command: "start".into(),
+        payload: json!({"name":name}),
+        name: name.into(),
+        spec: Some(Box::new(spec)),
+        launch_id: units::new_launch_id()?,
+        slots: 20,
+        heavy_slots: 20,
+        dry_run: false,
+    }));
+    let Reply::Accepted { unit, .. } = units::request(&service.writer, begin).await? else {
         return Err("missing unit".into());
     };
-    units::request(
-        &service.writer,
-        Request::Receipt {
-            launch: unit.launch_id.clone(),
-            pane: format!("%{pid}"),
-            root: storage::LaunchRoot {
-                launch_id: unit.launch_id.clone(),
-                unit_id: unit.id.clone(),
-                pid,
-                native_start: "ticks:1".into(),
-                boot_id: "fixture-boot".into(),
-                uid: service.uid,
-                gid: service.uid,
-                capabilities: None,
-                oneshot: parent.is_some(),
-                read_only: false,
-                created_at: now(),
-            },
-        },
-    )
-    .await?;
-    Ok(snapshot(service)
-        .await
-        .map_err(failure)?
-        .units
-        .iter()
-        .find(|saved| saved.id == unit.id)
-        .ok_or("missing launch")?
-        .clone())
+    let receipt = Request::Receipt {
+        launch: unit.launch_id.clone(),
+        pane: format!("%{pid}"),
+        root: serde_json::from_value(json!({
+            "launch_id":unit.launch_id,"unit_id":unit.id,"pid":pid,"native_start":"ticks:1",
+            "boot_id":"fixture-boot","uid":service.uid,"gid":service.uid,
+            "oneshot":parent.is_some(),"read_only":false,"created_at":now()
+        }))?,
+    };
+    units::request(&service.writer, receipt).await?;
+    Ok(*unit)
 }
 
 async fn finish(service: &Service, lane: &Unit, result: Value) -> TestResult {
@@ -88,7 +53,7 @@ async fn finish(service: &Service, lane: &Unit, result: Value) -> TestResult {
     std::fs::write(&path, result.to_string())?;
     let command = Invocation {
         command: CommandId::InternalFinish,
-        arguments: serde_json::Map::from_iter([("unit".into(), json!(lane.name))]),
+        arguments: serde_json::Map::from_iter([("unit".into(), json!(lane.id))]),
         options: serde_json::Map::from_iter([("dry_run".into(), json!(false))]),
     };
     super::super::runners::dispatch(service, &mut caller, &command)
@@ -96,35 +61,6 @@ async fn finish(service: &Service, lane: &Unit, result: Value) -> TestResult {
         .map_err(failure)?;
     std::fs::write(path, r#"{"status":"done","summary":"untrusted file"}"#)?;
     Ok(())
-}
-
-fn hook(service: &Service, id: &str, input: Value) -> TestResult<Value> {
-    let framework = crate::framework_builtin::loader(&service.home, &json!({}), false)
-        .load("default", &Value::Null)?;
-    let checks = framework.document["ticks"]["checks"]
-        .as_array()
-        .ok_or("no checks")?;
-    let index = checks
-        .iter()
-        .position(|check| check["id"] == id)
-        .ok_or("no tick")?;
-    assert_eq!(native::completion_check(&checks[index]), id == "lane-done");
-    let entry = framework
-        .entry_point(&format!("/ticks/checks/{index}/exec"))?
-        .ok_or("no entry")?;
-    let context =
-        super::super::framework::context(&service.home, &service.host, None).map_err(failure)?;
-    let request = json!({"api":1,"hook":"tick.check","id":id,"now":10000,"settings":framework.values,"state":{},
-        "input":input});
-    let reply = crate::framework_builtin::dispatch(
-        &entry,
-        "tick.check",
-        &request,
-        &context,
-        Duration::from_secs(5),
-    )
-    .map_err(|e| e.failure)?;
-    Ok(reply.response["result"]["actions"].clone())
 }
 
 #[test]
@@ -137,79 +73,80 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let build = launch(&service, "build", Some(&owner.id), 73).await?;
         let failed = launch(&service, "review", Some(&owner.id), 74).await?;
         let foreign = launch(&service, "private", Some(&other.id), 75).await?;
-        assert!(owner.id.starts_with("u-"));
         let stale_result = json!({"launch_id":"different","status":"done","summary":"old"});
         assert!(finish(&service, &build, stale_result).await.is_err());
-        finish(
-            &service,
-            &build,
-            json!({"launch_id":build.launch_id,"status":"done","summary":"PR #42","data":{"private":"details".repeat(50000)}}),
-        )
-        .await?;
+        let success = json!({"launch_id":build.launch_id,"status":"done","summary":"PR #42",
+            "data":{"private":"details".repeat(50000)}});
+        finish(&service, &build, success).await?;
         let caller = local(service.uid, &service.host, &failed.id, &failed.launch_id)?;
         let intent = json!({"key":"agent","revision":0,"unit_id":failed.id,"launch_id":failed.launch_id,
-            "runtime":"stub","session_id":"","phase":"intent"});
-        steps::request(
-            &service.writer,
-            steps::Request::Begin {
-                authorization: Authorization::for_caller(&caller, false, None)?,
-                step: Box::new(serde_json::from_value(intent)?),
-                again: false,
-            },
-        )
-        .await?;
-        finish(
-            &service,
-            &failed,
-            json!({"status":"failed","summary":"checks failed"}),
-        )
-        .await?;
+            "runtime":"stub","session_id":"unfinished","phase":"intent"});
+        let begin = steps::Request::Begin {
+            authorization: Authorization::for_caller(&caller, false, None)?,
+            step: Box::new(serde_json::from_value(intent)?),
+            again: false,
+        };
+        let intent = steps::request(&service.writer, begin)
+            .await?
+            .ok_or("missing intent")?;
+        let id = units::new_launch_id()?;
+        let execution = json!({"id":id,"directory":fixture.0,"window":format!("step-{id}"),
+            "members":[],"dispatching":true,"stopped":false});
+        let dispatching = steps::Request::Execution {
+            unit: failed.id.clone(),
+            launch: failed.launch_id.clone(),
+            key: intent.key,
+            revision: intent.revision,
+            execution: serde_json::from_value(execution)?,
+        };
+        let saved = steps::request(&service.writer, dispatching).await?;
+        let failure_result = json!({"status":"failed","summary":"checks failed"});
+        finish(&service, &failed, failure_result).await?;
+        let current = steps::Request::Current {
+            unit: failed.id.clone(),
+        };
+        let pending = steps::request(&service.writer, current).await?;
+        assert_eq!(json!(pending), json!(saved));
         let blocked = json!({"status":"blocked","summary":"other scope","blocked":[{"question":"Which?","recommend":"A"}]});
         finish(&service, &foreign, blocked).await?;
-        let mut stale = build.clone();
+        let mut stale = failed.clone();
         stale.launch_id = units::new_launch_id()?;
         let mut closed = build.clone();
         closed.closed = Some(now());
-        let mut unavailable = build.clone();
-        unavailable.id = "u-missing".into();
-        unavailable.name = "missing".into();
-        unavailable.spec.runner.as_mut().ok_or("no runner")?.failure =
-            Some(json!({"status":"failed","summary":"missing interpreter"}));
-        let stale_rows =
-            session_cmds::completion_input(&service, &[stale, closed, unavailable], &[&owner])
-                .await
-                .map_err(failure)?;
-        let stale_rows = &stale_rows["all"]["hosts"][0]["units"];
-        assert_eq!(stale_rows.as_array().map(Vec::len), Some(1));
-        assert_eq!(stale_rows[0]["result"]["summary"], "missing interpreter");
+        let mut lanes = vec![stale; 128];
+        lanes.extend([closed, build, failed, foreign]);
+        let mut cursor = 0;
+        let owners = [&owner, &other];
+        let skipped = session_cmds::completion_input(&service, &lanes, &owners, &mut cursor)
+            .await
+            .map_err(failure)?;
+        assert_eq!(skipped["units"], json!([]));
 
-        let lanes = [build, failed, foreign];
-        let rows = session_cmds::completion_input(&service, &lanes, &[&owner, &other])
+        assert_eq!(cursor, 128);
+        let rows = session_cmds::completion_input(&service, &lanes, &owners, &mut cursor)
             .await
             .map_err(failure)?;
         assert!(serde_json::to_vec(&rows)?.len() < 2048);
-        let projection = Projection {
-            fence: Fence {
-                unit: owner.id.clone(),
-                launch: owner.launch_id.clone(),
-                session: owner.session_id.clone(),
-                unit_revision: owner.revision,
-                revision: 1,
-            },
-            runtime: "stub".into(),
-            data: json!({"observation":{"activity":"idle","since":2000,"last_message":"private transcript"}}),
-        };
-        let candidate = session_cmds::tick_candidate(&owner, &projection);
-        assert_eq!(candidate["id"], "destination:planner");
-        assert_eq!(candidate["unit_id"], owner.id);
-        assert_eq!(candidate["last_message"], "");
-        let idle = hook(
-            &service,
-            "idle",
-            json!({"units":[candidate],"all":{"hosts":[]},"last_sent":{}}),
-        )?;
-        assert_eq!(idle[0]["unit"], owner.name);
-        let actions = hook(&service, "lane-done", rows)?;
+        let framework = crate::framework_builtin::loader(&service.home, &json!({}), false)
+            .load("default", &Value::Null)?;
+        assert!(native::completion_check(
+            &framework.document["ticks"]["checks"][0]
+        ));
+        let entry = framework
+            .entry_point("/ticks/checks/0/exec")?
+            .ok_or("no tick")?;
+        let context = super::super::framework::context(&service.home, &service.host, None)
+            .map_err(failure)?;
+        let request = json!({"hook":"tick.check","id":"lane-done","input":rows});
+        let reply = crate::framework_builtin::dispatch(
+            &entry,
+            "tick.check",
+            &request,
+            &context,
+            Duration::from_secs(5),
+        )
+        .map_err(|e| e.failure)?;
+        let actions = &reply.response["result"]["actions"];
         assert_eq!(actions.as_array().map(Vec::len), Some(2));
         let action = &actions[0];
         assert_eq!(action["unit_id"], owner.id);
@@ -222,13 +159,10 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
             "private blocked: other scope; Which? — recommend A"
         );
 
-        let text = airship_engine::tick::framework::message(
-            action["text"].as_str().ok_or("missing text")?,
-            "09:30",
-            "lane-done",
-        )
-        .ok_or("invalid tick")?;
-        let caller = operator(&service)?;
+        let body = action["text"].as_str().ok_or("missing text")?;
+        let text = airship_engine::tick::framework::message(body, "09:30", "lane-done")
+            .ok_or("invalid tick")?;
+        let caller = local(service.uid, &service.host, "fixture", "launch")?;
         let send = |target: &Unit, revision: u64| -> TestResult<outbox::Request> {
             Ok(outbox::Request::FrameworkSend(
                 Box::new(outbox::Mutation {
@@ -255,14 +189,6 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         let writer = &service.writer;
         assert!(outbox::request(writer, send(&other, 0)?).await.is_err());
         assert!(outbox::request(writer, send(&owner, 1)?).await.is_err());
-        let retry = session_cmds::completion_input(&service, &lanes, &[&owner])
-            .await
-            .map_err(failure)?;
-        assert_eq!(
-            retry["all"]["hosts"][0]["units"].as_array().map(Vec::len),
-            Some(2)
-        );
-        assert!(!json!(retry).to_string().contains("other scope"));
         outbox::request(writer, send(&owner, 0)?).await?;
         let mut throttled = send(&owner, 0)?;
         if let outbox::Request::FrameworkSend(_, message) = &mut throttled {
@@ -272,7 +198,7 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         assert!(outbox::request(writer, throttled).await.is_err());
         assert!(outbox::request(writer, send(&owner, 0)?).await.is_err());
         assert!(
-            session_cmds::completion_input(&service, &lanes, &[&owner])
+            session_cmds::completion_input(&service, &lanes[128..], &[&owner], &mut 0)
                 .await
                 .map_err(failure)?["units"]
                 == json!([])

@@ -1,71 +1,71 @@
 use super::*;
 use airship_framework_default::native;
 use engine_units::Unit;
-use std::collections::BTreeMap;
-
-pub(in crate::service) fn tick_candidate(
-    unit: &Unit,
-    projection: &airship_engine::observations::Projection,
-) -> Value {
-    let mut public = engine_units::public_unit(unit);
-    let observed = &projection.data["observation"];
-    if let Some(activity) = observed["activity"].as_str() {
-        public["activity"] = json!(activity);
-        public["since"] = observed["since"].clone();
-    }
-    public
-}
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(in crate::service) async fn completion_input(
     service: &Service,
     units: &[Unit],
     applicable: &[&Unit],
+    cursor: &mut usize,
 ) -> Result<Value, ErrorRecord> {
-    let mut owners: BTreeMap<_, usize> = applicable
-        .iter()
-        .map(|unit| (unit.id.as_str(), 0))
-        .collect();
+    let owners: BTreeSet<_> = applicable.iter().map(|u| u.id.as_str()).collect();
+    let mut recipients = BTreeSet::new();
     let mut rows = vec![];
-    for lane in units.iter().filter(|lane| {
-        lane.closed.is_none() && lane.spec.role == "lane" && lane.spec.runner.is_some()
-    }) {
-        let Some(count) = lane
-            .spec
-            .parent
-            .as_deref()
-            .and_then(|owner| owners.get_mut(owner))
+    let mut page = units
+        .iter()
+        .filter(|u| u.closed.is_none() && u.spec.role == "lane" && u.spec.runner.is_some())
+        .filter_map(|lane| Some((lane, owners.get(lane.spec.parent.as_deref()?)?)))
+        .skip(*cursor)
+        .take(129)
+        .collect::<Vec<_>>();
+    *cursor = if page.len() > 128 { *cursor + 128 } else { 0 };
+    page.truncate(128);
+    for chunk in page.chunks(8) {
+        let ids = chunk.iter().map(|(lane, _)| lane.id.clone()).collect();
+        let Reply::Completions(results) =
+            session_ops::request(&service.writer, Request::Completions(ids))
+                .await
+                .map_err(failure)?
         else {
-            continue;
+            return Err(error("internal", "missing completion batch"));
         };
-        if *count >= native::COMPLETION_BATCH
-            || state(service, &lane.id).await?.reported_launch.as_ref() == Some(&lane.launch_id)
-        {
-            continue;
-        }
-        let mut public = engine_units::public_unit(lane);
-        if engine_units::plain::is_plain(&lane.spec) {
-            if super::super::lane_run::decorate(service, lane, &mut public).is_err() {
+        for &(lane, owner) in chunk {
+            let Some(saved) = results.get(&lane.launch_id) else {
                 continue;
-            }
-        } else if let Some(result) = super::super::runners::completion(service, lane).await? {
-            public["result"] = result;
-        }
-        let Some(result) = native::completion_result(&public["result"]) else {
-            continue;
-        };
-        rows.push(json!({
-            "unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
-            "parent":lane.spec.parent,"role":lane.spec.role,"result":result,"reported":false
-        }));
-        *count += 1;
-        if rows.len() >= 128 {
-            break;
+            };
+            let plain;
+            let result = if engine_units::plain::is_plain(&lane.spec) {
+                let Some(context) = &service.units else {
+                    continue;
+                };
+                let paths = context.launcher.paths.clone();
+                let unit = lane.clone();
+                let Ok(Ok(Some(done))) =
+                    tokio::task::spawn_blocking(move || engine_units::plain::result(&paths, &unit))
+                        .await
+                else {
+                    continue;
+                };
+                plain = json!({"status":if done["exit"] == 0 {"ok"}else{"failed"},"summary":format!("Command exited ({})",done["exit"])});
+                &plain
+            } else {
+                saved
+            };
+            let Some(result) = native::completion_result(result) else {
+                continue;
+            };
+            rows.push(json!({
+                "unit_id":lane.id,"launch_id":lane.launch_id,"name":lane.name,
+                "parent":lane.spec.parent,"role":lane.spec.role,"result":result
+            }));
+            recipients.insert(*owner);
         }
     }
     let recipients = applicable
         .iter()
-        .filter(|unit| owners.get(unit.id.as_str()).is_some_and(|count| *count > 0))
-        .map(|unit| json!({"name":unit.name,"role":unit.spec.role,"unit_id":unit.id}))
+        .filter(|unit| recipients.contains(unit.id.as_str()))
+        .map(|unit| json!({"unit_id":unit.id,"name":unit.name,"role":unit.spec.role}))
         .collect::<Vec<_>>();
     Ok(json!({"units":recipients,"all":{"hosts":[{"id":service.host,"units":rows}]}}))
 }
@@ -176,6 +176,7 @@ pub(super) async fn framework_pass(
     service: &Service,
     dry_run: bool,
     actions: &mut Vec<Value>,
+    cursor: &mut usize,
 ) -> Result<(), ErrorRecord> {
     let snapshot = units::snapshot(service).await?;
     let framework = match load_framework(service, None) {
@@ -184,6 +185,21 @@ pub(super) async fn framework_pass(
             actions.push(json!({"step":"framework","result":"skipped","error":failure}));
             return Ok(());
         }
+    };
+    let checks = framework.document["ticks"]["checks"]
+        .as_array()
+        .into_iter()
+        .flatten();
+    let applies = |check: &Value, unit: &Unit| {
+        airship_engine::tick::framework::applies(
+            &check["applies_to"],
+            unit.spec
+                .runner
+                .as_ref()
+                .and_then(|runner| runner.specification["role"].as_str())
+                .unwrap_or(&unit.spec.role),
+            &unit.spec.role,
+        )
     };
     let mut candidates = Vec::new();
     let mut ready = BTreeMap::new();
@@ -197,6 +213,12 @@ pub(super) async fn framework_pass(
         .iter()
         .filter(|unit| unit.closed.is_none() && unit.phase == "live")
     {
+        if !checks
+            .clone()
+            .any(|check| check["enabled"] != false && applies(check, unit))
+        {
+            continue;
+        }
         let state = state(service, &unit.id).await?;
         if state.disabled
             || state.refresh.is_some()
@@ -211,7 +233,13 @@ pub(super) async fn framework_pass(
             && reason.is_empty()
         {
             candidates.push(unit);
-            ready.insert(&unit.id, tick_candidate(unit, &projection));
+            let mut public = engine_units::public_unit(unit);
+            let observed = &projection.data["observation"];
+            if let Some(activity) = observed["activity"].as_str() {
+                public["activity"] = json!(activity);
+                public["since"] = observed["since"].clone();
+            }
+            ready.insert(&unit.id, public);
         }
     }
     let mut sent = std::collections::BTreeSet::new();
@@ -232,12 +260,7 @@ pub(super) async fn framework_pass(
             time = String::from_utf8_lossy(&output.stdout).trim().to_owned();
         }
     }
-    for (index, check) in framework.document["ticks"]["checks"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .enumerate()
-    {
+    for (index, check) in checks.enumerate() {
         if check["enabled"] == false {
             continue;
         }
@@ -256,32 +279,19 @@ pub(super) async fn framework_pass(
             .iter()
             .copied()
             .filter(|unit| {
+                let last = last_sent[&unit.name].as_u64().unwrap_or(0);
                 !completion
                     || !sent.contains(&unit.id)
-                        && now()
-                            >= last_sent[&unit.name]
-                                .as_u64()
-                                .unwrap_or(0)
-                                .saturating_add(min_gap)
+                        && (last == 0 || now() >= last.saturating_add(min_gap))
             })
-            .filter(|unit| {
-                airship_engine::tick::framework::applies(
-                    &check["applies_to"],
-                    unit.spec
-                        .runner
-                        .as_ref()
-                        .and_then(|runner| runner.specification["role"].as_str())
-                        .unwrap_or(&unit.spec.role),
-                    &unit.spec.role,
-                )
-            })
+            .filter(|unit| applies(check, unit))
             .collect::<Vec<_>>();
         if dry_run {
             actions.push(json!({"step":"framework","check":id,"result":"planned","units":applicable.iter().map(|unit|&unit.name).collect::<Vec<_>>()}));
             continue;
         }
         let input = if completion {
-            completion_input(service, &snapshot.units, &applicable).await?
+            completion_input(service, &snapshot.units, &applicable, cursor).await?
         } else {
             let public = applicable
                 .iter()
@@ -406,19 +416,14 @@ pub(super) async fn framework_pass(
             {
                 continue;
             }
-            let completions = if completion {
-                let Ok(batch) =
-                    serde_json::from_value::<Vec<(String, String)>>(action["completions"].clone())
-                else {
-                    continue;
-                };
-                if batch.is_empty() {
-                    continue;
-                }
-                batch
+            let completions: Vec<(String, String)> = if completion {
+                serde_json::from_value(action["completions"].clone()).unwrap_or_default()
             } else {
                 vec![]
             };
+            if completion && completions.is_empty() {
+                continue;
+            }
             let mut caller = service_caller(service)?;
             let key = RequestKey::generate(now()).map_err(storage_error)?;
             let mut invocation = send_invocation(unit, &message, false);
@@ -448,8 +453,11 @@ pub(super) async fn framework_pass(
             match delivery {
                 Ok((_, Some(receipt))) => {
                     sent.insert(unit.id.clone());
-                    if let Some(operation) = receipt.delivery {
-                        delivery::run_job(service, &operation).await?;
+                    if let Some(operation) = receipt.delivery
+                        && let Err(failure) = delivery::run_job(service, &operation).await
+                    {
+                        actions.push(json!({"unit":unit.name,"step":"framework","check":id,
+                            "result":"unconfirmed","operation":operation,"error":failure}));
                     }
                 }
                 Ok(_) => {}

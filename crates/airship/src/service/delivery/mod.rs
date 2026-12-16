@@ -1,4 +1,5 @@
 mod commands;
+pub(super) use commands::dispatch as dispatch_with_framework;
 mod jobs;
 mod review;
 pub(super) use jobs::admit;
@@ -42,23 +43,13 @@ pub async fn dispatch(
     invocation: &Invocation,
     key: Option<airship_protocol::ipc::RequestKey>,
 ) -> DispatchResult {
-    dispatch_with_framework(service, caller, invocation, key, None).await
-}
-
-pub(super) async fn dispatch_with_framework(
-    service: &Service,
-    caller: &mut VerifiedCaller,
-    invocation: &Invocation,
-    key: Option<airship_protocol::ipc::RequestKey>,
-    framework: Option<delivery::FrameworkMessage>,
-) -> DispatchResult {
     let following = invocation.command == CommandId::Transcript && flag(invocation, "follow");
     let changes = service
         .units
         .as_ref()
         .filter(|_| following)
         .map(|context| context.observers.transcripts.subscribe());
-    let mut reply = commands::dispatch(service, caller, invocation, key, framework).await?;
+    let mut reply = commands::dispatch(service, caller, invocation, key, None).await?;
     if let Some(changes) = changes {
         wait_for_transcript(changes, &mut reply.0, text(invocation, "after")).await;
     }

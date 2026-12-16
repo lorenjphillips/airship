@@ -404,10 +404,9 @@ fn entry(args: &[String], input: &mut impl Read) -> native::Result<Output> {
         if let Some(mode) = std::env::var_os("AIRSHIP_MODE").filter(|s| !s.is_empty()) {
             spec["mode"] = Value::String(mode.to_string_lossy().into());
         }
-        let unit = spec["unit"]
-            .as_str()
-            .ok_or("missing runner unit")?
-            .to_owned();
+        let unit = std::env::var("AIRSHIP_UNIT_ID").map_err(|_| "missing runner identity")?;
+        spec["unit_id"] = Value::String(unit.clone());
+        spec["resume"] = Value::Bool(std::env::var("AIRSHIP_RESUME").as_deref() == Ok("1"));
         spec["launch_id"] =
             Value::String(std::env::var("AIRSHIP_LAUNCH").map_err(|_| "missing runner launch")?);
         let result = native::runner(mode, spec, &dir, &mut host)?;

@@ -56,6 +56,12 @@ pub enum Request {
     Current {
         unit: String,
     },
+    Finish {
+        authorization: Authorization,
+        unit: String,
+        launch: String,
+        receipt: Value,
+    },
     Execution {
         unit: String,
         launch: String,
@@ -105,6 +111,7 @@ impl Request {
             Self::MoveRelease { unit, move_id } => unit.len() + move_id.len() + 4096,
             Self::Read { unit, key } => unit.len() + key.len(),
             Self::Current { unit } => unit.len(),
+            Self::Finish { receipt, .. } => serde_json::to_vec(receipt)?.len() + 4096,
             Self::Execution { execution, .. } => serde_json::to_vec(execution)?.len() + 4096,
             Self::Bind {
                 unit,
@@ -433,6 +440,45 @@ pub(super) fn apply(
     }
     let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let result = match request {
+        Request::Finish {
+            authorization,
+            unit,
+            launch,
+            receipt,
+        } => {
+            authorize(&transaction, &authorization, &unit, &launch)?;
+            require_unheld(&transaction, &unit)?;
+            let prior = read(&transaction, &unit, "_finish")?;
+            if let Some(saved) = &prior {
+                if saved.execution.is_some() || saved.runtime != "runner" {
+                    return Err(Error::Refused);
+                }
+                if saved.launch_id == launch && saved.phase == "finished" {
+                    return Ok(prior);
+                }
+            }
+            if serde_json::to_vec(&receipt)?.len() > 1024 * 1024 {
+                return Err(Error::InvalidRequest("runner_result"));
+            }
+            let step = Step {
+                revision: prior
+                    .map_or(0, |s| s.revision)
+                    .checked_add(1)
+                    .ok_or(Error::StoreBusy)?,
+                policy_revision: authorization.policy_revision(),
+                unit_id: unit,
+                launch_id: launch,
+                key: "_finish".into(),
+                session_id: String::new(),
+                runtime: "runner".into(),
+                provider: None,
+                phase: "finished".into(),
+                result: Some(receipt),
+                execution: None,
+            };
+            append(&transaction, &step, now)?;
+            step
+        }
         Request::Begin {
             authorization,
             step,

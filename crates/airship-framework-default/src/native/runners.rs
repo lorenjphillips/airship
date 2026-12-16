@@ -1,3 +1,4 @@
+mod checkpoint;
 use super::*;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -650,7 +651,8 @@ impl<H: Host> Runner<'_, H> {
         let result = self.step("run", |r| {
             let output = r.host.run(&command, cwd(&r.spec))?;
             let combined = format!("{}{}", output.stdout, output.stderr);
-            let lines = combined.lines().collect::<Vec<_>>();
+            let start = combined.ceil_char_boundary(combined.len().saturating_sub(16 * 1024));
+            let lines = combined[start..].lines().collect::<Vec<_>>();
             Ok(json!({"exit":output.code,"tail":&lines[lines.len().saturating_sub(40)..]}))
         })?;
         let failed = result["exit"] != 0;
@@ -784,28 +786,24 @@ pub(super) fn run(role: &str, mut spec: Value, dir: &Path, host: &mut impl Host)
     if !truth(&spec["mode"]) {
         spec["mode"] = json!(text(&spec, "permission", "ask"));
     }
-    let mut state = read(&dir.join("runner.json"));
-    if !state.is_object() {
-        state = json!({});
-    }
-    if !state["steps"].is_object() {
-        state["steps"] = json!({});
-    }
+    let launch = text(&spec, "launch_id", "").to_owned();
+    let state = match checkpoint::load(dir, &spec) {
+        Ok(state) => state,
+        Err(error) => return checkpoint::publish(dir, &launch, Err(error)),
+    };
     let mut runner = Runner {
         spec,
         dir,
         host,
         state,
     };
-    let outcome = match runner.base() {
-        Ok(()) if role == "gate" => runner.gate(),
-        Ok(()) => runner.agent_runner(role),
-        Err(error) => Err(error),
-    };
-    let mut result = outcome.unwrap_or_else(|message|json!({"status":"failed","summary":message,"chips":[{"text":"failed","tone":"bad"}]}));
-    if let Some(launch) = runner.spec.get("launch_id") {
-        result["launch_id"] = launch.clone();
-    }
-    save(&dir.join("result.json"), &result)?;
-    Ok(result)
+    let outcome = (|| {
+        runner.base()?;
+        if role == "gate" {
+            runner.gate()
+        } else {
+            runner.agent_runner(role)
+        }
+    })();
+    checkpoint::publish(dir, &launch, outcome)
 }

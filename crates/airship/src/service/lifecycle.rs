@@ -184,7 +184,7 @@ pub(crate) async fn run_inner(
         generation: generation.clone(),
         ingress: Arc::new(Semaphore::new(8 * 1024 * 1024)),
         jobs: Jobs::default(),
-        tick_gate: tokio::sync::Mutex::new(()),
+        tick_gate: Default::default(),
         maintenance: std::sync::atomic::AtomicBool::new(
             maintenance_owner || identity_pending || upgrade_pending,
         ),

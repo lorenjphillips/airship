@@ -260,7 +260,7 @@ fn native_agent_turn_outlives_the_bounded_command_path() -> Result<(), Box<dyn s
     let mut host = Fixture { turns: 0 };
     let result = runner(
         "default.build",
-        json!({"unit":"lane","base":"main","ref":"synthetic task","cwd":root,"prompt_file":root.join("prompt.md")}),
+        json!({"unit":"lane","unit_id":"u-build","launch_id":"first","base":"main","ref":"synthetic task","cwd":root,"prompt_file":root.join("prompt.md")}),
         &root,
         &mut host,
     );
@@ -283,52 +283,51 @@ fn native_lane_done_publishes_saved_success_and_failure_before_exit()
     let root = std::env::temp_dir().join(airship_engine::units::new_launch_id()?);
     fs::create_dir(&root)?;
     let result = (|| {
-        for (name, script, code, status) in [
-            ("green", "exit 0", 0, "done"),
-            ("red", "exit 1", 1, "failed"),
-        ] {
-            let dir = root.join(name);
-            fs::create_dir(&dir)?;
-            let launch = airship_engine::units::new_launch_id()?;
-            for (file, body) in [
-                ("git", "echo fixture"),
-                (
-                    "fixture",
-                    r#"
+        let dir = &root;
+        let fixture = r#"
 case "$1" in
     _rehydrate) exit 0 ;;
-    _finish) [ "$2" = "$AIRSHIP_UNIT" ] && [ -s result.json ] || exit 3
-        cat result.json >> recorded
-        echo '{"ok":true}' ;;
+    _finish) [ "$2" = "$AIRSHIP_UNIT_ID" ] && [ -s result.json ] || exit 3
+        cat result.json > recorded ;;
     *) exit 2 ;;
-esac"#,
-                ),
-            ] {
-                fs::write(dir.join(file), format!("#!/bin/sh\n{body}\n"))?;
-                fs::set_permissions(dir.join(file), fs::Permissions::from_mode(0o700))?;
-            }
-            let spec =
-                json!({"unit":name,"base":"HEAD","cwd":dir,"settings":{"gate.command":script}});
+esac"#;
+        for (file, body) in [("git", "echo fixture"), ("fixture", fixture)] {
+            fs::write(dir.join(file), format!("#!/bin/sh\n{body}\n"))?;
+            fs::set_permissions(dir.join(file), fs::Permissions::from_mode(0o700))?;
+        }
+        let oversized = "head -c 1200000 /dev/zero; exit 1";
+        for (unit, resume, script, code, status) in [
+            ("u-first", "0", "exit 0", 0, "done"),
+            ("u-foreign", "1", "exit 0", 1, "failed"),
+            ("u-first", "1", "exit 1", 0, "done"),
+            ("u-next", "0", oversized, 1, "failed"),
+        ] {
+            let launch = airship_engine::units::new_launch_id()?;
+            let spec = json!({"unit":"original","base":"HEAD","cwd":dir,"settings":{"gate.command":script}});
             fs::write(dir.join("spec.json"), spec.to_string())?;
             let output = Command::new(env!("CARGO_BIN_EXE_airship"))
                 .args(["--framework-builtin", "default.gate"])
                 .env_clear()
-                .env("HOME", &dir)
-                .env("AIRSHIP_HOME", &dir)
+                .env("HOME", dir)
+                .env("AIRSHIP_HOME", dir)
                 .env("AIRSHIP_TEST_NO_SERVICES", "1")
                 .env("AIRSHIP_BIN", dir.join("fixture"))
                 .env("AIRSHIP_LAUNCH", &launch)
-                .env("AIRSHIP_UNIT", name)
+                .env("AIRSHIP_UNIT", "original")
+                .env("AIRSHIP_UNIT_ID", unit)
+                .env("AIRSHIP_RESUME", resume)
                 .env("AIRSHIP_SPEC", dir.join("spec.json"))
-                .env("AIRSHIP_UNIT_DIR", &dir)
+                .env("AIRSHIP_UNIT_DIR", dir)
                 .env("PATH", format!("{}:/bin:/usr/bin", dir.display()))
-                .current_dir(&dir)
+                .current_dir(dir)
                 .stdin(Stdio::null())
                 .output()?;
             assert_eq!(output.status.code(), Some(code), "{output:?}");
             let recorded: Value = serde_json::from_slice(&fs::read(dir.join("recorded"))?)?;
             assert_eq!(recorded["status"], status);
             assert_eq!(recorded["launch_id"], launch);
+            let receipt = json!({"unit":"renamed","finished":true,"result":recorded});
+            assert!(serde_json::to_vec(&receipt)?.len() < 1024 * 1024);
         }
         Ok::<_, Box<dyn std::error::Error>>(())
     })();

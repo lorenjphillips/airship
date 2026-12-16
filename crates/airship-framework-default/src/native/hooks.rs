@@ -1,5 +1,5 @@
 use super::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn dry_roles(request: &Value) -> Value {
     let data = &request["input"];
@@ -312,16 +312,51 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             .copied()
             .filter(|u| !owner.is_empty() && u["parent"] == owner && u["role"] == "lane")
             .collect::<Vec<_>>();
-        let state_key = if id == "lane-done" { owner } else { &name };
-        let previous = state.get(state_key).cloned().unwrap_or(json!({}));
+        let previous = state.get(&name).cloned().unwrap_or(json!({}));
         if !previous.is_object() {
             return Err("unit hook state must be a JSON object".into());
         }
         let mut update = previous.clone();
         let mut message = String::new();
-        let mut completions = Vec::new();
+        let mut completions = vec![];
         if id == "lane-done" {
-            (message, completions) = completions::batch(&owned, &mut update);
+            let mut seen = BTreeSet::new();
+            let mut lines = vec![];
+            for lane in &owned {
+                let token = (string(&lane["unit_id"]), string(&lane["launch_id"]));
+                let result = &lane["result"];
+                if truth(result)
+                    && !token.0.is_empty()
+                    && !token.1.is_empty()
+                    && seen.insert(token.clone())
+                {
+                    let mut line = format!(
+                        "{} {}: {}",
+                        string(&lane["name"]),
+                        text(result, "status", "done"),
+                        text(result, "summary", "")
+                    );
+                    let blocked = rows(&result["blocked"])
+                        .iter()
+                        .map(|b| {
+                            format!(
+                                "{} — recommend {}",
+                                string(&b["question"]),
+                                string(&b["recommend"])
+                            )
+                        })
+                        .collect::<Vec<_>>();
+                    if !blocked.is_empty() {
+                        line.push_str(&format!("; {}", blocked.join("; ")));
+                    }
+                    lines.push(line);
+                    completions.push(token);
+                    if completions.len() == COMPLETION_BATCH {
+                        break;
+                    }
+                }
+            }
+            message = lines.join("\n");
         } else {
             let sent = previous["sent"]
                 .as_f64()
@@ -420,7 +455,7 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             }
             actions.push(action);
             if update != previous {
-                state[state_key] = update;
+                state[&name] = update;
             }
         }
     }

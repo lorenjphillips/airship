@@ -107,16 +107,6 @@ async fn read(service: &Service, unit: &Unit, key: &str) -> Result<Option<Step>,
     .await
     .map_err(step_error)
 }
-async fn current(service: &Service, unit: &Unit) -> Result<Option<Step>, ErrorRecord> {
-    steps::request(
-        &service.writer,
-        steps::Request::Current {
-            unit: unit.id.clone(),
-        },
-    )
-    .await
-    .map_err(step_error)
-}
 fn admit(
     caller: &VerifiedCaller,
     unit: &Unit,
@@ -227,8 +217,10 @@ async fn finish(
     invocation: &Invocation,
     unit: &Unit,
 ) -> Result<Value, ErrorRecord> {
-    if text(invocation, "unit") != unit.name
-        && text(invocation, "unit") != format!("{}:{}", unit.host, unit.name)
+    if caller.restrictions().read_only
+        || text(invocation, "unit") != unit.id
+            && text(invocation, "unit") != unit.name
+            && text(invocation, "unit") != format!("{}:{}", unit.host, unit.name)
     {
         return Err(error(
             "exec_outside_runner",
@@ -281,48 +273,19 @@ async fn finish(
             "runner result requires a recognized status",
         ));
     }
-    let receipt = json!({"unit":unit.name,"finished":true,"result":result});
-    let step = match current(service, unit).await? {
-        Some(step) if step.key == "_finish" => step,
-        active => {
-            if let Some(step) = active {
-                finish_step(service, caller, unit, step, receipt.clone()).await?;
-            }
-            begin(
-                service,
-                caller,
-                unit,
-                Intent {
-                    key: "_finish",
-                    runtime: "runner",
-                    provider: None,
-                    session: String::new(),
-                    again: replacement,
-                },
-            )
-            .await?
-        }
-    };
-    finish_step(service, caller, unit, step, receipt).await
-}
-
-async fn finish_step(
-    service: &Service,
-    caller: &VerifiedCaller,
-    unit: &Unit,
-    mut step: Step,
-    receipt: Value,
-) -> Result<Value, ErrorRecord> {
-    admit(caller, unit, &step, RunnerRoute::Finish { key: &step.key })?;
-    if step.phase == "intent" || step.phase == "unfinished" {
-        step = transition(service, caller, &step, "running", None).await?;
-    }
-    if step.execution.is_some() {
-        finish_execution(service, caller, unit, &step, receipt).await
-    } else {
-        transition(service, caller, &step, "finished", Some(receipt.clone())).await?;
-        Ok(receipt)
-    }
+    steps::request(
+        &service.writer,
+        steps::Request::Finish {
+            authorization: authorization(service, caller).await?,
+            unit: unit.id.clone(),
+            launch: unit.launch_id.clone(),
+            receipt: json!({"unit":unit.name,"finished":true,"result":result}),
+        },
+    )
+    .await
+    .map_err(step_error)?
+    .and_then(|step| step.result)
+    .ok_or_else(|| error("internal", "finish receipt missing"))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

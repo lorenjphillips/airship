@@ -130,6 +130,27 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
         Request::ClaimAtPolicy { policy, .. } => Some(*policy),
         _ => None,
     };
+    if let Request::Completions(ids) = request {
+        let mut query = connection.prepare(
+            "SELECT u.launch_id, coalesce(json_extract(s.payload,'$.result.result'),
+                    json_extract(u.spec,'$.runner.failure'),'null')
+             FROM json_each(?1) i CROSS JOIN units u ON u.id=i.value
+             LEFT JOIN unit_session_state st ON st.unit=u.id
+             LEFT JOIN runner_steps s ON s.unit=u.id AND s.key='_finish' AND s.launch=u.launch_id
+               AND s.unfinished=0 AND json_extract(s.payload,'$.result.finished')=1
+               AND s.revision=(SELECT max(revision) FROM runner_steps WHERE unit=u.id AND key='_finish')
+             WHERE u.closed IS NULL AND json_extract(st.payload,'$.reported_launch') IS NOT u.launch_id
+             LIMIT 8")?;
+        let mut rows = query.query([serde_json::to_string(&ids)?])?;
+        let mut results = BTreeMap::new();
+        while let Some(row) = rows.next()? {
+            results.insert(
+                row.get(0)?,
+                serde_json::from_str(&row.get::<_, String>(1)?)?,
+            );
+        }
+        return Ok(Reply::Completions(results));
+    }
     if let Request::Read(unit) = request {
         return Ok(Reply::State(Box::new(state(connection, &unit)?)));
     }
@@ -606,7 +627,7 @@ pub(super) fn apply(connection: &mut Connection, request: Request, now: u64) -> 
             transaction.execute("UPDATE operations SET phase='succeeded',outcome='succeeded',result=?1,updated_at=?2,revision=revision+1 WHERE id=?3", params![serde_json::json!({"command":command,"result":result}).to_string(),db(now)?,operation])?;
             Reply::Complete { operation, result }
         }
-        Request::Read(_) => return Err(Error::Closed),
+        Request::Read(_) | Request::Completions(_) => return Err(Error::Closed),
     };
     transaction.commit()?;
     Ok(reply)
