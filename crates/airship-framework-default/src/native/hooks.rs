@@ -317,15 +317,24 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
         if !previous.is_object() {
             return Err("unit hook state must be a JSON object".into());
         }
+        let mut gate_fetch = None;
         if id == "gate-due"
-            && let Some(started) = data["main_gates"][owner].as_u64()
             && !owner.is_empty()
             && unit["unit_id"] == owner
-            && started as f64 <= now
-            && started > previous["main_gate_started"].as_u64().unwrap_or(0)
+            && unit["common_identity"].is_array()
         {
-            previous["main_gate_started"] = json!(started);
-            state[key] = previous.clone();
+            if previous["main_gate_repository"] == unit["common_identity"] {
+                gate_fetch = previous["main_gate_fetch_started"].as_u64();
+            }
+            if let Some(started) = data["main_gates"][owner].as_u64()
+                && started as f64 <= now
+                && started > gate_fetch.unwrap_or(0)
+            {
+                gate_fetch = Some(started);
+                previous["main_gate_fetch_started"] = json!(started);
+                previous["main_gate_repository"] = unit["common_identity"].clone();
+                state[key] = previous.clone();
+            }
         }
         let mut update = previous.clone();
         let mut message = String::new();
@@ -389,20 +398,35 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                     && now - unit["since"].as_f64().unwrap_or(now) >= minutes * 60.0
             } else {
                 let spec = json!({"cwd":unit["dir"].as_str().or_else(||unit["cwd"].as_str()),"repo":unit.get("repo").cloned().unwrap_or(json!({}))});
-                let label = format!(
-                    "{}{}",
-                    text(settings, "labels.owner_prefix", "airship:"),
-                    name
-                );
-                let Ok(merged) = forge::call(
-                    host,
-                    "pr-merged-since",
-                    &spec,
-                    json!({"label":label,"since":time::since(now)}),
-                ) else {
-                    continue;
-                };
-                if id == "stall" {
+                let prefix = text(settings, "labels.owner_prefix", "airship:");
+                if id == "gate-due" {
+                    let cutoff = gate_fetch
+                        .map(|started| started as f64)
+                        .or_else(|| unit["started"].as_f64())
+                        .unwrap_or(now);
+                    let Some(count) = gates::uncovered(
+                        host,
+                        &spec,
+                        prefix,
+                        [owner, &name],
+                        now,
+                        cutoff,
+                        gate_fetch.is_some(),
+                    ) else {
+                        continue;
+                    };
+                    count as f64 >= number("gate.every_merges", 6.0)
+                        || count > 0 && now - cutoff >= number("gate.every_hours", 2.0) * 3600.0
+                } else if id == "stall" {
+                    let label = format!("{prefix}{name}");
+                    let Ok(merged) = forge::call(
+                        host,
+                        "pr-merged-since",
+                        &spec,
+                        json!({"label":label,"since":time::since(now)}),
+                    ) else {
+                        continue;
+                    };
                     let Ok(opened) = forge::call(host, "pr-list", &spec, json!({"label":label}))
                     else {
                         continue;
@@ -413,17 +437,6 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                         .reduce(f64::max)
                         .unwrap_or(unit["started"].as_f64().unwrap_or(now));
                     truth(&opened) && now - last >= number("tick.stall_hours", 2.0) * 3600.0
-                } else if id == "gate-due" {
-                    let last_gate = previous["main_gate_started"]
-                        .as_f64()
-                        .unwrap_or(unit["started"].as_f64().unwrap_or(now));
-                    let count = rows(&merged)
-                        .iter()
-                        .filter(|p| time::timestamp(&p["mergedAt"]) > last_gate)
-                        .count() as f64;
-                    count >= number("gate.every_merges", 6.0)
-                        || count > 0.0
-                            && now - last_gate >= number("gate.every_hours", 2.0) * 3600.0
                 } else {
                     false
                 }

@@ -241,18 +241,31 @@ that controller remains in the inventory. A configured alias that fails is still
   each lane atomically with the message. Unconfirmed input stays with the original
   delivery operation and cannot trigger a second wake for that launch. The pass
   continues with other owners and maintenance even if delivery is unconfirmed.
-- The default `gate-due` check counts owned merges strictly after the latest
-  successful main gate's **start**. Merges during the run count toward the next
-  gate. Without a verified gate, counting begins at the orchestrator's start.
-  The service checks the active framework identity, built-in gate runner,
-  pinned default-branch worktree, repository and parent unit ID, and the saved
-  current-launch `done` receipt.
-  PR prefixes, failed or unfinished runs and role tags alone give no coverage.
-  Closed lanes retain their receipts, so closing before the first tick and
-  reporting through `lane-done` both preserve coverage. The scheduler looks back
-  through the longer of the 24-hour merge window and `gate.every_hours`.
-  The hook keeps only the latest verified start and nudge time for up to 256
+- The default `gate-due` check queries the last 24 hours of merges under both
+  ownership labels. The build runner appends the orchestrator's stable unit
+  ID to `labels.owner_prefix`. Operators and older builds may use its name
+  with the same prefix. Each distinct label gets one query for up to 300 PRs.
+  A PR number counts once even when it carries both labels.
+- A successful main gate covers only merges **strictly before** the second
+  when Git began fetching the default branch. The worktree intent saves that
+  timestamp with the pin. Merges in the same second, between pinning and lane
+  registration, or during the run count toward the next gate. Without a
+  verified cutoff, the hook counts merges after the orchestrator started.
+  Older intents without a fetch timestamp give no coverage.
+- The service verifies the parent unit ID, active framework, built-in gate
+  runner, detached default-branch pin and current launch's saved `done` receipt.
+  It compares the device and inode of the owner's Git common directory with
+  the lane's saved identity. A linked worktree shares that identity. A nested
+  repository or a failed lookup gives no credit. PR prefixes, failures,
+  unfinished runs and role tags alone also give no coverage.
+  Closed lanes retain their receipts across cleanup and `lane-done` reporting.
+  Each pass looks back through the longer of 24 hours and `gate.every_hours`
+  and checks up to 256 receipts, newest fetch first. Git identity checks run
+  off the async worker, once per distinct owner directory, with a shared
+  five-second deadline and a limit of 256 directories. The hook remembers the
+  latest verified cutoff, repository identity and nudge time for up to 256
   recently active owner IDs, including updates on ticks that send no message.
+  It reuses a cutoff only while the repository identity still matches.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.

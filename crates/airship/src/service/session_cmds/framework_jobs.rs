@@ -3,22 +3,15 @@ use airship_framework_default::native;
 use engine_units::Unit;
 use std::collections::{BTreeMap, BTreeSet};
 
-fn same_repository(owner: &Unit, lane: &Unit) -> bool {
-    let Some(intent) = &lane.spec.worktree else {
-        return false;
-    };
-    let Ok(worktree) = serde_json::to_value(intent) else {
-        return false;
-    };
-    if let Some(parent) = &owner.spec.worktree {
-        return serde_json::to_value(parent).is_ok_and(|parent| {
-            worktree["common_identity"].is_array()
-                && worktree["common_identity"] == parent["common_identity"]
-        });
-    }
-    worktree["source"]
-        .as_str()
-        .is_some_and(|source| Path::new(&owner.spec.cwd).starts_with(source))
+const MAX_GATE_LOOKUPS: usize = 256;
+
+async fn repository_identity(cwd: String) -> Option<(u64, u64)> {
+    tokio::task::spawn_blocking(move || {
+        engine_units::worktree::common_identity(&units::executable("git"), Path::new(&cwd))
+    })
+    .await
+    .ok()?
+    .ok()
 }
 
 pub(in crate::service) async fn gate_input(
@@ -28,46 +21,76 @@ pub(in crate::service) async fn gate_input(
     framework: &airship_engine::framework::Framework,
     last_sent: &Value,
 ) -> Result<Value, ErrorRecord> {
-    let since = native::gate_since(now(), &framework.values);
+    let at = now();
+    let since = native::gate_since(at, &framework.values);
     let role = &framework.document["roles"]["gate"];
-    let owners = applicable
-        .iter()
-        .map(|owner| (owner.id.as_str(), *owner))
-        .collect::<BTreeMap<_, _>>();
+    let mut owners = BTreeMap::new();
+    let mut recipients = Vec::new();
+    let mut repositories = BTreeMap::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    for owner in applicable {
+        let cwd = &owner.spec.cwd;
+        if repositories.len() < MAX_GATE_LOOKUPS
+            && tokio::time::Instant::now() < deadline
+            && !repositories.contains_key(cwd)
+        {
+            let identity = tokio::time::timeout_at(deadline, repository_identity(cwd.clone()))
+                .await
+                .unwrap_or_default();
+            repositories.insert(cwd, identity);
+        }
+        let identity = repositories.get(cwd).copied().flatten().filter(|identity| {
+            owner
+                .spec
+                .worktree
+                .as_ref()
+                .is_none_or(|w| w.common_identity == *identity)
+        });
+        if let Some(identity) = identity {
+            owners.insert(owner.id.as_str(), (owner.started, identity));
+        }
+        recipients.push(json!({
+            "unit_id":owner.id,"name":owner.name,"role":owner.spec.role,
+            "dir":cwd,"started":owner.started,"common_identity":identity
+        }));
+    }
     let mut candidates = units
         .iter()
         .filter_map(|lane| {
-            let owner = *owners.get(lane.spec.parent.as_deref()?)?;
+            let owner = lane.spec.parent.as_deref()?;
+            let &(started, identity) = owners.get(owner)?;
             let runner = lane.spec.runner.as_ref()?;
+            let intent = lane.spec.worktree.as_ref()?;
+            let fetch_started = intent.default_fetch_started?;
             (lane.spec.role == "lane"
-                && lane.started >= since.max(owner.started)
+                && (since.max(started)..=at.min(lane.started)).contains(&fetch_started)
+                && intent.common_identity == identity
+                && intent.detach
+                && runner.specification["base"] == intent.base
                 && runner.failure.is_none()
                 && runner.specification["framework"] == framework.identity
                 && native::main_gate_runner(&runner.argv, &runner.specification, role))
-            .then_some((lane, owner))
+            .then_some((fetch_started, lane, owner))
         })
         .collect::<Vec<_>>();
-    candidates.sort_unstable_by_key(|(lane, _)| std::cmp::Reverse(lane.started));
+    candidates.sort_unstable_by_key(|(fetch_started, ..)| std::cmp::Reverse(*fetch_started));
     let mut verified = json!({});
-    for (lane, owner) in candidates {
-        if verified.get(&owner.id).is_none()
-            && same_repository(owner, lane)
-            && let Some(result) = super::super::runners::completion(service, lane).await?
+    let mut remaining = MAX_GATE_LOOKUPS;
+    for (fetch_started, lane, owner) in candidates {
+        if remaining == 0 {
+            break;
+        }
+        if verified.get(owner).is_some() {
+            continue;
+        }
+        remaining -= 1;
+        if let Some(result) = super::super::runners::completion(service, lane).await?
             && result["status"] == "done"
             && result["launch_id"] == lane.launch_id
         {
-            verified[&owner.id] = json!(lane.started);
+            verified[owner] = json!(fetch_started);
         }
     }
-    let recipients = applicable
-        .iter()
-        .map(|unit| {
-            json!({
-                "unit_id":unit.id,"name":unit.name,"role":unit.spec.role,
-                "dir":unit.spec.cwd,"started":unit.started
-            })
-        })
-        .collect::<Vec<_>>();
     Ok(json!({"units":recipients,"main_gates":verified,"last_sent":last_sent}))
 }
 
