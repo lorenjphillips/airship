@@ -223,6 +223,18 @@ final class PreparationHeartbeat: @unchecked Sendable {
     }
 
     @MainActor static func main() async throws {
+        let recovery = StreamRecovery()
+        func retry(reset: Bool = false, settled: Bool = false) -> Bool {
+            recovery.began(reset: reset)
+            if settled { recovery.receivedPage(at: .now - .seconds(StreamRecovery.settled)) }
+            defer { recovery.cancel() }
+            return recovery.schedule { preconditionFailure("Cancelled retry ran") }
+        }
+        for _ in StreamRecovery.delays { precondition(retry()) }
+        precondition(!retry(), "Unsuccessful starts must exhaust the retry budget")
+        precondition(retry(settled: true), "A stable page restores retries")
+        for _ in StreamRecovery.delays.dropFirst() { precondition(retry()) }
+        precondition(!retry() && retry(reset: true), "Explicit retry or projection change gets a fresh budget")
         payloadBudgets()
         incrementalMarkdown()
         rowInvalidation()
@@ -311,6 +323,26 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let pendingPID = Int32(try String(contentsOf: loadingPID, encoding: .utf8))!
         pending.stop(); try await Task.sleep(nanoseconds: 1_100_000_000)
         precondition(kill(pendingPID, 0) == -1, "closing during initial load left its process alive")
+        for (path, expected) in [(loading.path, "timeout"), (dir.appendingPathComponent("absent").path, "internal")] {
+            var outcomes: [String] = []
+            let attempt = Transcript(path: path, target: TermTarget(host: "studio", target: "planner", title: "planner"),
+                                     loadTail: true, initialTimeout: .milliseconds(100)) { lines in
+                for line in lines {
+                    switch line {
+                    case .failure(let error): outcomes.append(error.code ?? "unknown")
+                    case .ended: outcomes.append("ended")
+                    default: outcomes.append("unexpected")
+                    }
+                }
+            }
+            attempt.start()
+            for _ in 0..<100 {
+                if outcomes.contains("ended") { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            precondition(outcomes == [expected, "ended"], "Failed startup must release the follower for reconnect: \(outcomes)")
+            attempt.stop()
+        }
         let burst = dir.appendingPathComponent("burst"), burstPID = dir.appendingPathComponent("burst-pid")
         let burstBody = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(burstPID.path) + "\ni=0\nwhile [ $i -lt 4000 ]; do printf '%s\\n' " + Shell.q(eventLine) + "; i=$((i+1)); done\nwhile IFS= read -r line; do :; done\n"
         try burstBody.write(to: burst, atomically: true, encoding: .utf8)
