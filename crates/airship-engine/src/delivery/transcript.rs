@@ -27,6 +27,7 @@ pub enum Window<'a> {
     Tail(usize),
     Before(&'a str, usize),
     After(&'a str, usize),
+    Follow(&'a str, usize),
     Full(&'a str),
 }
 
@@ -92,6 +93,7 @@ struct Range<'a> {
     limit: u64,
     stop: u64,
     only: Option<&'a str>,
+    batch: Option<usize>,
 }
 
 fn scan(
@@ -182,6 +184,12 @@ fn scan(
                 result.first.push(start);
             }
         }
+        if range
+            .batch
+            .is_some_and(|count| result.events.len() >= count)
+        {
+            break;
+        }
         if start >= range.limit
             && !result
                 .open
@@ -215,6 +223,7 @@ fn backwards(
                 limit,
                 stop,
                 only: None,
+                batch: None,
             },
             feed(),
         )?;
@@ -306,6 +315,7 @@ pub fn read(
                 limit: u64::MAX,
                 stop: u64::MAX,
                 only: Some(id),
+                batch: None,
             };
             let mut result = scan(&file, session, only(length.saturating_sub(PENDING)), feed())?;
             if result.events.is_empty() && result.start > 0 {
@@ -331,7 +341,8 @@ pub fn read(
             )?;
             (result, before, false)
         }
-        Window::After(token, count) => {
+        Window::After(token, count) | Window::Follow(token, count) => {
+            let batch = matches!(window, Window::Follow(..)).then_some(count.max(1));
             let delta = match parts::<2>(token, &scope).filter(|[emitted, resume]| {
                 resume <= emitted && *emitted <= length && length - emitted <= LARGEST / 2
             }) {
@@ -344,12 +355,13 @@ pub fn read(
                         limit: u64::MAX,
                         stop: u64::MAX,
                         only: None,
+                        batch,
                     },
                     feed(),
                 )?),
                 None => None,
             };
-            match delta.filter(|result| result.events.len() <= count.max(1)) {
+            match delta.filter(|result| batch.is_some() || result.events.len() <= count.max(1)) {
                 Some(result) => (result, None, false),
                 None => {
                     reset = true;
@@ -384,7 +396,10 @@ pub fn read(
     if metadata.dev() != after.dev() || metadata.ino() != after.ino() || after.len() < result.end {
         return Err(Error::RevisionChanged);
     }
-    let follows = matches!(window, Window::Tail(_) | Window::After(..));
+    let follows = matches!(
+        window,
+        Window::Tail(_) | Window::After(..) | Window::Follow(..)
+    );
     Ok(Snapshot {
         cursor: follows.then(|| cursor(&result)).flatten(),
         before: before.map(position),
@@ -562,6 +577,64 @@ mod tests {
         let fresh = fixture.read(Window::After(&cursor, 50))?.page();
         assert_eq!(fresh["reset"], true);
         assert_eq!(texts(&fresh), ["replacement"]);
+        Ok(())
+    }
+
+    #[test]
+    fn follow_drains_repeated_bursts_without_resetting_chat() -> Result<()> {
+        let fixture = Fixture::new()?;
+        fixture.append(&[user(0, "first")])?;
+        let mut page = fixture.read(Window::Tail(20))?.page();
+        for start in [1, 22] {
+            let expected: Vec<_> = (start..start + 21).map(|i| format!("m{i}")).collect();
+            let records: Vec<_> = expected
+                .iter()
+                .enumerate()
+                .map(|(i, text)| user(start + i, text))
+                .collect();
+            fixture.append(&records)?;
+            let mut received = Vec::new();
+            for count in [20, 1, 0] {
+                let cursor = page["cursor"].as_str().ok_or(Error::NotFound)?;
+                page = fixture.read(Window::Follow(cursor, 20))?.page();
+                assert!(page.get("reset").is_none());
+                let batch = texts(&page);
+                assert_eq!(batch.len(), count);
+                received.extend(batch);
+            }
+            assert_eq!(received, expected);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn follow_keeps_native_records_intact_and_resumes_pending_tools() -> Result<()> {
+        let fixture = Fixture::new()?;
+        fixture.append(&[user(0, "initial")])?;
+        let latest = fixture.read(Window::Tail(1))?.page();
+        let mut pair = call("tool-a");
+        pair["message"]["content"]
+            .as_array_mut()
+            .ok_or(Error::NotFound)?
+            .push(json!({"type":"text","text":"together"}));
+        fixture.append(&[pair, result("tool-a"), user(1, "last")])?;
+        let next = |page: &Value| {
+            let cursor = page["cursor"].as_str().ok_or(Error::NotFound)?;
+            Ok::<_, Error>(fixture.read(Window::Follow(cursor, 1))?.page())
+        };
+        let first = next(&latest)?;
+        assert!(first.get("reset").is_none());
+        assert_eq!(texts(&first), ["", "together"]);
+        let update = next(&first)?;
+        assert_eq!(update["events"][0]["id"], first["events"][0]["id"]);
+        assert_eq!(update["events"][0]["tool"]["status"], "ok");
+        let last = next(&update)?;
+        assert_eq!(texts(&last), ["last"]);
+        std::fs::write(fixture.path(), b"")?;
+        fixture.append(&[user(2, "replacement")])?;
+        let replacement = next(&last)?;
+        assert_eq!(replacement["reset"], true);
+        assert_eq!(texts(&replacement), ["replacement"]);
         Ok(())
     }
 

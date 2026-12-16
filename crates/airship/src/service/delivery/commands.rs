@@ -149,6 +149,7 @@ pub async fn dispatch(
         let cwd = std::path::PathBuf::from(&unit.spec.cwd);
         let saved_session = session.clone();
         let selection = [full, before, after].map(str::to_owned);
+        let following = flag(invocation, "follow");
         let snapshot = tokio::task::spawn_blocking(move || -> storage::Result<_> {
             use delivery::transcript::Window;
             let path = match observed {
@@ -160,6 +161,8 @@ pub async fn dispatch(
                 Window::Full(full)
             } else if !before.is_empty() {
                 Window::Before(before, tail)
+            } else if following && !after.is_empty() {
+                Window::Follow(after, tail)
             } else if !after.is_empty() {
                 Window::After(after, tail)
             } else {
