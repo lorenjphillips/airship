@@ -228,9 +228,15 @@ import Foundation
         precondition(!input.consume(Data("x\n".utf8), receive: accept) && received.count == 4)
     }
 
+    static func makeFeedDirectory() throws -> URL {
+        let work = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let dir = work.appendingPathComponent("feed-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
+        return dir
+    }
+
     @MainActor static func checkFeedResync() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeFeedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
         let body = #"""
@@ -250,8 +256,7 @@ import Foundation
     }
 
     @MainActor static func checkFeed() async throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeFeedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship"), starts = dir.appendingPathComponent("starts")
         let frame = #"{"schema":"airship/v1","event":{"type":"host","host":"box-a","data":{"id":"box-a","reachable":true}}}"#
@@ -277,8 +282,7 @@ import Foundation
     }
 
     @MainActor static func checkFeedExit() async throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("feed-exit-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeFeedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
         let final = #"{"schema":"airship/v1","ok":false,"host":"box-a","error":{"code":"service_unavailable","message":"Handshake interrupted"}}"#
@@ -299,8 +303,7 @@ import Foundation
     }
 
     @MainActor static func checkStalledReconnect() async throws {
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeFeedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
         let ready = dir.appendingPathComponent("ready")
@@ -343,8 +346,7 @@ import Foundation
     }
 
     @MainActor static func checkStoppedFeedDelivery() async throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory()).appendingPathComponent("feed-stop-" + UUID().uuidString)
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeFeedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
         try "#!/bin/sh\nprintf '%s\\n' '{\"event\":{\"type\":\"host\",\"host\":\"box-a\",\"data\":{\"id\":\"box-a\"}}}'\nwhile IFS= read -r line; do :; done\n".write(to: script, atomically: true, encoding: .utf8)
@@ -373,8 +375,7 @@ import Foundation
     }
 
     @MainActor static func checkClosedFeedInput() async throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-feed-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeFeedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
         let frame = #"{"event":{"type":"host","host":"box-a","data":{"id":"box-a"}}}"#
@@ -394,8 +395,7 @@ import Foundation
     }
 
     @MainActor static func checkSaturatedFeedInput() async throws {
-        let dir = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TMPDIR"] ?? NSTemporaryDirectory(), isDirectory: true).appendingPathComponent("airship-feed-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dir = try makeFeedDirectory()
         defer { try? FileManager.default.removeItem(at: dir) }
         let script = dir.appendingPathComponent("airship")
         try "#!/bin/sh\nexec /bin/sleep 2\n".write(to: script, atomically: true, encoding: .utf8)
