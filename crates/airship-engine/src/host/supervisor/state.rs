@@ -5,6 +5,7 @@ pub(super) struct State {
     pub parser: vt100::Parser,
     replay: VecDeque<u8>,
     offset: u64,
+    history: u64,
     pub dead: bool,
     pub drained: bool,
     pub exit_status: Option<i32>,
@@ -16,6 +17,7 @@ impl State {
             parser: vt100::Parser::new(24, 80, SCROLLBACK_LINES),
             replay: VecDeque::new(),
             offset: 0,
+            history: 0,
             dead: false,
             drained: false,
             exit_status: None,
@@ -23,7 +25,17 @@ impl State {
     }
 
     pub fn output(&mut self, bytes: &[u8]) {
+        self.parser.screen_mut().set_scrollback(1);
+        let anchor = self.parser.screen().scrollback();
         self.parser.process(bytes);
+        let screen = self.parser.screen_mut();
+        if screen.scrollback() == 0 {
+            screen.set_scrollback(SCROLLBACK_LINES);
+            self.history = self.history.max(screen.scrollback() as u64);
+        } else {
+            self.history += (screen.scrollback() - anchor) as u64;
+        }
+        screen.set_scrollback(0);
         self.offset += bytes.len() as u64;
         self.replay.extend(bytes);
         let excess = self.replay.len().saturating_sub(REPLAY_BYTES);
@@ -57,13 +69,37 @@ impl State {
         }
     }
 
-    pub fn screen(&self, offset: Option<u64>) -> Reply {
+    fn append_history(&mut self, since: u64, bytes: &mut Vec<u8>) {
+        let screen = self.parser.screen_mut();
+        let (height, width) = screen.size();
+        screen.set_scrollback(self.history.saturating_sub(since) as usize);
+        let scroll = format!("\x1b[{height};1H\n");
+        for row in (1..=screen.scrollback()).rev() {
+            screen.set_scrollback(row);
+            bytes.extend_from_slice(b"\x1b[0m\x1b[H\x1b[2K");
+            if let Some(text) = screen.rows(0, width).next() {
+                bytes.extend_from_slice(text.as_bytes());
+            }
+            bytes.extend_from_slice(scroll.as_bytes());
+        }
+        screen.set_scrollback(0);
+    }
+
+    pub fn screen(&mut self, offset: Option<u64>, history: Option<u64>) -> Reply {
         let reset = offset != Some(self.offset);
+        let mut bytes = Vec::new();
+        if reset {
+            if let Some(since) = history {
+                self.append_history(since, &mut bytes);
+            }
+            bytes.extend(self.parser.screen().state_formatted());
+        }
         Reply {
-            bytes: if reset {
-                self.parser.screen().state_formatted()
+            bytes,
+            history: if self.parser.screen().alternate_screen() {
+                history.unwrap_or_default()
             } else {
-                Vec::new()
+                self.history
             },
             offset: self.offset,
             reset,
@@ -137,6 +173,52 @@ mod tests {
     }
 
     #[test]
+    fn app_snapshot_scrolls_only_new_history_into_the_primary_screen() {
+        let mut state = State::new();
+        state.parser.screen_mut().set_size(3, 20);
+        let mut client = vt100::Parser::new(3, 20, 20);
+        state.output(b"first\r\nsecond\r\nthird\r\nfourth");
+        let first = state.screen(None, Some(0));
+        client.process(&first.bytes);
+        assert_eq!(client.screen().contents(), "second\nthird\nfourth");
+        assert!(
+            !state
+                .screen(None, None)
+                .bytes
+                .windows(5)
+                .any(|w| w == b"first")
+        );
+
+        state.output(b"\x1b[?1049hstart");
+        let alternate = state.screen(Some(first.offset), Some(first.history));
+        client.process(&alternate.bytes);
+        state.output(b"\x1b[?1049l\r\nfifth");
+        let next = state.screen(Some(alternate.offset), Some(alternate.history));
+        client.process(&next.bytes);
+        client.process(&state.screen(None, Some(next.history)).bytes);
+        assert_eq!(client.screen().contents(), "third\nfourth\nfifth");
+        client.screen_mut().set_scrollback(20);
+        assert_eq!(client.screen().scrollback(), 2);
+        assert_eq!(client.screen().contents(), "first\nsecond\nthird");
+        assert_eq!(state.parser.screen().scrollback(), 0);
+    }
+
+    #[test]
+    fn app_history_keeps_advancing_after_the_scrollback_buffer_fills() {
+        let mut state = State::new();
+        state.parser.screen_mut().set_size(2, 20);
+        state.output(&b"old\r\n".repeat(SCROLLBACK_LINES + 1));
+        let first = state.screen(None, None);
+        state.output(b"new\r\n");
+        let next = state.screen(Some(first.offset), Some(first.history));
+        assert_eq!(next.history, first.history + 1);
+        assert_eq!(
+            String::from_utf8_lossy(&next.bytes).matches("old").count(),
+            1
+        );
+    }
+
+    #[test]
     fn dim_placeholder_attributes_survive_capture() -> io::Result<()> {
         let mut state = State::new();
         state.output(b"> \x1b[2mplaceholder\x1b[0m");
@@ -177,9 +259,9 @@ mod tests {
         assert!(capture.contains("one") && capture.contains("三") && capture.contains("four"));
         state.output(b"\x1b[?1049h\x1b[2J\x1b[Hdialog");
         assert!(state.parser.screen().alternate_screen());
-        let screen = state.screen(None);
+        let screen = state.screen(None, None);
         assert!(!String::from_utf8_lossy(&screen.bytes).contains("\x1b[?1049"));
-        assert!(state.screen(Some(screen.offset)).bytes.is_empty());
+        assert!(state.screen(Some(screen.offset), None).bytes.is_empty());
         assert_eq!(state.parser.screen().contents(), "dialog");
         state.output(b"\x1b[?1049l");
         assert!(!state.parser.screen().alternate_screen());

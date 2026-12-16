@@ -64,7 +64,8 @@ fn attach_plans_switch_attach_nest_and_shell_without_execution() -> Result<(), E
 }
 
 #[test]
-fn app_attach_hides_the_status_line_until_the_last_client_leaves() -> Result<(), ErrorRecord> {
+fn app_attach_enables_mouse_and_hides_status_until_the_last_client_leaves()
+-> Result<(), ErrorRecord> {
     let metadata = json!({"socket":{"path":"/fixture/tmux.sock"},"target":"%4"});
     assert_eq!(
         plan(&metadata, false, None, None, true)?["argv"],
@@ -78,11 +79,18 @@ fn app_attach_hides_the_status_line_until_the_last_client_leaves() -> Result<(),
             "status",
             "off",
             ";",
+            "if-shell",
+            "-F",
+            "-t",
+            "%4",
+            "#{==:#{mouse},0}",
+            "set-option mouse on ; set-option @airship-mouse 1",
+            ";",
             "set-hook",
             "-t",
             "%4",
             "client-detached",
-            "if-shell -F '#{==:#{session_attached},0}' 'set-option -u status'",
+            r##"if-shell -F '#{==:#{session_attached},0}' 'set-option -u status ; if-shell -F "#{@airship-mouse}" "set-option -u mouse ; set-option -u @airship-mouse"'"##,
             ";",
             "attach-session",
             "-t",

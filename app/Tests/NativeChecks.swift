@@ -96,6 +96,7 @@ final class NativeChecks {
         let completion = try write("FolderCompletion.swift", "import Foundation\nimport Observation\n" + slice(text("Sources/Airship/ProjectFinder.swift"), from: "@MainActor @Observable final class FolderCompletion", to: "struct ProjectFinder: View"))
         try compile("launch", sources: protocolSources + sources(["ModelDisplay", "ProjectFolders", "FuzzyMatch", "LaunchOptions", "LaunchTarget", "ProjectIndex", "NewThreadSuggestions", "ComposerRows", "DesignSystem/FinderState", "TierEditing"]) + [labels, completion, harness("LaunchHarness"), harness("TierHarness")], arguments: [work.appendingPathComponent("launch-options.json").path])
         try compile("usage", sources: protocolSources + sources(["ModelDisplay", "ProjectFolders", "FuzzyMatch", "LaunchOptions", "LaunchTarget", "ProjectIndex", "UsageModel"]) + [labels, harness("UsageHarness")], arguments: [app.appendingPathComponent("Fixtures/accounts-ls.json").path])
+        try compile("terminal-wheel", sources: sources(["TerminalWheel"]) + [harness("TerminalWheelHarness")])
         try compile("terminal-gate", sources: sources(["TerminalGate"]) + [harness("TerminalGateHarness")])
         try compile("zoom", sources: sources(["DesignSystem/Zoom"]) + [harness("ZoomHarness")])
         try compile("notifications", sources: sources(["Model", "Notifier"]) + [labels, harness("NotificationPersistenceHarness")], arguments: [work.appendingPathComponent("ledger.json").path])

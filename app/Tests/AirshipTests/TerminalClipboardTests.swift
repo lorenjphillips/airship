@@ -83,22 +83,36 @@ final class TerminalClipboardTests: XCTestCase {
 
         session.receive((1...200).map { "history-line-\($0)\r\n" }.joined())
         try await settle()
+        func wheel(_ delta: Int32) throws {
+            let cg = try XCTUnwrap(CGEvent(scrollWheelEvent2Source: nil, units: .line, wheelCount: 1,
+                                           wheel1: delta, wheel2: 0, wheel3: 0))
+            cg.flags = []
+            view.scrollWheel(with: try XCTUnwrap(NSEvent(cgEvent: cg)))
+        }
         let bottom = session.readViewportText()
         XCTAssertTrue(bottom?.contains("history-line-200") == true)
-        view.sendMouseScroll(x: 0, y: 10, mods: TerminalScrollModifiers(precision: false))
+        try wheel(10)
         try await settle()
         XCTAssertNotEqual(session.readViewportText(), bottom, "Wheel-up must reveal local scrollback")
         view.performBindingAction("scroll_to_bottom")
         try await settle()
         XCTAssertEqual(session.readViewportText(), bottom)
 
-        session.receive("\u{1b}[?1049h\u{1b}[?1003h\u{1b}[?1006h")
+        session.receive("\u{1b}[?1049h\u{1b}[?1007h")
+        try await settle()
+        XCTAssertFalse(view.isMouseCaptured)
+        _ = output.take()
+        try wheel(1)
+        try wheel(-1)
+        try await settle()
+        XCTAssertEqual(output.take(), "", "Alternate scroll must never synthesize arrow keys")
+
+        session.receive("\u{1b}[?1003h\u{1b}[?1006h")
         try await settle()
         XCTAssertTrue(view.isMouseCaptured)
         _ = output.take()
-        view.sendMousePos(x: 12, y: 12)
-        view.sendMouseScroll(x: 0, y: 1, mods: TerminalScrollModifiers(precision: false))
-        view.sendMouseScroll(x: 0, y: -1, mods: TerminalScrollModifiers(precision: false))
+        try wheel(1)
+        try wheel(-1)
         try await settle()
         let mouse = output.take()
         XCTAssertTrue(mouse.contains("\u{1b}[<64;"), "Wheel-up must reach the remote application")
