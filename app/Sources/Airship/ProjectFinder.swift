@@ -47,7 +47,7 @@ struct ProjectFinder: View {
     private var local: String? { store.inventory.first(where: \.isLocal)?.id }
 
     var body: some View {
-        AFinder(placeholder: "Find a project, or type a path", tabs: tabs, width: Space.scaled(520), listHeight: Space.scaled(300), initialQuery: initialQuery,
+        AFinder(placeholder: "Find a project, or type a path", tabs: tabs, width: ComposerMenu.projects.width, listHeight: Space.scaled(300), initialQuery: initialQuery,
                 emptyText: store.launchCatalog.projects.isEmpty ? "No projects indexed yet. Type a path such as ~/work" : "No matching projects",
                 loading: store.launchCatalog.refreshing,
                 sections: sections, onQuery: nil, onState: request, onStep: nil, onComplete: complete,
