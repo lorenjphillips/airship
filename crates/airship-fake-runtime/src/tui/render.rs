@@ -171,6 +171,11 @@ impl Tui {
             } else {
                 marker.to_string()
             };
+            let bordered = self.emulation == Emulation::Codex
+                && std::env::var("AIRSHIP_STUB_CODEX_BORDERED").as_deref() == Ok("true");
+            if bordered {
+                write!(output, "{}\r\n", "─".repeat(self.columns))?;
+            }
             if self.collapse_paste && !draft.is_empty() && self.render_prefix.is_none() {
                 let summary = if self.emulation == Emulation::Codex {
                     format!("[Pasted Content {} chars]", draft.chars().count())
@@ -203,7 +208,13 @@ impl Tui {
                     }
                 }
             }
-            if self.emulation == Emulation::Codex {
+            if bordered {
+                write!(
+                    output,
+                    "{}\r\n  fixture-model high · ~/workspace\r\n  ← for agents · ? for shortcuts     ⚠ 3 warnings · f2 to view\r\n",
+                    "─".repeat(self.columns)
+                )?;
+            } else if self.emulation == Emulation::Codex {
                 if self.render_busy {
                     write!(
                         output,
