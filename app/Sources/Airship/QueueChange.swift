@@ -106,7 +106,11 @@ extension QueuedMessage {
 
     func waitReason(unit: Unit?, ahead: Int, current: Bool, available: Bool = true) -> String {
         switch queueState(current: current) {
-        case .uncertain: return "Delivery unconfirmed · won’t retry"
+        case .uncertain:
+            let pasteOnly = error?.details?["input_stage"]?.string == "paste_requested"
+                && error?.details?["submit_intended"]?.bool == false
+            let outcome = pasteOnly ? "Airship requested a paste but didn’t request submission." : "Delivery is unconfirmed."
+            return "\(outcome) Airship won’t retry. Pasted text may still be in Terminal. Check Terminal before sending again. Dismissing only removes the queue entry."
         case .attention: return error?.code?.hasPrefix("attachment") == true ? "Check the attachment" : "Waits for you to check it"
         case .kept: return status == "pending" ? "Previous conversation · held without sending" : "From the previous conversation"
         case .sending: return "Sending now"

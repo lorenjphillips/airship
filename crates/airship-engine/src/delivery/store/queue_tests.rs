@@ -1,6 +1,26 @@
 use super::*;
 
 #[test]
+fn uncertain_queue_distinguishes_paste_from_submit_intent() -> Result<()> {
+    for submit_intended in [false, true] {
+        let mut db = database()?;
+        let attempt = unsubmitted_native_attempt(&mut db, "garden request")?;
+        if submit_intended {
+            submit(&mut db, &attempt)?;
+        }
+        expire_receipt(&mut db, &attempt)?;
+        let saved = queue(&db, "unit")?;
+        let message = &saved.messages[0];
+        assert_eq!(message.status, "delivery_unknown");
+        let error = message.error.as_ref().ok_or(Error::NotFound)?;
+        assert_eq!(error["details"]["input_stage"], "paste_requested");
+        assert_eq!(error["details"]["submit_intended"], submit_intended);
+        assert!(saved.next_message(0).is_none());
+    }
+    Ok(())
+}
+
+#[test]
 fn uncertain_input_allows_next_send_and_recovers_from_late_transcript() -> Result<()> {
     use std::{fs, os::unix::fs::MetadataExt};
     let mut db = database()?;
