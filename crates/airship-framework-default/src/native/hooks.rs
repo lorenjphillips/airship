@@ -312,9 +312,20 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             .copied()
             .filter(|u| !owner.is_empty() && u["parent"] == owner && u["role"] == "lane")
             .collect::<Vec<_>>();
-        let previous = state.get(&name).cloned().unwrap_or(json!({}));
+        let key = if id == "gate-due" { owner } else { &name };
+        let mut previous = state.get(key).cloned().unwrap_or(json!({}));
         if !previous.is_object() {
             return Err("unit hook state must be a JSON object".into());
+        }
+        if id == "gate-due"
+            && let Some(started) = data["main_gates"][owner].as_u64()
+            && !owner.is_empty()
+            && unit["unit_id"] == owner
+            && started as f64 <= now
+            && started > previous["main_gate_started"].as_u64().unwrap_or(0)
+        {
+            previous["main_gate_started"] = json!(started);
+            state[key] = previous.clone();
         }
         let mut update = previous.clone();
         let mut message = String::new();
@@ -403,11 +414,8 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
                         .unwrap_or(unit["started"].as_f64().unwrap_or(now));
                     truth(&opened) && now - last >= number("tick.stall_hours", 2.0) * 3600.0
                 } else if id == "gate-due" {
-                    let last_gate = owned
-                        .iter()
-                        .filter(|u| u["tags"]["role"] == "gate")
-                        .map(|u| u["started"].as_f64().unwrap_or(0.0))
-                        .reduce(f64::max)
+                    let last_gate = previous["main_gate_started"]
+                        .as_f64()
                         .unwrap_or(unit["started"].as_f64().unwrap_or(now));
                     let count = rows(&merged)
                         .iter()
@@ -455,9 +463,12 @@ fn ticks(request: &Value, host: &mut impl Host) -> Result<(Value, Value)> {
             }
             actions.push(action);
             if update != previous {
-                state[&name] = update;
+                state[key] = update;
             }
         }
+    }
+    if id == "gate-due" {
+        gates::bound(&mut state);
     }
     Ok((json!({"actions":actions}), state))
 }

@@ -35,12 +35,12 @@ pub(crate) use controller_upload::controller_upload;
 #[cfg(test)]
 use controller_upload::upload_name;
 mod framework_jobs;
-#[cfg(test)]
-pub(super) use framework_jobs::completion_input;
 use framework_jobs::framework_due;
 pub(super) use framework_jobs::framework_hook;
 use framework_jobs::framework_pass;
 pub(super) use framework_jobs::notification_channels;
+#[cfg(test)]
+pub(super) use framework_jobs::{completion_input, gate_input};
 pub(super) use reparent::reparent_ready;
 mod maintenance;
 pub(super) use maintenance::collect_status;

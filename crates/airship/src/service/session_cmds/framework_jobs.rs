@@ -3,6 +3,74 @@ use airship_framework_default::native;
 use engine_units::Unit;
 use std::collections::{BTreeMap, BTreeSet};
 
+fn same_repository(owner: &Unit, lane: &Unit) -> bool {
+    let Some(intent) = &lane.spec.worktree else {
+        return false;
+    };
+    let Ok(worktree) = serde_json::to_value(intent) else {
+        return false;
+    };
+    if let Some(parent) = &owner.spec.worktree {
+        return serde_json::to_value(parent).is_ok_and(|parent| {
+            worktree["common_identity"].is_array()
+                && worktree["common_identity"] == parent["common_identity"]
+        });
+    }
+    worktree["source"]
+        .as_str()
+        .is_some_and(|source| Path::new(&owner.spec.cwd).starts_with(source))
+}
+
+pub(in crate::service) async fn gate_input(
+    service: &Service,
+    units: &[Unit],
+    applicable: &[&Unit],
+    framework: &airship_engine::framework::Framework,
+    last_sent: &Value,
+) -> Result<Value, ErrorRecord> {
+    let since = native::gate_since(now(), &framework.values);
+    let role = &framework.document["roles"]["gate"];
+    let owners = applicable
+        .iter()
+        .map(|owner| (owner.id.as_str(), *owner))
+        .collect::<BTreeMap<_, _>>();
+    let mut candidates = units
+        .iter()
+        .filter_map(|lane| {
+            let owner = *owners.get(lane.spec.parent.as_deref()?)?;
+            let runner = lane.spec.runner.as_ref()?;
+            (lane.spec.role == "lane"
+                && lane.started >= since.max(owner.started)
+                && runner.failure.is_none()
+                && runner.specification["framework"] == framework.identity
+                && native::main_gate_runner(&runner.argv, &runner.specification, role))
+            .then_some((lane, owner))
+        })
+        .collect::<Vec<_>>();
+    candidates.sort_unstable_by_key(|(lane, _)| std::cmp::Reverse(lane.started));
+    let mut verified = json!({});
+    for (lane, owner) in candidates {
+        if verified.get(&owner.id).is_none()
+            && same_repository(owner, lane)
+            && let Some(result) = super::super::runners::completion(service, lane).await?
+            && result["status"] == "done"
+            && result["launch_id"] == lane.launch_id
+        {
+            verified[&owner.id] = json!(lane.started);
+        }
+    }
+    let recipients = applicable
+        .iter()
+        .map(|unit| {
+            json!({
+                "unit_id":unit.id,"name":unit.name,"role":unit.spec.role,
+                "dir":unit.spec.cwd,"started":unit.started
+            })
+        })
+        .collect::<Vec<_>>();
+    Ok(json!({"units":recipients,"main_gates":verified,"last_sent":last_sent}))
+}
+
 pub(in crate::service) async fn completion_input(
     service: &Service,
     units: &[Unit],
@@ -292,6 +360,15 @@ pub(super) async fn framework_pass(
         }
         let input = if completion {
             completion_input(service, &snapshot.units, &applicable, cursor).await?
+        } else if native::gate_check(check) {
+            gate_input(
+                service,
+                &snapshot.units,
+                &applicable,
+                &framework,
+                &last_sent,
+            )
+            .await?
         } else {
             let public = applicable
                 .iter()

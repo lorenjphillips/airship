@@ -241,6 +241,18 @@ that controller remains in the inventory. A configured alias that fails is still
   each lane atomically with the message. Unconfirmed input stays with the original
   delivery operation and cannot trigger a second wake for that launch. The pass
   continues with other owners and maintenance even if delivery is unconfirmed.
+- The default `gate-due` check counts owned merges strictly after the latest
+  successful main gate's **start**. Merges during the run count toward the next
+  gate. Without a verified gate, counting begins at the orchestrator's start.
+  The service checks the active framework identity, built-in gate runner,
+  pinned default-branch worktree, repository and parent unit ID, and the saved
+  current-launch `done` receipt.
+  PR prefixes, failed or unfinished runs and role tags alone give no coverage.
+  Closed lanes retain their receipts, so closing before the first tick and
+  reporting through `lane-done` both preserve coverage. The scheduler looks back
+  through the longer of the 24-hour merge window and `gate.every_hours`.
+  The hook keeps only the latest verified start and nudge time for up to 256
+  recently active owner IDs, including updates on ticks that send no message.
 - A resolved unit `effort: null` means unknown / runtime default; no effort flag is passed. Adoption records absent model and effort argv flags as null, preserves their absence through reparent and restart, and does not fill them from launch defaults.
 - `activity` ∈ `starting working needs_you asked idle shell running refreshing stopped done failed moving unknown`.
 - `role` ∈ `orchestrator lane agent`; `origin` ∈ `launched adopted moved`.

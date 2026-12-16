@@ -7,15 +7,27 @@ use airship_engine::{
 use airship_framework_default::native;
 
 async fn launch(service: &Service, name: &str, parent: Option<&str>, pid: u32) -> TestResult<Unit> {
+    launch_with(service, name, parent, pid, |_| {}).await
+}
+
+async fn launch_with(
+    service: &Service,
+    name: &str,
+    parent: Option<&str>,
+    pid: u32,
+    configure: impl FnOnce(&mut Value),
+) -> TestResult<Unit> {
     let caller = local(service.uid, &service.host, "fixture", "launch")?;
-    let spec = serde_json::from_value(json!({
+    let mut spec = json!({
         "role":if parent.is_some() {"lane"} else {"orchestrator"},
         "runtime":"stub","cwd":service.home,"permissions":"ask","framework":"default",
         "parent":parent,"tags":{},"capabilities":[],"oneshot":parent.is_some(),
         "runner":parent.map(|_|json!({"argv":["fixture"],"directory":service.home,"specification":{"kind":"lane","role":"build"}})),
         "launch":{"unit":name,"cwd":service.home,"unit_dir":service.home.join(name),
             "mode":"tui","permission":"ask","allow":[],"extra_dirs":[],"env":{}}
-    }))?;
+    });
+    configure(&mut spec);
+    let spec = serde_json::from_value(spec)?;
     let begin = Request::Begin(Box::new(Begin {
         authorization: Authorization::for_caller(&caller, false, Some("fixture"))?,
         generation: service.generation.clone(),
@@ -43,6 +55,145 @@ async fn launch(service: &Service, name: &str, parent: Option<&str>, pid: u32) -
     };
     units::request(&service.writer, receipt).await?;
     Ok(*unit)
+}
+
+struct MergedAt(u64);
+
+impl native::Host for MergedAt {
+    fn run(&mut self, argv: &[String], _: Option<&Path>) -> native::Result<native::Output> {
+        assert_eq!(&argv[..5], ["gh", "pr", "list", "--state", "merged"]);
+        Ok(native::Output {
+            code: 0,
+            stdout: json!([{"mergedAt":self.0}]).to_string(),
+            stderr: String::new(),
+        })
+    }
+    fn airship_bin(&self) -> &Path {
+        Path::new("/fixture/airship")
+    }
+    fn framework_dir(&self) -> &Path {
+        Path::new("/fixture/default")
+    }
+    fn warning(&mut self, _: &str) {}
+}
+
+#[test]
+fn gate_due_recovers_only_verified_owned_main_gates_after_close_before_tick() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let first = service(&fixture.0).await?;
+        let framework = crate::framework_builtin::loader(&first.home, &json!({}), false)
+            .load("default", &Value::Null)?;
+        assert!(
+            framework.document["ticks"]["checks"]
+                .as_array()
+                .is_some_and(|checks| checks.iter().any(native::gate_check))
+        );
+        let mut owner = launch(&first, "planner", None, 71).await?;
+        let mut other = launch(&first, "other", None, 72).await?;
+        let gate = |spec: &mut Value| {
+            let head = "a".repeat(40);
+            let path = first.home.join("worktrees").join("gate");
+            spec["worktree"] = json!({"source":first.home,"path":path,"base":head,"branch":"",
+                "compare":head,"detach":true,"disposable":true,"git":"/fixture/git",
+                "common":first.home.join(".git"),"common_identity":[1,2]});
+            spec["tags"] = json!({"role":"gate"});
+            spec["runner"]["argv"] =
+                json!(["/fixture/airship", "--framework-builtin", "default.gate"]);
+            spec["runner"]["specification"] = json!({"kind":"lane","role":"gate","ref":"","framework":framework.identity,
+                "flags":{"role":"gate"},"base":head,"worktree":{"path":path,"head":head,"detach":true}});
+        };
+        let green = launch_with(&first, "green", Some(&owner.id), 73, gate).await?;
+        let red = launch_with(&first, "red", Some(&other.id), 74, gate).await?;
+        let prefix = launch_with(&first, "prefix", Some(&other.id), 75, |spec| {
+            gate(spec);
+            spec["runner"]["specification"]["flags"]["prs"] = json!("12,13");
+        })
+        .await?;
+        let _running = launch_with(&first, "running", Some(&other.id), 76, gate).await?;
+        for (lane, status) in [(&red, "failed"), (&green, "done"), (&prefix, "done")] {
+            finish(
+                &first,
+                lane,
+                json!({"launch_id":lane.launch_id,"status":status,"summary":"gate passed"}),
+            )
+            .await?;
+            units::request(
+                &first.writer,
+                Request::Transition {
+                    unit: lane.id.clone(),
+                    operation: lane.operation_id.clone(),
+                    phase: "closed".into(),
+                    diagnostic: None,
+                },
+            )
+            .await?;
+        }
+        drop(first);
+        let service = service(&fixture.0).await?;
+        let saved = snapshot(&service).await.map_err(failure)?;
+        assert!(
+            saved
+                .units
+                .iter()
+                .any(|u| u.id == green.id && u.closed.is_some())
+        );
+        owner.started -= 3600;
+        other.started -= 3600;
+        let owners = [&owner, &other];
+        let input =
+            session_cmds::gate_input(&service, &saved.units, &owners, &framework, &json!({}))
+                .await
+                .map_err(failure)?;
+        assert_eq!(input["main_gates"], json!({&owner.id:green.started}));
+        let mut request = json!({"hook":"tick.check","id":"gate-due","now":green.started+60,
+            "settings":{"gate.every_merges":1},"input":input});
+        let tick =
+            |request: &Value, merged| native::hook("default.ticks", request, &mut MergedAt(merged));
+        let first = tick(&request, green.started - 1)?;
+        assert_eq!(first["result"]["actions"][0]["unit"], "other");
+        assert_eq!(first["result"]["actions"].as_array().map(Vec::len), Some(1));
+        request["state"] = first["state"].clone();
+        request["input"]["main_gates"] = json!({});
+        let next = tick(&request, green.started + 1)?;
+        assert_eq!(next["result"]["actions"][0]["unit"], "planner");
+        assert_eq!(next["result"]["actions"].as_array().map(Vec::len), Some(1));
+        let mut stale = green.clone();
+        stale.launch_id = units::new_launch_id()?;
+        let mut foreign = green.clone();
+        foreign
+            .spec
+            .runner
+            .as_mut()
+            .ok_or("missing runner")?
+            .specification["framework"] = json!("custom");
+        let mut worktree_owner = owner.clone();
+        worktree_owner.spec.worktree = green.spec.worktree.clone();
+        let live = session_cmds::gate_input(
+            &service,
+            &[green],
+            &[&worktree_owner],
+            &framework,
+            &json!({}),
+        )
+        .await
+        .map_err(failure)?;
+        assert_eq!(live["main_gates"], input["main_gates"]);
+        let mut unrelated = owner.clone();
+        unrelated.spec.cwd = fixture.0.join("different").display().to_string();
+        for (lanes, planner) in [
+            (&[stale, foreign][..], &owner),
+            (saved.units.as_slice(), &unrelated),
+        ] {
+            assert_eq!(
+                session_cmds::gate_input(&service, lanes, &[planner], &framework, &json!({}))
+                    .await
+                    .map_err(failure)?["main_gates"],
+                json!({})
+            );
+        }
+        Ok(())
+    })
 }
 
 async fn finish(service: &Service, lane: &Unit, result: Value) -> TestResult {
