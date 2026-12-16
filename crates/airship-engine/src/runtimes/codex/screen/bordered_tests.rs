@@ -114,16 +114,37 @@ fn embedded_rule_cannot_restart_the_composer() {
 }
 
 #[test]
+fn wrapped_dim_placeholder_keeps_the_original_prompt() {
+    for continuation in ["  continued", "› continued"] {
+        let input = format!("\x1b[2mTry a prompt\n{continuation}\x1b[22m");
+        for frame in [
+            bordered(&input, AGENTS),
+            format!("› {input}\n\n  ? for shortcuts\n"),
+        ] {
+            assert!(empty_composer(&frame), "{frame}");
+            assert_eq!(
+                ReadAdapter::Codex.input_render(&frame, "payload"),
+                InputRender::Pending(visible(&frame.replace(&input, ""), false))
+            );
+        }
+    }
+}
+
+#[test]
 fn dim_content_alongside_real_input_is_part_of_the_draft() {
     for input in [
         "payload\n  \x1b[2manother draft\x1b[0m",
         "payload\x1b[2m another draft\x1b[0m",
         "\x1b[2manother draft\x1b[0m\n  payload",
+        "payload\x1b[2m extra\n› hidden edit\x1b[0m",
+        "\x1b[2manother draft\n› \x1b[22mpayload",
+        "\x1b[2manother draft\x1b[0m\n› payload",
     ] {
         for frame in [
             bordered(input, AGENTS),
             format!("› {input}\n\n  ? for shortcuts\n"),
         ] {
+            assert!(!empty_composer(&frame), "{frame}");
             assert_eq!(
                 ReadAdapter::Codex.input_render(&frame, "payload"),
                 InputRender::Mismatch,
