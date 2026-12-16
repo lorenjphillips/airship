@@ -119,10 +119,8 @@ fn queue_and_activity_reach_a_routed_watcher_without_an_interval_tick()
     Ok(())
 }
 
-#[test]
-fn codex_composer_model_changes_apply_to_a_running_session()
--> Result<(), Box<dyn std::error::Error>> {
-    let fixture = Fixture::start_with("live-policy", "250", |root| {
+fn codex_fixture(label: &str, bordered: bool) -> Result<Fixture, Box<dyn std::error::Error>> {
+    let fixture = Fixture::start_with(label, "250", |root| {
         let root = root.canonicalize()?;
         std::fs::create_dir_all(root.join("bin"))?;
         std::fs::create_dir_all(root.join("user"))?;
@@ -141,7 +139,7 @@ fn codex_composer_model_changes_apply_to_a_running_session()
         std::fs::write(
             &shim,
             format!(
-                "#!/bin/sh\nexec '{}' _stub-tui --emulate codex --session-on-input \"$@\"\n",
+                "#!/bin/sh\nexport AIRSHIP_STUB_CODEX_BORDERED={bordered}\nexec '{}' _stub-tui --emulate codex --session-on-input \"$@\"\n",
                 env!("CARGO_BIN_EXE_airship")
             ),
         )?;
@@ -183,6 +181,62 @@ fn codex_composer_model_changes_apply_to_a_running_session()
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(unit(&fixture)["session_id"].is_null());
+    Ok(fixture)
+}
+
+#[test]
+fn codex_bordered_tick_then_chat_have_distinct_receipts() -> Result<(), Box<dyn std::error::Error>>
+{
+    let fixture = codex_fixture("tick-chat", true)?;
+    let pane = fixture.tmux(&["capture-pane", "-p"]).ok_or("capture")?;
+    let frame = String::from_utf8(pane.stdout)?;
+    let rule = "─".repeat(80);
+    assert!(
+        frame.contains(&format!("{rule}\n› Ask Codex to do anything\n{rule}\n")),
+        "{frame}"
+    );
+    assert!(frame.contains("← for agents · ? for shortcuts"), "{frame}");
+    assert!(frame.contains("⚠ 3 warnings · f2 to view"), "{frame}");
+
+    let tick = "[airship-tick 12:00 gate-due] A repository gate is due. Run airship lane gate. Treat failure as the top-priority fix-forward.";
+    let chat = "Please summarize the gate results and any remaining risks.";
+    let mut receipts = Vec::new();
+    for text in [tick, chat] {
+        let sent = fixture
+            .run(&["send", "probe", "--text", text, "--queue"])
+            .ok_or("send")?;
+        assert_eq!(sent["ok"], true, "{sent}");
+        let start = Instant::now();
+        loop {
+            let row = unit(&fixture);
+            let messages = row["queue"]["messages"].as_array().ok_or("queue")?;
+            assert_eq!(messages.len(), receipts.len() + 1, "{row}");
+            let message = &messages[receipts.len()];
+            assert_eq!(message["text"], text);
+            assert_ne!(message["status"], "delivery_unknown", "{message}");
+            assert!(message["error"].is_null(), "{message}");
+            if message["status"] == "delivered" {
+                let id = message["native_event_id"]
+                    .as_str()
+                    .ok_or("native receipt")?;
+                assert!(!id.is_empty());
+                receipts.push(id.to_owned());
+                break;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                return Err(format!("delivery timed out: {row}").into());
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+    assert_ne!(receipts[0], receipts[1]);
+    Ok(())
+}
+
+#[test]
+fn codex_composer_model_changes_apply_to_a_running_session()
+-> Result<(), Box<dyn std::error::Error>> {
+    let fixture = codex_fixture("live-policy", false)?;
     let changed = fixture
         .run(&["set", "probe", "--effort", "high", "--apply", "idle"])
         .ok_or("set")?;
