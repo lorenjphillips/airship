@@ -14,7 +14,7 @@ use std::{
 };
 
 const PREFIX: &str = "t1";
-const LINE: u64 = 16 * 1024 * 1024;
+pub(crate) const LINE: u64 = 16 * 1024 * 1024;
 const FIRST: u64 = 1024 * 1024;
 const LARGEST: u64 = 64 * 1024 * 1024;
 const SLACK: u64 = 4 * 1024 * 1024;

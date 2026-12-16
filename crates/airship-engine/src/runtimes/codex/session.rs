@@ -337,6 +337,72 @@ mod discovery_tests {
     }
 
     #[test]
+    fn fresh_codex_binds_after_image_spans_read_budgets() -> Result {
+        use crate::delivery::transcript::Window;
+        use crate::runtimes::codex::transcript::READ_LIMIT;
+        use serde_json::json;
+        let root = Fixture::new()?;
+        let session = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee";
+        let directory = root.0.join("sessions");
+        std::fs::create_dir(&directory)?;
+        let path = directory.join(format!("rollout-{session}.jsonl"));
+        let header =
+            json!({"type":"session_meta","payload":{"id":session,"cwd":root.0,"source":"cli"}});
+        let message = json!({"type":"response_item","payload":{"type":"message","role":"user","content":[
+            {"type":"input_text","text":"inspect this"},
+            {"type":"input_image","image_url":format!("data:image/png;base64,{}", "A".repeat(READ_LIMIT))}
+        ]}});
+        std::fs::write(&path, format!("{header}\n{message}\n"))?;
+        let identity = FileIdentity::at(&path)?;
+        let process = crate::host::process::ProcessIdentity {
+            pid: 900002,
+            uid: 501,
+            boot_id: "fixture-boot".into(),
+            start: crate::host::process::NativeStartIdentity::LinuxTicks(123),
+        };
+        let input = ReadInput {
+            config: &root.0,
+            cwd: &root.0,
+            launch: "fixture-launch",
+            pane: "%1",
+            pane_pid: 900001,
+            processes: std::slice::from_ref(&process),
+            opened: &[crate::runtimes::OpenFile {
+                process: process.clone(),
+                path: path.clone(),
+                device: identity.device,
+                inode: identity.inode,
+            }],
+            expected_session: None,
+            frame: "❯ ",
+            running: true,
+            recent: false,
+            now: 946684800,
+            state: &json!({}),
+        };
+        let page = ReadAdapter::Codex.read_transcript(&path, session, Window::Tail(10))?;
+        assert!(
+            page.events
+                .iter()
+                .any(|e| e["kind"] == "user" && e["attachments"][0]["kind"] == "image")
+        );
+        let mut reader = ReadAdapter::Codex.reader(None);
+        let mut turn = reader.poll(&input);
+        assert!(turn.continuation && !turn.complete);
+        for _ in 0..100 {
+            assert!(!turn.first_input_ready);
+            turn = reader.poll(&input);
+            if turn.complete {
+                break;
+            }
+        }
+        assert!(turn.complete, "{:?}", turn.diagnostic);
+        assert_eq!(turn.observation.session_id.as_deref(), Some(session));
+        assert_eq!(turn.observation.transcript.as_deref(), path.to_str());
+        Ok(())
+    }
+
+    #[test]
     fn runtime_codex_discovery_rejects_ambiguity_across_processes() -> Result {
         let root = Fixture::new()?;
         let directory = root.0.join("sessions/2000/01/01");
