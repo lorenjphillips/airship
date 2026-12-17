@@ -1,11 +1,45 @@
 mod support;
 
-use std::sync::Mutex;
+use serde_json::Value;
+use std::{
+    sync::Mutex,
+    time::{Duration, Instant},
+};
 use support::Fixture;
 
 const WORKERS: usize = 4;
 const CALLS: usize = 18;
 const RESTARTS: usize = 2;
+
+fn wait_for_idle(
+    fixture: &Fixture,
+    name: &str,
+    previous_launch: Option<&str>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    loop {
+        let reply = fixture
+            .run(&["show", name])
+            .ok_or("show produced no envelope")?;
+        assert_eq!(reply["ok"], true, "{reply}");
+        let unit = &reply["data"]["unit"];
+        if unit["phase"] == "live"
+            && unit["activity"] == "idle"
+            && unit["observation_complete"] == true
+            && unit["launch_id"]
+                .as_str()
+                .is_some_and(|id| Some(id) != previous_launch)
+        {
+            return Ok(unit.clone());
+        }
+        if Instant::now() >= deadline {
+            return Err(
+                format!("{name} did not reach idle after {previous_launch:?}: {unit}").into(),
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
 
 #[test]
 fn lane_restarts_accept_cli_and_live_settings_guards() -> Result<(), Box<dyn std::error::Error>> {
@@ -28,15 +62,8 @@ fn lane_restarts_accept_cli_and_live_settings_guards() -> Result<(), Box<dyn std
         ])
         .ok_or("start")?;
     assert_eq!(started["ok"], true, "{started}");
-    let show = || {
-        fixture
-            .run(&["show", "probe"])
-            .map(|row| row["data"]["unit"].clone())
-            .ok_or("show")
-    };
-    let first = show()?;
+    let first = wait_for_idle(&fixture, "probe", None)?;
     assert_eq!(first["role"], "lane", "{first}");
-    assert_eq!(first["phase"], "live", "{first}");
     let restart = fixture
         .run(&[
             "restart",
@@ -46,8 +73,7 @@ fn lane_restarts_accept_cli_and_live_settings_guards() -> Result<(), Box<dyn std
         ])
         .ok_or("CLI restart")?;
     assert_eq!(restart["ok"], true, "{restart}");
-    let next = show()?;
-    assert_ne!(first["launch_id"], next["launch_id"]);
+    let next = wait_for_idle(&fixture, "probe", first["launch_id"].as_str())?;
     let account = fixture
         .run(&["accounts", "add", "stub", "spare"])
         .ok_or("account")?;
@@ -70,8 +96,7 @@ fn lane_restarts_accept_cli_and_live_settings_guards() -> Result<(), Box<dyn std
         ])
         .ok_or("live settings restart")?;
     assert_eq!(restart["ok"], true, "{restart}");
-    let switched = show()?;
-    assert_ne!(next["launch_id"], switched["launch_id"]);
+    let switched = wait_for_idle(&fixture, "probe", next["launch_id"].as_str())?;
     assert_eq!(switched["account"], "stub:spare", "{switched}");
     Ok(())
 }
@@ -96,10 +121,8 @@ fn guarded_set_and_restart_refuse_to_discard_pending_settings()
         ])
         .ok_or("start")?;
     assert_eq!(started["ok"], true, "{started}");
-    let unit = fixture.run(&["show", "probe"]).ok_or("show")?;
-    let revision = unit["data"]["unit"]["conversation_revision"]
-        .as_u64()
-        .ok_or("revision")?;
+    let unit = wait_for_idle(&fixture, "probe", None)?;
+    let revision = unit["conversation_revision"].as_u64().ok_or("revision")?;
     let stale = fixture
         .run(&[
             "set",
@@ -171,10 +194,7 @@ fn guarded_set_and_restart_refuse_to_discard_pending_settings()
         after["data"]["unit"]["pending"]["effort"], "high",
         "{after}"
     );
-    assert_eq!(
-        after["data"]["unit"]["launch_id"],
-        unit["data"]["unit"]["launch_id"]
-    );
+    assert_eq!(after["data"]["unit"]["launch_id"], unit["launch_id"]);
     Ok(())
 }
 
@@ -199,6 +219,7 @@ fn policy_changes_and_dialog_reads_absorb_background_unit_writes()
         ])
         .ok_or("start produced no envelope")?;
     assert_eq!(reply["ok"], true, "{}", reply["error"]);
+    wait_for_idle(&fixture, "base", None)?;
     let conflicts = Mutex::new(Vec::new());
     let accepted = Mutex::new(0usize);
     std::thread::scope(|scope| {
