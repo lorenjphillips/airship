@@ -64,7 +64,8 @@ fn attach_plans_switch_attach_nest_and_shell_without_execution() -> Result<(), E
 }
 
 #[test]
-fn app_attach_hides_the_status_line_until_the_last_client_leaves() -> Result<(), ErrorRecord> {
+fn app_attach_enables_mouse_and_hides_status_until_the_last_client_leaves()
+-> Result<(), ErrorRecord> {
     let metadata = json!({"socket":{"path":"/fixture/tmux.sock"},"target":"%4"});
     assert_eq!(
         plan(&metadata, false, None, None, true)?["argv"],
@@ -78,11 +79,18 @@ fn app_attach_hides_the_status_line_until_the_last_client_leaves() -> Result<(),
             "status",
             "off",
             ";",
+            "if-shell",
+            "-F",
+            "-t",
+            "%4",
+            "#{==:#{mouse},0}",
+            "set-option -oq -t '%4' mouse on ; set-option -F -t '%4' @airship-mouse '#{?mouse,inherit,off}' ; set-option -t '%4' mouse on",
+            ";",
             "set-hook",
             "-t",
             "%4",
             "client-detached",
-            "if-shell -F '#{==:#{session_attached},0}' 'set-option -u status'",
+            RESTORE_SESSION,
             ";",
             "attach-session",
             "-t",
@@ -98,6 +106,69 @@ fn app_attach_hides_the_status_line_until_the_last_client_leaves() -> Result<(),
     assert!(
         command.ends_with("export AIRSHIP_CLIENT=app; exec .airship/bin/airship attach 'unit'")
     );
+    Ok(())
+}
+
+#[test]
+fn app_mouse_is_scoped_to_one_session_and_restores_its_override()
+-> Result<(), Box<dyn std::error::Error>> {
+    let root = std::env::temp_dir().join(format!("as-mouse-{}", std::process::id()));
+    std::fs::create_dir(&root)?;
+    let socket = root.join("s");
+    let tmux = |args: &[&str]| -> io::Result<String> {
+        let output = Command::new("tmux")
+            .arg("-S")
+            .arg(&socket)
+            .args(["-f", "/dev/null"])
+            .args(args)
+            .env("HOME", &root)
+            .env_remove("TMUX")
+            .env_remove("TMUX_PANE")
+            .stdin(std::process::Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            return Err(io::Error::other(
+                String::from_utf8_lossy(&output.stderr).into_owned(),
+            ));
+        }
+        Ok(String::from_utf8_lossy(&output.stdout).trim().to_owned())
+    };
+    match tmux(&["new-session", "-d", "-s", "chosen", "sleep 30"]) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            std::fs::remove_dir(&root)?;
+            return Ok(());
+        }
+        result => result?,
+    };
+    tmux(&["new-session", "-d", "-s", "other", "sleep 30"])?;
+    let metadata = json!({"socket":{"path":socket},"target":"chosen:0"});
+    let plan = plan(&metadata, false, None, None, true).map_err(|e| e.message)?;
+    let argv: Vec<String> = serde_json::from_value(plan["argv"].clone())?;
+    let setup: Vec<_> = argv[3..argv.len() - 4].iter().map(String::as_str).collect();
+    for (global, local) in [("off", ""), ("on", "off"), ("off", "on")] {
+        tmux(&["set-option", "-g", "mouse", global])?;
+        if !local.is_empty() {
+            tmux(&["set-option", "-t", "chosen", "mouse", local])?;
+        }
+        tmux(&setup)?;
+        tmux(&setup)?;
+        assert_eq!(
+            tmux(&["show-options", "-v", "-t", "chosen", "mouse"])?,
+            "on"
+        );
+        assert_eq!(tmux(&["show-options", "-t", "other"])?, "");
+        tmux(&["set-hook", "-R", "-t", "chosen", "client-detached"])?;
+        assert_eq!(
+            tmux(&["show-options", "-v", "-t", "chosen", "mouse"])?,
+            local
+        );
+        assert_eq!(
+            tmux(&["show-options", "-qv", "-t", "chosen", "@airship-mouse"])?,
+            ""
+        );
+    }
+    tmux(&["kill-server"])?;
+    std::fs::remove_dir_all(root)?;
     Ok(())
 }
 

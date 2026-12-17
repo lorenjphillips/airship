@@ -104,6 +104,7 @@ enum AirshipTerminal {
 }
 
 final class AirshipGhosttyView: AppTerminalView {
+    private var wheel = TerminalWheel()
     var drops: FileDropForwarder?
     var onSubmit: (() -> Void)?
 
@@ -132,10 +133,16 @@ final class AirshipGhosttyView: AppTerminalView {
     override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { drops?.perform(sender.draggingPasteboard) ?? false }
 
     override func scrollWheel(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        sendMousePos(x: point.x, y: bounds.height - point.y,
-                     modifiers: TerminalInputModifiers(from: event.modifierFlags))
-        super.scrollWheel(with: event)
+        switch wheel.action(delta: event.scrollingDeltaY, precise: event.hasPreciseScrollingDeltas,
+                            captured: isMouseCaptured, shift: event.modifierFlags.contains(.shift)) {
+        case .report:
+            let point = convert(event.locationInWindow, from: nil)
+            sendMousePos(x: point.x, y: bounds.height - point.y,
+                         modifiers: TerminalInputModifiers(from: event.modifierFlags))
+            super.scrollWheel(with: event)
+        case .scroll(let lines):
+            if lines != 0 { performBindingAction("scroll_page_lines:\(lines)") }
+        }
     }
 
     override func isAccessibilityElement() -> Bool { true }

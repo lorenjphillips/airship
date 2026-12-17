@@ -207,7 +207,9 @@ fn handle(
             }
         }
         Request::Read { offset } => Ok(state.lock().map_err(invalid)?.read(offset)),
-        Request::Screen { offset } => Ok(state.lock().map_err(invalid)?.screen(offset)),
+        Request::Screen { offset, history } => {
+            Ok(state.lock().map_err(invalid)?.screen(offset, history))
+        }
         Request::Status => {
             let state = state.lock().map_err(invalid)?;
             Ok(Reply {

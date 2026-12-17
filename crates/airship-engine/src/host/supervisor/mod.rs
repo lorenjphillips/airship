@@ -85,6 +85,8 @@ pub enum Request {
     },
     Screen {
         offset: Option<u64>,
+        #[serde(default)]
+        history: Option<u64>,
     },
     Input {
         bytes: Vec<u8>,
@@ -108,6 +110,8 @@ pub struct Reply {
     pub bytes: Vec<u8>,
     pub offset: u64,
     pub reset: bool,
+    #[serde(default)]
+    pub history: u64,
     pub dead: bool,
     pub exit_status: Option<i32>,
 }

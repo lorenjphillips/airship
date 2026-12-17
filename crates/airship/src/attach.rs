@@ -62,7 +62,10 @@ fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::R
     registry.receipt(launch)?;
     crossterm::terminal::enable_raw_mode()?;
     let _terminal = RawTerminal;
-    io::stdout().lock().write_all(b"\x1b[?1049h")?;
+    let mut history = (std::env::var("AIRSHIP_CLIENT").as_deref() == Ok("app")).then_some(0);
+    if history.is_none() {
+        io::stdout().lock().write_all(b"\x1b[?1049h")?;
+    }
     let (tx, rx) = std::sync::mpsc::sync_channel(16);
     let signal_tx = tx.clone();
     let mut signals = signal_hook::iterator::Signals::new([
@@ -120,10 +123,13 @@ fn supervisor_attach(paths: airship_engine::paths::Paths, launch: &str) -> io::R
                 },
             )?;
         }
-        let reply = registry.request(launch, Request::Screen { offset })?;
+        let reply = registry.request(launch, Request::Screen { offset, history })?;
+        history = history.map(|_| reply.history);
         let mut stdout = io::stdout().lock();
         if reply.reset {
-            stdout.write_all(b"\x1b[2J\x1b[H")?;
+            stdout.write_all(
+                b"\x1b[?9l\x1b[?1000l\x1b[?1002l\x1b[?1003l\x1b[?1005l\x1b[?1006l\x1b[2J\x1b[H",
+            )?;
         }
         stdout.write_all(&reply.bytes)?;
         stdout.flush()?;
@@ -386,7 +392,14 @@ pub(crate) fn plan(
         return Err(failure);
     }
     let mut argv = vec!["tmux", flag, socket];
+    let enable_mouse;
     if app && !same {
+        let session = target.replace('\'', "'\\''");
+        enable_mouse = format!(
+            "set-option -oq -t '{session}' mouse on ; \
+             set-option -F -t '{session}' @airship-mouse '#{{?mouse,inherit,off}}' ; \
+             set-option -t '{session}' mouse on"
+        );
         argv.extend([
             "set-option",
             "-t",
@@ -394,11 +407,18 @@ pub(crate) fn plan(
             "status",
             "off",
             ";",
+            "if-shell",
+            "-F",
+            "-t",
+            target,
+            "#{==:#{mouse},0}",
+            &enable_mouse,
+            ";",
             "set-hook",
             "-t",
             target,
             "client-detached",
-            RESTORE_STATUS,
+            RESTORE_SESSION,
             ";",
         ]);
     }
@@ -414,7 +434,12 @@ pub(crate) fn plan(
     Ok(json!({"argv":argv,"env":{"TMUX":if nest {None}else{current_tmux}}}))
 }
 
-const RESTORE_STATUS: &str = "if-shell -F '#{==:#{session_attached},0}' 'set-option -u status'";
+const RESTORE_SESSION: &str = r##"if-shell -F "#{==:#{session_attached},0}" {
+    set-option -u status
+    if-shell -F "#{==:#{@airship-mouse},off}" { set-option mouse off }
+    if-shell -F "#{==:#{@airship-mouse},inherit}" { set-option -u mouse }
+    set-option -u @airship-mouse
+}"##;
 
 pub fn wait(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
     let timeout = duration(invocation.arguments["timeout"].as_str().unwrap_or("600"))?;
