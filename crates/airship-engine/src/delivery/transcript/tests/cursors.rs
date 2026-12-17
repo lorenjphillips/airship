@@ -84,12 +84,12 @@ fn rewrite_and_growth_after_validation_retry_with_current_events() -> Result<()>
         .map(|record| format!("{record}\n"))
         .concat();
     let mut attempts = 0;
-    let snapshot = read(&path, SESSION, Window::Follow(token, 10), || {
+    let snapshot = read(&path, SESSION, Window::Follow(token, 10), |_| {
         attempts += 1;
         if attempts == 1 {
             assert!(std::fs::write(&path, &replacement).is_ok());
         }
-        ReadAdapter::Claude.index_parser(SESSION, Vec::new())
+        (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
     })?;
     assert_eq!(attempts, 2);
     assert!(!snapshot.reset);
@@ -112,7 +112,7 @@ fn idle_partial_record_skips_history_reads_until_completion() -> Result<()> {
         &fixture.path(),
         SESSION,
         Window::Tail(10),
-        &mut || ReadAdapter::Claude.index_parser(SESSION, Vec::new()),
+        &mut |_| (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None),
         SystemTime::now() + Duration::from_secs(3),
     )?;
     let mut file = File::open(fixture.path())?;

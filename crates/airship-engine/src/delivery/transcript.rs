@@ -23,6 +23,8 @@ const SLACK: u64 = 4 * 1024 * 1024;
 const PENDING: u64 = 8 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
 
+type Feed = (Parser, Option<super::store::SubmittedInput<'static>>);
+
 #[derive(Clone, Copy)]
 pub enum Window<'a> {
     Tail(usize),
@@ -86,7 +88,12 @@ struct Range<'a> {
     batch: Option<usize>,
 }
 
-fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<Scan> {
+fn scan(
+    file: &File,
+    session: &str,
+    range: Range,
+    (mut parser, mut submitted): Feed,
+) -> Result<Scan> {
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut offset = range.start;
     let mut last = *b"\n";
@@ -143,7 +150,7 @@ fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<
         {
             continue;
         }
-        let (events, _) = parser.feed(&record, start);
+        let (events, _) = parser.feed_chat(&record, start, submitted.as_mut())?;
         for event in events {
             let running = event
                 .tool
@@ -197,7 +204,7 @@ fn backwards(
     end: u64,
     (limit, stop): (u64, u64),
     count: usize,
-    feed: &mut dyn FnMut() -> Parser,
+    feed: &mut dyn FnMut() -> Feed,
 ) -> Result<(Scan, Option<u64>)> {
     let started = Instant::now();
     let mut size = FIRST;
@@ -236,11 +243,11 @@ fn backwards(
     }
 }
 
-pub fn read(
+pub(crate) fn read(
     path: &Path,
     session: &str,
     window: Window,
-    mut feed: impl FnMut() -> Parser,
+    mut feed: impl FnMut(super::Source) -> Feed,
 ) -> Result<Snapshot> {
     match read_once(path, session, window, &mut feed, SystemTime::now()) {
         Err(Error::RevisionChanged) => {
@@ -254,7 +261,7 @@ fn read_once(
     path: &Path,
     session: &str,
     window: Window,
-    feed: &mut dyn FnMut() -> Parser,
+    feed: &mut dyn FnMut(super::Source) -> Feed,
     started: SystemTime,
 ) -> Result<Snapshot> {
     let mut file = File::open(path)?;
@@ -297,6 +304,7 @@ fn read_once(
         )
         .as_bytes(),
     );
+    let feed = &mut || feed(source(0));
     let length = metadata.len();
     let mut previous = None;
     let position = |offset: u64| format!("{PREFIX}.{scope}.{offset}");

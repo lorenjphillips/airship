@@ -192,16 +192,15 @@ fn native_user_submit_immediately_closes_a_clear_window() -> Result<()> {
 }
 
 fn database() -> Result<Connection> {
-    let db = Connection::open_in_memory()?;
+    initialize_database(Connection::open_in_memory()?)
+}
+fn initialize_database(db: Connection) -> Result<Connection> {
     db.execute_batch(storage::SCHEMA)?;
     db.execute_batch(crate::units::store::SCHEMA)?;
     db.execute_batch(crate::units::move_hooks::SCHEMA)?;
     db.execute_batch(crate::observations::store::SCHEMA)?;
     db.execute_batch(SCHEMA)?;
-    db.execute(
-        "INSERT INTO meta VALUES(1,2,'fixture','generation',0,0,0,1000,0)",
-        [],
-    )?;
+    db.execute_batch("INSERT INTO meta VALUES(1,2,'fixture','generation',0,0,0,1000,0)")?;
     db.execute("INSERT INTO operations(generation,id,request_key,issued_at,principal_key,payload_hash,payload,kind,phase,outcome,revision,created_at,updated_at,policy_revision) VALUES('generation','start','start',1000,'external:fixture','hash',x'7b7d','start','succeeded','confirmed',1,1000,1000,0)",[])?;
     db.execute("INSERT INTO units VALUES('unit','fixture','fixture','{}','launch','session','%1','live',NULL,1,1000,NULL,'start')",[])?;
     db.execute("INSERT INTO unit_launches(id,operation_id,unit_id,phase,created_at) VALUES('launch','start','unit','released',1000)",[])?;

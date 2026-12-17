@@ -174,3 +174,180 @@ fn interrupt_refuses_a_changed_conversation_before_admission() -> Result<()> {
     ));
     Ok(())
 }
+
+#[test]
+fn claude_reminder_requires_matching_confirmed_input() -> Result<()> {
+    use crate::runtimes::ReadAdapter;
+    let mut db = database()?;
+    let literal = "<system-reminder>example</system-reminder>";
+    let attempt = native_attempt(&mut db, literal)?;
+    db.execute_batch(crate::sessions::SCHEMA)?;
+    db.execute("INSERT INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed) VALUES('unit','launch','claude','session','fixture','local','/fixture','{}',1,1)", [])?;
+    let source = attempt.source.clone().ok_or(Error::NotFound)?;
+    let record = json!({"type":"user","sessionId":"session","uuid":"submitted","message":{"content":literal}});
+    let read = |db: &Connection, record: &Value, source: Source| {
+        let mut parser = ReadAdapter::Claude.index_parser("session", vec![]);
+        let mut submitted = SubmittedInput::retained(db, "claude", "session", source);
+        parser
+            .feed_chat(record, 100, Some(&mut submitted))
+            .map(|(events, _)| events)
+    };
+    assert!(read(&db, &record, source.clone())?.is_empty());
+    let mut receipt = evidence(&attempt);
+    receipt.native_id = hash(b"session\0submitted:0")[..32].into();
+    assert!(confirmed(&mut db, receipt)?);
+    let events = read(&db, &record, source.clone())?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].text, literal);
+    let mut other = record.clone();
+    other["uuid"] = json!("runtime");
+    assert!(read(&db, &other, source.clone())?.is_empty());
+    let mut changed = record.clone();
+    changed["message"]["content"] = json!("<system-reminder>context</system-reminder> visible");
+    assert_eq!(read(&db, &changed, source.clone())?[0].text, "visible");
+    let mut meta = record.clone();
+    meta["isMeta"] = json!(true);
+    assert!(read(&db, &meta, source.clone())?.is_empty());
+    assert!(read(&db, &record, Source { inode: 3, ..source })?.is_empty());
+    Ok(())
+}
+
+const EXAMPLE: &str = "<system-reminder>submitted example</system-reminder>";
+
+struct Reminder {
+    paths: crate::paths::Paths,
+    db: Connection,
+    receipt: Evidence,
+}
+
+impl Reminder {
+    fn new() -> Result<Self> {
+        use std::{
+            fs,
+            os::unix::fs::{DirBuilderExt, MetadataExt},
+        };
+        let root = std::env::temp_dir().join(format!("airship-reminder-{}", random_hex(12)?));
+        fs::DirBuilder::new().mode(0o700).create(&root)?;
+        let paths = crate::paths::Paths::resolve(&root, fs::metadata(&root)?.uid())?;
+        let mut db = initialize_database(Connection::open(paths.database())?)?;
+        let attempt = native_attempt(&mut db, EXAMPLE)?;
+        let path = paths.home().join("session.jsonl");
+        fs::write(&path, b"{}\n")?;
+        let metadata = fs::metadata(&path)?;
+        let source = Source {
+            path: path.display().to_string(),
+            device: metadata.dev(),
+            inode: metadata.ino(),
+            offset: 3,
+        };
+        db.execute(
+            "UPDATE delivery_attempts SET payload=json_set(payload,'$.source',json(?1)) WHERE id=?2",
+            params![serde_json::to_string(&source)?, attempt.id],
+        )?;
+        let mut receipt = evidence(&attempt);
+        receipt.source = Some(source);
+        receipt.native_id = hash(b"session\0submitted:0")[..32].into();
+        db.execute(
+            "UPDATE units SET spec=?1",
+            [json!({"runtime":"claude","cwd":paths.home()}).to_string()],
+        )?;
+        db.execute_batch(crate::sessions::SCHEMA)?;
+        db.execute("INSERT INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,path,started,observed) VALUES('unit','launch','claude','session','fixture','local','/fixture','{}',?1,1,1)", [path.to_string_lossy()])?;
+        Ok(Self { paths, db, receipt })
+    }
+
+    fn append(&self) -> Result<()> {
+        use std::io::Write;
+        let record = json!({"type":"user","sessionId":"session","uuid":"submitted","message":{"content":EXAMPLE}});
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(self.paths.home().join("session.jsonl"))?;
+        writeln!(file, "{record}")?;
+        Ok(())
+    }
+
+    fn confirm(&mut self) -> Result<()> {
+        assert!(confirmed(&mut self.db, self.receipt.clone())?);
+        Ok(())
+    }
+
+    fn retained(&mut self, unit: &str) -> Result<Value> {
+        crate::sessions::apply(
+            &mut self.db,
+            &self.paths,
+            crate::sessions::Request::Transcript(crate::sessions::Transcript {
+                host: "local".into(),
+                unit: unit.into(),
+                session: "session".into(),
+                tail: 10,
+                before: String::new(),
+                full: String::new(),
+                around: String::new(),
+            }),
+            1002,
+        )
+    }
+}
+
+impl Drop for Reminder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.paths.home());
+    }
+}
+
+#[test]
+fn claude_reminder_confirmation_resets_follow_without_an_append() -> Result<()> {
+    use crate::{delivery::transcript::Window, runtimes::ReadAdapter};
+    let mut fixture = Reminder::new()?;
+    fn read(fixture: &Reminder, window: Window) -> Result<crate::delivery::transcript::Snapshot> {
+        ReadAdapter::Claude.read_chat(
+            &fixture.paths.home().join("session.jsonl"),
+            "session",
+            window,
+            Some((&fixture.paths, "unit")),
+        )
+    }
+    let first = read(&fixture, Window::Tail(10))?;
+    assert!(first.events.is_empty());
+    fixture.append()?;
+    let idle = read(
+        &fixture,
+        Window::Follow(first.cursor.as_deref().ok_or(Error::NotFound)?, 10),
+    )?;
+    assert!(!idle.reset && idle.events.is_empty());
+    fixture.confirm()?;
+    let token = idle.cursor.as_deref().ok_or(Error::NotFound)?;
+    for window in [Window::Follow(token, 10), Window::After(token, 10)] {
+        let fresh = read(&fixture, window)?;
+        assert!(fresh.reset);
+        assert_eq!(fresh.events[0]["text"], EXAMPLE);
+        let idle = read(
+            &fixture,
+            Window::Follow(fresh.cursor.as_deref().ok_or(Error::NotFound)?, 10),
+        )?;
+        assert!(!idle.reset && idle.events.is_empty());
+    }
+    Ok(())
+}
+
+#[test]
+fn claude_reminder_confirmation_refreshes_unchanged_retained_file() -> Result<()> {
+    let mut fixture = Reminder::new()?;
+    fixture.append()?;
+    assert_eq!(fixture.retained("unit")?["events"], json!([]));
+    fixture.confirm()?;
+    assert_eq!(fixture.retained("unit")?["events"][0]["text"], EXAMPLE);
+    Ok(())
+}
+
+#[test]
+fn claude_reminder_shared_session_checks_all_retained_owners() -> Result<()> {
+    let mut fixture = Reminder::new()?;
+    fixture.append()?;
+    fixture.confirm()?;
+    fixture.db.execute("INSERT INTO retained_sessions SELECT 'other','another',runtime,session,'other',host,cwd,env,path,offset,started,observed,ended FROM retained_sessions WHERE unit='unit'", [])?;
+    for unit in ["other", "unit"] {
+        assert_eq!(fixture.retained(unit)?["events"][0]["text"], EXAMPLE);
+    }
+    Ok(())
+}

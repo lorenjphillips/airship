@@ -3,7 +3,16 @@ use super::*;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
 fn conversation(runtime: &str, flags: &str) -> TestResult<(Fixture, Value)> {
-    let fixture = Fixture::start_with(&format!("ref-{runtime}"), "250", |root| {
+    conversation_with_prompt(&format!("ref-{runtime}"), runtime, flags, "Review notes")
+}
+
+fn conversation_with_prompt(
+    label: &str,
+    runtime: &str,
+    flags: &str,
+    prompt: &str,
+) -> TestResult<(Fixture, Value)> {
+    let fixture = Fixture::start_with(label, "250", |root| {
         let root = root.canonicalize()?;
         let bin = root.join("bin");
         std::fs::create_dir_all(&bin)?;
@@ -48,7 +57,7 @@ fn conversation(runtime: &str, flags: &str) -> TestResult<(Fixture, Value)> {
     assert_eq!(started["ok"], true, "{started}");
     let notes = work.join("notes.txt");
     std::fs::write(&notes, "Synthetic notes")?;
-    let mut args = vec!["send", "probe", "--text", "Review notes", "--queue"];
+    let mut args = vec!["send", "probe", "--text", prompt, "--queue"];
     if runtime == "codex" {
         args[3] = "Review\tnotes";
         args.extend(["--attach", notes.to_str().ok_or("notes")?]);
@@ -134,5 +143,31 @@ fn unavailable_handoff_preserves_conversation() -> TestResult {
     }
     assert_eq!(unit(&fixture)["session_id"], row["session_id"]);
     assert_eq!(transcript(&fixture, None)?["events"], before["events"]);
+    Ok(())
+}
+
+#[test]
+fn confirmed_claude_reminder_examples_survive_chat_reads() -> TestResult {
+    for prompt in [
+        "before <system-reminder>sample</system-reminder> after",
+        "<system-reminder>sample</system-reminder>",
+    ] {
+        let (fixture, row) = conversation_with_prompt("reminder", "claude", "", prompt)?;
+        let session = row["session_id"].as_str().ok_or("session")?;
+        let id = row["queue"]["messages"][0]["native_event_id"]
+            .as_str()
+            .ok_or("receipt")?;
+        for selected in [None, Some(session)] {
+            let page = transcript(&fixture, selected)?;
+            let event = page["events"]
+                .as_array()
+                .ok_or("events")?
+                .iter()
+                .find(|event| event["id"] == id)
+                .ok_or("missing submitted message")?;
+            assert_eq!(event["kind"], "user");
+            assert_eq!(event["text"], prompt);
+        }
+    }
     Ok(())
 }
