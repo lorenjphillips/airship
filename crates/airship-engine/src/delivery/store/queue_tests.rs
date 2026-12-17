@@ -222,6 +222,10 @@ struct Reminder {
 
 impl Reminder {
     fn new() -> Result<Self> {
+        Self::submitted("claude", EXAMPLE)
+    }
+
+    fn submitted(runtime: &str, prompt: &str) -> Result<Self> {
         use std::{
             fs,
             os::unix::fs::{DirBuilderExt, MetadataExt},
@@ -230,7 +234,7 @@ impl Reminder {
         fs::DirBuilder::new().mode(0o700).create(&root)?;
         let paths = crate::paths::Paths::resolve(&root, fs::metadata(&root)?.uid())?;
         let mut db = initialize_database(Connection::open(paths.database())?)?;
-        let attempt = native_attempt(&mut db, EXAMPLE)?;
+        let attempt = native_attempt(&mut db, prompt)?;
         let path = paths.home().join("session.jsonl");
         fs::write(&path, b"{}\n")?;
         let metadata = fs::metadata(&path)?;
@@ -249,10 +253,10 @@ impl Reminder {
         receipt.native_id = hash(b"session\0submitted:0")[..32].into();
         db.execute(
             "UPDATE units SET spec=?1",
-            [json!({"runtime":"claude","cwd":paths.home()}).to_string()],
+            [json!({"runtime":runtime,"cwd":paths.home()}).to_string()],
         )?;
         db.execute_batch(crate::sessions::SCHEMA)?;
-        db.execute("INSERT INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,path,started,observed) VALUES('unit','launch','claude','session','fixture','local','/fixture','{}',?1,1,1)", [path.to_string_lossy()])?;
+        db.execute("INSERT INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,path,started,observed) VALUES('unit','launch',?2,'session','fixture','local','/fixture','{}',?1,1,1)", params![path.to_string_lossy(), runtime])?;
         Ok(Self { paths, db, receipt })
     }
 
@@ -348,6 +352,98 @@ fn claude_reminder_shared_session_checks_all_retained_owners() -> Result<()> {
     fixture.db.execute("INSERT INTO retained_sessions SELECT 'other','another',runtime,session,'other',host,cwd,env,path,offset,started,observed,ended FROM retained_sessions WHERE unit='unit'", [])?;
     for unit in ["other", "unit"] {
         assert_eq!(fixture.retained(unit)?["events"][0]["text"], EXAMPLE);
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_chat_confirmed_literal_survives_context_filtering() -> Result<()> {
+    check_codex_literal(None)?;
+    check_codex_literal(Some(json!({"id":"native","turn_id":"one"})))?;
+    check_codex_literal(Some(json!({})))
+}
+
+fn check_codex_literal(event: Option<serde_json::Value>) -> Result<()> {
+    use crate::{delivery::transcript::Window, runtimes::ReadAdapter::Codex};
+    let prompt = "# AGENTS.md instructions for the example";
+    let mut fixture = Reminder::submitted("codex", prompt)?;
+    let path = fixture.paths.home().join("session.jsonl");
+    let meta = json!({"type":"session_meta","payload":{"id":"session"}});
+    let user = |text| json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}});
+    let mut literal = user(prompt);
+    literal["payload"]["turn_id"] = json!("one");
+    let event_first = event.is_some();
+    let turnless = event.as_ref().is_some_and(|p| p.get("turn_id").is_none());
+    let first_record = if let Some(mut payload) = event {
+        payload["type"] = json!("user_message");
+        payload["message"] = json!(prompt);
+        json!({"type":"event_msg","payload":payload})
+    } else {
+        literal.clone()
+    };
+    let legacy = user("<environment_context>private</environment_context>");
+    let mut injected = user(prompt);
+    injected["payload"]["internal_chat_message_metadata_passthrough"] =
+        json!({"content_item_kinds":["agents_md.instructions"]});
+    std::fs::write(
+        &path,
+        format!("{meta}\n{first_record}\n{legacy}\n{injected}\n"),
+    )?;
+    let mut source = fixture.receipt.source.clone().ok_or(Error::NotFound)?;
+    source.offset = 0;
+    let entry = Codex
+        .receipt_events(&source, "session")?
+        .events
+        .into_iter()
+        .next()
+        .ok_or(Error::NotFound)?;
+    assert_eq!(entry.event.text, prompt);
+    fixture.receipt.source = Some(entry.source);
+    fixture.receipt.native_id = entry.event.id;
+    let paths = fixture.paths.clone();
+    let read = |window| Codex.read_chat(&path, "session", window, Some((&paths, "unit")));
+    let first = read(Window::Tail(20))?;
+    assert_eq!(first.events.len(), 1);
+    assert_eq!(
+        fixture.retained("unit")?["events"].as_array().map(Vec::len),
+        Some(1)
+    );
+    fixture.confirm()?;
+    let after = read(Window::After(
+        first.cursor.as_deref().ok_or(Error::NotFound)?,
+        20,
+    ))?;
+    assert!(after.reset);
+    if event_first {
+        use std::io::Write;
+        let completed = json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one","item":{"id":"completed","type":"UserMessage","content":prompt}}});
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path)?;
+        writeln!(file, "{literal}")?;
+        if turnless {
+            let mut other = completed.clone();
+            other["payload"]["turn_id"] = json!("two");
+            other["payload"]["item"]["id"] = json!("other");
+            writeln!(file, "{other}")?;
+        }
+        writeln!(file, "{completed}")?;
+        let delta = read(Window::After(
+            after.cursor.as_deref().ok_or(Error::NotFound)?,
+            20,
+        ))?;
+        assert_eq!(delta.events.len(), usize::from(turnless));
+        if turnless {
+            assert_eq!(delta.events[0]["id"], hash(b"session\0other")[..32]);
+        }
+    }
+    let count = 2 + usize::from(turnless);
+    for (rows, expected) in [
+        (json!(after.events), 2),
+        (json!(read(Window::Tail(20))?.events), count),
+        (fixture.retained("unit")?["events"].clone(), count),
+    ] {
+        assert_eq!(rows.as_array().map(Vec::len), Some(expected));
+        assert_eq!(rows[1]["text"], prompt);
+        assert_eq!(rows[1]["id"], fixture.receipt.native_id);
     }
     Ok(())
 }
