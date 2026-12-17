@@ -1,4 +1,5 @@
 mod checkpoint;
+mod pr_body;
 use super::*;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -232,20 +233,7 @@ impl<H: Host> Runner<'_, H> {
         self.state["pr_intent"] =
             json!({"head":branch,"marker":marker,"remote":self.spec["repo"]["remote"]});
         save(&self.dir.join("runner.json"), &self.state)?;
-        let summary = message
-            .split_once("SUMMARY:")
-            .map_or(message, |(_, s)| s)
-            .trim();
-        let closes = if digits(reference) {
-            format!("\n\nCloses #{reference}")
-        } else {
-            String::new()
-        };
-        let mut body = format!(
-            "{summary}{closes}\n\n## Notes\n{}\n\n{}\n\n{marker}",
-            if notes.is_empty() { "None." } else { notes },
-            self.footer()
-        );
+        let mut body = pr_body::render(message, reference, notes, &self.footer(), &marker);
         let title = format!(
             "{title}{}",
             if digits(reference) {
@@ -255,9 +243,7 @@ impl<H: Host> Runner<'_, H> {
             }
         );
         let warnings = rows(&self.state["steps"]["owner-label"]["warnings"]);
-        for warning in warnings {
-            body.push_str(&format!("\n\n## Label warning\n{}", string(warning)));
-        }
+        pr_body::append_warnings(&mut body, warnings);
         let labels = if warnings.is_empty() && truth(&self.spec["parent"]) {
             vec![format!(
                 "{}{}",
@@ -282,7 +268,8 @@ impl<H: Host> Runner<'_, H> {
                 );
                 self.checkpoint("owner-label", json!({"warnings":[warning]}))?;
                 request["labels"] = json!([]);
-                request["body"] = json!(format!("{body}\n\n## Label warning\n{warning}"));
+                pr_body::append_warnings(&mut body, &[json!(warning)]);
+                request["body"] = json!(body);
                 self.forge("pr-create", request)?
             }
             result => result?,
@@ -722,40 +709,8 @@ fn notes(message: &str, diff: &str, denied: &Value) -> (Vec<Value>, Vec<String>,
             string(&b["recommend"])
         )
     }));
-    notes.extend(rows(denied).iter().map(|d|format!("- Not run here: {}. Allow with airship framework settings tests.allow or change the host permission mode.",if let Some(s) = d.as_str() {s.to_owned()} else {json_label(d)})));
+    pr_body::append_denials(&mut notes, rows(denied));
     (blocked, assumed, notes.join("\n"))
-}
-fn json_label(value: &Value) -> String {
-    let raw = serde_json::to_string(value).unwrap_or_default();
-    let mut output = String::new();
-    let (mut quoted, mut escaped) = (false, false);
-    for character in raw.chars() {
-        if escaped {
-            output.push(character);
-            escaped = false;
-            continue;
-        }
-        if quoted && character == '\\' {
-            escaped = true;
-            output.push(character);
-            continue;
-        }
-        if character == '"' {
-            quoted = !quoted;
-        }
-        if !character.is_ascii() {
-            let mut buffer = [0u16; 2];
-            for unit in character.encode_utf16(&mut buffer) {
-                output.push_str(&format!("\\u{unit:04x}"));
-            }
-        } else {
-            output.push(character);
-            if !quoted && matches!(character, ':' | ',') {
-                output.push(' ');
-            }
-        }
-    }
-    output
 }
 
 pub(super) fn run(role: &str, mut spec: Value, dir: &Path, host: &mut impl Host) -> Result<Value> {

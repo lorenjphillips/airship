@@ -95,22 +95,19 @@ impl Runtime for Codex {
         {
             message = display_native(&value["error"]);
         }
-        let lower = value.to_string().to_lowercase();
-        if item["type"] != "agent_message"
-            && (lower.contains("permission denied")
-                || lower.contains("rejected by")
-                || lower.contains("sandbox") && lower.contains("denied")
-                || lower.contains("approval") && lower.contains("denied"))
+        if kind == "item.completed"
+            && item["type"] == "command_execution"
+            && item["exit_code"].is_null()
+            && matches!(
+                item["status"].as_str(),
+                Some("declined" | "denied" | "rejected" | "blocked" | "not_executed")
+            )
         {
-            return Some(event(
-                "denied",
-                if message.is_empty() {
-                    display_native(&value)
-                } else {
-                    message
-                },
-                None,
-            ));
+            let denial = serde_json::json!({
+                "status": "denied",
+                "command": item["command"].as_str(),
+            });
+            return Some(event("denied", denial.to_string(), None));
         }
         if kind == "token_count" || payload["type"] == "token_count" {
             return Some(event(
