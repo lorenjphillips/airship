@@ -30,6 +30,16 @@
     }
   },
   {
+    "id": "codex/exec/denied-command",
+    "line": "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"make test\",\"aggregated_output\":\"file contents and permission denied\"}}",
+    "expected": {
+      "session_id": null,
+      "kind": "denied",
+      "text": "make test",
+      "tokens": null
+    }
+  },
+  {
     "id": "codex/exec/3",
     "line": "{\"type\": \"event_msg\", \"payload\": {\"type\": \"token_count\", \"info\": {\"last_token_usage\": {\"input_tokens\": 21}}}}",
     "expected": {

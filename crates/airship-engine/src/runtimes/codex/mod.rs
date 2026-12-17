@@ -104,11 +104,12 @@ impl Runtime for Codex {
         {
             return Some(event(
                 "denied",
-                if message.is_empty() {
-                    display_native(&value)
-                } else {
-                    message
-                },
+                item["command"]
+                    .as_str()
+                    .filter(|command| !command.is_empty())
+                    .or_else(|| (!message.is_empty()).then_some(message.as_str()))
+                    .unwrap_or("permission denied")
+                    .to_owned(),
                 None,
             ));
         }
