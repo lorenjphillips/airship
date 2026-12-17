@@ -106,8 +106,10 @@ tracks its own position in the supervisor's bounded history. Snapshots put newly
 scrolled rows into local scrollback as plain text before repainting the formatted
 viewport. The replay positions the cursor at the receiving terminal's bottom row.
 Only primary-screen scrolling advances history, including rows scrolled immediately
-after returning from the alternate screen. Resizing or reconnecting another client
-does not consume those rows.
+after returning from the alternate screen. Wrapped lines and explicit scroll
+commands count even when the history buffer is full. The count is independent
+of where reads split a screen switch or a line. Resizing or reconnecting another
+client does not consume those rows.
 
 ## 4. Event lines (streaming commands)
 
