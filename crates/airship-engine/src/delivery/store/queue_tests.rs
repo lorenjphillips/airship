@@ -174,3 +174,38 @@ fn interrupt_refuses_a_changed_conversation_before_admission() -> Result<()> {
     ));
     Ok(())
 }
+
+#[test]
+fn claude_reminder_requires_matching_confirmed_input() -> Result<()> {
+    use crate::runtimes::ReadAdapter;
+    let mut db = database()?;
+    let literal = "<system-reminder>example</system-reminder>";
+    let attempt = native_attempt(&mut db, literal)?;
+    let source = attempt.source.clone().ok_or(Error::NotFound)?;
+    let record = json!({"type":"user","sessionId":"session","uuid":"submitted","message":{"content":literal}});
+    let read = |db: &Connection, record: &Value, source: Source| {
+        let mut parser = ReadAdapter::Claude.index_parser("session", vec![]);
+        let mut submitted = SubmittedInput::retained(db, "unit", "session", source);
+        parser
+            .feed_chat(record, 100, Some(&mut submitted))
+            .map(|(events, _)| events)
+    };
+    assert!(read(&db, &record, source.clone())?.is_empty());
+    let mut receipt = evidence(&attempt);
+    receipt.native_id = hash(b"session\0submitted:0")[..32].into();
+    assert!(confirmed(&mut db, receipt)?);
+    let events = read(&db, &record, source.clone())?;
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].text, literal);
+    let mut other = record.clone();
+    other["uuid"] = json!("runtime");
+    assert!(read(&db, &other, source.clone())?.is_empty());
+    let mut changed = record.clone();
+    changed["message"]["content"] = json!("<system-reminder>context</system-reminder> visible");
+    assert_eq!(read(&db, &changed, source.clone())?[0].text, "visible");
+    let mut meta = record.clone();
+    meta["isMeta"] = json!(true);
+    assert!(read(&db, &meta, source.clone())?.is_empty());
+    assert!(read(&db, &record, Source { inode: 3, ..source })?.is_empty());
+    Ok(())
+}

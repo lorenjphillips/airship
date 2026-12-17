@@ -403,14 +403,9 @@ impl ReadAdapter {
         session: &str,
         window: crate::delivery::transcript::Window,
     ) -> crate::storage::Result<crate::delivery::transcript::Snapshot> {
-        if matches!(self, Self::Antigravity) {
-            return Err(crate::storage::Error::DeliveryCode("unsupported"));
-        }
-        crate::delivery::transcript::read(path, session, window, || {
-            let mut parser = self.index_parser(session, Vec::new());
-            Box::new(move |record, offset| parser.feed(record, offset).0)
-        })
+        self.read_chat(path, session, window, None)
     }
+
     pub fn attachment_support(self) -> Value {
         match self {
             Self::Antigravity => {

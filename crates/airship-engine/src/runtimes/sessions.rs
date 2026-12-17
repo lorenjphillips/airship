@@ -14,6 +14,20 @@ pub enum Parser {
 }
 
 impl Parser {
+    pub(crate) fn feed_chat(
+        &mut self,
+        record: &Value,
+        offset: u64,
+        submitted: Option<&mut crate::delivery::store::SubmittedInput<'_>>,
+    ) -> crate::storage::Result<(Vec<TranscriptEvent>, bool)> {
+        if let (Self::Claude(_), Some(submitted)) = (&*self, submitted)
+            && let Some(event) = ReadAdapter::Claude.submitted_example(record, offset, submitted)?
+        {
+            return Ok((vec![event], false));
+        }
+        Ok(self.feed(record, offset))
+    }
+
     pub fn feed(&mut self, record: &Value, offset: u64) -> (Vec<TranscriptEvent>, bool) {
         match self {
             Self::Antigravity => (Vec::new(), false),
@@ -36,6 +50,34 @@ pub struct Tokens {
 }
 
 impl ReadAdapter {
+    pub fn read_chat(
+        self,
+        path: &Path,
+        session: &str,
+        window: crate::delivery::transcript::Window,
+        authority: Option<(&crate::paths::Paths, &str)>,
+    ) -> crate::storage::Result<crate::delivery::transcript::Snapshot> {
+        if matches!(self, Self::Antigravity) {
+            return Err(crate::storage::Error::DeliveryCode("unsupported"));
+        }
+        crate::delivery::transcript::read(path, session, window, |source| {
+            let mut submitted = authority.map(|(paths, unit)| {
+                crate::delivery::store::SubmittedInput::new(paths, unit, session, source)
+            });
+            let mut parser = self.index_parser(session, Vec::new());
+            Box::new(move |record, offset| {
+                Ok(parser.feed_chat(record, offset, submitted.as_mut())?.0)
+            })
+        })
+    }
+
+    pub(crate) fn transcript_revision(self) -> &'static str {
+        match self {
+            Self::Claude => "reminders-v1:",
+            Self::Codex | Self::Antigravity => "",
+        }
+    }
+
     pub fn retained(runtime: &str) -> Option<Self> {
         match runtime {
             "claude" => Some(Self::Claude),

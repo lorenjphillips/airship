@@ -7,6 +7,7 @@ use intent::intent_fn;
 use intent::intent_with_move;
 mod receipts;
 pub(crate) use receipts::ClearBoundary;
+pub(crate) use receipts::SubmittedInput;
 pub(crate) use receipts::bind_first_input;
 pub(crate) use receipts::bind_queue_generation;
 pub(crate) use receipts::close_receipt_owner;

@@ -23,7 +23,7 @@ const SLACK: u64 = 4 * 1024 * 1024;
 const PENDING: u64 = 8 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
 
-pub type Feed = Box<dyn FnMut(&Value, u64) -> Vec<TranscriptEvent>>;
+pub type Feed = Box<dyn FnMut(&Value, u64) -> Result<Vec<TranscriptEvent>>>;
 
 #[derive(Clone, Copy)]
 pub enum Window<'a> {
@@ -91,7 +91,7 @@ fn scan(
     file: &File,
     session: &str,
     range: Range,
-    mut feed: impl FnMut(&Value, u64) -> Vec<TranscriptEvent>,
+    mut feed: impl FnMut(&Value, u64) -> Result<Vec<TranscriptEvent>>,
 ) -> Result<Scan> {
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut offset = range.start;
@@ -149,7 +149,7 @@ fn scan(
         {
             continue;
         }
-        for event in feed(&record, start) {
+        for event in feed(&record, start)? {
             let running = event
                 .tool
                 .as_ref()
@@ -244,7 +244,7 @@ pub fn read(
     path: &Path,
     session: &str,
     window: Window,
-    mut feed: impl FnMut() -> Feed,
+    mut feed: impl FnMut(super::Source) -> Feed,
 ) -> Result<Snapshot> {
     match read_once(path, session, window, &mut feed, SystemTime::now()) {
         Err(Error::RevisionChanged) => {
@@ -258,7 +258,7 @@ fn read_once(
     path: &Path,
     session: &str,
     window: Window,
-    feed: &mut dyn FnMut() -> Feed,
+    feed: &mut dyn FnMut(super::Source) -> Feed,
     started: SystemTime,
 ) -> Result<Snapshot> {
     let mut file = File::open(path)?;
@@ -301,6 +301,7 @@ fn read_once(
         )
         .as_bytes(),
     );
+    let feed = &mut || feed(source(0));
     let length = metadata.len();
     let mut previous = None;
     let position = |offset: u64| format!("{PREFIX}.{scope}.{offset}");

@@ -412,3 +412,81 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
     tx.commit()?;
     Ok(Reply::Updated(true))
 }
+
+enum Authority<'a> {
+    Retained(&'a Connection),
+    Live(std::path::PathBuf, Option<Connection>),
+}
+
+pub(crate) struct SubmittedInput<'a> {
+    authority: Authority<'a>,
+    unit: String,
+    session: String,
+    source: Source,
+}
+
+impl<'a> SubmittedInput<'a> {
+    pub(crate) fn retained(
+        connection: &'a Connection,
+        unit: &str,
+        session: &str,
+        source: Source,
+    ) -> Self {
+        Self {
+            authority: Authority::Retained(connection),
+            unit: unit.into(),
+            session: session.into(),
+            source,
+        }
+    }
+    pub(crate) fn session(&self) -> &str {
+        &self.session
+    }
+
+    pub(crate) fn new(
+        paths: &crate::paths::Paths,
+        unit: &str,
+        session: &str,
+        source: Source,
+    ) -> Self {
+        Self {
+            authority: Authority::Live(paths.database(), None),
+            unit: unit.into(),
+            session: session.into(),
+            source,
+        }
+    }
+
+    pub(crate) fn matches(
+        &mut self,
+        id: &str,
+        offset: u64,
+        native: &str,
+        body: &str,
+    ) -> Result<bool> {
+        let connection: &Connection = match &mut self.authority {
+            Authority::Retained(db) => db,
+            Authority::Live(_, Some(db)) => db,
+            Authority::Live(path, slot) => {
+                let connection =
+                    Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                connection.busy_timeout(std::time::Duration::ZERO)?;
+                slot.insert(connection)
+            }
+        };
+        let payload: Option<String> = connection.prepare_cached(
+            "SELECT a.payload FROM delivery_native_receipts r JOIN delivery_attempts a ON a.id=r.attempt
+             WHERE r.unit=?1 AND r.session=?2 AND r.native_id=?3 AND a.unit=r.unit AND a.confirmed=1"
+        )?.query_row(params![self.unit, self.session, id], |row| row.get(0)).optional()?;
+        let Some(payload) = payload else {
+            return Ok(false);
+        };
+        let attempt: Attempt = serde_json::from_str(&payload)?;
+        Ok(attempt.source.as_ref().is_some_and(|source| {
+            source.path == self.source.path
+                && source.device == self.source.device
+                && source.inode == self.source.inode
+                && source.offset <= offset
+        }) && attempt.receipt_matches(native, Some(body)))
+    }
+}

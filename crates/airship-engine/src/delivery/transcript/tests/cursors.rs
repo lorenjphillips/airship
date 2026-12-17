@@ -83,7 +83,7 @@ fn rewrite_and_growth_during_scan_retry_with_current_events() -> Result<()> {
     let replacement = [user(0, "header"), user(1, "new"), user(2, "extra")]
         .map(|record| format!("{record}\n"))
         .concat();
-    let snapshot = read(&path, SESSION, Window::Follow(token, 10), || {
+    let snapshot = read(&path, SESSION, Window::Follow(token, 10), |_| {
         let mut parser = ReadAdapter::Claude.index_parser(SESSION, Vec::new());
         let path = path.clone();
         let replacement = replacement.clone();
@@ -92,7 +92,7 @@ fn rewrite_and_growth_during_scan_retry_with_current_events() -> Result<()> {
             if record == &user(1, "old") {
                 assert!(std::fs::write(&path, &replacement).is_ok());
             }
-            events
+            Ok(events)
         })
     })?;
     assert!(!snapshot.reset);
@@ -115,9 +115,9 @@ fn idle_partial_record_skips_history_reads_until_completion() -> Result<()> {
         &fixture.path(),
         SESSION,
         Window::Tail(10),
-        &mut || {
+        &mut |_| {
             let mut parser = ReadAdapter::Claude.index_parser(SESSION, Vec::new());
-            Box::new(move |record, offset| parser.feed(record, offset).0)
+            Box::new(move |record, offset| Ok(parser.feed(record, offset).0))
         },
         SystemTime::now() + Duration::from_secs(3),
     )?;

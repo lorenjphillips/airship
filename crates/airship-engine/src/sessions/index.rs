@@ -156,9 +156,10 @@ pub(super) fn warn(warnings: &mut Vec<Value>, runtime: &str, session: &str, reas
         warnings.push(json!(format!("{runtime}/{session}: {reason}")));
     }
 }
-fn stamp(metadata: &std::fs::Metadata) -> String {
+fn stamp(adapter: ReadAdapter, metadata: &std::fs::Metadata) -> String {
     format!(
-        "{}:{}:{}:{}:{}:{}:{}",
+        "{}{}:{}:{}:{}:{}:{}:{}",
+        adapter.transcript_revision(),
         metadata.dev(),
         metadata.ino(),
         metadata.len(),
@@ -239,7 +240,7 @@ pub(super) fn prepare(
             );
             continue;
         }
-        let signature = stamp(&metadata);
+        let signature = stamp(adapter, &metadata);
         let previous: Option<(String, String)> = index
             .query_row(
                 "SELECT path,stamp FROM sources WHERE id=?1",
@@ -337,7 +338,7 @@ pub(super) fn ingest(
             }
         };
         let metadata = file.metadata()?;
-        if !metadata.is_file() || stamp(&metadata) != signature {
+        if !metadata.is_file() || stamp(adapter, &metadata) != signature {
             warn(
                 warnings,
                 &reference.runtime,
@@ -375,6 +376,17 @@ pub(super) fn ingest(
             pending
         };
         let receipts = receipts(authority, reference)?;
+        let mut submitted = crate::delivery::store::SubmittedInput::retained(
+            authority,
+            &reference.unit,
+            &reference.session,
+            crate::delivery::Source {
+                path: path.clone(),
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                offset: 0,
+            },
+        );
         let mut parser = adapter.index_parser(&reference.session, pending);
         file.seek(SeekFrom::Start(offset))?;
         let mut reader = BufReader::new(file.take(target.saturating_sub(offset)));
@@ -422,7 +434,7 @@ pub(super) fn ingest(
             if let Some(tokens) = adapter.retained_tokens(&record, &reference.session) {
                 transaction.execute("INSERT INTO token_totals VALUES(?1,?2,?3,?4) ON CONFLICT(source,id) DO UPDATE SET tokens=max(tokens,excluded.tokens),observed=max(coalesce(observed,0),coalesce(excluded.observed,0))",params![key,tokens.key,db(tokens.total)?,tokens.observed])?;
             }
-            let (events, bounded) = parser.feed(&record, start);
+            let (events, bounded) = parser.feed_chat(&record, start, Some(&mut submitted))?;
             if bounded {
                 warning = Some("parser_context_limit");
             }
@@ -484,7 +496,7 @@ pub(super) fn ingest(
                 break;
             }
         }
-        if stamp(&reader.get_ref().get_ref().metadata()?) != signature {
+        if stamp(adapter, &reader.get_ref().get_ref().metadata()?) != signature {
             return Err(Error::RevisionChanged);
         }
         transaction.execute(
