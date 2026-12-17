@@ -1514,12 +1514,13 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
 ## lane reap
 
-Reap finished lanes (= reap --role lane)
+Reap one finished lane by name or all finished lanes
 
 Agent safe: true. Operator only: false. Internal: false. Output schema: none.
 
 | Argument | Required | Meaning |
 |---|---|---|
+| `name` | false | exact lane name |
 
 ## ask
 

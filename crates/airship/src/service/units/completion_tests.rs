@@ -479,3 +479,79 @@ fn lane_done_uses_current_runner_receipts_and_commits_once_with_the_owner_send()
         Ok(())
     })
 }
+
+#[test]
+fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
+    run(async {
+        let fixture = Fixture::new()?;
+        let mut service = service(&fixture.0).await?;
+        let context = service.units.as_mut().ok_or("missing context")?;
+        context.launcher.server = Client::new(
+            "/usr/bin/true".into(),
+            Socket::Path(fixture.0.join("empty.sock")),
+            Default::default(),
+        )?
+        .managed(Hosting::Unregistered);
+        let owner = launch(&service, "planner", None, 71).await?;
+        let mut caller = identity::verify_local(
+            PeerCredentials {
+                uid: service.uid,
+                gid: NativeProcessInspector.inspect(std::process::id())?.gid,
+                pid: Some(std::process::id()),
+            },
+            &NativeProcessInspector,
+            &scope(&service.host, service.uid, &[]),
+        )?;
+        let selected = owner.id.as_str();
+        for (name, pid) in [(selected, 72), ("worker-two", 73)] {
+            let lane = launch(&service, name, Some(&owner.id), pid).await?;
+            units::request(
+                &service.writer,
+                Request::Transition {
+                    unit: lane.id,
+                    operation: lane.operation_id,
+                    phase: "stopped".into(),
+                    diagnostic: None,
+                },
+            )
+            .await?;
+        }
+        let spec = airship_protocol::catalog::find("lane reap").ok_or("missing command")?;
+        for (args, expected) in [
+            (vec!["unknown", "--dry-run"], json!([])),
+            (
+                vec![selected, "--dry-run"],
+                json!([format!("destination:{selected}")]),
+            ),
+            (vec![selected], json!([format!("destination:{selected}")])),
+            (vec!["--dry-run"], json!(["destination:worker-two"])),
+        ] {
+            let matches = crate::cli::command_parser(spec).try_get_matches_from(args)?;
+            let command = crate::cli::invocation(spec, &matches);
+            let command = crate::cli::validate_invocation(&command).map_err(failure)?;
+            let (result, _) = session_cmds::dispatch(
+                &service,
+                &mut caller,
+                &command,
+                Some(super::start_tests::request_key()?),
+            )
+            .await
+            .map_err(failure)?;
+            assert_eq!(result["reaped"], expected);
+        }
+        let saved = snapshot(&service).await.map_err(failure)?;
+        assert!(
+            saved
+                .units
+                .iter()
+                .any(|u| u.id == owner.id && u.closed.is_none())
+        );
+        assert!(
+            saved
+                .units
+                .iter()
+                .any(|u| u.name == selected && u.closed.is_some())
+        );
+        Ok(())
+    })
+}

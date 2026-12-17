@@ -145,7 +145,11 @@ impl Paths {
     }
 
     pub fn worktrees(&self) -> PathBuf {
-        self.home.join("worktrees")
+        Self::worktrees_in(&self.home)
+    }
+
+    pub fn worktrees_in(home: &Path) -> PathBuf {
+        home.join("worktrees")
     }
 
     pub(crate) fn wal(&self) -> PathBuf {

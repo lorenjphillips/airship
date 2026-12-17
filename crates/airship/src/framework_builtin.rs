@@ -1,3 +1,5 @@
+mod cleanup;
+
 use airship_engine::framework::{EntryPoint, Failure, Loader, hooks};
 use airship_framework_default::native::{self, Host, Output};
 use nix::sys::signal::{Signal, killpg};
@@ -372,6 +374,33 @@ impl Host for ProcessHost {
     }
 }
 
+fn managed_lane(spec: &Value, unit_dir: &Path, cwd: &Path) -> bool {
+    let Some(name) = spec["unit"]
+        .as_str()
+        .filter(|name| airship_engine::units::valid_name(name))
+    else {
+        return false;
+    };
+    let Some(home) = unit_dir.parent().and_then(Path::parent) else {
+        return false;
+    };
+    let Some(repo) = cwd
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(OsStr::to_str)
+    else {
+        return false;
+    };
+    airship_engine::units::valid_name(repo)
+        && unit_dir == home.join("units").join(name)
+        && cwd
+            == airship_engine::paths::Paths::worktrees_in(home)
+                .join(repo)
+                .join(name)
+        && spec["cwd"].as_str().map(Path::new) == Some(cwd)
+        && spec["worktree"]["path"].as_str().map(Path::new) == Some(cwd)
+}
+
 pub fn execute(args: &[String], input: &mut impl Read) -> Result<Output, Failure> {
     entry(args, input).map_err(|message| failure("framework_hook_failed", message))
 }
@@ -409,14 +438,18 @@ fn entry(args: &[String], input: &mut impl Read) -> native::Result<Output> {
         spec["resume"] = Value::Bool(std::env::var("AIRSHIP_RESUME").as_deref() == Ok("1"));
         spec["launch_id"] =
             Value::String(std::env::var("AIRSHIP_LAUNCH").map_err(|_| "missing runner launch")?);
+        let managed = managed_lane(&spec, &dir, &host.directory);
         let result = native::runner(mode, spec, &dir, &mut host)?;
+        if managed && let Err(error) = cleanup::clean_lane_target(&mut host) {
+            host.warning(&format!("Could not clean lane target: {error}"));
+        }
         let finish = [
             host.bin.display().to_string(),
             "_finish".into(),
             unit,
             "--json".into(),
         ];
-        let receipt = host.command(&finish, None, Some(Duration::from_secs(30)))?;
+        let receipt = host.command(&finish, Some(&dir), Some(Duration::from_secs(30)))?;
         if receipt.code != 0 {
             return Err("could not record runner completion with airship _finish".into());
         }

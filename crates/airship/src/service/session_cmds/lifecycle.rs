@@ -187,6 +187,19 @@ async fn start_saved(
     }
 }
 
+fn reap_matches(invocation: &Invocation, role: &str, name: &str) -> bool {
+    if invocation.command == CommandId::LaneReap {
+        role == "lane"
+            && invocation
+                .arguments
+                .get("name")
+                .is_none_or(|value| value == name)
+    } else {
+        let filter = text(invocation, "role");
+        filter.is_empty() || role == filter
+    }
+}
+
 pub(super) async fn reap(
     service: &Service,
     caller: &mut VerifiedCaller,
@@ -207,17 +220,14 @@ pub(super) async fn reap(
         .map_err(|e| error("internal", e.to_string()))?;
     let mut reaped = Vec::new();
     let mut skipped = Vec::new();
-    let role = if invocation.command == CommandId::LaneReap {
-        "lane"
-    } else {
-        text(invocation, "role")
-    };
     let parent_key = key.ok_or_else(|| error("idempotency_conflict", "request key is required"))?;
     for unit in units::snapshot(service)
         .await?
         .units
         .iter()
-        .filter(|unit| unit.closed.is_none() && (role.is_empty() || unit.spec.role == role))
+        .filter(|unit| {
+            unit.closed.is_none() && reap_matches(invocation, &unit.spec.role, &unit.name)
+        })
         .cloned()
     {
         let mut public = engine_units::public_unit(&unit);
@@ -248,7 +258,7 @@ pub(super) async fn reap(
         if !dry_run {
             let mut close = invocation.clone();
             close.command = CommandId::Close;
-            close.arguments = json!({"target":target})
+            close.arguments = json!({"target":unit.id})
                 .as_object()
                 .cloned()
                 .ok_or_else(|| error("internal", "close arguments unavailable"))?;
