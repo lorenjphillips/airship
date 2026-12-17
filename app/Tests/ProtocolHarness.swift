@@ -3,6 +3,9 @@ import Foundation
 @main struct ProtocolHarness {
     static func main() async throws {
         let decoder = JSONDecoder()
+        precondition(RuntimeName.refreshUnavailable("claude") != nil)
+        precondition(RuntimeName.refreshUnavailable("antigravity") != nil)
+        precondition(RuntimeName.refreshUnavailable("codex") == nil)
         let restricted = try decoder.decode(Unit.self, from: Data(#"{"caps":{"refresh":false,"auto":true},"caps_reason":"Refresh unavailable"}"#.utf8))
         precondition(restricted.caps?.refresh == false && restricted.caps?.canToggleAuto == true)
         precondition(restricted.caps_reason == "Refresh unavailable")

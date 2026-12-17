@@ -189,7 +189,7 @@ public struct UnitStatus: Codable, Equatable, Sendable {
     }
     var pending: Pending?
 
-    struct Caps: Codable, Equatable, Sendable { let restart, refresh, oneshot: Bool? }
+    struct Caps: Codable, Equatable, Sendable { let restart, refresh, auto, oneshot: Bool? }
     struct Pending: Codable, Equatable, Sendable {
         let model, provider, effort, apply, ctx_limit_source: String?
         let ctx_limit: Int?
