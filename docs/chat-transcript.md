@@ -10,6 +10,16 @@ On a same-session reconnect while browsing (issue 150), the incoming tail must s
 
 While following live or returning to latest (issue 154), a successful tail with an explicit empty event list replaces the retained history even when the session ID stays the same. Discard deferred rows and the old paging cursor before accepting new turns. Unavailable pages, missing event lists and empty poll updates leave the history intact.
 
+## Codex message identity (issues 152 and 153)
+
+A completed `UserMessage` can be the only record of a prompt. Chat keeps the first visible record's native ID (or byte offset), timestamp and source offset so the queue and attachment lookup can use the original receipt. Within a turn, each response pairs with at most one completed item with the same text. Repeated records of the same form remain distinct. Without a shared turn ID, text alone cannot pair prompts. Receipt validation and delivery confirmation remain independent of display pairing.
+
+A nonempty `task_complete.last_agent_message` or an `agent_message` marked `final_answer` can supply the assistant row. An unmarked agent message alone can be intermediate. Matching forms of the latest answer share the first row until a task starts, the turn is aborted, a different answer appears, or a new prompt lacks a matching turn ID. Assistant commentary leaves pending prompts intact. A late matching prompt record also preserves the pending answer.
+
+Incremental reads reuse the cursor's existing 8 MiB replay budget to reconstruct pending pairs, with at most 128 prompt entries and one answer held by the parser. The cursor starts replay at the earliest eligible offset across both kinds of pending messages. Older entries outside the budget do not displace recent ones. Replay emits only new rows. At end of file, an idle poll validates the cursor before reusing its replay offset without parsing history again. A changed history resets the page even if the header and file length match.
+
+Retained search saves bounded message digests, source flags and offsets alongside the index position in one transaction. Each resumed pass restores that state. Completion, source replacement and removal discard the checkpoint.
+
 ## Follower startup (issue 138)
 
 A failed process launch or a 30-second wait without a first page ends the follower. Deliver the failure and end together so the session releases the dead reader and can reconnect while the selected unit remains live and visible. Only a read is retried. An explicit retry or a different projection gets a fresh retry budget. For automatic retries, the 20-second stability period starts at the first accepted page. Counting time spent waiting for that page would let every timeout renew the four retries.

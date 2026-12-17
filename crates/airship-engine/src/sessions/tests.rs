@@ -587,3 +587,25 @@ fn a_reading_stays_with_the_account_that_reported_it() -> Result<()> {
 }
 
 mod attachments;
+
+#[test]
+fn retained_search_pairs_messages_across_index_passes() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let session = "11111111-2222-4333-8444-555555555555";
+    fixture.unit_runtime("unit", session, "codex")?;
+    let path = fixture.file(session, &[
+        json!({"type":"session_meta","payload":{"id":session}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"user","turn_id":"one","content":"needle question"}}),
+        json!({"type":"response_item","payload":{"type":"message","role":"assistant","turn_id":"one","content":"needle reply"}}),
+    ])?;
+    let mut file = OpenOptions::new().append(true).open(&path)?;
+    let padding = " ".repeat(index::LIMIT / 3);
+    for _ in 0..3 {
+        writeln!(file, "{{}}{padding}")?;
+    }
+    fixture.append(&path, json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one","item":{"type":"UserMessage","content":"needle question"}}}))?;
+    fixture.append(&path, json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"one","last_agent_message":"needle reply"}}))?;
+    let results = fixture.search("needle", 10, "")?;
+    assert_eq!(results["results"].as_array().map(Vec::len), Some(2));
+    Ok(())
+}
