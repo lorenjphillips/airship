@@ -503,7 +503,12 @@ are opaque, session-scoped tokens; `cursor` identifies the newest event read.
 `--full` lifts text and diff caps; tool inputs remain compact. Caps count UTF-8 bytes.
 Missing timestamps normalize to 0.0. Missing output, diff and exit status are null.
 
-Follow emits the selected tail and then new or updated events. Each line also carries
+Follow emits the selected tail and then new or updated events. When more events arrive
+between polls than fit in the tail, follow drains successive batches in file order.
+Each batch finishes the current native record before advancing its cursor so events
+from one record stay together. A burst alone within the cursor byte window does
+not invalidate the conversation. A one-shot `--after` read still returns a fresh
+tail with `reset` when the delta exceeds the requested count. Each line also carries
 the standard outer `command` and `host` and an event timestamp, as other CLI streams do.
 It ends with the normal success envelope on stdin EOF or session change; consumers
 identify event lines by the absence of `ok`. A broken output pipe exits 0 quietly.
