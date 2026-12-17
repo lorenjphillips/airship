@@ -360,6 +360,10 @@ struct ChatPane: View {
             }
             ChatQueue(target: term, unit: unit, chat: chat)
             VStack(spacing: 0) {
+                if !slashOpen, let row = ComposerMatch.command(chat.draft, in: commands.rows), row.behavior == "unsupported" {
+                    Text(row.description.isEmpty ? "This command is unavailable in Chat." : row.description)
+                        .textStyle(.caption).foregroundStyle(P.text2).padding(.top, Space.x8)
+                }
                 ComposerAttachments(chat: chat, support: unit?.attachment_support)
                 ChatPrompt(text: $chat.draft, autofocus: ShellState.shared.terminalAutofocus, enabled: true, onSend: { chat.send(term, store: store) }, drops: store.fileDrops, onFocusChange: { composerFocused = $0 }, argumentHint: commandHint, onCommandKey: commandKey)
                     .frame(height: prompt)

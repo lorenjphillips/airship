@@ -48,7 +48,7 @@ import Observation
     static let examples: [ComposerCommand] = [
         .init(name: "compact", description: "Summarize the conversation", behavior: "terminal"),
         .init(name: "model", description: "Choose model and effort", behavior: "terminal"),
-        .init(name: "resume", description: "Choose a saved conversation", behavior: "terminal"),
+        .init(name: "resume", description: "Open Terminal and enter this session command manually.", behavior: "unsupported"),
         .init(name: "review-changes", description: "Review a patch for correctness and missing tests", argument_hint: "[path or revision]", source: "project", group: "skill"),
         .init(name: "release-notes", description: "Draft release notes from recent changes", argument_hint: "[revision range]", source: "user", group: "skill"),
         .init(name: "tools:check", description: "Run the project checks and explain failures", source: "plugin", group: "skill"),

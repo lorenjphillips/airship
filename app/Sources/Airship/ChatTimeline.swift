@@ -23,7 +23,37 @@ import Observation
     }
 }
 
+struct InterruptFeedback {
+    let id = UUID()
+    let revision: Int
+    var text: String?
+}
+
 @MainActor extension ChatSession {
+    var interruptNotice: String? {
+        guard let feedback = interruptFeedback, contextSession == nil,
+              feedback.revision == history.revision, history.pending == 0 else { return nil }
+        return feedback.text
+    }
+
+    func interrupt(_ target: TermTarget, store: AirshipStore) {
+        guard store.canCompose(target), contextSession == nil, !interrupting, store.terminal?.id == target.id else { return }
+        let selector = requestTarget(target, store: store)
+        let request = InterruptFeedback(revision: history.revision)
+        interrupting = true; interruptFailure = nil; interruptFeedback = request
+        Task {
+            let result = await store.cli.run(["interrupt", selector], host: target.host)
+            interrupting = false; store.refresh()
+            guard interruptFeedback?.id == request.id, store.terminal?.id == target.id else { return }
+            guard result.succeeded else { interruptFailure = result; return }
+            switch result.data?["result"]?.string {
+            case "not_working": interruptFeedback?.text = "Turn already finished"
+            case "interrupted": interruptFeedback?.text = "Turn interrupted"
+            default: break
+            }
+        }
+    }
+
     func startingPrompt(_ unit: Unit?) -> LaunchPrompt? {
         guard contextSession == nil, let prompt = history.launchPrompt, prompt.binding == unit?.conversationBinding else { return nil }
         return prompt

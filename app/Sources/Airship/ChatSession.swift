@@ -48,7 +48,7 @@ import Observation
     var inspecting = false
     var interrupting = false
     var interruptFailure: Envelope?
-    var interruptNotice: String?
+    var interruptFeedback: InterruptFeedback?
     var queueFailure: Envelope?
     var queueCommand: [String] = []
     var queueBusy = false
@@ -117,7 +117,7 @@ import Observation
         failedSendTargetID = saved.failure == nil ? nil : target.id
         composerCommands.invalidate(ComposerCommands.identity(target, store: store))
         composerCommands.selected = saved.slashSelection; composerCommands.dismissed = saved.slashDismissed
-        interruptFailure = nil; interruptNotice = nil; queueFailure = nil; editingMessage = nil
+        interruptFailure = nil; interruptFeedback = nil; queueFailure = nil; editingMessage = nil
         restoringDraft = false
         if let queue = unit?.queue { observeQueue(queue, target: target) }
         persistDraft()
@@ -193,7 +193,7 @@ import Observation
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close() { recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
+    func close() { interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
     func invalidateProjection() {
         close(); timeline.invalidate(retaining: contextSession == nil); transcriptSession = nil; currentProjection = nil
         find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil
@@ -483,17 +483,24 @@ import Observation
             && store.sessionSurfaceVisible && store.terminal?.id == target.id
             && (!draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !draftAttachments.isEmpty)
             && (!draft.hasPrefix("/") || composerCommands.isReady(for: ComposerCommands.identity(target, store: store)))
+            && ComposerMatch.command(draft, in: composerCommands.rows)?.behavior != "unsupported"
     }
 
     func send(_ target: TermTarget, store: AirshipStore) {
         guard canSubmit(target, store: store) else { return }
         let command = ComposerMatch.command(draft, in: composerCommands.rows)
-        guard command?.behavior != "unsupported" else { return }
         let args = ["send", draftBinding.unitID ?? target.target, "--text", ComposerMatch.nativeText(draft, command: command)] + draftBinding.sendArguments
             + draftAttachments.flatMap(\.arguments) + (command?.behavior == "terminal" ? ["--draft"] : ["--queue"])
         let input = beginInput(target, text: draft, attachments: draftAttachments, command: args, store: store, draftPlacement: command?.behavior == "terminal")
-        if command?.behavior == "terminal" { store.terminalModes[target.id] = true }
-        Task { await submit(input, target: target, store: store) }
+        let active = token
+        Task {
+            let completed = await submit(input, target: target, store: store)
+            guard input.placesDraft, completed.phase == .drafted, active == token,
+                  store.terminal?.id == target.id, draftKey == input.draftKey, draftBinding == input.binding,
+                  store.unitForDisplay(target)?.conversationBinding == input.binding,
+                  contextSession == nil, store.historyHit == nil else { return }
+            store.terminalModes[target.id] = true
+        }
     }
 
     private func beginInput(_ target: TermTarget, text: String, attachments: [DraftAttachment], command: [String], store: AirshipStore, unit: Unit? = nil, consumesDraft: Bool = true, sourceScope: String? = nil, draftPlacement: Bool = false) -> ConversationInput {
@@ -510,6 +517,7 @@ import Observation
             input.id = prior.id
             saved.inputs?.removeLast()
         }
+        if draftTarget == target.id { interruptFeedback = nil }
         inFlight.insert(target.id)
         saved.inputs = (saved.inputs ?? []) + [input]
         if consumesDraft && saved.text == text && (saved.attachments ?? []) == attachments { saved.text = ""; saved.attachments = [] }
@@ -621,18 +629,6 @@ import Observation
         } else { queueFailure = result.queueReadFailure; queueCommand = ["queue", "ls", requestTarget(target, store: store)] }
     }
 
-    func interrupt(_ target: TermTarget, store: AirshipStore) {
-        guard store.canCompose(target), contextSession == nil, !interrupting, store.terminal?.id == target.id else { return }
-        interrupting = true; interruptFailure = nil
-        Task {
-            let result = await store.cli.run(["interrupt", requestTarget(target, store: store)], host: target.host)
-            interrupting = false; store.refresh()
-            guard draftTarget == target.id else { return }
-            if result.succeeded {
-                interruptNotice = result.data?["result"]?.string == "not_working" ? "Turn already finished" : "Turn interrupted"
-            } else { interruptFailure = result }
-        }
-    }
     func observeQueue(_ snapshot: MessageQueue, target: TermTarget) {
         retainQueue(snapshot, target: target, scope: key(target))
     }
