@@ -107,6 +107,50 @@ fn submitted_user(record: &Value) -> Option<String> {
 }
 
 impl ReadAdapter {
+    pub(super) fn submitted_example(
+        self,
+        record: &Value,
+        offset: u64,
+        submitted: &mut crate::delivery::store::SubmittedInput<'_>,
+    ) -> crate::storage::Result<Option<TranscriptEvent>> {
+        if record["type"] != "user"
+            || record["isMeta"] == true
+            || record["origin"].is_object()
+            || record["promptSource"] == "system"
+        {
+            return Ok(None);
+        }
+        let content = &record["message"]["content"];
+        let candidate = |value: &Value| {
+            value
+                .as_str()
+                .is_some_and(|text| text.contains("<system-reminder>"))
+        };
+        if !candidate(content)
+            && !content
+                .as_array()
+                .is_some_and(|blocks| blocks.iter().any(|b| candidate(&b["text"])))
+        {
+            return Ok(None);
+        }
+        let Ok(Some(normalized)) = self.receipt_record(record, submitted.session()) else {
+            return Ok(None);
+        };
+        let Some(mut event) = claude::transcript::Parser::for_receipts(submitted.session())
+            .feed(&normalized, offset)
+            .into_iter()
+            .next()
+        else {
+            return Ok(None);
+        };
+        let body = claude::transcript::native_body_v1(&event.text);
+        if event.kind != "user" || !submitted.matches(&event.id, offset, &event.text, body)? {
+            return Ok(None);
+        }
+        event.text = body.to_owned();
+        Ok(Some(event))
+    }
+
     fn receipt_record(self, record: &Value, session: &str) -> Result<Option<Value>, ReceiptIssue> {
         let kind = record["type"].as_str().unwrap_or_default();
         match self {

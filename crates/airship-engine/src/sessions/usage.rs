@@ -66,7 +66,14 @@ pub(super) fn run(connection: &Connection, paths: &Paths, host: &str, now: u64) 
     index::synchronize_retention(&index, connection)?;
     let mut warnings = Vec::new();
     let deadline = Instant::now() + Duration::from_secs(2);
-    let prepared = index::prepare(&mut index, &references, &mut warnings, deadline, 0)?;
+    let prepared = index::prepare(
+        connection,
+        &mut index,
+        &references,
+        &mut warnings,
+        deadline,
+        0,
+    )?;
     let _ = index::ingest(connection, &mut index, &references, &mut warnings, deadline)?;
     let mut accounts_seen = BTreeSet::new();
     let account_deadline = Instant::now() + Duration::from_secs(2);

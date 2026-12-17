@@ -1,4 +1,5 @@
 use super::*;
+use std::{cell::Cell, rc::Rc};
 
 pub(crate) struct ClearBoundary<'a> {
     pub unit: &'a str,
@@ -411,4 +412,122 @@ pub(super) fn confirm(db: &mut Connection, evidence: Evidence, now: u64) -> Resu
     event(&tx, "delivery.confirmed", &attempt.id, 2, now)?;
     tx.commit()?;
     Ok(Reply::Updated(true))
+}
+
+enum Authority<'a> {
+    Retained(&'a Connection),
+    Live(
+        std::path::PathBuf,
+        Option<Connection>,
+        Rc<Cell<Option<i64>>>,
+    ),
+}
+
+pub(crate) struct SubmittedInput<'a> {
+    authority: Authority<'a>,
+    owner: String,
+    session: String,
+    source: Source,
+}
+
+impl<'a> SubmittedInput<'a> {
+    pub(crate) fn retained(
+        connection: &'a Connection,
+        runtime: &str,
+        session: &str,
+        source: Source,
+    ) -> Self {
+        Self {
+            authority: Authority::Retained(connection),
+            owner: runtime.into(),
+            session: session.into(),
+            source,
+        }
+    }
+    pub(crate) fn session(&self) -> &str {
+        &self.session
+    }
+
+    fn revision(db: &Connection, unit: &str, session: &str) -> Result<i64> {
+        Ok(db.query_row("SELECT coalesce(max(rowid),0) FROM delivery_native_receipts WHERE unit=?1 AND session=?2", params![unit,session], |row| row.get(0))?)
+    }
+
+    fn open(path: &std::path::Path) -> Result<Connection> {
+        let db = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        db.busy_timeout(std::time::Duration::ZERO)?;
+        Ok(db)
+    }
+
+    pub(crate) fn current(paths: &crate::paths::Paths, unit: &str, session: &str) -> Result<i64> {
+        Self::revision(&Self::open(&paths.database())?, unit, session)
+    }
+
+    pub(crate) fn new(
+        paths: &crate::paths::Paths,
+        unit: &str,
+        session: &str,
+        source: Source,
+        pending: Rc<Cell<Option<i64>>>,
+    ) -> Self {
+        Self {
+            authority: Authority::Live(paths.database(), None, pending),
+            owner: unit.into(),
+            session: session.into(),
+            source,
+        }
+    }
+
+    pub(crate) fn matches(
+        &mut self,
+        id: &str,
+        offset: u64,
+        native: &str,
+        body: &str,
+    ) -> Result<bool> {
+        let (connection, sql, pending) = match &mut self.authority {
+            Authority::Retained(db) => (*db,
+                "SELECT a.payload FROM delivery_native_receipts r JOIN delivery_attempts a ON a.id=r.attempt
+                 WHERE r.unit IN (SELECT unit FROM retained_sessions WHERE runtime=?1 AND session=?2)
+                 AND r.session=?2 AND r.native_id=?3 AND a.unit=r.unit AND a.confirmed=1", None),
+            Authority::Live(path, slot, pending) => {
+                let db = match slot {
+                    Some(db) => db,
+                    None => {
+                        let db = Self::open(path)?;
+                        db.execute_batch("BEGIN")?;
+                        slot.insert(db)
+                    }
+                };
+                (&*db, "SELECT a.payload FROM delivery_native_receipts r JOIN delivery_attempts a ON a.id=r.attempt
+                 WHERE r.unit=?1 AND r.session=?2 AND r.native_id=?3 AND a.unit=r.unit AND a.confirmed=1", Some(pending))
+            }
+        };
+        let mut statement = connection.prepare_cached(sql)?;
+        let mut rows = statement.query(params![self.owner, self.session, id])?;
+        let mut found = false;
+        while let Some(row) = rows.next()? {
+            found = true;
+            let attempt: Attempt = serde_json::from_str(&row.get::<_, String>(0)?)?;
+            if attempt.source.as_ref().is_some_and(|source| {
+                source.path == self.source.path
+                    && source.device == self.source.device
+                    && source.inode == self.source.inode
+                    && source.offset <= offset
+            }) && attempt.receipt_matches(native, Some(body))
+            {
+                return Ok(true);
+            }
+        }
+        if !found
+            && let Some(pending) = pending
+            && pending.get().is_none()
+        {
+            pending.set(Some(Self::revision(
+                connection,
+                &self.owner,
+                &self.session,
+            )?));
+        }
+        Ok(false)
+    }
 }

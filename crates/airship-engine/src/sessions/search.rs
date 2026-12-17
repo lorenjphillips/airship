@@ -125,7 +125,14 @@ pub(super) fn run(
     index::owners(&index, &references)?;
     if snapshot.is_none() {
         let deadline = Instant::now() + Duration::from_secs(2);
-        let prepared = index::prepare(&mut index, &references, &mut warnings, deadline, prepared)?;
+        let prepared = index::prepare(
+            connection,
+            &mut index,
+            &references,
+            &mut warnings,
+            deadline,
+            prepared,
+        )?;
         let complete = prepared == references.len()
             && index::ingest(connection, &mut index, &references, &mut warnings, deadline)?;
         if complete {
@@ -301,7 +308,14 @@ pub(super) fn transcript(
         }
         let mut warnings = Vec::new();
         let deadline = Instant::now() + Duration::from_secs(2);
-        if index::prepare(&mut index, &references, &mut warnings, deadline, 0)? != references.len()
+        if index::prepare(
+            connection,
+            &mut index,
+            &references,
+            &mut warnings,
+            deadline,
+            0,
+        )? != references.len()
             || !index::ingest(connection, &mut index, &references, &mut warnings, deadline)?
         {
             return Err(Error::DeliveryCode("timeout"));
