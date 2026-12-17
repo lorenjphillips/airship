@@ -358,18 +358,37 @@ fn claude_reminder_shared_session_checks_all_retained_owners() -> Result<()> {
 
 #[test]
 fn codex_chat_confirmed_literal_survives_context_filtering() -> Result<()> {
+    check_codex_literal(None)?;
+    check_codex_literal(Some(json!({"id":"native","turn_id":"one"})))?;
+    check_codex_literal(Some(json!({})))
+}
+
+fn check_codex_literal(event: Option<serde_json::Value>) -> Result<()> {
     use crate::{delivery::transcript::Window, runtimes::ReadAdapter::Codex};
     let prompt = "# AGENTS.md instructions for the example";
     let mut fixture = Reminder::submitted("codex", prompt)?;
     let path = fixture.paths.home().join("session.jsonl");
     let meta = json!({"type":"session_meta","payload":{"id":"session"}});
     let user = |text| json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}});
-    let literal = user(prompt);
+    let mut literal = user(prompt);
+    literal["payload"]["turn_id"] = json!("one");
+    let event_first = event.is_some();
+    let turnless = event.as_ref().is_some_and(|p| p.get("turn_id").is_none());
+    let first_record = if let Some(mut payload) = event {
+        payload["type"] = json!("user_message");
+        payload["message"] = json!(prompt);
+        json!({"type":"event_msg","payload":payload})
+    } else {
+        literal.clone()
+    };
     let legacy = user("<environment_context>private</environment_context>");
     let mut injected = user(prompt);
     injected["payload"]["internal_chat_message_metadata_passthrough"] =
         json!({"content_item_kinds":["agents_md.instructions"]});
-    std::fs::write(&path, format!("{meta}\n{literal}\n{legacy}\n{injected}\n"))?;
+    std::fs::write(
+        &path,
+        format!("{meta}\n{first_record}\n{legacy}\n{injected}\n"),
+    )?;
     let mut source = fixture.receipt.source.clone().ok_or(Error::NotFound)?;
     source.offset = 0;
     let entry = Codex
@@ -395,12 +414,34 @@ fn codex_chat_confirmed_literal_survives_context_filtering() -> Result<()> {
         20,
     ))?;
     assert!(after.reset);
-    for rows in [
-        json!(after.events),
-        json!(read(Window::Tail(20))?.events),
-        fixture.retained("unit")?["events"].clone(),
+    if event_first {
+        use std::io::Write;
+        let completed = json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one","item":{"id":"completed","type":"UserMessage","content":prompt}}});
+        let mut file = std::fs::OpenOptions::new().append(true).open(&path)?;
+        writeln!(file, "{literal}")?;
+        if turnless {
+            let mut other = completed.clone();
+            other["payload"]["turn_id"] = json!("two");
+            other["payload"]["item"]["id"] = json!("other");
+            writeln!(file, "{other}")?;
+        }
+        writeln!(file, "{completed}")?;
+        let delta = read(Window::After(
+            after.cursor.as_deref().ok_or(Error::NotFound)?,
+            20,
+        ))?;
+        assert_eq!(delta.events.len(), usize::from(turnless));
+        if turnless {
+            assert_eq!(delta.events[0]["id"], hash(b"session\0other")[..32]);
+        }
+    }
+    let count = 2 + usize::from(turnless);
+    for (rows, expected) in [
+        (json!(after.events), 2),
+        (json!(read(Window::Tail(20))?.events), count),
+        (fixture.retained("unit")?["events"].clone(), count),
     ] {
-        assert_eq!(rows.as_array().map(Vec::len), Some(2));
+        assert_eq!(rows.as_array().map(Vec::len), Some(expected));
         assert_eq!(rows[1]["text"], prompt);
         assert_eq!(rows[1]["id"], fixture.receipt.native_id);
     }

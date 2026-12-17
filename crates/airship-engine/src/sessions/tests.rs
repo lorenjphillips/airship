@@ -609,3 +609,34 @@ fn retained_search_pairs_messages_across_index_passes() -> Result<()> {
     assert_eq!(results["results"].as_array().map(Vec::len), Some(2));
     Ok(())
 }
+
+#[test]
+fn retained_commands_replace_scripts_across_index_passes() -> Result<()> {
+    for output_first in [false, true] {
+        let fixture = Fixture::new()?;
+        let session = "11111111-2222-4333-8444-555555555555";
+        fixture.unit_runtime("unit", session, "codex")?;
+        let path = fixture.file(session, &[
+            json!({"type":"session_meta","payload":{"id":session}}),
+            json!({"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","call_id":"script","input":"text(await tools.exec_command({cmd:'echo needle'}))"}}),
+        ])?;
+        let output = json!({"type":"response_item","payload":{"type":"custom_tool_call_output","call_id":"script","output":"needle"}});
+        if output_first {
+            fixture.append(&path, output.clone())?;
+        }
+        let mut file = OpenOptions::new().append(true).open(&path)?;
+        let padding = " ".repeat(index::LIMIT / 3);
+        for _ in 0..3 {
+            writeln!(file, "{{}}{padding}")?;
+        }
+        fixture.append(&path, json!({"type":"event_msg","payload":{"type":"item_completed","item":{"type":"CommandExecution","id":"child","command":["echo","needle"],"status":"completed","exit_code":0,"stdout":"needle"}}}))?;
+        if !output_first {
+            fixture.append(&path, output)?;
+        }
+        fixture.search("needle", 10, "")?;
+        let rows = fixture.transcript(session, 10, "", "", "")?;
+        assert_eq!(rows["events"].as_array().map(Vec::len), Some(2));
+        assert_eq!(rows["events"][1]["tool"]["call_id"], "child");
+    }
+    Ok(())
+}

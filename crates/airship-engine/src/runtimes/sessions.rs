@@ -20,7 +20,7 @@ impl Parser {
         offset: u64,
         submitted: Option<&mut crate::delivery::store::SubmittedInput<'_>>,
     ) -> crate::storage::Result<(Vec<TranscriptEvent>, bool)> {
-        match (&*self, submitted) {
+        match (&mut *self, submitted) {
             (Self::Claude(_), Some(input)) => {
                 if let Some(event) = ReadAdapter::Claude.submitted_example(record, offset, input)? {
                     return Ok((vec![event], false));
@@ -28,7 +28,8 @@ impl Parser {
             }
             (Self::Codex(parser), Some(input)) => {
                 if let Some(verified) = parser.confirmed_prompt(record, offset, input)? {
-                    return Ok(self.feed(&verified, offset));
+                    let events = parser.feed_verified(record, offset, Some(verified));
+                    return Ok((events, parser.index_checkpoint()));
                 }
             }
             _ => {}
@@ -124,7 +125,7 @@ impl ReadAdapter {
     pub(crate) fn transcript_revision(self) -> &'static str {
         match self {
             Self::Claude => "reminders-v1:",
-            Self::Codex => "context-v1:",
+            Self::Codex => "context-v2:",
             Self::Antigravity => "",
         }
     }

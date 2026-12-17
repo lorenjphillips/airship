@@ -42,9 +42,7 @@ pub struct Parser {
     pub usage: super::usage::Snapshot,
     pub reconcile: bool,
     pub history_seen: bool,
-    script: Option<(String, bool, u64)>,
-    orphan: Option<(String, u64)>,
-    messages: messages::Messages,
+    checkpoint: messages::Checkpoint,
 }
 impl Parser {
     pub fn new(sid: &str) -> Self {
@@ -59,9 +57,7 @@ impl Parser {
             usage: super::usage::Snapshot::default(),
             reconcile: false,
             history_seen: false,
-            script: None,
-            orphan: None,
-            messages: messages::Messages::default(),
+            checkpoint: messages::Checkpoint::default(),
         }
     }
     pub fn for_transcript(sid: &str) -> Self {
@@ -75,14 +71,6 @@ impl Parser {
         parser.state.session_id = Some(session.into());
         parser.calls = pending;
         parser
-    }
-    pub(crate) fn replay_offset(&self, floor: u64) -> Option<u64> {
-        self.message_replay(floor)
-            .into_iter()
-            .chain(self.script.as_ref().map(|(_, _, offset)| *offset))
-            .chain(self.orphan.as_ref().map(|(_, offset)| *offset))
-            .filter(|offset| *offset >= floor)
-            .min()
     }
     pub(crate) fn index_checkpoint(&mut self) -> bool {
         self.events.clear();
@@ -139,7 +127,7 @@ impl Parser {
         {
             event.id.clone_from(&previous.id);
         } else {
-            let script = match (&mut self.script, self.orphan.take()) {
+            let script = match (&mut self.checkpoint.script, self.checkpoint.orphan.take()) {
                 (Some((call, replaced, _)), _) if !*replaced => {
                     *replaced = true;
                     Some(call.clone())
@@ -187,6 +175,15 @@ impl Parser {
         event
     }
     pub fn feed(&mut self, record: &Value, offset: u64) -> Vec<TranscriptEvent> {
+        self.feed_verified(record, offset, None)
+    }
+
+    pub(crate) fn feed_verified(
+        &mut self,
+        record: &Value,
+        offset: u64,
+        verified: Option<String>,
+    ) -> Vec<TranscriptEvent> {
         let Some(p) = record.get("payload").filter(|p| p.is_object()) else {
             return Vec::new();
         };
@@ -194,7 +191,7 @@ impl Parser {
         let typ = p["type"].as_str().unwrap_or_default();
         self.usage.observe(record, &self.sid);
         if outer == "session_meta" {
-            self.messages = messages::Messages::default();
+            self.checkpoint = messages::Checkpoint::default();
             if p["id"].as_str() != Some(self.sid.as_str()) {
                 self.reconcile = true;
                 self.state = RolloutState::default();
@@ -247,9 +244,9 @@ impl Parser {
             }
         }
         if outer == "response_item" {
-            self.orphan = None;
+            self.checkpoint.orphan = None;
         }
-        if let Some(events) = self.message(record, offset) {
+        if let Some(events) = self.message(record, offset, verified) {
             return events;
         }
         if outer == "event_msg" && typ == "item_completed" {
@@ -329,7 +326,7 @@ impl Parser {
                         Some(source) => script(source),
                         None => tool(name, &args),
                     };
-                    self.script = source.map(|_| (id.to_owned(), false, offset));
+                    self.checkpoint.script = source.map(|_| (id.to_owned(), false, offset));
                     let diff = if category == "edit" {
                         patch(
                             args.get("patch")
@@ -354,7 +351,7 @@ impl Parser {
                         .as_str()
                         .or(p["id"].as_str())
                         .unwrap_or_default();
-                    let parent = self.script.take_if(|(call, _, _)| call == id);
+                    let parent = self.checkpoint.script.take_if(|(call, _, _)| call == id);
                     if matches!(parent, Some((_, true, _))) {
                         return Vec::new();
                     }
@@ -408,7 +405,7 @@ impl Parser {
                         tool["result"]["exit"] = json!(exit);
                     }
                     if scripted {
-                        self.orphan =
+                        self.checkpoint.orphan =
                             Some((id.to_owned(), parent.map_or(offset, |(_, _, start)| start)));
                     }
                     event
@@ -422,8 +419,8 @@ impl Parser {
         }
         let mut output = Vec::new();
         if outer == "event_msg" && typ == "turn_aborted" {
-            self.orphan = None;
-            self.script = None;
+            self.checkpoint.orphan = None;
+            self.checkpoint.script = None;
             let updates: Vec<_> = self
                 .calls
                 .iter_mut()
