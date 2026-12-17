@@ -368,8 +368,7 @@ fn claude_live_composer_supersedes_stale_dialogs() {
     );
     assert!(observation.blocked.is_none());
     assert_eq!(screen::ready_reason(&observation, true), "");
-    let wrapped =
-        "Allow command?\n❯ 1. Run a long\n   command with arguments\n  2. Cancel\nEsc to cancel\n";
+    let wrapped = "Bash command\n  cargo test\nAllow command?\n❯ 1. Run a long\n   command with arguments\n  2. Cancel\nEsc to cancel\n";
     let dialog = screen::detect(wrapped, 1);
     assert_eq!(
         dialog.map(|d| d.options),

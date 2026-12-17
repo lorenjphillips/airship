@@ -113,8 +113,28 @@ impl State {
         }
     }
 
-    pub fn capture_screen(&mut self, escapes: bool) -> io::Result<Reply> {
-        self.capture(usize::from(self.parser.screen().size().0), escapes)
+    pub fn capture_screen(&self, escapes: bool) -> Reply {
+        let screen = self.parser.screen();
+        let bytes = if escapes {
+            let (height, width) = screen.size();
+            let mut bytes = Vec::new();
+            for (index, row) in (0..height).zip(screen.rows_formatted(0, width)) {
+                bytes.extend(row);
+                if !screen.row_wrapped(index) {
+                    bytes.push(b'\n');
+                }
+            }
+            while bytes.last() == Some(&b'\n') {
+                bytes.pop();
+            }
+            bytes
+        } else {
+            screen.contents().into_bytes()
+        };
+        Reply {
+            bytes,
+            ..Reply::default()
+        }
     }
 
     pub fn capture(&mut self, lines: usize, escapes: bool) -> io::Result<Reply> {
@@ -295,11 +315,24 @@ mod tests {
         state.output(b"\x1b[2J\x1b[H> ready");
         let history = String::from_utf8(state.capture(20, false)?.bytes).map_err(invalid)?;
         assert!(history.contains("esc to interrupt"));
-        let screen = String::from_utf8(state.capture_screen(false)?.bytes).map_err(invalid)?;
+        let screen = String::from_utf8(state.capture_screen(false).bytes).map_err(invalid)?;
         assert!(screen.contains("> ready"));
         assert!(!screen.contains("esc to interrupt"));
         assert!(!screen.contains("old dialog"));
         Ok(())
+    }
+
+    #[test]
+    fn screen_capture_joins_only_terminal_wraps() {
+        let mut state = State::new();
+        state.parser.screen_mut().set_size(8, 10);
+        state.output(b"echo hello  pwd\r\necho hello\r\n  pwd");
+        for escapes in [false, true] {
+            assert_eq!(
+                state.capture_screen(escapes).bytes,
+                b"echo hello  pwd\necho hello\n  pwd"
+            );
+        }
     }
 
     #[test]

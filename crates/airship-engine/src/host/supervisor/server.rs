@@ -201,7 +201,7 @@ fn handle(
         } => {
             let mut state = state.lock().map_err(invalid)?;
             if screen_only {
-                state.capture_screen(escapes)
+                Ok(state.capture_screen(escapes))
             } else {
                 state.capture(lines, escapes)
             }
