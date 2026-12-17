@@ -14,6 +14,19 @@ pub enum Parser {
 }
 
 impl Parser {
+    pub(super) fn transcript_feed(
+        &mut self,
+        record: &Value,
+        offset: u64,
+    ) -> (Vec<TranscriptEvent>, Option<u64>) {
+        let events = self.feed(record, offset).0;
+        let replay = match self {
+            Self::Codex(parser) => parser.message_replay(),
+            _ => None,
+        };
+        (events, replay)
+    }
+
     pub fn feed(&mut self, record: &Value, offset: u64) -> (Vec<TranscriptEvent>, bool) {
         match self {
             Self::Antigravity => (Vec::new(), false),

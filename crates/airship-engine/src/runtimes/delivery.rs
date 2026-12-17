@@ -408,7 +408,7 @@ impl ReadAdapter {
         }
         crate::delivery::transcript::read(path, session, window, || {
             let mut parser = self.index_parser(session, Vec::new());
-            Box::new(move |record, offset| parser.feed(record, offset).0)
+            Box::new(move |record, offset| parser.transcript_feed(record, offset))
         })
     }
     pub fn attachment_support(self) -> Value {

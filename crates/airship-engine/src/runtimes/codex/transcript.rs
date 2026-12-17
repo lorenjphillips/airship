@@ -1,3 +1,4 @@
+mod messages;
 mod records;
 mod verification;
 
@@ -43,6 +44,7 @@ pub struct Parser {
     pub history_seen: bool,
     script: Option<(String, bool)>,
     orphan: Option<String>,
+    messages: messages::Messages,
 }
 impl Parser {
     pub fn new(sid: &str) -> Self {
@@ -59,6 +61,7 @@ impl Parser {
             history_seen: false,
             script: None,
             orphan: None,
+            messages: messages::Messages::default(),
         }
     }
     pub fn for_transcript(sid: &str) -> Self {
@@ -165,6 +168,7 @@ impl Parser {
         let typ = p["type"].as_str().unwrap_or_default();
         self.usage.observe(record, &self.sid);
         if outer == "session_meta" {
+            self.messages = messages::Messages::default();
             if p["id"].as_str() != Some(self.sid.as_str()) {
                 self.reconcile = true;
                 self.state = RolloutState::default();
@@ -216,11 +220,14 @@ impl Parser {
                 self.state.last_message = cap(message, 16384).0;
             }
         }
-        if outer == "event_msg" && typ == "item_completed" {
-            return self.item(record, &p["item"]);
-        }
         if outer == "response_item" {
             self.orphan = None;
+        }
+        if let Some(events) = self.message(record, offset) {
+            return events;
+        }
+        if outer == "event_msg" && typ == "item_completed" {
+            return self.item(record, &p["item"]);
         }
         let key = p["id"]
             .as_str()
@@ -266,26 +273,6 @@ impl Parser {
                 )
             }
             "response_item" => match typ {
-                "message" if p["role"] == "user" => {
-                    let Some((value, images)) = spoken(p) else {
-                        return Vec::new();
-                    };
-                    let mut event = self.event(record, &key, "user", value);
-                    if !images.is_empty() {
-                        event.attachments = Some(Value::Array(images));
-                    }
-                    event
-                }
-                "message" if p["role"] == "assistant" => {
-                    let value = text(&p["content"]);
-                    if value.trim().is_empty() {
-                        return Vec::new();
-                    }
-                    let mut event = self.event(record, &key, "assistant", value);
-                    event.model = self.state.model.clone();
-                    self.state.last_message = cap(&event.text, 16384).0;
-                    event
-                }
                 "reasoning" => {
                     let value = text(&p["summary"]);
                     let value = if value.is_empty() {
@@ -671,49 +658,6 @@ fn item_tool(item: &Value) -> Option<Value> {
         ),
         _ => None,
     }
-}
-fn spoken(payload: &Value) -> Option<(String, Vec<Value>)> {
-    const INJECTED: [&str; 3] = [
-        "# AGENTS.md instructions",
-        "<environment_context>",
-        "<user_instructions>",
-    ];
-    let kinds = &payload["internal_chat_message_metadata_passthrough"]["content_item_kinds"];
-    let kept = |index: usize, part: &Value| match kinds[index].as_str() {
-        Some(kind) if kind != "unknown" => kind.starts_with("user."),
-        _ => {
-            let body = text(part);
-            !INJECTED
-                .iter()
-                .any(|prefix| body.trim_start().starts_with(prefix))
-        }
-    };
-    let Some(parts) = payload["content"].as_array() else {
-        return kept(0, &payload["content"]).then(|| (text(&payload["content"]), Vec::new()));
-    };
-    let parts: Vec<Value> = parts
-        .iter()
-        .enumerate()
-        .filter(|(index, part)| kept(*index, part))
-        .map(|(_, part)| part.clone())
-        .collect();
-    let images: Vec<Value> = parts
-        .iter()
-        .filter(|part| part["type"] == "input_image")
-        .enumerate()
-        .map(|(index, part)| {
-            let payload = part["image_url"].as_str().and_then(|url| {
-                let (header, data) = url.split_once(',')?;
-                let (scheme, metadata) = header.split_once(':')?;
-                (scheme.eq_ignore_ascii_case("data")
-                    && metadata.rsplit_once(';')?.1.eq_ignore_ascii_case("base64"))
-                .then_some(data)
-            });
-            crate::runtimes::images::descriptor(index, payload)
-        })
-        .collect();
-    let value = text(&Value::Array(parts));
-    (!value.trim().is_empty() || !images.is_empty()).then_some((value, images))
 }
 fn patch(value: &str) -> Option<String> {
     let mut files = String::new();
