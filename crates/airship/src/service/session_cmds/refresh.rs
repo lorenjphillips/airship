@@ -100,6 +100,9 @@ pub(super) async fn refresh(
         .read_adapters
         .get(&saved.spec.runtime)
         .ok_or_else(|| error("runtime_not_installed", "runtime adapter unavailable"))?;
+    if let Some(reason) = adapter.refresh_unavailable() {
+        return Err(error("no_refresh_cap", reason));
+    }
     let input = |text: &str, queue| {
         let mut send = send_invocation(&saved, &adapter.refresh_input(text), queue);
         if guarded {
@@ -119,12 +122,6 @@ pub(super) async fn refresh(
         return Ok((
             json!({"unit":format!("{}:{}",saved.host,saved.name),"mode":"compact","phase":"requested","delivery":result}),
             receipt,
-        ));
-    }
-    if adapter.clear_input().is_some() {
-        return Err(error(
-            "busy",
-            "Automatic conversation replacement is unavailable before a verified input boundary for the new conversation; refresh stopped before clearing and preserves all work",
         ));
     }
     if guarded && !flag(invocation, "queue") {

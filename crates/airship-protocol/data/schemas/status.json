@@ -146,6 +146,9 @@
     "caps": {
       "type": "object",
       "properties": {
+        "auto": {
+          "type": "boolean"
+        },
         "refresh": {
           "type": "boolean"
         },

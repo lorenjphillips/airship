@@ -31,12 +31,18 @@ final class ContextControlTests {
             }
             guard request.url?.lastPathComponent == "status" else { return statusReply(request) }
             let state = mode.get()
+            let caps = switch state {
+            case "nudgesOnly": #"{"refresh":false,"auto":true}"#
+            case "refreshOnly": #"{"refresh":true,"auto":false}"#
+            case "unsupported", "adopted": #"{"refresh":false}"#
+            default: #"{"refresh":true}"#
+            }
             let row = """
             {"name":"planner","unit_id":"\(id)","process_kind":"session","phase":"live","runtime":"stub",
              "activity":"\(state == "busy" ? "working" : "idle")","launch_id":"\(state == "launch" ? String(repeating:"a",count:32) : launch)",
              "conversation_revision":\(state == "revision" ? 4 : 3),"ctx_tokens":42,"ctx_limit":90,"ctx_window":100,
              "move":\(state == "moving" ? #"{"state":"copying"}"# : "null"),"pending":\(state == "pending" ? "{}" : "null"),
-             "caps":{"refresh":\(!["unsupported","adopted"].contains(state))},
+             "caps":\(caps),
              "caps_reason":\(state == "adopted" ? #""adopted in place: reparent to enable""# : "null"),
              "auto":\(state != "off"),"permissions":{"read_only":\(state == "readonly")},
              "refresh":{"phase":"\(state == "handoff" ? "handoff_intent" : "")","cooldown_until":\(state == "cooldown" ? "4102444800" : "null")}}
@@ -78,6 +84,20 @@ final class ContextControlTests {
         store.cancelContext(disable)
         try expectFalse(await store.confirmContext(disable))
         try expectTrue(await transport.requests.allSatisfy { $0.httpMethod == "GET" })
+    }
+
+    func testUnitCapabilities() async throws {
+        mode.set("nudgesOnly")
+        let (store, source, transport) = try await connected()
+        try expectNil(store.reviewContext(.refresh, for: source, owner: owner))
+        let disable = try require(store.reviewContext(.auto(false), for: source, owner: owner))
+        try expectTrue(await store.confirmContext(disable))
+        try expectEqual(await transport.requests.filter { $0.httpMethod == "POST" }.map { $0.url?.lastPathComponent }, ["auto"])
+
+        mode.set("refreshOnly")
+        await store.refresh()
+        try expectNil(store.reviewContext(.auto(false), for: source, owner: owner))
+        _ = try require(store.reviewContext(.refresh, for: source, owner: owner))
     }
 
     func testRequests() async throws {

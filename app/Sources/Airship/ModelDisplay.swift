@@ -41,6 +41,15 @@ enum RuntimeName {
         default: return nil
         }
     }
+    static func refreshUnavailable(_ runtime: String) -> String? {
+        switch runtime {
+        case "codex": return nil
+        case "claude": return "Automatic refresh is unavailable because Airship cannot verify where input will go after clearing the conversation. Auto Nudges remain available."
+        case "antigravity": return "Antigravity does not report context usage or support automatic refresh in Airship."
+        default: return "This runtime does not support automatic refresh in Airship."
+        }
+    }
+
     static func terminalSignIn(_ runtime: String) -> Bool { runtime == "antigravity" }
 
     static func label(_ runtime: String) -> String { runtime == "claude" ? "Claude Code" : runtime == "codex" ? "Codex" : runtime.capitalized }

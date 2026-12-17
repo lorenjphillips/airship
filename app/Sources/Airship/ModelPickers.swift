@@ -352,21 +352,23 @@ private struct ContextDefaultRow: View {
     @State private var message = ""
     @State private var generation = 0
     var body: some View {
-        if runtime == "antigravity" {
-            ALabel("Context", info: "Antigravity does not report context usage or support automatic refresh in Airship.")
-        } else {
-            VStack(alignment: .leading, spacing: Space.x6) {
-                HStack(spacing: Space.x8) {
-                    ALabel("Refresh at", info: "Refreshes a conversation when its context reaches this share of the model's window. A number above 100 is an absolute token count; “auto” lets \(RuntimeName.label(runtime)) compact on its own. ⏎ saves.")
-                    AField(text: $field, placeholder: runtime == "claude" ? "70" : "auto", mono: true, trailing: trailing, onSubmit: save).frame(width: 128)
-                    ASavedMark(shown: saved)
-                    Spacer(minLength: 0)
-                }
-                if !message.isEmpty { Text(message).textStyle(.caption).foregroundStyle(P.warnFg).fixedSize(horizontal: false, vertical: true) }
+        let unavailable = RuntimeName.refreshUnavailable(runtime)
+        VStack(alignment: .leading, spacing: Space.x6) {
+            HStack(spacing: Space.x8) {
+                ALabel("Refresh at", info: unavailable ?? "Refreshes a conversation when its context reaches this share of the model's window. A number above 100 is an absolute token count. “auto” lets \(RuntimeName.label(runtime)) compact on its own. ⏎ saves.")
+                AField(text: $field, placeholder: "auto", mono: true, trailing: trailing, onSubmit: save)
+                    .frame(width: 128)
+                    .disabled(unavailable != nil)
+                ASavedMark(shown: saved)
+                Spacer(minLength: 0)
             }
-            .animation(Motion.fast, value: saved)
-            .task(id: defaults) { field = DefaultContextSelection.field(runtime: runtime, defaults: defaults) }
+            if let unavailable {
+                Text(unavailable).textStyle(.caption).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
+            }
+            if !message.isEmpty { Text(message).textStyle(.caption).foregroundStyle(P.warnFg).fixedSize(horizontal: false, vertical: true) }
         }
+        .animation(Motion.fast, value: saved)
+        .task(id: defaults) { field = DefaultContextSelection.field(runtime: runtime, defaults: defaults) }
     }
     private var trailing: String? {
         let v = field.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: "%", with: "")

@@ -374,16 +374,27 @@ async fn public_rows<'a>(
         if let Some(extras) = frameworks.get(&unit.spec.framework) {
             value["framework"] = extras["units"][&unit.name].clone();
         }
-        if let Some(adapter) = service
-            .units
-            .as_ref()
-            .and_then(|context| context.read_adapters.get(&unit.spec.runtime))
-        {
-            value["attachment_support"] = adapter.attachment_support();
-        }
+        decorate_capabilities(service, &unit, &mut value);
         values.push(value);
     }
     Ok((values, history))
+}
+
+pub(super) fn decorate_capabilities(service: &Service, unit: &units::Unit, value: &mut Value) {
+    value["caps"]["auto"] = value["caps"]["refresh"].clone();
+    if let Some(adapter) = service
+        .units
+        .as_ref()
+        .and_then(|context| context.read_adapters.get(&unit.spec.runtime))
+    {
+        if value["caps"]["refresh"] == true
+            && let Some(reason) = adapter.refresh_unavailable()
+        {
+            value["caps"]["refresh"] = json!(false);
+            value["caps_reason"] = json!(reason);
+        }
+        value["attachment_support"] = adapter.attachment_support();
+    }
 }
 
 fn target<'a>(service: &Service, target: &'a str) -> Result<&'a str, ErrorRecord> {

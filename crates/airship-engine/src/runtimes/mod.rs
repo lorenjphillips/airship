@@ -256,6 +256,33 @@ pub enum ReadAdapter {
 impl ReadAdapter {
     pub const ALL: [Self; 3] = [Self::Antigravity, Self::Claude, Self::Codex];
 
+    pub fn refresh_mode(self) -> &'static str {
+        match self {
+            Self::Antigravity => "unsupported",
+            Self::Claude => "handoff",
+            Self::Codex => "compact",
+        }
+    }
+
+    pub fn refresh_unavailable(self) -> Option<&'static str> {
+        match self.refresh_mode() {
+            "compact" => None,
+            "handoff" if self.clear_input().is_none() => None,
+            "handoff" => Some(
+                "Refresh Context is unavailable because Airship cannot verify where new input will go after clearing this conversation.",
+            ),
+            _ => Some("This runtime does not support Refresh Context."),
+        }
+    }
+
+    pub fn refresh_input(self, text: &str) -> String {
+        match self {
+            Self::Antigravity => String::new(),
+            Self::Claude => text.into(),
+            Self::Codex => "/compact".into(),
+        }
+    }
+
     pub fn endpoint_spec(self) -> Option<&'static providers::EndpointSpec> {
         match self {
             Self::Antigravity => None,

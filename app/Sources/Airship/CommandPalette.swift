@@ -106,6 +106,8 @@ enum PaletteLayout {
             c.append(PaletteCommand(id: "models-\(host):\(name)", group: "Units", title: "Model — \(unit.visibleTitle)", subtitle: label, keywords: "effort model account", searchOnly: true, key: Shortcuts.key(.modelContext)) { s.showModelPicker(host, unit) })
             if unit.caps?.refresh == true {
                 c.append(PaletteCommand(id: "refresh-\(host):\(name)", group: "Units", title: "Refresh context — \(unit.visibleTitle)", subtitle: label, keywords: "handoff clear", searchOnly: true, key: Shortcuts.key(.refreshContext)) { s.perform(["refresh", unit.commandTarget], host: host) })
+            }
+            if unit.caps?.canToggleAuto == true {
                 c.append(PaletteCommand(id: "auto-\(host):\(name)", group: "Units", title: "Auto nudges \(unit.auto == true ? "off" : "on") — \(unit.visibleTitle)", subtitle: label, searchOnly: true, key: Shortcuts.key(.autoNudges)) { s.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
             }
             if s.movesEnabled, unit.isDraggable, let to = s.hosts.first(where: { $0 != host }) {

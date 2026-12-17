@@ -79,7 +79,8 @@ import AppKit
         case .closeToHistory: return !terminalDetail && (listLive || (chatLive(s) && !st.fieldFocused)) && s.sheet == nil && currentUnit(s) != nil
         case .rename: return s.sheet == nil && !s.settingsOpen && currentUnit(s) != nil
         case .sendMessage, .restart, .copyName, .modelContext: return listLive && s.sheet == nil && currentUnit(s) != nil
-        case .refreshContext, .autoNudges: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.refresh == true
+        case .autoNudges: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.canToggleAuto == true
+        case .refreshContext: return listLive && s.sheet == nil && currentUnit(s)?.1.caps?.refresh == true
         case .move: return s.movesEnabled && listLive && s.sheet == nil && currentUnit(s)?.1.isDraggable == true && s.hosts.count > 1
         case .removeHost: return listLive && s.sheet == nil && currentHost(s).map { h in s.inventory.first { $0.id == h }?.isLocal != true } == true
         case .permissions, .hostModels, .doctor, .reap, .evacuate: return listLive && s.sheet == nil && currentHost(s) != nil
@@ -248,7 +249,7 @@ import AppKit
             else if let (h, u) = currentUnit(s) { st.selection = .unit(host: h, name: u.displayName); st.detailsRequest = .unit(host: h, name: u.displayName) }
         case .modelContext: if let (h, u) = currentUnit(s) { s.showModelPicker(h, u) }
         case .refreshContext: if let (h, u) = currentUnit(s), u.caps?.refresh == true { s.perform(["refresh", u.commandTarget], host: h) }
-        case .autoNudges: if let (h, u) = currentUnit(s), u.caps?.refresh == true { s.perform(["auto", u.commandTarget, u.auto == true ? "off" : "on"], host: h) }
+        case .autoNudges: if let (h, u) = currentUnit(s), u.caps?.canToggleAuto == true { s.perform(["auto", u.commandTarget, u.auto == true ? "off" : "on"], host: h) }
         case .restart: if let (h, u) = currentUnit(s) { s.perform(["restart", u.commandTarget], host: h) }
         case .rename: if let (h, u) = currentUnit(s) { s.sheet = .rename(h, u) }
         case .move: if let (h, u) = currentUnit(s), let to = s.hosts.first(where: { $0 != h }) { s.sheet = .move(PendingMove(source: MoveSource(host: h, name: u.displayName, unitID: u.unit_id), to: to)) }

@@ -244,7 +244,10 @@ struct HostStatus: Codable, Equatable {
     var error: BriefError?
 }
 
-struct UnitCaps: Codable, Equatable { var refresh: Bool?; var inbox: Bool?; var restart: Bool?; var oneshot: Bool? }
+struct UnitCaps: Codable, Equatable {
+    var refresh, auto, inbox, restart, oneshot: Bool?
+    var canToggleAuto: Bool { auto ?? refresh ?? false }
+}
 
 struct UnitPermissions: Codable, Equatable {
     var mode: String?
@@ -330,6 +333,7 @@ struct Unit: Codable, Equatable, Identifiable {
     var kind: String?
     var result: JSONValue?
     var caps: UnitCaps?
+    var caps_reason: String?
     var runtime: String?
     var server: String?
     var target: String?

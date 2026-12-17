@@ -87,6 +87,7 @@ struct MobileChecks {
         await run("scoped host refresh, partial errors and diagnostics", InspectionTests().testHost)
         await run("bound lane results and limited output", InspectionTests().testLane)
         await run("context permissions, cooldown and stale reviews", ContextControlTests().testGuards)
+        await run("independent unit refresh and nudge capabilities", ContextControlTests().testUnitCapabilities)
         await run("exact refresh and nudge requests", ContextControlTests().testRequests)
         await run("context refusals and uncertain delivery", ContextControlTests().testOutcomes)
         await run("late context receipt on a replacement launch", ContextControlTests().testLate)

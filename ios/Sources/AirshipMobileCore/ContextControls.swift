@@ -74,7 +74,8 @@ extension MobileStore {
         let target = source.target
         guard isSelected(source, owner: owner), let unit = unit(target), unit.displayName == target.unit,
               isLive(target), (host(target.host)?.stale_s ?? 0) <= 0 else { return "Refresh the session status first." }
-        guard source.supportsGuard, unit.process_kind == "session", unit.caps?.refresh == true else {
+        let supported = action == .refresh ? unit.caps?.refresh : (unit.caps?.auto ?? unit.caps?.refresh)
+        guard source.supportsGuard, unit.process_kind == "session", supported == true else {
             return unit.caps_reason ?? "This session does not support context changes."
         }
         guard capabilities.contains(action == .refresh ? .refresh : .auto) else { return "Disabled on the controller." }
