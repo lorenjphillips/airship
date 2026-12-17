@@ -465,6 +465,7 @@ pub enum Request {
     PendingUnits,
     WorkUnits,
     Receipts {
+        native_ids: Vec<String>,
         unit: String,
         session: String,
     },

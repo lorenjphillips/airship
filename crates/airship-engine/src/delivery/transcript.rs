@@ -1,4 +1,5 @@
 mod cursor;
+mod projection;
 
 use crate::{
     operations::hash,
@@ -42,6 +43,7 @@ pub struct Snapshot {
     pub before: Option<String>,
     pub cursor: Option<String>,
     pub reset: bool,
+    pending: Vec<(u64, String)>,
     full: bool,
 }
 
@@ -283,6 +285,7 @@ fn read_once(
             before: None,
             cursor: None,
             reset: false,
+            pending: Vec::new(),
             full: false,
         });
     }
@@ -303,6 +306,7 @@ fn read_once(
     );
     let length = metadata.len();
     let mut previous = None;
+    let mut pending = Vec::new();
     let position = |offset: u64| format!("{PREFIX}.{scope}.{offset}");
     let mut reset = false;
     let (result, before, full) = match window {
@@ -344,6 +348,7 @@ fn read_once(
         }
         Window::After(token, count) | Window::Follow(token, count) => {
             let batch = matches!(window, Window::Follow(..)).then_some(count.max(1));
+            let (token, offsets) = projection::split(token);
             previous = cursor::validate(&file, &metadata, &scope, token)?;
             let delta = match &previous {
                 Some(cursor) => Some(scan(
@@ -362,7 +367,10 @@ fn read_once(
                 None => None,
             };
             match delta.filter(|result| batch.is_some() || result.events.len() <= count.max(1)) {
-                Some(result) => (result, None, false),
+                Some(result) => {
+                    pending = offsets;
+                    (result, None, false)
+                }
                 None => {
                     previous = None;
                     reset = true;
@@ -404,6 +412,7 @@ fn read_once(
     }
     Ok(Snapshot {
         cursor,
+        pending,
         before: before.map(position),
         source: source(result.end),
         events: result.events,

@@ -585,3 +585,5 @@ fn a_reading_stays_with_the_account_that_reported_it() -> Result<()> {
     assert_eq!(usage::accounts(&fixture.database)?, json!({}));
     Ok(())
 }
+
+mod attachments;

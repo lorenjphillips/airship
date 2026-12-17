@@ -1,0 +1,148 @@
+use super::{File, MetadataExt, Range, Result, Snapshot, Value, json, scan};
+use crate::{
+    delivery::{NativeReceipt, Source, attachments::REFERENCES},
+    runtimes::ReadAdapter,
+};
+
+const MAX_PENDING: usize = 32;
+
+pub(super) fn split(token: &str) -> (&str, Vec<(u64, String)>) {
+    let Some((base, suffix)) = token.split_once('~') else {
+        return (token, Vec::new());
+    };
+    let offsets = suffix
+        .split(',')
+        .take(MAX_PENDING + 1)
+        .map(|pair| {
+            let (offset, id) = pair.split_once(':')?;
+            if id.len() != 32 || !id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return None;
+            }
+            Some((offset.parse().ok()?, id.to_owned()))
+        })
+        .collect::<Option<Vec<_>>>();
+    match offsets {
+        Some(offsets) if offsets.len() <= MAX_PENDING => (base, offsets),
+        _ => (token, Vec::new()),
+    }
+}
+
+impl NativeReceipt {
+    pub(crate) fn project(&self, event: &mut Value, source: &Source) -> bool {
+        if event["kind"] != "user"
+            || self.source.as_ref() != Some(source)
+            || event["id"] != self.native_id
+            || event["ts"].as_f64() != Some(self.ts)
+            || event["text"].as_str()
+                != Some(self.display_text.as_deref().unwrap_or(&self.attempt.text))
+        {
+            return false;
+        }
+        event["text"] = json!(self.attempt.original);
+        event["attachments"] = json!(self.attempt.attachments);
+        true
+    }
+}
+
+impl Snapshot {
+    pub fn receipt_ids(&self) -> Vec<String> {
+        self.pending
+            .iter()
+            .map(|(_, id)| id.clone())
+            .chain(
+                self.events
+                    .iter()
+                    .filter(|event| event["kind"] == "user")
+                    .filter_map(|event| event["id"].as_str().map(str::to_owned)),
+            )
+            .collect()
+    }
+
+    pub fn project_receipts(
+        mut self,
+        adapter: ReadAdapter,
+        session: &str,
+        receipts: &[NativeReceipt],
+    ) -> Result<Self> {
+        let mut source = self.source.clone();
+        let mut updates = Vec::new();
+        for receipt in receipts {
+            let Some(native) = &receipt.source else {
+                continue;
+            };
+            source.offset = native.offset;
+            if native != &source
+                || !self
+                    .pending
+                    .iter()
+                    .any(|(offset, id)| *offset == native.offset && id == &receipt.native_id)
+                || native.offset >= self.source.offset
+                || self.offsets.contains_key(&receipt.native_id)
+            {
+                continue;
+            }
+            let file = File::open(&source.path)?;
+            let metadata = file.metadata()?;
+            if metadata.dev() != source.device || metadata.ino() != source.inode {
+                return Err(crate::storage::Error::RevisionChanged);
+            }
+            let mut parser = adapter.index_parser(session, Vec::new());
+            let row = scan(
+                &file,
+                session,
+                Range {
+                    start: native.offset,
+                    emit: native.offset,
+                    limit: u64::MAX,
+                    stop: native.offset + 1,
+                    only: Some(&receipt.native_id),
+                    batch: None,
+                },
+                move |record: &Value, offset| parser.feed(record, offset).0,
+            )?;
+            if row.offsets.get(&receipt.native_id) == Some(&native.offset)
+                && let Some(mut event) = row.events.into_iter().next()
+                && receipt.project(&mut event, &source)
+            {
+                updates.push(event);
+                self.pending.retain(|(_, id)| id != &receipt.native_id);
+            }
+        }
+        for event in &mut self.events {
+            if event["kind"] != "user" {
+                continue;
+            }
+            let Some((id, offset)) = event["id"]
+                .as_str()
+                .and_then(|id| self.offsets.get_key_value(id))
+            else {
+                continue;
+            };
+            source.offset = *offset;
+            if !receipts
+                .iter()
+                .any(|receipt| receipt.project(event, &source))
+                && event["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains(REFERENCES))
+            {
+                self.pending.push((*offset, id.clone()));
+            }
+        }
+        self.events.splice(..0, updates);
+        if let Some(cursor) = &mut self.cursor
+            && !self.pending.is_empty()
+        {
+            let start = self.pending.len().saturating_sub(MAX_PENDING);
+            cursor.push('~');
+            cursor.push_str(
+                &self.pending[start..]
+                    .iter()
+                    .map(|(offset, id)| format!("{offset}:{id}"))
+                    .collect::<Vec<_>>()
+                    .join(","),
+            );
+        }
+        Ok(self)
+    }
+}

@@ -179,10 +179,12 @@ pub async fn dispatch(
             value["reason"] = json!("transcript_missing");
             return Ok((value, None));
         };
-        if snapshot.events.iter().any(|event| event["kind"] == "user") {
+        let native_ids = snapshot.receipt_ids();
+        if !native_ids.is_empty() {
             let Reply::Receipts(receipts) = request(
                 service,
                 Request::Receipts {
+                    native_ids,
                     unit: unit.id.clone(),
                     session: session.clone(),
                 },
@@ -191,30 +193,13 @@ pub async fn dispatch(
             else {
                 return Err(error("internal", "attachment receipt reply"));
             };
-            for event in &mut snapshot.events {
-                if event["kind"] != "user" {
-                    continue;
-                }
-                if let Some(receipt) = receipts.iter().find(|receipt| {
-                    receipt.source.as_ref().is_some_and(|source| {
-                        source.path == snapshot.source.path
-                            && source.device == snapshot.source.device
-                            && source.inode == snapshot.source.inode
-                            && snapshot.offsets.get(&receipt.native_id) == Some(&source.offset)
-                    }) && event["id"] == receipt.native_id
-                        && event["text"].as_str()
-                            == Some(
-                                receipt
-                                    .display_text
-                                    .as_deref()
-                                    .unwrap_or(&receipt.attempt.text),
-                            )
-                        && event["ts"].as_f64() == Some(receipt.ts)
-                }) {
-                    event["text"] = json!(receipt.attempt.original);
-                    event["attachments"] = json!(receipt.attempt.attachments);
-                }
-            }
+            let session = session.clone();
+            snapshot = tokio::task::spawn_blocking(move || {
+                snapshot.project_receipts(adapter, &session, &receipts)
+            })
+            .await
+            .map_err(|_| error("internal", "transcript projection failed"))?
+            .map_err(storage_error)?;
         }
         let mut result = base;
         if let Some(fields) = snapshot.page().as_object() {

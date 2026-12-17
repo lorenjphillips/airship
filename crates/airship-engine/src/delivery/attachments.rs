@@ -249,12 +249,15 @@ pub fn snapshots(
     File::open(&uploads)?.sync_all()?;
     Ok(result)
 }
+pub(super) const REFERENCES: &str = "Attached files (host references; use native file tools):";
+
 pub fn native_text(original: &str, attachments: &[Attachment]) -> String {
     if attachments.is_empty() {
         return original.into();
     }
     let mut text = original.to_owned();
-    text.push_str(" Attached files (host references; use native file tools):");
+    text.push(' ');
+    text.push_str(REFERENCES);
     for attachment in attachments {
         text.push_str(&format!(" {}: {}", attachment.name, attachment.host_path));
         if let (Some(start), Some(end)) = (attachment.line_start, attachment.line_end) {

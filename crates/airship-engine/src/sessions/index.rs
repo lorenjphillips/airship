@@ -169,7 +169,22 @@ fn stamp(metadata: &std::fs::Metadata) -> String {
     )
 }
 
+fn receipt_revisions(authority: &Connection) -> Result<BTreeMap<String, String>> {
+    let mut revisions = BTreeMap::new();
+    if has_receipts(authority)? {
+        let mut statement = authority.prepare(
+            "SELECT session,attempt FROM delivery_receipts ORDER BY rowid DESC LIMIT 200",
+        )?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            revisions.entry(row.get(0)?).or_insert(row.get(1)?);
+        }
+    }
+    Ok(revisions)
+}
+
 pub(super) fn prepare(
+    authority: &Connection,
     index: &mut Connection,
     references: &[Reference],
     warnings: &mut Vec<Value>,
@@ -177,6 +192,7 @@ pub(super) fn prepare(
     start: usize,
 ) -> Result<usize> {
     let mut seen: BTreeSet<_> = references[..start].iter().map(Reference::key).collect();
+    let revisions = receipt_revisions(authority)?;
     let mut prepared = start;
     for reference in &references[start..] {
         if Instant::now() >= deadline {
@@ -239,7 +255,11 @@ pub(super) fn prepare(
             );
             continue;
         }
-        let signature = stamp(&metadata);
+        let mut signature = stamp(&metadata);
+        if let Some(attempt) = revisions.get(&reference.session) {
+            signature.push('|');
+            signature.push_str(attempt);
+        }
         let previous: Option<(String, String)> = index
             .query_row(
                 "SELECT path,stamp FROM sources WHERE id=?1",
@@ -337,7 +357,10 @@ pub(super) fn ingest(
             }
         };
         let metadata = file.metadata()?;
-        if !metadata.is_file() || stamp(&metadata) != signature {
+        let file_stamp = signature
+            .split_once('|')
+            .map_or(signature.as_str(), |(stamp, _)| stamp);
+        if !metadata.is_file() || stamp(&metadata) != file_stamp {
             warn(
                 warnings,
                 &reference.runtime,
@@ -345,6 +368,7 @@ pub(super) fn ingest(
                 "transcript_changed_retry",
             );
             prepare(
+                authority,
                 index,
                 std::slice::from_ref(reference),
                 warnings,
@@ -428,20 +452,16 @@ pub(super) fn ingest(
             }
             for event in events {
                 let mut event = serde_json::to_value(event)?;
-                if event["kind"] == "user"
-                    && let Some(receipt) = receipts.iter().find(|receipt| {
-                        receipt.source.as_ref().is_some_and(|source| {
-                            source.path == path
-                                && source.device == metadata.dev()
-                                && source.inode == metadata.ino()
-                                && source.offset == start
-                        }) && event["id"] == receipt.native_id
-                            && event["text"] == receipt.attempt.text
-                            && event["ts"].as_f64() == Some(receipt.ts)
-                    })
-                {
-                    event["text"] = json!(receipt.attempt.original);
-                    event["attachments"] = json!(receipt.attempt.attachments);
+                if event["kind"] == "user" && !receipts.is_empty() {
+                    let source = crate::delivery::Source {
+                        path: path.clone(),
+                        device: metadata.dev(),
+                        inode: metadata.ino(),
+                        offset: start,
+                    };
+                    receipts
+                        .iter()
+                        .any(|receipt| receipt.project(&mut event, &source));
                 }
                 let payload = serde_json::to_string(&event)?;
                 let old: Option<(String,u64)> = transaction.query_row("SELECT payload,position FROM versions WHERE source=?1 AND id=?2 AND dead IS NULL",params![key,event["id"].as_str()],|row|Ok((row.get(0)?,unsigned(row,1)?))).optional()?;
@@ -484,7 +504,7 @@ pub(super) fn ingest(
                 break;
             }
         }
-        if stamp(&reader.get_ref().get_ref().metadata()?) != signature {
+        if stamp(&reader.get_ref().get_ref().metadata()?) != file_stamp {
             return Err(Error::RevisionChanged);
         }
         transaction.execute(
@@ -554,8 +574,7 @@ fn receipts(
     connection: &Connection,
     reference: &Reference,
 ) -> Result<Vec<crate::delivery::NativeReceipt>> {
-    let exists: bool = connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delivery_receipts')",[],|row|row.get(0))?;
-    if !exists {
+    if !has_receipts(connection)? {
         return Ok(Vec::new());
     }
     let mut statement = connection.prepare("SELECT payload FROM delivery_receipts WHERE session=?1 AND unit IN (SELECT unit FROM retained_sessions WHERE runtime=?2 AND session=?1) ORDER BY rowid DESC LIMIT 200")?;
@@ -572,4 +591,8 @@ fn receipts(
         receipts.push(serde_json::from_str(&payload)?);
     }
     Ok(receipts)
+}
+
+fn has_receipts(connection: &Connection) -> Result<bool> {
+    Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='delivery_receipts')",[],|row|row.get(0))?)
 }
