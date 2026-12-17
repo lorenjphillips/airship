@@ -31,7 +31,7 @@
   },
   {
     "id": "codex/exec/denied-command",
-    "line": "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"make test\",\"status\":\"denied\",\"exit_code\":null,\"aggregated_output\":\"permission denied, sandbox denied, rejected by approval\"}}",
+    "line": "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"make test\",\"status\":\"declined\",\"exit_code\":null,\"aggregated_output\":\"permission denied, sandbox denied, rejected by approval\"}}",
     "expected": {
       "session_id": null,
       "kind": "denied",

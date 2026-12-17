@@ -100,7 +100,7 @@ impl Runtime for Codex {
             && item["exit_code"].is_null()
             && matches!(
                 item["status"].as_str(),
-                Some("denied" | "rejected" | "blocked" | "not_executed")
+                Some("declined" | "denied" | "rejected" | "blocked" | "not_executed")
             )
         {
             let denial = serde_json::json!({
