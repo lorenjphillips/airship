@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS delivery_jobs(operation TEXT PRIMARY KEY REFERENCES o
 CREATE TABLE IF NOT EXISTS delivery_attempts(id TEXT PRIMARY KEY,unit TEXT NOT NULL REFERENCES units(id),launch TEXT NOT NULL REFERENCES unit_launches(id),payload TEXT NOT NULL,confirmed INTEGER NOT NULL DEFAULT 0,created_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS delivery_receipt_owners(unit TEXT PRIMARY KEY REFERENCES units(id),attempt TEXT NOT NULL REFERENCES delivery_attempts(id),submit_seen INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS delivery_native_receipts(unit TEXT NOT NULL,session TEXT NOT NULL,native_id TEXT NOT NULL,attempt TEXT NOT NULL REFERENCES delivery_attempts(id),PRIMARY KEY(unit,session,native_id));
+CREATE INDEX IF NOT EXISTS delivery_native_session ON delivery_native_receipts(unit,session);
 CREATE VIEW IF NOT EXISTS delivery_pending_attempts AS SELECT a.rowid AS position,a.* FROM delivery_attempts a WHERE a.confirmed=0 AND coalesce(json_extract(a.payload,'$.input_stage'),'')<>'not_attempted' AND (json_extract(a.payload,'$.message') IS NULL OR EXISTS(SELECT 1 FROM delivery_queues q,json_each(q.payload,'$.messages') m WHERE q.unit=a.unit AND json_extract(m.value,'$.id')=json_extract(a.payload,'$.message') AND json_extract(m.value,'$.status') IN ('delivering','delivery_unknown')));
 CREATE INDEX IF NOT EXISTS delivery_attempt_unit ON delivery_attempts(unit,created_at,id);
 CREATE TABLE IF NOT EXISTS delivery_links(decision TEXT PRIMARY KEY REFERENCES decisions(id),attempt TEXT NOT NULL REFERENCES delivery_attempts(id));

@@ -50,25 +50,49 @@ pub struct Tokens {
 }
 
 impl ReadAdapter {
-    pub fn read_chat(
+    pub fn read_chat<'a>(
         self,
         path: &Path,
         session: &str,
-        window: crate::delivery::transcript::Window,
+        window: crate::delivery::transcript::Window<'a>,
         authority: Option<(&crate::paths::Paths, &str)>,
     ) -> crate::storage::Result<crate::delivery::transcript::Snapshot> {
         if matches!(self, Self::Antigravity) {
             return Err(crate::storage::Error::DeliveryCode("unsupported"));
         }
-        crate::delivery::transcript::read(path, session, window, |source| {
+        use crate::delivery::{store::SubmittedInput, transcript::Window};
+        let pending = std::rc::Rc::new(std::cell::Cell::new(None));
+        let resume = |token: &'a str| -> crate::storage::Result<&'a str> {
+            let Some((cursor, revision)) = token.rsplit_once(".receipts-") else {
+                return Ok(token);
+            };
+            if let Some((paths, unit)) = authority {
+                let current = SubmittedInput::current(paths, unit, session)?;
+                if revision.parse() == Ok(current) {
+                    pending.set(Some(current));
+                    return Ok(cursor);
+                }
+            }
+            Ok("")
+        };
+        let window = match window {
+            Window::Follow(token, count) => Window::Follow(resume(token)?, count),
+            Window::After(token, count) => Window::After(resume(token)?, count),
+            other => other,
+        };
+        let mut snapshot = crate::delivery::transcript::read(path, session, window, |source| {
             let mut submitted = authority.map(|(paths, unit)| {
-                crate::delivery::store::SubmittedInput::new(paths, unit, session, source)
+                SubmittedInput::new(paths, unit, session, source, pending.clone())
             });
             let mut parser = self.index_parser(session, Vec::new());
             Box::new(move |record, offset| {
                 Ok(parser.feed_chat(record, offset, submitted.as_mut())?.0)
             })
-        })
+        })?;
+        if let (Some(cursor), Some(revision)) = (&mut snapshot.cursor, pending.get()) {
+            cursor.push_str(&format!(".receipts-{revision}"));
+        }
+        Ok(snapshot)
     }
 
     pub(crate) fn transcript_revision(self) -> &'static str {

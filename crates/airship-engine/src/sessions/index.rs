@@ -156,8 +156,13 @@ pub(super) fn warn(warnings: &mut Vec<Value>, runtime: &str, session: &str, reas
         warnings.push(json!(format!("{runtime}/{session}: {reason}")));
     }
 }
-fn stamp(adapter: ReadAdapter, metadata: &std::fs::Metadata) -> String {
-    format!(
+fn stamp(
+    authority: &Connection,
+    reference: &Reference,
+    adapter: ReadAdapter,
+    metadata: &std::fs::Metadata,
+) -> Result<String> {
+    let mut stamp = format!(
         "{}{}:{}:{}:{}:{}:{}:{}",
         adapter.transcript_revision(),
         metadata.dev(),
@@ -167,10 +172,29 @@ fn stamp(adapter: ReadAdapter, metadata: &std::fs::Metadata) -> String {
         metadata.mtime_nsec(),
         metadata.ctime(),
         metadata.ctime_nsec()
-    )
+    );
+    if !adapter.transcript_revision().is_empty()
+        && authority.table_exists(None, "delivery_native_receipts")?
+    {
+        let mut statement = authority.prepare_cached(
+            "SELECT owner.unit,(SELECT max(r.rowid) FROM delivery_native_receipts r
+                                WHERE r.unit=owner.unit AND r.session=?1)
+             FROM (SELECT DISTINCT unit FROM retained_sessions WHERE runtime=?2 AND session=?1) owner
+             ORDER BY owner.unit")?;
+        let mut rows = statement.query(params![reference.session, reference.runtime])?;
+        let mut revisions = String::new();
+        while let Some(row) = rows.next()? {
+            if let Some(revision) = row.get::<_, Option<i64>>(1)? {
+                revisions.push_str(&format!("{}:{revision};", row.get::<_, String>(0)?));
+            }
+        }
+        stamp.push_str(&hash(revisions.as_bytes()));
+    }
+    Ok(stamp)
 }
 
 pub(super) fn prepare(
+    authority: &Connection,
     index: &mut Connection,
     references: &[Reference],
     warnings: &mut Vec<Value>,
@@ -240,7 +264,7 @@ pub(super) fn prepare(
             );
             continue;
         }
-        let signature = stamp(adapter, &metadata);
+        let signature = stamp(authority, reference, adapter, &metadata)?;
         let previous: Option<(String, String)> = index
             .query_row(
                 "SELECT path,stamp FROM sources WHERE id=?1",
@@ -338,7 +362,7 @@ pub(super) fn ingest(
             }
         };
         let metadata = file.metadata()?;
-        if !metadata.is_file() || stamp(adapter, &metadata) != signature {
+        if !metadata.is_file() || stamp(authority, reference, adapter, &metadata)? != signature {
             warn(
                 warnings,
                 &reference.runtime,
@@ -346,6 +370,7 @@ pub(super) fn ingest(
                 "transcript_changed_retry",
             );
             prepare(
+                authority,
                 index,
                 std::slice::from_ref(reference),
                 warnings,
@@ -378,7 +403,7 @@ pub(super) fn ingest(
         let receipts = receipts(authority, reference)?;
         let mut submitted = crate::delivery::store::SubmittedInput::retained(
             authority,
-            &reference.unit,
+            &reference.runtime,
             &reference.session,
             crate::delivery::Source {
                 path: path.clone(),
@@ -496,7 +521,13 @@ pub(super) fn ingest(
                 break;
             }
         }
-        if stamp(adapter, &reader.get_ref().get_ref().metadata()?) != signature {
+        if stamp(
+            authority,
+            reference,
+            adapter,
+            &reader.get_ref().get_ref().metadata()?,
+        )? != signature
+        {
             return Err(Error::RevisionChanged);
         }
         transaction.execute(

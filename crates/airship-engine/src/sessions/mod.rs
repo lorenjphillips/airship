@@ -31,6 +31,7 @@ END;
 CREATE TRIGGER IF NOT EXISTS retained_account_usage_forget AFTER DELETE ON retained_sessions WHEN NOT EXISTS(SELECT 1 FROM retained_sessions WHERE unit=OLD.unit AND runtime=OLD.runtime) BEGIN
  DELETE FROM retained_account_usage WHERE unit=OLD.unit AND runtime=OLD.runtime;
 END;
+CREATE INDEX IF NOT EXISTS retained_session_owners ON retained_sessions(runtime,session,unit);
 CREATE INDEX IF NOT EXISTS retained_session_lookup ON retained_sessions(name,runtime,session);
 CREATE TRIGGER IF NOT EXISTS retain_session_insert AFTER INSERT ON units WHEN NEW.session_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM retained_session_purges WHERE unit=NEW.id AND launch=NEW.launch_id) BEGIN
  INSERT OR IGNORE INTO retained_sessions(unit,launch,runtime,session,name,host,cwd,env,started,observed,ended) VALUES(NEW.id,NEW.launch_id,json_extract(NEW.spec,'$.runtime'),NEW.session_id,NEW.name,NEW.host,json_extract(NEW.spec,'$.cwd'),coalesce(json_extract(NEW.spec,'$.launch.env'),'{}'),NEW.started,NEW.started,NEW.closed);

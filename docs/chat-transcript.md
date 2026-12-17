@@ -70,4 +70,6 @@ History keeps only image descriptors. Inline base64 sizes count decoded bytes, e
 
 Chat preserves literal `<system-reminder>` spans, including a whole message made of markup, when a confirmed native receipt matches the unit, session and event ID. Both current and retained reads check the transcript file identity, the submission's starting offset and the complete message using the delivery attempt's receipt rule. The check happens before filtering and paging so a markup-only message keeps its original event ID. Runtime metadata and unverified reminders continue through the usual notice and reminder filters.
 
-The retained index refreshes older Claude projections on the next read. Verification uses the durable delivery record independently of the bounded attachment cache.
+When a reminder has no receipt, the follow cursor records the latest receipt revision for that unit and session. A new confirmation in that scope resets the next follow or after read to a fresh tail, even if the file is unchanged. This can also refresh the tail when a different message in the same session is confirmed.
+
+The retained index shares each runtime and session across units. It checks matching receipts from all retained owners and refreshes the projection when their receipt revisions change. The source and message checks still apply to each candidate. Verification uses the durable delivery record independently of the bounded attachment cache.
