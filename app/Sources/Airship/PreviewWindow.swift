@@ -133,7 +133,7 @@ import AppKit
                     if let target = s.terminal { s.chat.observeQueue(previewQueue, target: target) }; s.chat.draft = "Then review the remaining changes."
                 } else if state == "interrupt-landed" {
                     if let t = s.terminal, let i = s.frames[t.host]?.units?.firstIndex(where: { $0.displayName == t.target }) { s.frames[t.host]?.units?[i].activity = "idle" }
-                    s.chat.interruptNotice = "Turn interrupted"
+                    s.chat.history.apply([TranscriptEvent(id: "interrupted", kind: "notice", text: "Turn interrupted.")])
                 } else if state == "interrupt-failed" {
                     let failure = Envelope.local("interrupt_timeout", "The unit is still working", hint: "Open Terminal to check the current turn, then retry Interrupt.")
                     s.chat.interruptFailure = failure

@@ -534,6 +534,14 @@ pub fn discovery(
             }
         }
     }
+    for row in commands.values_mut() {
+        if let Some(invocation) = row["invocation"].as_str()
+            && adapter.input_control(invocation).is_err()
+        {
+            row["behavior"] = json!("unsupported");
+            row["description"] = json!("Open Terminal and enter this session command manually.");
+        }
+    }
     Ok(
         json!({"commands":commands.into_values().collect::<Vec<_>>(),"mid_message":false,"discovery":"native metadata"}),
     )

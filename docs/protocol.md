@@ -701,8 +701,12 @@ Airship service after upgrading so private execution permits use the matching IP
 Clients read `unit-commands <target> --json` on demand. The `unit-commands` schema describes
 names, hints, sources, groups, behavior and native invocations. Replace only the completed slash
 command prefix with `invocation`, retaining the argument suffix exactly, before ordinary `send`.
-For `terminal` commands, switch to Terminal and call `send --draft --text` through the same ready
-gate. The user submits in the TUI. Never submit a second Return to confirm a picker command.
+Discovery marks native session changes rejected by Send as `unsupported`. Chat leaves the draft
+intact and displays instructions for manual entry in Terminal. For `terminal` commands, call
+`send --draft --text` through the same ready gate. Switch to Terminal only after confirmed
+placement in the still-selected conversation. A rejected placement restores the original draft
+if the composer is still empty. The user submits in the TUI. Never submit a second Return to
+confirm a picker command.
 
 For a screen permission prompt, Chat requires a complete command and confirmation question
 directly above the active menu. A Shell or Bash command heading or a compact `Run …` request
@@ -737,6 +741,9 @@ text for that target, including when completion arrives after switching units.
 for the same live session to leave working. Unsupported: `interrupt_unsupported` (refused).
 Unsettled: `interrupt_timeout` (not_ready); moves and refreshes refuse normally. No lifecycle
 change or transcript reset occurs. `unit.interrupt_supported` advertises the adapter capability.
+Chat shows either result as temporary feedback for the transcript revision at request time.
+Transcript updates retire that feedback even if they arrive before the command reply. Only the
+runtime supplies persistent interruption notices.
 
 A queued `send --queue` returns `{unit,result:"queued",message_id,status:"pending",revision,reason}`.
 `queue ls TARGET` and `unit.queue` return `{revision,messages}` (the command also includes `unit`).

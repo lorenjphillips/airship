@@ -8,7 +8,7 @@ import Foundation
         }
         let rows: [ComposerCommand] = [
             .init(name: "review-changes", description: "Review", argument_hint: "[path]", source: "project", group: "skill", invocation: "$review-changes"),
-            .init(name: "resume", description: "Resume", behavior: "terminal"),
+            .init(name: "resume", description: "Resume", behavior: "unsupported"),
             .init(name: "review", description: "Review current patch"),
             .init(name: "release", description: "Release notes", source: "user", group: "skill"),
         ]
@@ -29,7 +29,7 @@ import Foundation
         check(ComposerMatch.command("prose /review", in: rows) == nil, "no mid-message transformation")
         check(ComposerMatch.command("/review-other", in: rows) == nil, "no partial dispatch")
         check(ComposerMatch.nativeText("/unknown a", command: nil) == "/unknown a", "unknown command remains exact")
-        check(ComposerMatch.command("/resume", in: rows)?.behavior == "terminal", "terminal routing metadata")
+        check(ComposerMatch.command("/resume", in: rows)?.behavior == "unsupported", "session command is unavailable in Chat")
         let tolerant = try JSONDecoder().decode(ComposerCommand.self, from: Data(#"{"name":"test","unknown":true}"#.utf8))
         check(tolerant.behavior == "unsupported", "unknown behavior fails closed")
         check(tolerant.invocation == "/test", "missing native prefix defaults")
