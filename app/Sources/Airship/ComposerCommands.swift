@@ -11,6 +11,33 @@ import Observation
     private var identity = ""
     private var token = UUID()
     private var loadedAt = Date.distantPast
+    private struct TerminalHandoff {
+        let inputID: String
+        let binding: ConversationBinding
+        weak var store: AirshipStore?
+    }
+    private var terminalHandoff: TerminalHandoff?
+
+    func cancelHandoff() { terminalHandoff = nil }
+
+    func awaitPlacement(_ input: ConversationInput, store: AirshipStore) {
+        terminalHandoff = TerminalHandoff(inputID: input.id, binding: input.binding, store: store)
+    }
+
+    func checkTerminalHandoff(_ target: TermTarget, inputs: [ConversationInput], draftBinding: ConversationBinding, draftKey: String?) {
+        guard let pending = terminalHandoff else { return }
+        guard let input = inputs.first(where: { $0.id == pending.inputID }),
+              input.binding == pending.binding, draftBinding == pending.binding, input.draftKey == draftKey,
+              let store = pending.store, store.terminal?.id == target.id,
+              store.unitForDisplay(target)?.conversationBinding == pending.binding, store.historyHit == nil else {
+            terminalHandoff = nil
+            return
+        }
+        guard input.phase != .queued, !input.fenced else { return }
+        terminalHandoff = nil
+        if input.phase == .drafted { store.terminalModes[target.id] = true }
+    }
+
     static func identity(_ target: TermTarget, store: AirshipStore) -> String {
         let unit = store.unit(target.host, target.target)
         return "\(target.id)|\(unit?.runtime ?? "")|\(unit?.dir ?? "")"

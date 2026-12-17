@@ -87,8 +87,8 @@ rebinding within that conversation preserves rows. Restoration is synchronous in
 selection/status handling, before the follower restarts. Prepared rows, disclosure
 state, browse mode and the visible row anchor survive warm returns. Rebound pages
 retain browse mode when the saved anchor is still present. New conversation
-revisions and uncached threads start empty. A same-conversation empty refresh keeps
-known rows. Invalid or mismatched protocol records still follow the existing explicit
+revisions and uncached threads start empty. An unavailable transcript preserves
+known rows. A successful empty tail clears them when following the latest turn. Invalid or mismatched protocol records still follow the existing explicit
 recovery policy. Queue and send-policy data flow remains authoritative and unchanged.
 
 Local explorer scans and watcher setup run off the main actor. Up to 128 directory
@@ -99,7 +99,7 @@ late results with fresh scan tokens and refreshes those rows in place. An event
 during an in-flight scan queues one bounded follow-up scan. Remote hosts show an unavailable-folder message and
 never render local listings. A remote listing API is intentionally absent.
 
-`RenderStateHarness` covers cache identity, eviction, empty refreshes and transient
+`RenderStateHarness` covers cache identity, eviction, unavailable transcripts and transient
 activity. Display-only activity retains the last known state for one second of
 `unknown`, then expires; known transitions remain immediate. The existing working
 mark gains elapsed time based on the reported activity start (or first observation

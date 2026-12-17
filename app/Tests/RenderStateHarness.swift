@@ -10,8 +10,8 @@ import Observation
         store.openTerminal("box-a", "cached-0")
         let first = store.chat.history
         first.replace(TranscriptPage(session_id: "session-0", events: [TranscriptEvent(id: "first", kind: "assistant", text: "Cached first conversation")]))
-        first.reconcile(TranscriptPage(session_id: "session-0", events: []))
-        precondition(first.items.first?.id == "first", "empty refresh erased known rows")
+        first.reconcile(TranscriptPage(session_id: "session-0", events: [], reason: "transcript_missing"))
+        precondition(first.items.first?.id == "first", "unavailable transcript erased known rows")
         first.toggle("first"); first.browse(); first.scrollAnchor = "first"
         store.openTerminal("box-a", "cached-1")
         precondition(store.chat.history.items.isEmpty, "new thread inherited another thread's rows")

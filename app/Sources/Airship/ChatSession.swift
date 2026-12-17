@@ -96,6 +96,7 @@ import Observation
             persistDraft(); return
         }
         persistDraft(); restoringDraft = true
+        composerCommands.cancelHandoff()
         storageKeys[target.id] = nextKey; draftKey = nextKey
         draftBinding = binding
         draftTarget = target.id
@@ -193,7 +194,7 @@ import Observation
             ?? (draftTarget == target.id ? draftSession : nil) ?? ""
     }
 
-    func close() { interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
+    func close() { composerCommands.cancelHandoff(); interruptFeedback = nil; recovery.cancel(); persistDraft(); drafts.flush(); token = UUID(); dialogToken = UUID(); for task in reads.values { task.cancel() }; reads.removeAll(); stream?.stop(); stream = nil; followingIdentity = nil; loading = false; paging = false }
     func invalidateProjection() {
         close(); timeline.invalidate(retaining: contextSession == nil); transcriptSession = nil; currentProjection = nil
         find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil
@@ -492,15 +493,10 @@ import Observation
         let args = ["send", draftBinding.unitID ?? target.target, "--text", ComposerMatch.nativeText(draft, command: command)] + draftBinding.sendArguments
             + draftAttachments.flatMap(\.arguments) + (command?.behavior == "terminal" ? ["--draft"] : ["--queue"])
         let input = beginInput(target, text: draft, attachments: draftAttachments, command: args, store: store, draftPlacement: command?.behavior == "terminal")
-        let active = token
-        Task {
-            let completed = await submit(input, target: target, store: store)
-            guard input.placesDraft, completed.phase == .drafted, active == token,
-                  store.terminal?.id == target.id, draftKey == input.draftKey, draftBinding == input.binding,
-                  store.unitForDisplay(target)?.conversationBinding == input.binding,
-                  contextSession == nil, store.historyHit == nil else { return }
-            store.terminalModes[target.id] = true
+        if input.placesDraft {
+            composerCommands.awaitPlacement(input, store: store)
         }
+        Task { await submit(input, target: target, store: store) }
     }
 
     private func beginInput(_ target: TermTarget, text: String, attachments: [DraftAttachment], command: [String], store: AirshipStore, unit: Unit? = nil, consumesDraft: Bool = true, sourceScope: String? = nil, draftPlacement: Bool = false) -> ConversationInput {
@@ -662,6 +658,7 @@ import Observation
                 inputs[index].transcriptEvent = event.id; inputs[index].session = session
             }
         }
+        composerCommands.checkTerminalHandoff(target, inputs: inputs, draftBinding: draftBinding, draftKey: draftKey)
         if inputs.count > 100 { inputs = ConversationInput.retained(inputs) }
     }
     func inputLabel(_ input: ConversationInput) -> String {

@@ -207,6 +207,56 @@ import Foundation
         return (store, target)
     }
 
+    @MainActor private static func waitUntil(_ complete: () -> Bool, line: UInt = #line) async {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !complete() {
+            precondition(ContinuousClock.now < deadline, "Timed out waiting for mock completion", line: line)
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+    }
+
+    @MainActor static func testWaitForDelayedCompletion() async {
+        var done = false
+        Task {
+            try? await Task.sleep(for: .milliseconds(50))
+            done = true
+        }
+        await waitUntil { done }
+        precondition(done)
+    }
+
+    @MainActor static func testQueuedTerminalHandoff() async {
+        for switched in [false, true] {
+            let cli = MockCLI(fixtures: nil)
+            let (store, target) = await chatStore(cli)
+            defer { store.shutdown() }
+            let chat = store.chat
+            cli.useChatResponse("send", .success(.object(["result": .string("queued"), "message_id": .string("placement")])))
+            chat.draft = "/model saved"
+            chat.send(target, store: store)
+            await waitUntil { !chat.isSending(target) }
+            precondition(chat.inputs.last?.phase == .queued && !store.showsTerminal(target))
+            let pending = QueuedMessage(id: "placement", conversation_revision: 0, draft: true)
+            let other = QueuedMessage(id: "other", status: "delivered", draft: true)
+            chat.observeQueue(MessageQueue(revision: 1, messages: [pending, other]), target: target)
+            precondition(!store.showsTerminal(target))
+            if switched {
+                store.openTerminal("studio", "other")
+                store.openTerminal("studio", "worker")
+                await chat.open(target, store: store)
+            }
+            var delivered = pending
+            delivered.status = "delivered"
+            let snapshot = MessageQueue(revision: 2, messages: [delivered])
+            chat.observeQueue(snapshot, target: target)
+            precondition(chat.inputs.last?.phase == .drafted)
+            precondition(store.showsTerminal(target) == !switched)
+            store.terminalModes[target.id] = false
+            chat.observeQueue(snapshot, target: target)
+            precondition(!store.showsTerminal(target))
+        }
+    }
+
     @MainActor static func testTerminalHandoffRequiresConfirmedPlacement() async {
         for succeeds in [false, true] {
             let cli = MockCLI(fixtures: nil)
@@ -223,7 +273,7 @@ import Foundation
             chat.draft = "/model  saved"
             chat.send(target, store: store)
             precondition(!store.showsTerminal(target))
-            for _ in 0..<1000 where chat.isSending(target) { await Task.yield() }
+            await waitUntil { !chat.isSending(target) }
             let send = cli.calls.filter { $0.first == "send" }
             precondition(send.count == 1)
             precondition(send.first?.contains("--draft") == true)
@@ -243,7 +293,7 @@ import Foundation
             cli.useChatResponse("interrupt", .success(.object(["result": .string(native.isEmpty ? "not_working" : "interrupted")])))
             chat.history.apply([TranscriptEvent(id: "question", kind: "user", text: "Start")])
             chat.interrupt(target, store: store)
-            for _ in 0..<1000 where chat.interrupting { await Task.yield() }
+            await waitUntil { !chat.interrupting }
             precondition(chat.interruptNotice == (native.isEmpty ? "Turn already finished" : "Turn interrupted"))
             if !native.isEmpty {
                 let notice = TranscriptEvent(id: "native", kind: "notice", text: native)
@@ -268,12 +318,14 @@ import Foundation
         store.chat.interrupt(target, store: store)
         precondition(store.chat.interrupting)
         store.chat.history.apply([TranscriptEvent(id: "native", kind: "notice", text: "Turn interrupted.")])
-        for _ in 0..<1000 where store.chat.interrupting { await Task.yield() }
+        await waitUntil { !store.chat.interrupting }
         precondition(!store.chat.interrupting)
         precondition(store.chat.interruptNotice == nil)
     }
 
     @MainActor static func main() async throws {
+        await testWaitForDelayedCompletion()
+        await testQueuedTerminalHandoff()
         await testTerminalHandoffRequiresConfirmedPlacement()
         await testInterruptFeedbackExpiresWithTranscriptProgress()
         await testNativeNoticeBeforeInterruptResponseWins()
