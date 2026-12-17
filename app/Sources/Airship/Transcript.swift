@@ -339,8 +339,7 @@ final class Transcript: @unchecked Sendable {
                 switch parsed {
                 case .page(var page):
                     receivedPage = true; initialDeadline?.cancel(); initialDeadline = nil
-                    func prepare(_ events: [TranscriptEvent]) { page.events = prepareEvents(events) }
-                    prepare(page.events ?? [])
+                    page.events = page.events.map(prepareEvents)
                     lines.append(.page(page))
                 case .failure:
                     reportedFailure = true; stopped = true; self.generation += 1; teardown()

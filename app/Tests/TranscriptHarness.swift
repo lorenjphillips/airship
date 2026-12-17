@@ -112,6 +112,21 @@ final class PreparationHeartbeat: @unchecked Sendable {
         precondition(diff.payloadBytes == 7)
     }
 
+    @MainActor static func emptyReplacement() {
+        let history = ChatHistory()
+        let rows = (1...40).map { TranscriptEvent(id: "old-\($0)", kind: "assistant", text: "Reply") }
+        history.replace(TranscriptPage(session_id: "session", events: rows, before: "old-cursor"))
+        history.apply([])
+        history.reconcile(TranscriptPage(session_id: "session", events: [], reason: "transcript_missing"))
+        history.reconcile(TranscriptPage(session_id: "session"))
+        precondition(history.items.map(\.id) == rows.map(\.id) && history.before == "old-cursor")
+
+        history.reconcile(TranscriptPage(session_id: "session", events: []))
+        precondition(history.items.isEmpty && history.before == nil && history.session == "session")
+        history.apply([TranscriptEvent(id: "next", kind: "user", text: "Next turn")])
+        precondition(history.items.map(\.id) == ["next"])
+    }
+
     @MainActor static func browsingReconnect() {
         func rows(_ range: ClosedRange<Int>) -> [TranscriptEvent] {
             range.map { TranscriptEvent(id: "row-\($0)", kind: "assistant", text: "Reply \($0)") }
@@ -150,10 +165,16 @@ final class PreparationHeartbeat: @unchecked Sendable {
 
         history.replace(original)
         history.browse()
+        history.scrollAnchor = "row-8"
         history.reconcile(TranscriptPage(session_id: "session", events: []))
         history.apply(rows(42...42))
         history.follow()
         precondition(history.needsLatest && history.items.map(\.id) == rows(1...20).map(\.id))
+        history.resume()
+        history.reconcile(TranscriptPage(session_id: "session", events: []))
+        history.follow()
+        precondition(history.items.isEmpty && history.pending == 0 && !history.needsLatest)
+        precondition(history.scrollAnchor == nil && history.before == nil)
     }
 
     @MainActor static func opaqueCursors() async throws {
@@ -301,6 +322,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         ChatScrollHarness.run()
+        emptyReplacement()
         browsingReconnect()
         try await opaqueCursors()
         let script = dir.appendingPathComponent("airship"), pidFile = dir.appendingPathComponent("pid")
