@@ -1,3 +1,5 @@
+mod cursor;
+
 use crate::{
     operations::hash,
     runtimes::TranscriptEvent,
@@ -10,7 +12,7 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     os::unix::fs::MetadataExt,
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const PREFIX: &str = "t1";
@@ -23,6 +25,7 @@ const BUDGET: Duration = Duration::from_millis(1500);
 
 pub type Feed = Box<dyn FnMut(&Value, u64) -> Vec<TranscriptEvent>>;
 
+#[derive(Clone, Copy)]
 pub enum Window<'a> {
     Tail(usize),
     Before(&'a str, usize),
@@ -62,19 +65,6 @@ pub fn owns(cursor: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('.'))
 }
 
-fn parts<const N: usize>(cursor: &str, scope: &str) -> Option<[u64; N]> {
-    let rest = cursor
-        .strip_prefix(PREFIX)?
-        .strip_prefix('.')?
-        .strip_prefix(scope)?;
-    let mut values = [0; N];
-    let mut fields = rest.split('.').skip(1);
-    for value in &mut values {
-        *value = fields.next()?.parse().ok()?;
-    }
-    fields.next().is_none().then_some(values)
-}
-
 #[derive(Default)]
 struct Scan {
     events: Vec<Value>,
@@ -85,6 +75,7 @@ struct Scan {
     start: u64,
     end: u64,
     torn: bool,
+    partial: bool,
 }
 
 struct Range<'a> {
@@ -134,11 +125,13 @@ fn scan(
             reader.seek_relative(-1)?;
             reader.read_exact(&mut last)?;
             if skipped == 0 || last[0] != b'\n' {
+                result.partial = true;
                 break;
             }
             count += skipped;
         }
         if line.last() != Some(&b'\n') {
+            result.partial = true;
             break;
         }
         let start = offset;
@@ -253,6 +246,21 @@ pub fn read(
     window: Window,
     mut feed: impl FnMut() -> Feed,
 ) -> Result<Snapshot> {
+    match read_once(path, session, window, &mut feed, SystemTime::now()) {
+        Err(Error::RevisionChanged) => {
+            read_once(path, session, window, &mut feed, SystemTime::now())
+        }
+        result => result,
+    }
+}
+
+fn read_once(
+    path: &Path,
+    session: &str,
+    window: Window,
+    feed: &mut dyn FnMut() -> Feed,
+    started: SystemTime,
+) -> Result<Snapshot> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -294,17 +302,7 @@ pub fn read(
         .as_bytes(),
     );
     let length = metadata.len();
-    let cursor = |result: &Scan| {
-        let resume = result
-            .open
-            .values()
-            .copied()
-            .filter(|offset| offset.saturating_add(PENDING) >= result.end)
-            .min()
-            .unwrap_or(result.end)
-            .min(result.end);
-        Some(format!("{PREFIX}.{scope}.{}.{resume}", result.end))
-    };
+    let mut previous = None;
     let position = |offset: u64| format!("{PREFIX}.{scope}.{offset}");
     let mut reset = false;
     let (result, before, full) = match window {
@@ -327,7 +325,10 @@ pub fn read(
             (result, None, true)
         }
         Window::Before(token, count) => {
-            let [end] = parts::<1>(token, &scope).ok_or(Error::DeliveryCode("invalid_value"))?;
+            let end = token
+                .strip_prefix(&format!("{PREFIX}.{scope}."))
+                .and_then(|offset| offset.parse::<u64>().ok())
+                .ok_or(Error::DeliveryCode("invalid_value"))?;
             if count == 0 || end > length {
                 return Err(Error::DeliveryCode("invalid_value"));
             }
@@ -337,23 +338,22 @@ pub fn read(
                 end,
                 (end, end.saturating_add(SLACK)),
                 count,
-                &mut feed,
+                feed,
             )?;
             (result, before, false)
         }
         Window::After(token, count) | Window::Follow(token, count) => {
             let batch = matches!(window, Window::Follow(..)).then_some(count.max(1));
-            let delta = match parts::<2>(token, &scope).filter(|[emitted, resume]| {
-                resume <= emitted && *emitted <= length && length - emitted <= LARGEST / 2
-            }) {
-                Some([emitted, resume]) => Some(scan(
+            previous = cursor::validate(&file, &metadata, &scope, token)?;
+            let delta = match &previous {
+                Some(cursor) => Some(scan(
                     &file,
                     session,
                     Range {
-                        start: resume,
-                        emit: emitted,
+                        start: cursor.resume,
+                        emit: cursor.end,
                         limit: u64::MAX,
-                        stop: u64::MAX,
+                        stop: length,
                         only: None,
                         batch,
                     },
@@ -364,6 +364,7 @@ pub fn read(
             match delta.filter(|result| batch.is_some() || result.events.len() <= count.max(1)) {
                 Some(result) => (result, None, false),
                 None => {
+                    previous = None;
                     reset = true;
                     let (result, before) = backwards(
                         &file,
@@ -371,7 +372,7 @@ pub fn read(
                         length,
                         (u64::MAX, u64::MAX),
                         count.max(1),
-                        &mut feed,
+                        feed,
                     )?;
                     (result, before, false)
                 }
@@ -381,27 +382,28 @@ pub fn read(
             if count == 0 {
                 return Err(Error::DeliveryCode("invalid_value"));
             }
-            let (result, before) = backwards(
-                &file,
-                session,
-                length,
-                (u64::MAX, u64::MAX),
-                count,
-                &mut feed,
-            )?;
+            let (result, before) =
+                backwards(&file, session, length, (u64::MAX, u64::MAX), count, feed)?;
             (result, before, false)
         }
     };
-    let after = file.metadata()?;
-    if metadata.dev() != after.dev() || metadata.ino() != after.ino() || after.len() < result.end {
-        return Err(Error::RevisionChanged);
-    }
     let follows = matches!(
         window,
         Window::Tail(_) | Window::After(..) | Window::Follow(..)
     );
+    let cursor = follows
+        .then(|| cursor::encode(&file, &metadata, &scope, &result, previous, started))
+        .transpose()?;
+    let after = file.metadata()?;
+    if metadata.dev() != after.dev()
+        || metadata.ino() != after.ino()
+        || after.len() < result.end
+        || (follows && cursor::stamp(&metadata) != cursor::stamp(&after))
+    {
+        return Err(Error::RevisionChanged);
+    }
     Ok(Snapshot {
-        cursor: follows.then(|| cursor(&result)).flatten(),
+        cursor,
         before: before.map(position),
         source: source(result.end),
         events: result.events,
@@ -449,6 +451,7 @@ pub fn bound(event: &mut Value, full: bool) {
 
 #[cfg(test)]
 mod tests {
+    mod cursors;
     use super::*;
     use crate::runtimes::ReadAdapter;
     use std::io::Write;
@@ -577,6 +580,10 @@ mod tests {
         let fresh = fixture.read(Window::After(&cursor, 50))?.page();
         assert_eq!(fresh["reset"], true);
         assert_eq!(texts(&fresh), ["replacement"]);
+        let current = fresh["cursor"].as_str().ok_or(Error::NotFound)?;
+        std::fs::rename(fixture.path(), fixture.0.join("old.jsonl"))?;
+        fixture.append(&[user(2, "replacement")])?;
+        assert!(fixture.read(Window::Follow(current, 50))?.reset);
         Ok(())
     }
 
