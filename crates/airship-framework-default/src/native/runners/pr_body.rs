@@ -196,7 +196,7 @@ After JSON
 private text
 more private text'}}
 After native output"#;
-        let body = render(message, "147", "", "lane", "marker");
+        let body = render(message, "7", "", "lane", "marker");
         assert!(body.starts_with("Fixed\n[Structured data omitted]\nAfter JSON\n[Structured data omitted]\nAfter native output"));
         assert!(!body.contains("private"));
     }
@@ -205,7 +205,7 @@ After native output"#;
     fn event_text_in_summary_or_blocked_notes_is_omitted() {
         let message = "SUMMARY: Fixed\n{\"type\":\"item.completed\",\"output\":\"private\"}";
         let notes = "- BLOCKED: {'output': 'private'} — recommend: skip";
-        let body = render(message, "147", notes, "lane", "marker");
+        let body = render(message, "7", notes, "lane", "marker");
         assert!(body.starts_with("Fixed"));
         assert!(!body.contains("private"));
         assert!(!body.contains("item.completed"));
@@ -215,13 +215,13 @@ After native output"#;
     fn oversized_sections_preserve_recovery_and_issue_link() {
         for input in ["界".repeat(70000), "x\n".repeat(70000)] {
             let marker = "<!-- airship-pr-attempt:1-2 -->";
-            let mut body = render(&input, "147", &input, "airship lane sample", marker);
+            let mut body = render(&input, "7", &input, "airship lane sample", marker);
             append_warnings(&mut body, &[json!(input)]);
             assert!(body.len() <= BODY_LIMIT);
             assert!(body.lines().count() <= 1000);
             for part in [
                 "[Summary truncated]",
-                "Closes #147",
+                "Closes #7",
                 "[Notes truncated]",
                 "airship lane sample",
                 marker,
