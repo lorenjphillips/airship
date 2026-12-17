@@ -76,6 +76,7 @@ struct Scan {
     end: u64,
     torn: bool,
     partial: bool,
+    reconcile: bool,
     replay: Option<u64>,
 }
 
@@ -150,17 +151,22 @@ fn scan(
         {
             continue;
         }
-        let (events, _) = parser.feed_chat(&record, start, submitted.as_mut())?;
+        let (events, reconcile) = parser.feed_chat(&record, start, submitted.as_mut())?;
+        result.reconcile |= reconcile && start >= range.emit;
         for event in events {
             let running = event
                 .tool
                 .as_ref()
                 .is_some_and(|tool| tool["status"] == "running");
-            if running {
+            let update_only = if running {
                 result.open.entry(event.id.clone()).or_insert(start);
+                false
             } else {
-                result.open.remove(&event.id);
-            }
+                result
+                    .open
+                    .remove(&event.id)
+                    .is_some_and(|call| call < range.emit)
+            };
             if start < range.emit || range.only.is_some_and(|id| id != event.id) {
                 continue;
             }
@@ -170,7 +176,10 @@ fn scan(
                 continue;
             }
             result.offsets.insert(id.clone(), start);
-            let value = serde_json::to_value(event)?;
+            let mut value = serde_json::to_value(event)?;
+            if update_only || known.is_some_and(|i| result.events[i]["update_only"] == true) {
+                value["update_only"] = json!(true);
+            }
             if let Some(index) = known {
                 result.events[index] = value;
             } else {
@@ -194,7 +203,7 @@ fn scan(
             break;
         }
     }
-    result.replay = parser.message_replay(result.end.saturating_sub(PENDING));
+    result.replay = parser.replay_offset(result.end.saturating_sub(PENDING));
     Ok(result)
 }
 
@@ -370,7 +379,9 @@ fn read_once(
                 )?),
                 None => None,
             };
-            match delta.filter(|result| batch.is_some() || result.events.len() <= count.max(1)) {
+            match delta.filter(|result| {
+                !result.reconcile && (batch.is_some() || result.events.len() <= count.max(1))
+            }) {
                 Some(result) => (result, None, false),
                 None => {
                     previous = None;

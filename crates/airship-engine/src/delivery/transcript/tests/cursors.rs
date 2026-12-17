@@ -132,3 +132,169 @@ fn idle_partial_record_skips_history_reads_until_completion() -> Result<()> {
     assert_eq!(texts(&next.page()), ["next"]);
     Ok(())
 }
+
+fn tool_records(adapter: ReadAdapter, messages: &[String]) -> (Vec<Value>, Value) {
+    if matches!(adapter, ReadAdapter::Codex) {
+        let mut records = vec![
+            json!({"type":"session_meta","payload":{"id":SESSION}}),
+            json!({"type":"response_item","payload":{"type":"function_call","call_id":"a","name":"shell","arguments":"{}"}}),
+        ];
+        records.extend(messages.iter().map(|text| json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}})));
+        (
+            records,
+            json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":"done"}}),
+        )
+    } else {
+        let mut records = vec![
+            json!({"type":"system","subtype":"init","sessionId":SESSION}),
+            call("a"),
+        ];
+        records.extend(messages.iter().enumerate().map(|(i, text)| user(i, text)));
+        (records, result("a"))
+    }
+}
+
+#[test]
+fn completion_before_tail_is_an_update_and_pages_at_the_call() -> Result<()> {
+    let messages = (1..=20).map(|i| format!("row {i}")).collect::<Vec<_>>();
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        let fixture = Fixture::new()?;
+        let read = |window| adapter.read_transcript(&fixture.path(), SESSION, window);
+        let (records, output) = tool_records(adapter, &messages);
+        fixture.append(&records)?;
+        let tail = read(Window::Tail(20))?;
+        assert_eq!(tail.events.len(), 20);
+        let cursor = tail.cursor.as_deref().ok_or(Error::NotFound)?;
+        let before = tail.before.as_deref().ok_or(Error::NotFound)?;
+        fixture.append(&[output])?;
+        let mut older = read(Window::Before(before, 20))?.events;
+        let call = older.last().ok_or(Error::NotFound)?;
+        assert_eq!(call["tool"]["result"]["text"], "done");
+        assert!(call.get("update_only").is_none());
+        for window in [Window::After(cursor, 20), Window::Follow(cursor, 20)] {
+            let delta = read(window)?;
+            assert!(!delta.reset);
+            assert_eq!(delta.events.len(), 1);
+            assert_eq!(delta.events[0]["id"], call["id"]);
+            assert_eq!(delta.events[0]["update_only"], true);
+        }
+        older.extend(tail.events);
+        assert_eq!(older, read(Window::Tail(40))?.events);
+    }
+    Ok(())
+}
+
+#[test]
+fn lost_pending_context_resets_once_to_a_completed_tail() -> Result<()> {
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        let fixture = Fixture::new()?;
+        let read = |window| adapter.read_transcript(&fixture.path(), SESSION, window);
+        let (records, output) = tool_records(adapter, &["x".repeat(PENDING as usize)]);
+        fixture.append(&records)?;
+        let tail = read(Window::Tail(20))?.page();
+        let call = tail["events"]
+            .as_array()
+            .and_then(|rows| rows.iter().find(|row| row["kind"] == "tool"))
+            .ok_or(Error::NotFound)?;
+        assert_eq!(call["tool"]["status"], "running");
+        let cursor = tail["cursor"].as_str().ok_or(Error::NotFound)?;
+        fixture.append(&[output])?;
+        let fresh = read(Window::Tail(20))?.page();
+        for window in [Window::After(cursor, 20), Window::Follow(cursor, 20)] {
+            let delta = read(window)?.page();
+            assert_eq!(delta["reset"], true);
+            assert_eq!(delta["events"], fresh["events"]);
+            let completed = delta["events"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == call["id"]))
+                .ok_or(Error::NotFound)?;
+            assert_eq!(completed["tool"]["status"], "ok");
+            assert_eq!(completed["tool"]["result"]["text"], "done");
+            let next = delta["cursor"].as_str().ok_or(Error::NotFound)?;
+            let idle =
+                adapter.read_transcript(&fixture.path(), SESSION, Window::Follow(next, 20))?;
+            assert!(!idle.reset && idle.events.is_empty());
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn rebuilding_pending_calls_ignores_old_unmatched_results() -> Result<()> {
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        let fixture = Fixture::new()?;
+        let read = |window| adapter.read_transcript(&fixture.path(), SESSION, window);
+        let (mut records, output) = tool_records(adapter, &[]);
+        let mut unknown = output.clone();
+        if matches!(adapter, ReadAdapter::Codex) {
+            unknown["payload"]["call_id"] = json!("older");
+        } else {
+            unknown["message"]["content"][0]["tool_use_id"] = json!("older");
+        }
+        records.push(unknown);
+        fixture.append(&records)?;
+        let tail = read(Window::Tail(20))?;
+        let cursor = tail.cursor.as_deref().ok_or(Error::NotFound)?;
+        fixture.append(&[output])?;
+        let delta = read(Window::Follow(cursor, 20))?;
+        assert!(!delta.reset);
+        assert_eq!(delta.events.len(), 1);
+        assert_eq!(delta.events[0]["update_only"], true);
+        assert_eq!(delta.events[0]["tool"]["status"], "ok");
+    }
+    Ok(())
+}
+
+fn script_records(fixture: &Fixture) -> Result<(Snapshot, Value, Value)> {
+    let (mut records, output) = tool_records(ReadAdapter::Codex, &["later".into()]);
+    records[1]["payload"]["name"] = json!("exec");
+    records[1]["payload"]["arguments"] = json!({"input":"echo 1"});
+    fixture.append(&records)?;
+    let tail = ReadAdapter::Codex.read_transcript(&fixture.path(), SESSION, Window::Tail(1))?;
+    assert_eq!(tail.events[0]["text"], "later");
+    let item = json!({"type":"event_msg","payload":{"type":"item_completed","item":{
+        "type":"CommandExecution","id":"command","command":"echo 1","aggregated_output":"1"
+    }}});
+    Ok((tail, output, item))
+}
+
+#[test]
+fn script_completions_preserve_update_only_in_either_order() -> Result<()> {
+    for output_first in [true, false] {
+        let fixture = Fixture::new()?;
+        let (tail, output, item) = script_records(&fixture)?;
+        let cursor = tail.cursor.as_deref().ok_or(Error::NotFound)?;
+        let mut records = [output, item];
+        if !output_first {
+            records.reverse();
+        }
+        fixture.append(&records)?;
+        for window in [Window::After(cursor, 10), Window::Follow(cursor, 10)] {
+            let delta = ReadAdapter::Codex.read_transcript(&fixture.path(), SESSION, window)?;
+            assert!(!delta.reset);
+            assert_eq!(delta.events.len(), 1);
+            assert_eq!(delta.events[0]["tool"]["result"]["text"], "1");
+            assert_eq!(delta.events[0]["update_only"], true);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn script_output_after_item_in_separate_poll_does_not_reset() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let (tail, output, item) = script_records(&fixture)?;
+    let follow = |snapshot: &Snapshot| {
+        let cursor = snapshot.cursor.as_deref().ok_or(Error::NotFound)?;
+        ReadAdapter::Codex.read_transcript(&fixture.path(), SESSION, Window::Follow(cursor, 10))
+    };
+    fixture.append(&[item])?;
+    let completed = follow(&tail)?;
+    assert!(!completed.reset);
+    assert_eq!(completed.events.len(), 1);
+    assert_eq!(completed.events[0]["update_only"], true);
+    fixture.append(&[output])?;
+    let redundant = follow(&completed)?;
+    assert!(!redundant.reset && redundant.events.is_empty());
+    Ok(())
+}

@@ -28,9 +28,9 @@ impl Parser {
         Ok(self.feed(record, offset))
     }
 
-    pub(crate) fn message_replay(&self, floor: u64) -> Option<u64> {
+    pub(crate) fn replay_offset(&self, floor: u64) -> Option<u64> {
         match self {
-            Self::Codex(parser) => parser.message_replay(floor),
+            Self::Codex(parser) => parser.replay_offset(floor),
             _ => None,
         }
     }
