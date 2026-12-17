@@ -11,12 +11,17 @@ pub(super) struct Cursor<'a> {
 }
 
 pub(super) fn stamp(metadata: &Metadata) -> String {
-    format!("{}:{}", metadata.ctime(), metadata.ctime_nsec())
+    format!(
+        "{}:{}:{}",
+        metadata.ctime(),
+        metadata.ctime_nsec(),
+        metadata.len()
+    )
 }
 
-fn idle_revision(metadata: &Metadata, size: u64) -> String {
+fn idle_revision(metadata: &Metadata, size: u64, started: SystemTime) -> String {
     if size > 64 * 1024
-        && SystemTime::now()
+        && started
             .duration_since(SystemTime::UNIX_EPOCH)
             .is_ok_and(|now| now.as_secs() > metadata.ctime().unsigned_abs().saturating_add(1))
     {
@@ -85,7 +90,7 @@ pub(super) fn validate<'a>(
         return Ok(None);
     }
     let mut history = Sha256::new();
-    let idle = end == metadata.len() && revision == stamp(metadata);
+    let idle = revision == stamp(metadata);
     if !idle {
         extend(file, &mut history, start, end)?;
         if fingerprint(history.clone()) != digest {
@@ -107,6 +112,7 @@ pub(super) fn encode(
     scope: &str,
     result: &Scan,
     previous: Option<Cursor>,
+    started: SystemTime,
 ) -> Result<String> {
     let end = result.end;
     let resume = result
@@ -144,7 +150,11 @@ pub(super) fn encode(
     };
     extend(file, &mut history, from, end)?;
     let digest = fingerprint(history);
-    let revision = idle_revision(metadata, end - start);
+    let revision = if end == metadata.len() || result.partial {
+        idle_revision(metadata, end - start, started)
+    } else {
+        "-".into()
+    };
     Ok(format!(
         "{PREFIX}.{scope}.{start}.{digest}.{revision}.{end}.{resume}"
     ))

@@ -12,7 +12,7 @@ use std::{
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     os::unix::fs::MetadataExt,
     path::Path,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 const PREFIX: &str = "t1";
@@ -25,6 +25,7 @@ const BUDGET: Duration = Duration::from_millis(1500);
 
 pub type Feed = Box<dyn FnMut(&Value, u64) -> Vec<TranscriptEvent>>;
 
+#[derive(Clone, Copy)]
 pub enum Window<'a> {
     Tail(usize),
     Before(&'a str, usize),
@@ -74,6 +75,7 @@ struct Scan {
     start: u64,
     end: u64,
     torn: bool,
+    partial: bool,
 }
 
 struct Range<'a> {
@@ -123,11 +125,13 @@ fn scan(
             reader.seek_relative(-1)?;
             reader.read_exact(&mut last)?;
             if skipped == 0 || last[0] != b'\n' {
+                result.partial = true;
                 break;
             }
             count += skipped;
         }
         if line.last() != Some(&b'\n') {
+            result.partial = true;
             break;
         }
         let start = offset;
@@ -242,6 +246,21 @@ pub fn read(
     window: Window,
     mut feed: impl FnMut() -> Feed,
 ) -> Result<Snapshot> {
+    match read_once(path, session, window, &mut feed, SystemTime::now()) {
+        Err(Error::RevisionChanged) => {
+            read_once(path, session, window, &mut feed, SystemTime::now())
+        }
+        result => result,
+    }
+}
+
+fn read_once(
+    path: &Path,
+    session: &str,
+    window: Window,
+    feed: &mut dyn FnMut() -> Feed,
+    started: SystemTime,
+) -> Result<Snapshot> {
     let mut file = File::open(path)?;
     let metadata = file.metadata()?;
     if !metadata.is_file() {
@@ -319,7 +338,7 @@ pub fn read(
                 end,
                 (end, end.saturating_add(SLACK)),
                 count,
-                &mut feed,
+                feed,
             )?;
             (result, before, false)
         }
@@ -353,7 +372,7 @@ pub fn read(
                         length,
                         (u64::MAX, u64::MAX),
                         count.max(1),
-                        &mut feed,
+                        feed,
                     )?;
                     (result, before, false)
                 }
@@ -363,14 +382,8 @@ pub fn read(
             if count == 0 {
                 return Err(Error::DeliveryCode("invalid_value"));
             }
-            let (result, before) = backwards(
-                &file,
-                session,
-                length,
-                (u64::MAX, u64::MAX),
-                count,
-                &mut feed,
-            )?;
+            let (result, before) =
+                backwards(&file, session, length, (u64::MAX, u64::MAX), count, feed)?;
             (result, before, false)
         }
     };
@@ -379,13 +392,13 @@ pub fn read(
         Window::Tail(_) | Window::After(..) | Window::Follow(..)
     );
     let cursor = follows
-        .then(|| cursor::encode(&file, &metadata, &scope, &result, previous))
+        .then(|| cursor::encode(&file, &metadata, &scope, &result, previous, started))
         .transpose()?;
     let after = file.metadata()?;
     if metadata.dev() != after.dev()
         || metadata.ino() != after.ino()
         || after.len() < result.end
-        || (follows && length == after.len() && cursor::stamp(&metadata) != cursor::stamp(&after))
+        || (follows && cursor::stamp(&metadata) != cursor::stamp(&after))
     {
         return Err(Error::RevisionChanged);
     }
@@ -438,6 +451,7 @@ pub fn bound(event: &mut Value, full: bool) {
 
 #[cfg(test)]
 mod tests {
+    mod cursors;
     use super::*;
     use crate::runtimes::ReadAdapter;
     use std::io::Write;
@@ -552,78 +566,6 @@ mod tests {
         let waiting = fixture.read(Window::After(settled, 50))?.page();
         assert_eq!(waiting["events"].as_array().map(Vec::len), Some(0));
         assert_eq!(waiting["cursor"], delta["cursor"]);
-        Ok(())
-    }
-
-    #[test]
-    fn unchanged_header_and_length_do_not_hide_rewritten_history() -> Result<()> {
-        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
-            let fixture = Fixture::new()?;
-            let read = |window| adapter.read_transcript(&fixture.path(), SESSION, window);
-            let message = |index, text: &str| match adapter {
-                ReadAdapter::Codex => {
-                    json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}})
-                }
-                _ => user(index, text),
-            };
-            let header = match adapter {
-                ReadAdapter::Codex => json!({"type":"session_meta","payload":{"id":SESSION}}),
-                _ => json!({"type":"system","subtype":"init","sessionId":SESSION}),
-            };
-            fixture.append(&[header.clone(), message(1, "old")])?;
-            let original = read(Window::Tail(20))?;
-            let cursor = original.cursor.as_deref().ok_or(Error::NotFound)?;
-            assert_eq!(
-                original.events.last().ok_or(Error::NotFound)?["text"],
-                "old"
-            );
-            std::fs::write(fixture.path(), b"")?;
-            fixture.append(&[header, message(1, "new")])?;
-            let latest = read(Window::Tail(20))?;
-            assert_eq!(original.source.inode, latest.source.inode);
-            assert_eq!(original.source.offset, latest.source.offset);
-            for window in [Window::After(cursor, 20), Window::Follow(cursor, 20)] {
-                let replacement = read(window)?;
-                assert!(replacement.reset);
-                assert_eq!(replacement.events, latest.events);
-                assert_eq!(
-                    replacement.events.last().ok_or(Error::NotFound)?["text"],
-                    "new"
-                );
-                assert_eq!(replacement.cursor, latest.cursor);
-            }
-            fixture.append(&[message(2, "next")])?;
-            let stale = read(Window::Follow(cursor, 20))?;
-            assert!(stale.reset);
-            assert_eq!(stale.events, read(Window::Tail(20))?.events);
-            let current = latest.cursor.as_deref().ok_or(Error::NotFound)?;
-            let delta = read(Window::Follow(current, 20))?;
-            assert!(!delta.reset);
-            assert_eq!(texts(&delta.page()), ["next"]);
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn follow_checks_earlier_emissions_even_after_a_large_append() -> Result<()> {
-        let fixture = Fixture::new()?;
-        fixture.append(&[user(0, "header"), user(1, "old")])?;
-        let initial = fixture.read(Window::Tail(1))?;
-        let first = initial.cursor.as_deref().ok_or(Error::NotFound)?;
-        let suffix = user(2, &"a".repeat(128 * 1024));
-        fixture.append(std::slice::from_ref(&suffix))?;
-        let appended = fixture.read(Window::Follow(first, 2))?;
-        assert!(!appended.reset);
-        assert_eq!(appended.events.len(), 1);
-        let cursor = appended.cursor.as_deref().ok_or(Error::NotFound)?;
-        let idle = fixture.read(Window::Follow(cursor, 2))?;
-        assert!(!idle.reset && idle.events.is_empty());
-        std::fs::write(fixture.path(), b"")?;
-        fixture.append(&[user(0, "header"), user(1, "new"), suffix])?;
-        let fresh = fixture.read(Window::Follow(cursor, 2))?;
-        assert!(fresh.reset);
-        assert_eq!(fresh.events[0]["text"], "new");
-        assert!(fresh.before.is_some());
         Ok(())
     }
 

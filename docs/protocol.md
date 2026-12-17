@@ -517,7 +517,9 @@ Resume cursors for follow and `--after` cover complete native records from the f
 returned event through the emitted offset, retaining up to the latest 64 MiB.
 An in-place rewrite of that range resets the page even when the header, inode and
 length stay the same. Appends outside the range keep the cursor valid. An incomplete
-trailing record waits for its newline.
+trailing record waits for its newline. Idle validation tracks the observed file
+length separately from that complete-record boundary. If the file changes during
+a cursor read, the reader retries once before reporting a revision change.
 A new unit session emits `transcript_reset` and ends the subscription. Reconnect to
 read that session. Adapters discover native session changes independently of the status feed: Claude
 reads the PID session record; Codex rechecks exact rollout ownership after session
