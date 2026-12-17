@@ -51,7 +51,10 @@ pub(super) async fn resolve(
 
 pub(super) fn remote_cwd(cwd: &mut Value, home: &Path) {
     if let Some(path) = cwd.as_str()
-        && let Ok(relative) = Path::new(path).strip_prefix(home)
+        && let Some(relative) = Path::new(path)
+            .strip_prefix(home)
+            .ok()
+            .or_else(|| Path::new(path).strip_prefix(home.canonicalize().ok()?).ok())
     {
         *cwd = json!(Path::new("~").join(relative));
     }
@@ -277,12 +280,18 @@ mod tests {
         let root = std::env::temp_dir().join(engine_units::new_launch_id()?);
         std::fs::create_dir(&root)?;
         let source = root.join("source");
+        let physical = root.join("physical");
+        std::fs::create_dir_all(physical.join("work/sample project"))?;
+        std::os::unix::fs::symlink(&physical, &source)?;
         let target = root.join("target");
         let project = target.join("work/sample project");
         std::fs::create_dir_all(project.join("subdir"))?;
         let mut cwd = json!(source.join("work/sample project"));
         remote_cwd(&mut cwd, &source);
         assert_eq!(cwd, "~/work/sample project");
+        let mut physical_cwd = json!(source.join("work/sample project").canonicalize()?);
+        remote_cwd(&mut physical_cwd, &source);
+        assert_eq!(physical_cwd, cwd);
         for (command, args) in [
             (CommandId::Lane, json!({"role":"build","ref":"task"})),
             (

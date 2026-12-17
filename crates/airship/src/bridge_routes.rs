@@ -1,4 +1,18 @@
+#[cfg(test)]
+use super::remote_tests::account_home;
 use super::*;
+#[cfg(not(test))]
+use airship_engine::paths::account_home;
+
+pub(super) fn map_remote_cwd(invocation: &mut Invocation) -> Result<(), ErrorRecord> {
+    if matches!(invocation.command, CommandId::Lane | CommandId::LaneRun)
+        && let Some(cwd) = invocation.options.get_mut("caller_cwd")
+    {
+        let home = account_home().map_err(|failure| error("invalid_value", failure.to_string()))?;
+        lane_run::remote_cwd(cwd, &home);
+    }
+    Ok(())
+}
 
 pub(super) async fn resolve(
     service: &Arc<Service>,

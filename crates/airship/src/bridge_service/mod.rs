@@ -217,6 +217,9 @@ pub(super) async fn forward(
     body: Option<String>,
     accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<Message, ErrorRecord> {
+    #[cfg(test)]
+    let _ =
+        remote_tests::ROUTING.try_with(|probe| probe.forwarded.replace(Some(invocation.clone())));
     forward_with_context(
         service,
         caller,
@@ -527,13 +530,7 @@ pub(super) async fn route(
         if host != "all" && !Config::load(&service.home)?.hosts.contains(&host) {
             return Err(error("host_not_found", "host is absent from the inventory"));
         }
-        if matches!(invocation.command, CommandId::Lane | CommandId::LaneRun)
-            && let Some(cwd) = invocation.options.get_mut("caller_cwd")
-        {
-            let home = airship_engine::paths::account_home()
-                .map_err(|failure| error("invalid_value", failure.to_string()))?;
-            lane_run::remote_cwd(cwd, &home);
-        }
+        routes::map_remote_cwd(&mut invocation)?;
         let body = transport::provider_input::encode(&invocation, secret_input).map_err(failure)?;
         if host == "all" && body.is_some() {
             return Err(error(
