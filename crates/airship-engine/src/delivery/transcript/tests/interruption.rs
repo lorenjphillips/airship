@@ -86,3 +86,44 @@ fn interruption_updates_foreground_calls_and_late_results_reuse_the_row() -> Res
     }
     Ok(())
 }
+
+#[test]
+fn exhausted_interruption_history_preserves_active_and_recent_calls() {
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        let mut parser = adapter.index_parser(SESSION, Vec::new());
+        let codex = matches!(adapter, ReadAdapter::Codex);
+        let start = |id: &str| {
+            if codex {
+                json!({"type":"response_item","payload":{"type":"function_call","call_id":id,"name":"shell"}})
+            } else {
+                call(id)
+            }
+        };
+        let finish = |id: &str| {
+            if codex {
+                json!({"type":"response_item","payload":{"type":"function_call_output","call_id":id,"output":"done"}})
+            } else {
+                result(id)
+            }
+        };
+        for i in 0..128 {
+            parser.feed(&start(&format!("old-{i}")), i);
+        }
+        let abort = if codex {
+            json!({"type":"event_msg","payload":{"type":"turn_aborted"}})
+        } else {
+            user(128, "[Request interrupted by user]")
+        };
+        parser.feed(&abort, 128);
+        let (running, _) = parser.feed(&start("active"), 129);
+        let (completed, _) = parser.feed(&finish("active"), 130);
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].id, running[0].id);
+        assert_eq!(
+            completed[0].tool.as_ref().map(|tool| &tool["status"]),
+            Some(&json!("ok"))
+        );
+        assert_eq!(parser.feed(&finish("old-127"), 131).0.len(), 1);
+        assert!(parser.feed(&finish("old-0"), 132).0.is_empty());
+    }
+}

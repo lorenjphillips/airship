@@ -513,7 +513,8 @@ bytes of serialized JSON. Chat labels this preview separately from result trunca
 An explicit turn interruption marks unresolved foreground calls `interrupted`.
 Their outcome remains unknown. Calls marked `run_in_background` or `background`
 remain running. A later result updates the original row by call identity within
-the pending-call replay window.
+the pending-call replay window. When that window fills, the oldest interrupted
+calls are evicted first so running calls can still receive results.
 Missing timestamps normalize to 0.0. Missing output, diff and exit status are null.
 
 Follow emits the selected tail and then new or updated events. When more events arrive

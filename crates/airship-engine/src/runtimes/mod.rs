@@ -158,6 +158,28 @@ impl TranscriptEvent {
             .is_some_and(|tool| matches!(tool["status"].as_str(), Some("running" | "interrupted")))
     }
 
+    fn bound_pending(
+        events: &mut Vec<Self>,
+        limit: usize,
+        byte_limit: usize,
+        size: impl Fn(&Self) -> usize,
+    ) -> bool {
+        let mut bytes = events.iter().map(&size).sum::<usize>();
+        while events.len() > limit || bytes > byte_limit {
+            let Some(index) = events.iter().position(|event| {
+                event
+                    .tool
+                    .as_ref()
+                    .is_some_and(|tool| tool["status"] == "interrupted")
+            }) else {
+                events.clear();
+                return true;
+            };
+            bytes -= size(&events.remove(index));
+        }
+        false
+    }
+
     fn interrupt(&mut self) -> Option<Self> {
         let tool = self.tool.as_mut()?;
         if tool["status"] != "running"

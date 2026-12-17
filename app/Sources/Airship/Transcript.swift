@@ -57,22 +57,51 @@ struct TranscriptTool: Codable, Equatable, Sendable {
     }
 
     struct Input: Codable, Equatable, Sendable {
+        private enum Argument: Codable {
+            case integer(Int128), number(Double), bool(Bool), string(String), null
+            case array([Argument]), object([String: Argument])
+
+            init(from decoder: Decoder) throws {
+                let value = try decoder.singleValueContainer()
+                if value.decodeNil() { self = .null }
+                else if let flag = try? value.decode(Bool.self) { self = .bool(flag) }
+                else if let integer = try? value.decode(Int128.self) { self = .integer(integer) }
+                else if let number = try? value.decode(Double.self) { self = .number(number) }
+                else if let text = try? value.decode(String.self) { self = .string(text) }
+                else if let array = try? value.decode([Argument].self) { self = .array(array) }
+                else { self = .object(try value.decode([String: Argument].self)) }
+            }
+
+            func encode(to encoder: Encoder) throws {
+                var value = encoder.singleValueContainer()
+                switch self {
+                case .integer(let integer): try value.encode(integer)
+                case .number(let number): try value.encode(number)
+                case .bool(let flag): try value.encode(flag)
+                case .string(let text): try value.encode(text)
+                case .null: try value.encodeNil()
+                case .array(let array): try value.encode(array)
+                case .object(let object): try value.encode(object)
+                }
+            }
+        }
+
         let text: String
         let preview: Bool
         var label: String { preview ? "Arguments (preview)" : "Arguments" }
 
         init(from decoder: Decoder) throws {
-            let value = try JSONValue(from: decoder)
+            let value = try Argument(from: decoder)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             let data: Data
-            let supplied = value.object?.count == 1 ? value["preview"]?.string : nil
-            if let supplied {
+            if case .object(let fields) = value, fields.count == 1, case .string(let supplied) = fields["preview"] {
+                preview = true
                 data = Data(supplied.utf8)
             } else {
                 data = try encoder.encode(value)
+                preview = data.count > 8000
             }
-            preview = supplied != nil || data.count > 8000
             var prefix = data.prefix(8000)
             while String(data: prefix, encoding: .utf8) == nil { prefix = prefix.dropLast() }
             text = String(decoding: prefix, as: UTF8.self)
@@ -80,9 +109,9 @@ struct TranscriptTool: Codable, Equatable, Sendable {
 
         func encode(to encoder: Encoder) throws {
             if preview {
-                try JSONValue.object(["preview": .string(text)]).encode(to: encoder)
+                try Argument.object(["preview": .string(text)]).encode(to: encoder)
             } else {
-                try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)).encode(to: encoder)
+                try JSONDecoder().decode(Argument.self, from: Data(text.utf8)).encode(to: encoder)
             }
         }
     }

@@ -213,18 +213,10 @@ impl Parser {
     }
     pub(crate) fn index_checkpoint(&mut self) -> bool {
         self.events.retain(TranscriptEvent::awaiting_result);
-        let bounded = self.events.len() > 128
-            || self
-                .events
-                .iter()
-                .map(|event| {
-                    event.text.len() + event.tool.as_ref().map_or(0, |tool| tool.to_string().len())
-                })
-                .sum::<usize>()
-                > 4 * 1024 * 1024;
-        if bounded {
-            self.events.clear();
-        }
+        let bounded =
+            TranscriptEvent::bound_pending(&mut self.events, 128, 4 * 1024 * 1024, |event| {
+                event.text.len() + event.tool.as_ref().map_or(0, |tool| tool.to_string().len())
+            });
         self.index.clear();
         self.calls.clear();
         for (index, event) in self.events.iter().enumerate() {

@@ -8,7 +8,7 @@ impl From<&std::fs::Metadata> for Stamp {
 
 impl super::Parser {
     pub(crate) fn unresolved(&self) -> bool {
-        self.calls.values().chain(&self.events).any(|event| {
+        self.calls.iter().chain(&self.events).any(|event| {
             event
                 .tool
                 .as_ref()
@@ -61,4 +61,27 @@ fn aborted_call_can_receive_a_result_without_keeping_the_turn_active() {
         Some(&json!("error"))
     );
     assert!(!parser.unresolved());
+}
+
+#[test]
+fn abort_interrupts_in_progress_items_across_checkpoints() {
+    use serde_json::json;
+    let item = |status: &str| json!({"type":"event_msg","payload":{"type":"item_completed","item":{"id":"cmd","type":"CommandExecution","command":["pwd"],"status":status}}});
+    let mut parser = super::Parser::for_index("sample", vec![]);
+    let running = parser.feed(&item("in_progress"), 1);
+    parser.index_checkpoint();
+    assert!(parser.unresolved());
+    let updates = parser.feed(
+        &json!({"type":"event_msg","payload":{"type":"turn_aborted"}}),
+        2,
+    );
+    assert_eq!(updates[0].id, running[0].id);
+    assert_eq!(
+        updates[0].tool.as_ref().map(|tool| &tool["status"]),
+        Some(&json!("interrupted"))
+    );
+    assert!(!parser.unresolved());
+    let completed = parser.feed(&item("completed"), 3);
+    assert_eq!(completed[0].id, running[0].id);
+    assert_eq!(parser.call_count(), 0);
 }

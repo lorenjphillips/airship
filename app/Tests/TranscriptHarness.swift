@@ -297,6 +297,11 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let original = try decoder.decode(JSONValue.self, from: Data(raw.utf8))
         let copy = try decoder.decode(JSONValue.self, from: encoded)
         precondition(original["tool"] == copy["tool"])
+        let integers = #"{"ids":[9007199254740993,-9007199254740993,18446744073709551615]}"#
+        let exact = try decoder.decode(TranscriptTool.Input.self, from: Data(integers.utf8))
+        precondition(exact.text == integers)
+        let reencoded = try JSONEncoder().encode(exact)
+        precondition(String(decoding: reencoded, as: UTF8.self) == integers)
         var stripped = event
         stripped.tool?.input = nil
         let history = ChatHistory()
