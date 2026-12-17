@@ -94,7 +94,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         let pressure = prepared.prepare([message("x", first), message("y", second), message("z", "third"), message("w", first)])
         precondition(pressure[0].prepared === pressure[3].prepared && prepared.byteCount <= ChatPreparation.byteLimit)
         active.browse()
-        active.reconcile(TranscriptPage(events: [pressure[0]]))
+        active.reconcile(TranscriptPage(events: [page[3], pressure[0]]))
         active.follow()
         precondition(active.items.last?.markdown === pressure[0].prepared)
         active.browse()
@@ -110,6 +110,50 @@ final class PreparationHeartbeat: @unchecked Sendable {
         precondition(diff.payloadBytes == 8)
         diff.update(TranscriptEvent(id: "d", text: "ok", tool: TranscriptTool(result: .init(diff: "a"))))
         precondition(diff.payloadBytes == 7)
+    }
+
+    @MainActor static func browsingReconnect() {
+        func rows(_ range: ClosedRange<Int>) -> [TranscriptEvent] {
+            range.map { TranscriptEvent(id: "row-\($0)", kind: "assistant", text: "Reply \($0)") }
+        }
+        let original = TranscriptPage(session_id: "session", events: rows(1...20), before: "before-original")
+        let tail = TranscriptPage(session_id: "session", events: rows(22...41), before: "before-tail")
+        let history = ChatHistory()
+        history.replace(original)
+        history.browse()
+        history.scrollAnchor = "row-8"
+        history.reconcile(tail)
+        history.apply(rows(42...42))
+        history.follow()
+        precondition(history.needsLatest && history.browsing && history.scrollAnchor == "row-8")
+        precondition(history.items.map(\.id) == rows(1...20).map(\.id) && history.before == "before-original")
+        history.resume()
+        history.reconcile(TranscriptPage(session_id: "session", events: rows(23...42), before: "before-fresh"))
+        precondition(!history.needsLatest && !history.browsing && history.pending == 0)
+        precondition(history.earlierArguments == ["--before", "before-fresh"])
+        history.browse()
+        history.prepend(TranscriptPage(session_id: "session", events: rows(1...22), before: "before-original"))
+        precondition(history.items.map(\.id) == rows(1...42).map(\.id))
+
+        history.replace(original)
+        history.browse()
+        history.reconcile(TranscriptPage(session_id: "session", events: rows(20...39)))
+        precondition(!history.needsLatest && history.pending == 19)
+        history.reconcile(tail)
+        precondition(!history.needsLatest && history.pending == 21)
+        history.follow()
+        precondition(history.items.map(\.id) == rows(1...41).map(\.id) && history.before == "before-original")
+
+        history.browse()
+        history.reconcile(TranscriptPage(session_id: "session", events: rows(39...39) + rows(41...43)))
+        precondition(history.needsLatest, "Shared IDs alone cannot prove an ordered overlap")
+
+        history.replace(original)
+        history.browse()
+        history.reconcile(TranscriptPage(session_id: "session", events: []))
+        history.apply(rows(42...42))
+        history.follow()
+        precondition(history.needsLatest && history.items.map(\.id) == rows(1...20).map(\.id))
     }
 
     @MainActor static func opaqueCursors() async throws {
@@ -257,6 +301,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
         ChatScrollHarness.run()
+        browsingReconnect()
         try await opaqueCursors()
         let script = dir.appendingPathComponent("airship"), pidFile = dir.appendingPathComponent("pid")
         let body = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(pidFile.path) + "\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"transcript\",\"data\":{\"id\":\"one\",\"kind\":\"assistant\",\"text\":\"Hello\"}}}'\nwhile IFS= read -r line; do :; done\n"

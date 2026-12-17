@@ -212,12 +212,20 @@ final class ChatPreparation: @unchecked Sendable {
         }
     }
 
+    private func overlapsTail(_ events: [TranscriptEvent]) -> Bool {
+        let retained = items.map(\.id) + held.map(\.id)
+        guard let first = events.first, let start = retained.firstIndex(of: first.id) else { return false }
+        return events.lazy.map(\.id).starts(with: retained[start...])
+    }
+
     func reconcile(_ page: TranscriptPage) {
-        if !items.isEmpty, (page.events ?? []).isEmpty { return }
+        let events = page.events ?? []
         if !items.isEmpty, session == page.session_id, browsing {
-            apply(page.events ?? [])
+            if !overlapsTail(events) { needsLatest = true }
+            apply(events)
             learn(page)
         } else {
+            if !items.isEmpty, events.isEmpty { return }
             let anchor = browsing ? scrollAnchor : nil
             replace(page)
             if let anchor, indices[anchor] != nil { browsing = true; scrollAnchor = anchor }
