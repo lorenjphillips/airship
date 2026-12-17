@@ -23,7 +23,7 @@ const SLACK: u64 = 4 * 1024 * 1024;
 const PENDING: u64 = 8 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
 
-pub type Feed = Box<dyn FnMut(&Value, u64) -> Vec<TranscriptEvent>>;
+pub type Feed = Box<dyn FnMut(&Value, u64) -> (Vec<TranscriptEvent>, bool)>;
 
 #[derive(Clone, Copy)]
 pub enum Window<'a> {
@@ -76,6 +76,7 @@ struct Scan {
     end: u64,
     torn: bool,
     partial: bool,
+    reconcile: bool,
 }
 
 struct Range<'a> {
@@ -91,7 +92,7 @@ fn scan(
     file: &File,
     session: &str,
     range: Range,
-    mut feed: impl FnMut(&Value, u64) -> Vec<TranscriptEvent>,
+    mut feed: impl FnMut(&Value, u64) -> (Vec<TranscriptEvent>, bool),
 ) -> Result<Scan> {
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut offset = range.start;
@@ -149,16 +150,22 @@ fn scan(
         {
             continue;
         }
-        for event in feed(&record, start) {
+        let (events, reconcile) = feed(&record, start);
+        result.reconcile |= reconcile && start >= range.emit;
+        for event in events {
             let running = event
                 .tool
                 .as_ref()
                 .is_some_and(|tool| tool["status"] == "running");
-            if running {
+            let update_only = if running {
                 result.open.entry(event.id.clone()).or_insert(start);
+                false
             } else {
-                result.open.remove(&event.id);
-            }
+                result
+                    .open
+                    .remove(&event.id)
+                    .is_some_and(|call| call < range.emit)
+            };
             if start < range.emit || range.only.is_some_and(|id| id != event.id) {
                 continue;
             }
@@ -168,7 +175,10 @@ fn scan(
                 continue;
             }
             result.offsets.insert(id.clone(), start);
-            let value = serde_json::to_value(event)?;
+            let mut value = serde_json::to_value(event)?;
+            if update_only {
+                value["update_only"] = json!(true);
+            }
             if let Some(index) = known {
                 result.events[index] = value;
             } else {
@@ -361,7 +371,9 @@ fn read_once(
                 )?),
                 None => None,
             };
-            match delta.filter(|result| batch.is_some() || result.events.len() <= count.max(1)) {
+            match delta.filter(|result| {
+                !result.reconcile && (batch.is_some() || result.events.len() <= count.max(1))
+            }) {
                 Some(result) => (result, None, false),
                 None => {
                     previous = None;

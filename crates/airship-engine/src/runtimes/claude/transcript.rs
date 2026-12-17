@@ -162,6 +162,7 @@ pub struct Parser {
     retained_bytes: usize,
     pub reconciliation_required: bool,
     session_mismatch: bool,
+    unmatched_result: bool,
     pub usage: usage::TokenUsage,
     pub history_seen: bool,
     pub turn_active: Option<bool>,
@@ -182,6 +183,7 @@ impl Parser {
             retained_bytes: 0,
             reconciliation_required: false,
             session_mismatch: false,
+            unmatched_result: false,
             usage: usage::TokenUsage::default(),
             history_seen: false,
             turn_active: None,
@@ -247,7 +249,7 @@ impl Parser {
             }
         }
         self.retained_bytes = 0;
-        bounded
+        std::mem::take(&mut self.unmatched_result) || bounded
     }
     fn event(&self, record: &Value, key: &str, kind: &str, text: String) -> TranscriptEvent {
         let id: String = Sha256::digest(format!("{}\0{key}", self.session_id).as_bytes())
@@ -519,15 +521,11 @@ impl Parser {
                         output.push(event);
                     }
                     "tool_result" => {
-                        let Some(id) = self.calls.get(string(&block["tool_use_id"])) else {
-                            continue;
-                        };
-                        let Some(mut event) = self
-                            .index
-                            .get(id)
-                            .and_then(|index| self.events.get(*index))
-                            .cloned()
+                        let call = self.calls.get(string(&block["tool_use_id"]));
+                        let index = call.and_then(|id| self.index.get(id));
+                        let Some(mut event) = index.and_then(|i| self.events.get(*i)).cloned()
                         else {
+                            self.unmatched_result = true;
                             continue;
                         };
                         let result = &record["toolUseResult"];
