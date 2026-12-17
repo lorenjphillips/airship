@@ -8,13 +8,12 @@ impl From<&std::fs::Metadata> for Stamp {
 
 impl super::Parser {
     pub(crate) fn unresolved(&self) -> bool {
-        !self.calls.is_empty()
-            || self.events.iter().any(|event| {
-                event
-                    .tool
-                    .as_ref()
-                    .is_some_and(|tool| tool["status"] == "running")
-            })
+        self.calls.values().chain(&self.events).any(|event| {
+            event
+                .tool
+                .as_ref()
+                .is_some_and(|tool| tool["status"] == "running")
+        })
     }
 }
 
@@ -43,4 +42,23 @@ impl Reader {
                 .map_or(0, |(_, offset, _)| *offset),
         )
     }
+}
+
+#[test]
+fn aborted_call_can_receive_a_result_without_keeping_the_turn_active() {
+    use serde_json::json;
+    let mut parser = super::Parser::new("sample");
+    parser.feed(&json!({"type":"session_meta","payload":{"id":"sample"}}), 0);
+    parser.feed(&json!({"type":"response_item","payload":{"type":"function_call","call_id":"a","name":"shell"}}), 1);
+    assert!(parser.unresolved());
+    let abort = json!({"type":"event_msg","payload":{"type":"turn_aborted"}});
+    parser.feed(&abort, 2);
+    assert!(!parser.unresolved());
+    assert_eq!(parser.feed(&abort, 3).len(), 1);
+    let late = parser.feed(&json!({"type":"response_item","payload":{"type":"function_call_output","call_id":"a","output":{"exit_code":1}}}), 4);
+    assert_eq!(
+        late[0].tool.as_ref().map(|tool| &tool["status"]),
+        Some(&json!("error"))
+    );
+    assert!(!parser.unresolved());
 }

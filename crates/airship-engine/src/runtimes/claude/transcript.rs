@@ -204,11 +204,7 @@ impl Parser {
     pub(crate) fn for_index(session: &str, pending: Vec<TranscriptEvent>) -> Self {
         let mut parser = Self::for_transcript(session);
         for event in pending {
-            if let Some(id) = event
-                .tool
-                .as_ref()
-                .and_then(|tool| tool["call_id"].as_str())
-            {
+            if let Some(id) = event.call_id() {
                 parser.calls.insert(id.into(), event.id.clone());
                 parser.store(&event);
             }
@@ -216,12 +212,7 @@ impl Parser {
         parser
     }
     pub(crate) fn index_checkpoint(&mut self) -> bool {
-        self.events.retain(|event| {
-            event
-                .tool
-                .as_ref()
-                .is_some_and(|tool| tool["status"] == "running")
-        });
+        self.events.retain(TranscriptEvent::awaiting_result);
         let bounded = self.events.len() > 128
             || self
                 .events
@@ -238,11 +229,7 @@ impl Parser {
         self.calls.clear();
         for (index, event) in self.events.iter().enumerate() {
             self.index.insert(event.id.clone(), index);
-            if let Some(id) = event
-                .tool
-                .as_ref()
-                .and_then(|tool| tool["call_id"].as_str())
-            {
+            if let Some(id) = event.call_id() {
                 self.calls.insert(id.into(), event.id.clone());
             }
         }
@@ -336,6 +323,7 @@ impl Parser {
             .map(String::from)
             .unwrap_or_else(|| offset.to_string());
         let mut output = Vec::new();
+        let mut interrupted = false;
         if ["summary", "system", "error"].contains(&kind) {
             let subtype = string(&record["subtype"]);
             if kind == "system"
@@ -442,9 +430,11 @@ impl Parser {
                         if kind == "assistant" && typ == "text" {
                             event.model = message["model"].as_str().map(String::from);
                         }
+                        let marker = event.text.starts_with("[Request interrupted");
+                        interrupted |= kind == "user" && typ == "text" && marker;
                         if record["isCompactSummary"] == true
                             || record["isApiErrorMessage"] == true
-                            || event.text.starts_with("[Request interrupted")
+                            || marker
                         {
                             event.kind = "notice".into();
                             event.model = None;
@@ -568,6 +558,13 @@ impl Parser {
         }
         for event in &output {
             self.store(event);
+        }
+        if interrupted {
+            output.extend(
+                self.events
+                    .iter_mut()
+                    .filter_map(TranscriptEvent::interrupt),
+            );
         }
         output
     }

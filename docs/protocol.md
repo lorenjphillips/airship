@@ -480,7 +480,7 @@ plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit
     "category": "shell | edit | read | search | web | task | plan | other",
     "title": "one line: the command, the file path, the query",
     "input": {"…": "compact, truncated"},
-    "status": "running | ok | error",
+    "status": "running | interrupted | ok | error",
     "result": {"text": "truncated output or null", "diff": "unified diff for edits or null", "exit": 0}
   }
 }
@@ -508,6 +508,12 @@ error codes are introduced. Pages are chronological; tools occupy their call pos
 and contain the latest available result. `before` is null at the oldest page. Cursors
 are opaque, session-scoped tokens; `cursor` identifies the newest event read.
 `--full` lifts text and diff caps; tool inputs remain compact. Caps count UTF-8 bytes.
+Inputs above 8,000 bytes become a single `preview` field containing up to 8,000
+bytes of serialized JSON. Chat labels this preview separately from result truncation.
+An explicit turn interruption marks unresolved foreground calls `interrupted`.
+Their outcome remains unknown. Calls marked `run_in_background` or `background`
+remain running. A later result updates the original row by call identity within
+the pending-call replay window.
 Missing timestamps normalize to 0.0. Missing output, diff and exit status are null.
 
 Follow emits the selected tail and then new or updated events. When more events arrive

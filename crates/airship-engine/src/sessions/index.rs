@@ -359,7 +359,7 @@ pub(super) fn ingest(
             return Ok(false);
         }
         let pending = {
-            let mut statement = index.prepare("SELECT payload FROM versions WHERE source=?1 AND dead IS NULL AND json_extract(payload,'$.tool.status')='running' ORDER BY position DESC LIMIT 129")?;
+            let mut statement = index.prepare("SELECT payload FROM versions WHERE source=?1 AND dead IS NULL AND json_extract(payload,'$.tool.status') IN ('running','interrupted') ORDER BY position DESC LIMIT 129")?;
             let rows = statement.query_map([&key], |row| row.get::<_, String>(0))?;
             let mut pending = Vec::new();
             let mut bytes = 0;

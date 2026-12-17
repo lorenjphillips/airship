@@ -145,11 +145,7 @@ fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<
         }
         let (events, _) = parser.feed(&record, start);
         for event in events {
-            let running = event
-                .tool
-                .as_ref()
-                .is_some_and(|tool| tool["status"] == "running");
-            if running {
+            if event.awaiting_result() {
                 result.open.entry(event.id.clone()).or_insert(start);
             } else {
                 result.open.remove(&event.id);
@@ -453,6 +449,7 @@ pub fn bound(event: &mut Value, full: bool) {
 #[cfg(test)]
 mod tests {
     mod cursors;
+    mod interruption;
     use super::*;
     use crate::runtimes::ReadAdapter;
     use std::io::Write;

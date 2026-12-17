@@ -534,6 +534,12 @@ struct ChatEventRow: View, Equatable {
             .onDisappear { if toolFocused { ShellState.shared.chatToolFocused = false } }
             if open {
                 VStack(alignment: .leading, spacing: 0) {
+                    if let input = item.event.tool?.input, input.preview || input.text != "{}" {
+                        Text(input.label).textStyle(.caption).foregroundStyle(P.text3)
+                            .padding(.horizontal, 12).padding(.top, 8)
+                        detail(MessageRender.plain(input.text, size: 11, mono: true, tone: "text2"),
+                               lines: max(input.text.utf8.count / 60, input.text.split(separator: "\n", omittingEmptySubsequences: false).count))
+                    }
                     if !item.diff.isEmpty {
                         detail(MessageRender.diff(item.diff, source: item.event.tool?.result?.diff ?? ""), lines: item.diff.count)
                     }
@@ -554,14 +560,8 @@ struct ChatEventRow: View, Equatable {
         let body = MessageText(text: content, query: findQuery).padding(12)
         if lines > 24 { ScrollView(.vertical) { body }.frame(height: Space.scaled(360)) } else { body }
     }
-    private var toolStatus: String {
-        switch item.event.tool?.status { case "running": return "Running"; case "error": return "Failed"; case "ok": return "Done"; default: return "Tool" }
-    }
-    private var toolGlyph: String {
-        switch item.event.tool?.category {
-        case "shell": return "terminal"; case "edit": return "pencil.line"; case "read": return "doc.text"; case "search": return "magnifyingglass"; case "web": return "globe"; case "task": return "arrow.triangle.branch"; case "plan": return "list.bullet"; default: return "wrench"
-        }
-    }
+    private var toolStatus: String { item.event.tool?.statusLabel ?? "Tool" }
+    private var toolGlyph: String { item.event.tool?.glyph ?? "wrench" }
 }
 
 struct ChatUnitMenu: View {

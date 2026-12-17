@@ -74,11 +74,7 @@ impl Parser {
         let mut parser = Self::for_transcript(session);
         parser.state.session_id = Some(session.into());
         for event in pending {
-            if let Some(id) = event
-                .tool
-                .as_ref()
-                .and_then(|tool| tool["call_id"].as_str())
-            {
+            if let Some(id) = event.call_id() {
                 parser.calls.insert(id.into(), event);
             }
         }
@@ -120,6 +116,7 @@ impl Parser {
         let key = match (&mut self.script, self.orphan.take()) {
             (Some((call, replaced)), _) if !*replaced => {
                 *replaced = true;
+                self.calls.remove(call);
                 format!("tool:{call}")
             }
             (None, Some(call)) => format!("tool:{call}"),
@@ -403,7 +400,21 @@ impl Parser {
         if !self.full && event.text.len() > 16384 {
             event.truncated = true;
         }
-        vec![self.retain(event)]
+        let mut output = Vec::new();
+        if outer == "event_msg" && typ == "turn_aborted" {
+            self.orphan = None;
+            self.script = None;
+            let updates: Vec<_> = self
+                .calls
+                .values_mut()
+                .filter_map(TranscriptEvent::interrupt)
+                .collect();
+            for update in updates {
+                output.push(self.retain(update));
+            }
+        }
+        output.push(self.retain(event));
+        output
     }
 }
 fn input(value: &Value) -> Value {

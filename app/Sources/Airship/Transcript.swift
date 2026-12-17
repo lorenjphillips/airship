@@ -31,7 +31,62 @@ struct TranscriptTool: Codable, Equatable, Sendable {
     var category: String?
     var title: String?
     var status: String?
+    var input: Input?
     var result: Result?
+    var statusLabel: String {
+        switch status {
+        case "running": return "Running"
+        case "interrupted": return "Interrupted"
+        case "error": return "Failed"
+        case "ok": return "Done"
+        default: return "Tool"
+        }
+    }
+
+    var glyph: String {
+        switch category {
+        case "shell": return "terminal"
+        case "edit": return "pencil.line"
+        case "read": return "doc.text"
+        case "search": return "magnifyingglass"
+        case "web": return "globe"
+        case "task": return "arrow.triangle.branch"
+        case "plan": return "list.bullet"
+        default: return "wrench"
+        }
+    }
+
+    struct Input: Codable, Equatable, Sendable {
+        let text: String
+        let preview: Bool
+        var label: String { preview ? "Arguments (preview)" : "Arguments" }
+
+        init(from decoder: Decoder) throws {
+            let value = try JSONValue(from: decoder)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            let data: Data
+            let supplied = value.object?.count == 1 ? value["preview"]?.string : nil
+            if let supplied {
+                data = Data(supplied.utf8)
+            } else {
+                data = try encoder.encode(value)
+            }
+            preview = supplied != nil || data.count > 8000
+            var prefix = data.prefix(8000)
+            while String(data: prefix, encoding: .utf8) == nil { prefix = prefix.dropLast() }
+            text = String(decoding: prefix, as: UTF8.self)
+        }
+
+        func encode(to encoder: Encoder) throws {
+            if preview {
+                try JSONValue.object(["preview": .string(text)]).encode(to: encoder)
+            } else {
+                try JSONDecoder().decode(JSONValue.self, from: Data(text.utf8)).encode(to: encoder)
+            }
+        }
+    }
+
     struct Result: Codable, Equatable, Sendable {
         var text: String?
         var diff: String?
@@ -108,6 +163,7 @@ extension TranscriptTool {
         category = try values.transcriptValue(String.self, forKey: .category)
         title = try values.transcriptValue(String.self, forKey: .title)
         status = try values.transcriptValue(String.self, forKey: .status)
+        input = try? values.decode(Input.self, forKey: .input)
         result = try values.transcriptValue(Result.self, forKey: .result)
     }
 }

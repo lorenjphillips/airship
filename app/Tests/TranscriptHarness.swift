@@ -287,7 +287,43 @@ final class PreparationHeartbeat: @unchecked Sendable {
         print("Markdown 300 settled blocks: full \(full * 10) ms/update; incremental \(Date().timeIntervalSince(after) * 10) ms/update")
     }
 
+    @MainActor static func toolArguments() throws {
+        let decoder = JSONDecoder()
+        let raw = #"{"id":"a","kind":"tool","tool":{"name":"Grep","title":"src","input":{"pattern":"needle","path":"src","flags":[true,null,3]},"status":"ok","result":{"text":"none"}}}"#
+        let event = try decoder.decode(TranscriptEvent.self, from: Data(raw.utf8))
+        guard let input = event.tool?.input else { preconditionFailure("Missing arguments") }
+        precondition(input.label == "Arguments" && input.text.contains("needle"))
+        let encoded = try JSONEncoder().encode(event)
+        let original = try decoder.decode(JSONValue.self, from: Data(raw.utf8))
+        let copy = try decoder.decode(JSONValue.self, from: encoded)
+        precondition(original["tool"] == copy["tool"])
+        var stripped = event
+        stripped.tool?.input = nil
+        let history = ChatHistory()
+        history.replace(TranscriptPage(session_id: "chat", events: [stripped]))
+        let bytes = history.byteCount
+        history.apply([event])
+        precondition(history.items.count == 1 && history.byteCount == bytes + input.text.utf8.count)
+
+        var interrupted = event
+        interrupted.tool?.status = "interrupted"
+        history.apply([interrupted])
+        precondition(history.items.first?.event.tool?.statusLabel == "Interrupted")
+        history.apply([event])
+        precondition(history.items.count == 1 && history.items.first?.event.tool?.statusLabel == "Done")
+
+        let preview = try decoder.decode(TranscriptTool.self, from: Data(#"{"input":{"preview":"partial"}}"#.utf8))
+        precondition(preview.input?.label == "Arguments (preview)" && preview.input?.text == "partial")
+        let large = try JSONEncoder().encode(["input": ["cmd": String(repeating: "界", count: 4000)]])
+        let bounded = try decoder.decode(TranscriptTool.self, from: large)
+        guard let capped = bounded.input else { preconditionFailure("Missing preview") }
+        precondition(capped.preview && (7998...8000).contains(capped.text.utf8.count) && !capped.text.contains("�"))
+        let roundTrip = try decoder.decode(TranscriptTool.self, from: JSONEncoder().encode(bounded))
+        precondition(roundTrip == bounded)
+    }
+
     @MainActor static func main() async throws {
+        try toolArguments()
         let recovery = StreamRecovery()
         func retry(reset: Bool = false, settled: Bool = false) -> Bool {
             recovery.began(reset: reset)
