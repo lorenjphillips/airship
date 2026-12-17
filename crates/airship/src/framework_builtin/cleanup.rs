@@ -58,6 +58,7 @@ fn empty_dir(dir: &OwnedFd, device: Dev, depth: usize, remaining: &mut usize) ->
     if depth == 0 {
         return Err("target directory depth limit exceeded".into());
     }
+    let mut names = Vec::new();
     for entry in Dir::read_from(dir)? {
         let entry = entry?;
         let name = entry.file_name();
@@ -67,6 +68,10 @@ fn empty_dir(dir: &OwnedFd, device: Dev, depth: usize, remaining: &mut usize) ->
         *remaining = remaining
             .checked_sub(1)
             .ok_or("target entry limit exceeded")?;
+        names.push(name.to_owned());
+    }
+    for name in names {
+        let name = name.as_c_str();
         let entry = fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
         if entry.st_dev != device {
             return Err("mount boundary in target directory".into());
@@ -128,6 +133,28 @@ pub(super) fn clean_lane_target(host: &mut ProcessHost) -> Result<()> {
 mod tests {
     use super::*;
     use crate::framework_builtin::Capture;
+
+    #[test]
+    fn walk_removes_a_large_directory_with_an_exact_budget() -> Result<()> {
+        const FILES: usize = 2048;
+        let target = Capture::new()?;
+        let deps = target.0.join("deps");
+        std::fs::create_dir(&deps)?;
+        for index in 0..FILES {
+            std::fs::File::create(deps.join(format!("libartifact-{index:016x}.rlib")))?;
+        }
+        let dir = fs::open(&target.0, DIRECTORY, Mode::empty())?;
+        let device = fs::fstat(&dir)?.st_dev;
+        let mut short_budget = FILES;
+        assert!(empty_dir(&dir, device, 2, &mut short_budget).is_err());
+        assert_eq!(std::fs::read_dir(&deps)?.count(), FILES);
+
+        let mut budget = FILES + 1;
+        empty_dir(&dir, device, 2, &mut budget)?;
+        assert_eq!(budget, 0);
+        assert!(!deps.try_exists()?);
+        Ok(())
+    }
 
     #[test]
     fn walk_stops_before_crossing_devices_or_exceeding_limits() -> Result<()> {
