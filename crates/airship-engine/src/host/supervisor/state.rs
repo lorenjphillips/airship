@@ -6,6 +6,7 @@ pub(super) struct State {
     replay: VecDeque<u8>,
     offset: u64,
     history: u64,
+    escape_pending: bool,
     pub dead: bool,
     pub drained: bool,
     pub exit_status: Option<i32>,
@@ -18,6 +19,7 @@ impl State {
             replay: VecDeque::new(),
             offset: 0,
             history: 0,
+            escape_pending: false,
             dead: false,
             drained: false,
             exit_status: None,
@@ -25,26 +27,50 @@ impl State {
     }
 
     pub fn output(&mut self, bytes: &[u8]) {
-        for byte in bytes {
+        let mut start = 0;
+        for (index, &byte) in bytes.iter().enumerate() {
+            match byte {
+                0x1b => self.escape_pending = true,
+                b'[' if self.escape_pending => {}
+                b'@'..=b'~' if self.escape_pending => {
+                    self.escape_pending = false;
+                    if matches!(byte, b'h' | b'l' | b'c' | b'S') {
+                        self.process_run(&bytes[start..index]);
+                        self.process_run(&bytes[index..=index]);
+                        start = index + 1;
+                    }
+                }
+                b'\n' | 0x0b | 0x0c => {
+                    self.process_run(&bytes[start..=index]);
+                    start = index + 1;
+                }
+                _ => {}
+            }
+        }
+        self.process_run(&bytes[start..]);
+        self.parser.screen_mut().set_scrollback(0);
+        self.offset += bytes.len() as u64;
+        self.replay.extend(bytes);
+        let excess = self.replay.len().saturating_sub(REPLAY_BYTES);
+        self.replay.drain(..excess);
+    }
+
+    fn process_run(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(SCROLLBACK_LINES - 1) {
             let screen = self.parser.screen_mut();
             if screen.alternate_screen() {
-                self.parser.process(std::slice::from_ref(byte));
+                self.parser.process(chunk);
                 continue;
             }
             screen.set_scrollback(1);
             let anchor = screen.scrollback();
-            self.parser.process(std::slice::from_ref(byte));
+            self.parser.process(chunk);
             let screen = self.parser.screen_mut();
             if anchor == 0 {
                 screen.set_scrollback(SCROLLBACK_LINES);
             }
             self.history += screen.scrollback().saturating_sub(anchor) as u64;
         }
-        self.parser.screen_mut().set_scrollback(0);
-        self.offset += bytes.len() as u64;
-        self.replay.extend(bytes);
-        let excess = self.replay.len().saturating_sub(REPLAY_BYTES);
-        self.replay.drain(..excess);
     }
 
     pub fn read(&self, offset: Option<u64>) -> Reply {
@@ -177,6 +203,63 @@ impl State {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_is_independent_of_read_boundaries() {
+        let stream = "abcde界xyz\r\n\x1b[?25;47hhidden\r\nmore\x1b[?47l123456789\x1b[?1049h\
+                      alt\r\nalt\r\n\x1b[?1049l\x1b[2Safter\r\n\x1bc1234567890123\r\n";
+        let mut reference = State::new();
+        reference.parser.screen_mut().set_size(2, 4);
+        for byte in stream.as_bytes() {
+            reference.output(std::slice::from_ref(byte));
+        }
+        for split in 0..=stream.len() {
+            let mut state = State::new();
+            state.parser.screen_mut().set_size(2, 4);
+            let (first, second) = stream.as_bytes().split_at(split);
+            state.output(first);
+            state.output(second);
+            assert_eq!(state.history, reference.history, "split at {split}");
+            assert_eq!(state.parser.screen().scrollback(), 0);
+            assert_eq!(state.read(Some(0)).bytes, stream.as_bytes());
+            assert_eq!(
+                state.screen(None, Some(0)).bytes,
+                reference.screen(None, Some(0)).bytes
+            );
+        }
+    }
+
+    #[test]
+    fn history_counts_wraps_and_scroll_commands_beyond_capacity() {
+        let mut state = State::new();
+        state.parser.screen_mut().set_size(2, 2);
+        let rows = SCROLLBACK_LINES * 3;
+        state.output(&vec![b'x'; rows * 2]);
+        assert_eq!(state.history, (rows - 2) as u64);
+        state.parser.screen_mut().set_size(10, 2);
+        state.output(&b"\x1b[10S".repeat(SCROLLBACK_LINES));
+        assert_eq!(state.history, (rows - 2 + 10 * SCROLLBACK_LINES) as u64);
+    }
+
+    #[test]
+    #[ignore = "run with --release --ignored --nocapture to measure supervisor throughput"]
+    fn output_throughput() {
+        let mut state = State::new();
+        let line = b"\x1b[32mfinished\x1b[0m processing a synthetic task with a line of output\r\n";
+        let burst = line.repeat(128);
+        state.output(&burst.repeat(16));
+        let before = state.history;
+        let start = Instant::now();
+        for _ in 0..1024 {
+            state.output(&burst);
+        }
+        let elapsed = start.elapsed();
+        assert_eq!(state.history - before, 128 * 1024);
+        eprintln!(
+            "supervisor output: {:.2} MiB/s",
+            burst.len() as f64 / 1024.0 / elapsed.as_secs_f64()
+        );
+    }
 
     #[test]
     fn replay_bounds_offsets_and_snapshot_recovery() {
