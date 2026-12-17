@@ -10,6 +10,14 @@ On a same-session reconnect while browsing (issue 150), the incoming tail must s
 
 While following live or returning to latest (issue 154), a successful tail with an explicit empty event list replaces the retained history even when the session ID stays the same. Discard deferred rows and the old paging cursor before accepting new turns. Unavailable pages, missing event lists and empty poll updates leave the history intact.
 
+## Late tool results (issues 158 and 159)
+
+A completion updates the displayed or deferred call in place. When the call predates the loaded tail, keep its update within the existing deferred count and byte limits. Exclude these updates from the new message count and reconnect overlap checks. Paging supplies the call position, even when an older follower already appended the same ID. A page captured while the tool was running must preserve a completion received in the meantime.
+
+For Codex scripts, the completed item and script output share one row. When both arrive in one update, the completed item keeps the original call’s position in either order. If the item arrives first, the cursor retains the script call within the same 8 MiB replay budget so a later poll can consume the redundant output without resetting history.
+
+If the call falls outside the reader’s 8 MiB pending window, both adapters request a fresh tail on an unmatched result. This uses the existing reset path and keeps recovery within the normal tail read budget.
+
 ## Codex message identity (issues 152 and 153)
 
 A completed `UserMessage` can be the only record of a prompt. Chat keeps the first visible record's native ID (or byte offset), timestamp and source offset so the queue and attachment lookup can use the original receipt. Within a turn, each response pairs with at most one completed item with the same text. Repeated records of the same form remain distinct. Without a shared turn ID, text alone cannot pair prompts. Receipt validation and delivery confirmation remain independent of display pairing.
@@ -75,3 +83,11 @@ PR #43 resolution validation:
 ## Sent attachments (issues 167 and 168)
 
 History keeps only image descriptors. Inline base64 sizes count decoded bytes, excluding URL metadata and padding. References without payloads have a null size and display “Unknown size”. A known zero remains distinct. Pathless chips show the attachment name and size in help. Only nonblank host paths enable copying, preserving the exact path on either host.
+
+## Claude reminder examples (issue 163)
+
+Chat preserves literal `<system-reminder>` spans, including a whole message made of markup, when a confirmed native receipt matches the unit, session and event ID. Both current and retained reads check the transcript file identity, the submission's starting offset and the complete message using the delivery attempt's receipt rule. The check happens before filtering and paging so a markup-only message keeps its original event ID. Runtime metadata and unverified reminders continue through the usual notice and reminder filters.
+
+When a reminder has no receipt, the follow cursor records the latest receipt revision for that unit and session. A new confirmation in that scope resets the next follow or after read to a fresh tail, even if the file is unchanged. This can also refresh the tail when a different message in the same session is confirmed.
+
+The retained index shares each runtime and session across units. It checks matching receipts from all retained owners and refreshes the projection when their receipt revisions change. The source and message checks still apply to each candidate. Verification uses the durable delivery record independently of the bounded attachment cache.

@@ -23,6 +23,8 @@ const SLACK: u64 = 4 * 1024 * 1024;
 const PENDING: u64 = 8 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
 
+type Feed = (Parser, Option<super::store::SubmittedInput<'static>>);
+
 #[derive(Clone, Copy)]
 pub enum Window<'a> {
     Tail(usize),
@@ -74,6 +76,7 @@ struct Scan {
     end: u64,
     torn: bool,
     partial: bool,
+    reconcile: bool,
     replay: Option<u64>,
 }
 
@@ -86,7 +89,12 @@ struct Range<'a> {
     batch: Option<usize>,
 }
 
-fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<Scan> {
+fn scan(
+    file: &File,
+    session: &str,
+    range: Range,
+    (mut parser, mut submitted): Feed,
+) -> Result<Scan> {
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut offset = range.start;
     let mut last = *b"\n";
@@ -143,13 +151,18 @@ fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<
         {
             continue;
         }
-        let (events, _) = parser.feed(&record, start);
+        let (events, reconcile) = parser.feed_chat(&record, start, submitted.as_mut())?;
+        result.reconcile |= reconcile && start >= range.emit;
         for event in events {
-            if event.awaiting_result() {
+            let update_only = if event.awaiting_result() {
                 result.open.entry(event.id.clone()).or_insert(start);
+                false
             } else {
-                result.open.remove(&event.id);
-            }
+                result
+                    .open
+                    .remove(&event.id)
+                    .is_some_and(|call| call < range.emit)
+            };
             if start < range.emit || range.only.is_some_and(|id| id != event.id) {
                 continue;
             }
@@ -159,7 +172,10 @@ fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<
                 continue;
             }
             result.offsets.insert(id.clone(), start);
-            let value = serde_json::to_value(event)?;
+            let mut value = serde_json::to_value(event)?;
+            if update_only || known.is_some_and(|i| result.events[i]["update_only"] == true) {
+                value["update_only"] = json!(true);
+            }
             if let Some(index) = known {
                 result.events[index] = value;
             } else {
@@ -183,7 +199,7 @@ fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<
             break;
         }
     }
-    result.replay = parser.message_replay(result.end.saturating_sub(PENDING));
+    result.replay = parser.replay_offset(result.end.saturating_sub(PENDING));
     Ok(result)
 }
 
@@ -193,7 +209,7 @@ fn backwards(
     end: u64,
     (limit, stop): (u64, u64),
     count: usize,
-    feed: &mut dyn FnMut() -> Parser,
+    feed: &mut dyn FnMut() -> Feed,
 ) -> Result<(Scan, Option<u64>)> {
     let started = Instant::now();
     let mut size = FIRST;
@@ -232,11 +248,11 @@ fn backwards(
     }
 }
 
-pub fn read(
+pub(crate) fn read(
     path: &Path,
     session: &str,
     window: Window,
-    mut feed: impl FnMut() -> Parser,
+    mut feed: impl FnMut(super::Source) -> Feed,
 ) -> Result<Snapshot> {
     match read_once(path, session, window, &mut feed, SystemTime::now()) {
         Err(Error::RevisionChanged) => {
@@ -250,7 +266,7 @@ fn read_once(
     path: &Path,
     session: &str,
     window: Window,
-    feed: &mut dyn FnMut() -> Parser,
+    feed: &mut dyn FnMut(super::Source) -> Feed,
     started: SystemTime,
 ) -> Result<Snapshot> {
     let mut file = File::open(path)?;
@@ -293,6 +309,7 @@ fn read_once(
         )
         .as_bytes(),
     );
+    let feed = &mut || feed(source(0));
     let length = metadata.len();
     let mut previous = None;
     let position = |offset: u64| format!("{PREFIX}.{scope}.{offset}");
@@ -358,7 +375,9 @@ fn read_once(
                 )?),
                 None => None,
             };
-            match delta.filter(|result| batch.is_some() || result.events.len() <= count.max(1)) {
+            match delta.filter(|result| {
+                !result.reconcile && (batch.is_some() || result.events.len() <= count.max(1))
+            }) {
                 Some(result) => (result, None, false),
                 None => {
                     previous = None;

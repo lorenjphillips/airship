@@ -127,6 +127,46 @@ final class PreparationHeartbeat: @unchecked Sendable {
         precondition(history.items.map(\.id) == ["next"])
     }
 
+    @MainActor static func toolPaging() throws {
+        let rows = (1...20).map { TranscriptEvent(id: "row-\($0)", kind: "user") }
+        let tail = TranscriptPage(session_id: "session", events: rows, before: "before")
+        let running = TranscriptEvent(id: "call", kind: "tool", tool: TranscriptTool(status: "running"))
+        let wire = #"{"id":"call","kind":"tool","update_only":true,"tool":{"status":"ok","result":{"text":"done"}}}"#
+        let update = try JSONDecoder().decode(TranscriptEvent.self, from: Data(wire.utf8))
+        var completed = update
+        completed.update_only = nil
+        let history = ChatHistory()
+        for browsing in [false, true] {
+            history.replace(tail)
+            if browsing { history.browse() }
+            history.apply([update])
+            precondition(history.items.map(\.event) == rows && history.pending == 0)
+            history.follow()
+            history.prepend(TranscriptPage(events: [running], before: "older"))
+            precondition(history.items.map(\.event) == [completed] + rows)
+            precondition(history.deferredBytes == 0 && history.before == "older")
+        }
+        history.replace(tail)
+        history.apply([completed])
+        let original = history.items.last
+        history.prepend(TranscriptPage(events: [completed]))
+        precondition(history.items.first === original && history.items.map(\.event) == [completed] + rows)
+        history.replace(tail)
+        history.browse()
+        history.apply([running])
+        history.apply([update])
+        precondition(history.pending == 1)
+        history.follow()
+        precondition(history.items.map(\.event) == rows + [completed])
+        history.replace(tail)
+        history.apply([running, update])
+        precondition(history.items.map(\.event) == rows + [completed])
+        history.replace(TranscriptPage(events: [running] + rows))
+        let first = history.items.first
+        history.apply([update])
+        precondition(history.items.first === first && history.items.map(\.event) == [completed] + rows)
+    }
+
     @MainActor static func browsingReconnect() {
         func rows(_ range: ClosedRange<Int>) -> [TranscriptEvent] {
             range.map { TranscriptEvent(id: "row-\($0)", kind: "assistant", text: "Reply \($0)") }
@@ -365,6 +405,7 @@ final class PreparationHeartbeat: @unchecked Sendable {
         ChatScrollHarness.run()
         emptyReplacement()
         browsingReconnect()
+        try toolPaging()
         try await opaqueCursors()
         let script = dir.appendingPathComponent("airship"), pidFile = dir.appendingPathComponent("pid")
         let body = "#!/bin/sh\nprintf '%s' $$ > " + Shell.q(pidFile.path) + "\nprintf '%s\\n' '{\"schema\":\"airship/v1\",\"event\":{\"type\":\"transcript\",\"data\":{\"id\":\"one\",\"kind\":\"assistant\",\"text\":\"Hello\"}}}'\nwhile IFS= read -r line; do :; done\n"

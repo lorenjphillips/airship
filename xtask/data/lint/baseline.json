@@ -39,7 +39,7 @@
     "crates/airship-engine/src/moves/tests.rs": 2555,
     "crates/airship-engine/src/moves/workspace/mod.rs": 1176,
     "crates/airship-engine/src/runtimes/claude/screen.rs": 872,
-    "crates/airship-engine/src/runtimes/claude/transcript.rs": 811,
+    "crates/airship-engine/src/runtimes/claude/transcript.rs": 809,
     "crates/airship-engine/src/runtimes/codex/transcript.rs": 1126,
     "crates/airship-engine/src/runtimes/delivery.rs": 986,
     "crates/airship-engine/src/runtimes/move_trust.rs": 1063,

@@ -42,7 +42,7 @@ pub struct Parser {
     pub usage: super::usage::Snapshot,
     pub reconcile: bool,
     pub history_seen: bool,
-    script: Option<(String, bool)>,
+    script: Option<(String, bool, u64)>,
     orphan: Option<String>,
     messages: messages::Messages,
 }
@@ -75,6 +75,13 @@ impl Parser {
         parser.state.session_id = Some(session.into());
         parser.calls = pending;
         parser
+    }
+    pub(crate) fn replay_offset(&self, floor: u64) -> Option<u64> {
+        self.message_replay(floor)
+            .into_iter()
+            .chain(self.script.as_ref().map(|(_, _, offset)| *offset))
+            .filter(|offset| *offset >= floor)
+            .min()
     }
     pub(crate) fn index_checkpoint(&mut self) -> bool {
         self.events.clear();
@@ -132,7 +139,7 @@ impl Parser {
             event.id.clone_from(&previous.id);
         } else {
             let script = match (&mut self.script, self.orphan.take()) {
-                (Some((call, replaced)), _) if !*replaced => {
+                (Some((call, replaced, _)), _) if !*replaced => {
                     *replaced = true;
                     Some(call.clone())
                 }
@@ -321,7 +328,7 @@ impl Parser {
                         Some(source) => script(source),
                         None => tool(name, &args),
                     };
-                    self.script = source.map(|_| (id.to_owned(), false));
+                    self.script = source.map(|_| (id.to_owned(), false, offset));
                     let diff = if category == "edit" {
                         patch(
                             args.get("patch")
@@ -348,8 +355,8 @@ impl Parser {
                         .unwrap_or_default();
                     let replaced = self
                         .script
-                        .take_if(|(call, _)| call == id)
-                        .is_some_and(|(_, replaced)| replaced);
+                        .take_if(|(call, _, _)| call == id)
+                        .is_some_and(|(_, replaced, _)| replaced);
                     if replaced {
                         return Vec::new();
                     }

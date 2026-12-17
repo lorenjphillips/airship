@@ -487,7 +487,10 @@ plus `{"type": "transcript_reset", "data": {"session_id": "…"}}` when the unit
 ```
 
 - One `tool` event per call. When its result arrives, the CLI re-emits the event with the same `id`
-  and the result filled in; clients replace by `id`.
+  and the result filled in. When the call predates the resume cursor, the delta
+  carries `"update_only": true`. Replace a retained call by `id` at its original
+  position. An unseen update must wait for the page containing the call. Calls
+  first emitted with their result in the same batch are ordinary insertions.
 - `notice`: compaction, interruptions, runtime errors, session start. Short text.
 - Each `text` and `result.text` is capped at 16 KB and each diff at 64 KB, with `"truncated": true`.
 - Unknown record types in the runtime files are skipped, never fatal.
@@ -527,6 +530,10 @@ the standard outer `command` and `host` and an event timestamp, as other CLI str
 It ends with the normal success envelope on stdin EOF or session change; consumers
 identify event lines by the absence of `ok`. A broken output pipe exits 0 quietly.
 File truncation or replacement resets the list and replays the current tail.
+The reader replays up to 8 MiB of pending calls before the resume cursor. If a new
+result cannot be correlated, `--after` returns a fresh bounded tail with `reset`
+and follow emits `transcript_reset` before the replacement events. Replaying older
+records to rebuild pending calls does not itself trigger another reset.
 Resume cursors for follow and `--after` cover complete native records from the first
 returned event through the emitted offset, retaining up to the latest 64 MiB.
 An in-place rewrite of that range resets the page even when the header, inode and

@@ -8,6 +8,7 @@ struct TranscriptEvent: Codable, Equatable, Identifiable, Sendable {
     var truncated: Bool?
     var model: String?
     var tool: TranscriptTool?
+    var update_only: Bool?
     var attachments: [ChatAttachment]?
     var unit_id: String?
     var launch_id: String?
@@ -15,7 +16,7 @@ struct TranscriptEvent: Codable, Equatable, Identifiable, Sendable {
     var session_id: String?
     var prepared: PreparedMarkdown?
     private enum CodingKeys: String, CodingKey {
-        case id, ts, kind, text, truncated, model, tool, attachments, unit_id, launch_id, conversation_revision, session_id
+        case id, ts, kind, text, truncated, model, tool, update_only, attachments, unit_id, launch_id, conversation_revision, session_id
     }
 }
 extension TranscriptEvent {
@@ -161,6 +162,7 @@ extension TranscriptEvent {
         truncated = try values.transcriptValue(Bool.self, forKey: .truncated)
         model = try values.transcriptValue(String.self, forKey: .model)
         tool = try values.transcriptValue(TranscriptTool.self, forKey: .tool)
+        update_only = try values.transcriptValue(Bool.self, forKey: .update_only)
         attachments = try values.transcriptValue([ChatAttachment].self, forKey: .attachments)
         unit_id = try values.transcriptValue(String.self, forKey: .unit_id)
         launch_id = try values.transcriptValue(String.self, forKey: .launch_id)
