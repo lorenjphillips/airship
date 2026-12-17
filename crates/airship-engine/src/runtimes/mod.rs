@@ -12,6 +12,7 @@ pub mod codex;
 mod delivery;
 mod dialog_identity;
 pub use delivery::InputRender;
+pub use dialog_identity::DIALOG_REVIEW_CHARS;
 pub mod move_trust;
 mod moves;
 mod projects;

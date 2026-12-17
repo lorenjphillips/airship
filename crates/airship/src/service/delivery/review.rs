@@ -1,5 +1,5 @@
 use super::*;
-use airship_engine::runtimes::Blocked;
+use airship_engine::runtimes::{Blocked, DIALOG_REVIEW_CHARS};
 
 pub(super) fn target(invocation: &Invocation, host: &str, id: &str) -> Result<(), ErrorRecord> {
     if text(invocation, "target").split_once(':') != Some((host, id)) {
@@ -81,7 +81,7 @@ pub(super) fn inspect(
         let start = frame
             .char_indices()
             .rev()
-            .nth(3999)
+            .nth(DIALOG_REVIEW_CHARS - 1)
             .map_or(0, |(index, _)| index);
         &frame[start..]
     };
@@ -197,6 +197,56 @@ mod tests {
         current.options = vec!["Blue".into(), "Green".into()];
         check(&request("question", Some(2)), Some(&current))?;
         assert_eq!(check(&read, None)?["screen_tail"], Value::Null);
+        Ok(())
+    }
+
+    #[test]
+    fn changing_only_the_command_invalidates_the_reviewed_choices() -> Result<(), &'static str> {
+        use airship_engine::runtimes::{claude, codex};
+
+        for (detect, pointer, footer) in [
+            (
+                claude::screen::detect as fn(&str, i64) -> Option<Blocked>,
+                "❯",
+                "Enter to confirm · Esc to cancel",
+            ),
+            (codex::screen::detect, "›", "enter continue · esc quit"),
+        ] {
+            let frame = format!(
+                "Shell command\n  alpha {}\nDo you want to proceed?\n{pointer} 1. Yes, proceed\n  2. No, cancel\n{footer}\n",
+                "example-file ".repeat(9)
+            );
+            let review = |invocation: &Invocation, screen: &str| {
+                inspect(
+                    invocation,
+                    "u-1",
+                    "planner",
+                    detect(screen, 1).as_ref(),
+                    screen,
+                )
+            };
+            let page = review(&request("read", None), &frame).map_err(|_| "read failed")?;
+            assert_eq!(page["choices"], json!([1, 2]));
+            let changed = frame.replace("alpha", "bravo");
+            for index in [1, 2] {
+                let mut write = request("permission", Some(index));
+                write
+                    .arguments
+                    .insert("fingerprint".into(), page["blocked"]["fingerprint"].clone());
+                assert!(review(&write, &frame).is_ok());
+                let failure = review(&write, &changed)
+                    .err()
+                    .ok_or("accepted stale choice")?;
+                assert_eq!(failure.code, "dialog_changed");
+                let current = &failure.details["current"];
+                assert_eq!(current["screen_tail"], changed);
+                write.arguments.insert(
+                    "fingerprint".into(),
+                    current["blocked"]["fingerprint"].clone(),
+                );
+                assert!(review(&write, &changed).is_ok());
+            }
+        }
         Ok(())
     }
 

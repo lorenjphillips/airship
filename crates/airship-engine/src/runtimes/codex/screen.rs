@@ -1,5 +1,9 @@
 use super::RolloutState;
-use crate::runtimes::{Blocked, Observation, delivery::Composer, dialog_identity::stable};
+use crate::runtimes::{
+    Blocked, Observation,
+    delivery::Composer,
+    dialog_identity::{layout_lines, stable},
+};
 use serde_json::Value;
 
 pub fn visible(frame: &str, hide_dim: bool) -> String {
@@ -53,23 +57,7 @@ fn option(s: &str) -> Option<(usize, &str)> {
         .then_some((ordinal, label.trim()))
 }
 fn lines(frame: &str) -> Vec<String> {
-    let all: Vec<_> = visible(frame, false)
-        .lines()
-        .map(|s| {
-            s.trim()
-                .trim_matches(['│', '┃', '║', '╭', '╮', '╰', '╯', '┌', '┐', '└', '┘', ' '])
-                .trim()
-                .to_owned()
-        })
-        .filter(|s| s.chars().any(char::is_alphanumeric) || pointer(s).is_some())
-        .collect();
-    all.into_iter()
-        .rev()
-        .take(24)
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-        .collect()
+    layout_lines(&visible(frame, false))
 }
 fn composer(lines: &[String]) -> bool {
     let selected = lines
@@ -200,10 +188,11 @@ fn block(kind: &str, text: String, options: Vec<String>, now: i64) -> Blocked {
 }
 pub fn detect(frame: &str, now: i64) -> Option<Blocked> {
     let heads = |s: &str| option(s).is_some_and(|(n, _)| n == 1);
-    detect_layout(frame, now).map(|found| stable(found, &lines(frame), heads))
+    let screen = visible(frame, false);
+    let lines = layout_lines(&screen);
+    detect_layout(&lines, now).map(|found| stable(found, &lines, &screen, heads))
 }
-fn detect_layout(frame: &str, now: i64) -> Option<Blocked> {
-    let lines = lines(frame);
+fn detect_layout(lines: &[String], now: i64) -> Option<Blocked> {
     let errors: Vec<_> = lines
         .iter()
         .filter(|s| {
@@ -221,11 +210,11 @@ fn detect_layout(frame: &str, now: i64) -> Option<Blocked> {
     if !errors.is_empty() {
         return Some(block("login", errors.join("\n"), Vec::new(), now));
     }
-    let region = menu(&lines);
-    let tail = if composer(&lines) {
+    let region = menu(lines);
+    let tail = if composer(lines) {
         &lines[lines.len().saturating_sub(4)..]
     } else {
-        &lines
+        lines
     };
     for kind in ["login", "trust", "picker"] {
         let matched: Vec<_> = tail
@@ -259,7 +248,7 @@ fn detect_layout(frame: &str, now: i64) -> Option<Blocked> {
             })
             .cloned()
             .collect();
-        if !matched.is_empty() && (!region.is_empty() || !composer(&lines)) {
+        if !matched.is_empty() && (!region.is_empty() || !composer(lines)) {
             return Some(block(kind, matched.join("\n"), options(region), now));
         }
     }
@@ -297,6 +286,10 @@ fn detect_layout(frame: &str, now: i64) -> Option<Blocked> {
     Some(block(kind, text, options(region), now))
 }
 pub fn dialog_key(frame: &str, choice: usize) -> Option<&'static str> {
+    if detect(frame, 0).is_some_and(|found| found.kind == "permission" && found.options.is_empty())
+    {
+        return None;
+    }
     let all = lines(frame);
     let region = menu(&all);
     if choice == 0 || choice > options(region).len() {

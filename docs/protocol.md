@@ -690,6 +690,13 @@ command prefix with `invocation`, retaining the argument suffix exactly, before 
 For `terminal` commands, switch to Terminal and call `send --draft --text` through the same ready
 gate. The user submits in the TUI. Never submit a second Return to confirm a picker command.
 
+For a screen permission prompt, the fingerprint covers the visible request above the menu,
+including the command prefix, and the ordered choices. The short card title may be identical
+for two different requests. Clients replace the card and its terminal output when the
+fingerprint changes and require a fresh choice. Moving the selection or rewrapping the same
+text preserves the fingerprint. If the request is missing, appears truncated, or extends beyond
+the 4,000-character review tail, the prompt stays blocked with empty options for Terminal review.
+
 Dialog choices use adapter navigation and a single Enter, with a fresh fingerprint check before
 each key. A pane/session-scoped receipt makes a retry after confirmed closure succeed without
 input. `dialog_closed` means another actor closed it before this choice could be confirmed;
