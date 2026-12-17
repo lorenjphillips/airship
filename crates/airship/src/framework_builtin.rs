@@ -1,3 +1,5 @@
+mod cleanup;
+
 use airship_engine::framework::{EntryPoint, Failure, Loader, hooks};
 use airship_framework_default::native::{self, Host, Output};
 use nix::sys::signal::{Signal, killpg};
@@ -399,34 +401,6 @@ fn managed_lane(spec: &Value, unit_dir: &Path, cwd: &Path) -> bool {
         && spec["worktree"]["path"].as_str().map(Path::new) == Some(cwd)
 }
 
-fn clean_lane_target(host: &mut ProcessHost) -> native::Result<()> {
-    let target = Path::new("target");
-    let metadata = match fs::symlink_metadata(target) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.to_string()),
-    };
-    let regular = |path: &str| fs::symlink_metadata(path).is_ok_and(|entry| entry.is_file());
-    if !metadata.is_dir()
-        || !regular(".git")
-        || !(regular("Cargo.toml") || regular("target/CACHEDIR.TAG"))
-    {
-        return Ok(());
-    }
-    let args = ["git", "ls-files", "--", "target"].map(String::from);
-    let bounded = std::mem::replace(&mut host.bounded, true);
-    let tracked = host.command(&args, Some(Path::new(".")), Some(Duration::from_secs(10)));
-    host.bounded = bounded;
-    let tracked = tracked?;
-    if tracked.code != 0 {
-        return Err("could not check tracked files".into());
-    }
-    if tracked.stdout.is_empty() {
-        fs::remove_dir_all(target).map_err(|error| error.to_string())?;
-    }
-    Ok(())
-}
-
 pub fn execute(args: &[String], input: &mut impl Read) -> Result<Output, Failure> {
     entry(args, input).map_err(|message| failure("framework_hook_failed", message))
 }
@@ -466,7 +440,7 @@ fn entry(args: &[String], input: &mut impl Read) -> native::Result<Output> {
             Value::String(std::env::var("AIRSHIP_LAUNCH").map_err(|_| "missing runner launch")?);
         let managed = managed_lane(&spec, &dir, &host.directory);
         let result = native::runner(mode, spec, &dir, &mut host)?;
-        if managed && let Err(error) = clean_lane_target(&mut host) {
+        if managed && let Err(error) = cleanup::clean_lane_target(&mut host) {
             host.warning(&format!("Could not clean lane target: {error}"));
         }
         let finish = [
@@ -475,7 +449,7 @@ fn entry(args: &[String], input: &mut impl Read) -> native::Result<Output> {
             unit,
             "--json".into(),
         ];
-        let receipt = host.command(&finish, None, Some(Duration::from_secs(30)))?;
+        let receipt = host.command(&finish, Some(&dir), Some(Duration::from_secs(30)))?;
         if receipt.code != 0 {
             return Err("could not record runner completion with airship _finish".into());
         }

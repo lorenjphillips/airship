@@ -258,7 +258,7 @@ pub(super) async fn reap(
         if !dry_run {
             let mut close = invocation.clone();
             close.command = CommandId::Close;
-            close.arguments = json!({"target":target})
+            close.arguments = json!({"target":unit.id})
                 .as_object()
                 .cloned()
                 .ok_or_else(|| error("internal", "close arguments unavailable"))?;

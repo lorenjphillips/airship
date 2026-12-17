@@ -288,7 +288,16 @@ fn native_lane_done_publishes_saved_success_and_failure_before_exit()
         let cwd = home.join("worktrees/project/original");
         fs::create_dir_all(&dir)?;
         fs::create_dir_all(&cwd)?;
-        fs::write(cwd.join(".git"), "fixture")?;
+        let init = Command::new("git")
+            .env_clear()
+            .env("HOME", &home)
+            .env("AIRSHIP_TEST_NO_SERVICES", "1")
+            .current_dir(&cwd)
+            .args(["init", "--separate-git-dir"])
+            .arg(home.join("repository"))
+            .stdin(Stdio::null())
+            .output()?;
+        assert!(init.status.success(), "{init:?}");
         fs::write(cwd.join("Cargo.toml"), "fixture")?;
         fs::write(home.join("keep"), "outside")?;
         let fixture = r#"
@@ -302,7 +311,7 @@ esac"#;
         for (file, body) in [
             (
                 "git",
-                r#"[ "$1" = ls-files ] && [ ! -f tracked ] || echo fixture"#,
+                r#"if [ "$1" = rev-parse ]; then echo fixture; else PATH=/bin:/usr/bin exec git "$@"; fi"#,
             ),
             ("fixture", fixture),
         ] {
@@ -310,6 +319,11 @@ esac"#;
             fs::set_permissions(dir.join(file), fs::Permissions::from_mode(0o700))?;
         }
         let oversized = "head -c 1200000 /dev/zero; exit 1";
+        let replace = r#"mv "$PWD" "$HOME/moved" && mkdir -p "$PWD/target" &&
+            cp .git Cargo.toml "$PWD/" && echo replacement > "$PWD/target/keep""#;
+        let redirect = r#"mv "$PWD" "$HOME/moved" && ln -s "$HOME/moved" "$PWD""#;
+        let track = r#"mkdir -p Target && echo tracked > Target/source &&
+            git add -f Target/source && [ "$(git ls-files)" = Target/source ]"#;
         for (unit, resume, script, code, status) in [
             ("u-first", "0", "exit 0", 0, "done"),
             ("u-foreign", "1", "exit 0", 1, "failed"),
@@ -317,7 +331,10 @@ esac"#;
             ("u-next", "0", oversized, 1, "failed"),
             ("u-link", "0", "exit 0", 0, "done"),
             ("u-mismatch", "0", "exit 0", 0, "done"),
-            ("u-tracked", "0", "exit 0", 0, "done"),
+            ("u-moved", "0", r#"mv "$PWD" "$HOME/moved""#, 0, "done"),
+            ("u-replaced", "0", replace, 0, "done"),
+            ("u-redirected", "0", redirect, 0, "done"),
+            ("u-tracked", "0", track, 0, "done"),
         ] {
             let target = cwd.join("target");
             if unit == "u-link" {
@@ -326,9 +343,6 @@ esac"#;
                 fs::create_dir_all(target.join("debug"))?;
                 fs::write(target.join("debug/output"), "build")?;
                 std::os::unix::fs::symlink(&home, target.join("external"))?;
-            }
-            if unit == "u-tracked" {
-                fs::write(cwd.join("tracked"), "tracked")?;
             }
             let declared = if unit == "u-mismatch" { &home } else { &cwd };
             let launch = airship_engine::units::new_launch_id()?;
@@ -352,12 +366,26 @@ esac"#;
                 .stdin(Stdio::null())
                 .output()?;
             assert_eq!(output.status.code(), Some(code), "{output:?}");
+            if matches!(unit, "u-moved" | "u-replaced" | "u-redirected") {
+                if unit == "u-replaced" {
+                    assert_eq!(fs::read_to_string(target.join("keep"))?, "replacement\n");
+                    fs::rename(&cwd, home.join("replacement"))?;
+                } else if unit == "u-redirected" {
+                    assert!(cwd.is_symlink());
+                    fs::remove_file(&cwd)?;
+                }
+                fs::rename(home.join("moved"), &cwd)?;
+            }
+            if unit == "u-tracked" {
+                assert_eq!(fs::read_to_string(cwd.join("Target/source"))?, "tracked\n");
+                assert!(!String::from_utf8_lossy(&output.stderr).contains("Could not clean"));
+            }
             match unit {
                 "u-link" => {
                     assert!(target.is_symlink());
                     fs::remove_file(target)?;
                 }
-                "u-mismatch" | "u-tracked" => {
+                "u-mismatch" | "u-tracked" | "u-moved" | "u-replaced" | "u-redirected" => {
                     assert_eq!(fs::read_to_string(target.join("debug/output"))?, "build");
                     fs::rename(target, cwd.join(unit))?;
                 }

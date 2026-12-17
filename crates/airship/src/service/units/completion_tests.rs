@@ -502,7 +502,8 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
             &NativeProcessInspector,
             &scope(&service.host, service.uid, &[]),
         )?;
-        for (name, pid) in [("worker", 72), ("worker-two", 73)] {
+        let selected = owner.id.as_str();
+        for (name, pid) in [(selected, 72), ("worker-two", 73)] {
             let lane = launch(&service, name, Some(&owner.id), pid).await?;
             units::request(
                 &service.writer,
@@ -518,8 +519,11 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
         let spec = airship_protocol::catalog::find("lane reap").ok_or("missing command")?;
         for (args, expected) in [
             (vec!["unknown", "--dry-run"], json!([])),
-            (vec!["worker", "--dry-run"], json!(["destination:worker"])),
-            (vec!["worker"], json!(["destination:worker"])),
+            (
+                vec![selected, "--dry-run"],
+                json!([format!("destination:{selected}")]),
+            ),
+            (vec![selected], json!([format!("destination:{selected}")])),
             (vec!["--dry-run"], json!(["destination:worker-two"])),
         ] {
             let matches = crate::cli::command_parser(spec).try_get_matches_from(args)?;
@@ -535,6 +539,19 @@ fn named_lane_reap_closes_only_the_selected_finished_lane() -> TestResult {
             .map_err(failure)?;
             assert_eq!(result["reaped"], expected);
         }
+        let saved = snapshot(&service).await.map_err(failure)?;
+        assert!(
+            saved
+                .units
+                .iter()
+                .any(|u| u.id == owner.id && u.closed.is_none())
+        );
+        assert!(
+            saved
+                .units
+                .iter()
+                .any(|u| u.name == selected && u.closed.is_some())
+        );
         Ok(())
     })
 }
