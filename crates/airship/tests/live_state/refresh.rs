@@ -1,0 +1,138 @@
+use super::*;
+
+type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+fn conversation(runtime: &str, flags: &str) -> TestResult<(Fixture, Value)> {
+    let fixture = Fixture::start_with(&format!("ref-{runtime}"), "250", |root| {
+        let root = root.canonicalize()?;
+        let bin = root.join("bin");
+        std::fs::create_dir_all(&bin)?;
+        std::fs::create_dir_all(root.join("user"))?;
+        let shim = bin.join(runtime);
+        std::fs::write(
+            &shim,
+            format!(
+                "#!/bin/sh\nexec '{}' _stub-tui --emulate {runtime} {flags} \"$@\"\n",
+                env!("CARGO_BIN_EXE_airship")
+            ),
+        )?;
+        std::fs::set_permissions(shim, std::fs::Permissions::from_mode(0o755))?;
+        Ok(vec![
+            (
+                "PATH".into(),
+                format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                ),
+            ),
+            ("HOME".into(), root.join("user").display().to_string()),
+        ])
+    })?;
+    let work = fixture.root.join("work");
+    let started = fixture
+        .run(&[
+            "start",
+            "probe",
+            "--host",
+            "local",
+            "--runtime",
+            runtime,
+            "--cwd",
+            work.to_str().ok_or("path")?,
+            "--idle",
+            "--cap",
+            "+refresh,+restart",
+        ])
+        .ok_or("start")?;
+    assert_eq!(started["ok"], true, "{started}");
+    let notes = work.join("notes.txt");
+    std::fs::write(&notes, "Synthetic notes")?;
+    let mut args = vec!["send", "probe", "--text", "Review notes", "--queue"];
+    if runtime == "codex" {
+        args[3] = "Review\tnotes";
+        args.extend(["--attach", notes.to_str().ok_or("notes")?]);
+    }
+    let sent = fixture.run(&args).ok_or("send")?;
+    assert_eq!(sent["ok"], true, "{sent}");
+    let start = Instant::now();
+    loop {
+        let row = unit(&fixture);
+        if row["activity"] == "idle"
+            && row["queue"]["messages"][0]["status"] == "delivered"
+            && row["session_id"].is_string()
+        {
+            return Ok((fixture, row));
+        }
+        if start.elapsed() > Duration::from_secs(15) {
+            return Err(format!("input not confirmed: {row}").into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+fn transcript(fixture: &Fixture, session: Option<&str>) -> TestResult<Value> {
+    let mut args = vec!["transcript", "probe", "--tail", "20"];
+    if let Some(id) = session {
+        args.extend(["--session", id]);
+    }
+    let reply = fixture.run(&args).ok_or("transcript")?;
+    assert_eq!(reply["ok"], true, "{reply}");
+    Ok(reply["data"].clone())
+}
+
+#[test]
+fn immediate_compact_preserves_session_and_chat() -> TestResult {
+    let (fixture, row) = conversation("codex", "--collapse-paste --session-on-input")?;
+    assert_eq!(row["caps"]["refresh"], true);
+    let before = transcript(&fixture, None)?;
+    let retained = transcript(&fixture, row["session_id"].as_str())?;
+    for page in [&before, &retained] {
+        assert!(page["events"].to_string().contains("Review"));
+    }
+    let cursor = before["cursor"].as_str().ok_or("follow cursor")?;
+    let reply = fixture.run(&["refresh", "probe"]).ok_or("refresh")?;
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert_eq!(reply["data"]["mode"], "compact");
+    let page = transcript(&fixture, None)?;
+    assert!(page["events"].to_string().contains("/compact"), "{page}");
+    let delta = fixture
+        .run(&["transcript", "probe", "--after", cursor])
+        .ok_or("follow")?;
+    assert_eq!(delta["ok"], true, "{delta}");
+    assert_ne!(delta["data"]["reset"], true);
+    assert!(
+        delta["data"]["events"].to_string().contains("/compact"),
+        "{delta}"
+    );
+    assert_eq!(unit(&fixture)["session_id"], row["session_id"]);
+    Ok(())
+}
+
+#[test]
+fn unavailable_handoff_preserves_conversation() -> TestResult {
+    let (fixture, row) = conversation("claude", "")?;
+    let before = transcript(&fixture, None)?;
+    assert_eq!(row["caps"]["refresh"], false, "{row}");
+    assert_eq!(row["caps"]["restart"], true);
+    assert_eq!(row["caps"]["auto"], true);
+    assert!(
+        row["caps_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("cannot verify"))
+    );
+    assert!(before["events"].to_string().contains("Review"));
+    let status = fixture.run(&["status"]).ok_or("status")?;
+    assert_eq!(
+        status["data"]["hosts"][0]["units"][0]["caps"]["refresh"], false,
+        "{status}"
+    );
+    for args in [&["refresh", "probe"][..], &["refresh", "probe", "--queue"]] {
+        let reply = fixture.run(args).ok_or("refresh")?;
+        assert_eq!(reply["error"]["code"], "no_refresh_cap", "{reply}");
+        assert_eq!(reply["error"]["message"], row["caps_reason"]);
+    }
+    assert_eq!(unit(&fixture)["session_id"], row["session_id"]);
+    assert_eq!(transcript(&fixture, None)?["events"], before["events"]);
+    Ok(())
+}

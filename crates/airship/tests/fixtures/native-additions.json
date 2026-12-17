@@ -485,6 +485,7 @@
       }
     },
     "status": {
+      "/$defs/caps/properties/auto": {"type":"boolean"},
       "/$defs/status_host/properties/framework/properties/updated_at": {
         "type": "integer",
         "minimum": 0
@@ -591,6 +592,7 @@
       }
     },
     "unit": {
+      "/$defs/caps/properties/auto": {"type":"boolean"},
       "/$defs/unit/properties/wait_reason": {
         "type": [
           "string",

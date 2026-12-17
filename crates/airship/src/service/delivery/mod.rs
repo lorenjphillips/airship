@@ -49,7 +49,7 @@ pub async fn dispatch(
         .as_ref()
         .filter(|_| following)
         .map(|context| context.observers.transcripts.subscribe());
-    let mut reply = commands::dispatch(service, caller, invocation, key, None).await?;
+    let mut reply = Box::pin(commands::dispatch(service, caller, invocation, key, None)).await?;
     if let Some(changes) = changes {
         wait_for_transcript(changes, &mut reply.0, text(invocation, "after")).await;
     }

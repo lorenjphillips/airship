@@ -338,6 +338,8 @@ struct UnitSidebarRow: View, Equatable {
                      AMenuItem("Model…", key: Shortcuts.key(.modelContext)) { store.showModelPicker(host, unit) }]
         if unit.caps?.refresh == true {
             items.append(AMenuItem("Refresh Context", key: Shortcuts.key(.refreshContext)) { store.perform(["refresh", unit.commandTarget], host: host) })
+        }
+        if unit.caps?.canToggleAuto == true {
             items.append(AMenuItem("Auto Nudges", key: Shortcuts.key(.autoNudges), checked: unit.auto == true) { store.perform(["auto", unit.commandTarget, unit.auto == true ? "off" : "on"], host: host) })
         }
         items.append(AMenuItem("Restart", key: Shortcuts.key(.restart), separatorBefore: true) { store.perform(["restart", unit.commandTarget], host: host) })
@@ -442,6 +444,9 @@ struct PanelUnitDetails: View {
             Text(info.tooltip).font(AType.small.font).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
             let specs = [unit.runtime.map { $0 == "codex" ? "Codex" : $0 == "claude" ? "Claude" : $0 }, unit.model, unit.effort, unit.ctx_limit.map { l in (unit.ctx_tokens.map { "\(Fmt.tokens($0)) of " } ?? "") + Fmt.tokens(l) }].compactMap { $0 }
             if !specs.isEmpty { Text(specs.joined(separator: " · ")).font(AType.small.font).lineLimit(2) }
+            if let reason = unit.caps_reason, !reason.isEmpty {
+                Text(reason).font(AType.small.font).foregroundStyle(P.text2).fixedSize(horizontal: false, vertical: true)
+            }
             if let count = unit.ctx_tokens, let limit = unit.ctx_limit, limit > 0, unit.caps?.refresh == true {
                 ProgressView(value: min(1, Double(count) / Double(limit))) { EmptyView() } currentValueLabel: {
                     Text("\(Fmt.tokens(count)) of \(Fmt.tokens(limit)) · refresh at limit (\(unit.ctx_limit_source ?? "unknown source"))").font(AType.caption.font).foregroundStyle(P.text2)

@@ -731,13 +731,7 @@ pub async fn public_unit(service: &Service, unit: &Unit) -> Result<Value, ErrorR
     value["queue"] = delivery::public_queue(service, unit).await?;
     super::moves::decorate(service, unit, &mut value).await?;
     super::session_cmds::decorate(service, unit, &mut value).await?;
-    if let Some(adapter) = service
-        .units
-        .as_ref()
-        .and_then(|context| context.read_adapters.get(&unit.spec.runtime))
-    {
-        value["attachment_support"] = adapter.attachment_support();
-    }
+    units::decorate_capabilities(service, unit, &mut value);
     if let Some(pending) = policy::pending(service, &unit.id).await?
         && !pending.applied
     {

@@ -3,6 +3,11 @@ import Foundation
 @main struct ProtocolHarness {
     static func main() async throws {
         let decoder = JSONDecoder()
+        let restricted = try decoder.decode(Unit.self, from: Data(#"{"caps":{"refresh":false,"auto":true},"caps_reason":"Refresh unavailable"}"#.utf8))
+        precondition(restricted.caps?.refresh == false && restricted.caps?.canToggleAuto == true)
+        precondition(restricted.caps_reason == "Refresh unavailable")
+        let legacy = try decoder.decode(Unit.self, from: Data(#"{"caps":{"refresh":true}}"#.utf8))
+        precondition(legacy.caps?.canToggleAuto == true)
         let titled = try decoder.decode(Unit.self, from: Data(#"{"id":"box-a:fixture","name":"fixture","title":"Improve search results","title_source":"local"}"#.utf8))
         precondition(titled.visibleTitle == "Improve search results" && titled.displayName == "fixture" && titled.commandTarget == "fixture")
         precondition(titled.title_edit_supported == nil)

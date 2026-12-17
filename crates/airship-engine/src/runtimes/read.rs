@@ -7,20 +7,6 @@ impl ReadAdapter {
             Self::Codex => codex::screen::move_trust_choice(frame, directory),
         }
     }
-    pub fn refresh_mode(self) -> &'static str {
-        match self {
-            Self::Antigravity => "unsupported",
-            Self::Claude => "handoff",
-            Self::Codex => "compact",
-        }
-    }
-    pub fn refresh_input(self, text: &str) -> String {
-        match self {
-            Self::Antigravity => String::new(),
-            Self::Claude => text.into(),
-            Self::Codex => "/compact".into(),
-        }
-    }
     pub fn input_control(
         self,
         text: &str,

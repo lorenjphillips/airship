@@ -105,7 +105,9 @@ pub(in crate::service) async fn health(
             && context
                 .read_adapters
                 .get(&unit.spec.runtime)
-                .is_some_and(|adapter| adapter.refresh_mode() == "handoff")
+                .is_some_and(|adapter| {
+                    adapter.refresh_mode() == "handoff" && adapter.refresh_unavailable().is_none()
+                })
         {
             let projection = super::super::observations::projection(service, &unit).await?;
             if unit
