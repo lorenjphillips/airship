@@ -1,3 +1,6 @@
+#[path = "codex/messages.rs"]
+mod messages;
+
 use airship_engine::runtimes::{self, codex};
 
 use codex::{Codex, EffortSource, launch, screen, transcript};
