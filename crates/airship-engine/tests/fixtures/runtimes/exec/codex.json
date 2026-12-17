@@ -24,18 +24,48 @@
     "line": "{\"type\": \"item.completed\", \"item\": {\"type\": \"command_execution\", \"text\": \"sandbox denied command\"}}",
     "expected": {
       "session_id": null,
-      "kind": "denied",
+      "kind": "tool",
       "text": "sandbox denied command",
       "tokens": null
     }
   },
   {
     "id": "codex/exec/denied-command",
-    "line": "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"make test\",\"aggregated_output\":\"file contents and permission denied\"}}",
+    "line": "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"make test\",\"status\":\"denied\",\"exit_code\":null,\"aggregated_output\":\"permission denied, sandbox denied, rejected by approval\"}}",
     "expected": {
       "session_id": null,
       "kind": "denied",
-      "text": "make test",
+      "text": "{\"command\":\"make test\",\"status\":\"denied\"}",
+      "tokens": null
+    }
+  },
+  {
+    "id": "codex/exec/successful-denial-output",
+    "line": "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"make test\",\"status\":\"completed\",\"exit_code\":0,\"aggregated_output\":\"permission denied, sandbox denied, rejected by approval\"}}",
+    "expected": {
+      "session_id": null,
+      "kind": "tool",
+      "text": "",
+      "tokens": null
+    }
+  },
+  {
+    "id": "codex/exec/failed-denial-output",
+    "line": "{\"type\":\"item.completed\",\"item\":{\"type\":\"command_execution\",\"command\":\"make test\",\"status\":\"failed\",\"exit_code\":1,\"aggregated_output\":\"permission denied, sandbox denied, rejected by approval\"}}",
+    "expected": {
+      "session_id": null,
+      "kind": "tool",
+      "text": "",
+      "tokens": null
+    }
+  },
+  {
+    "id": "codex/exec/started-command",
+    "line": "{\"type\":\"item.started\",\"item\":{\"type\":\"command_execution\",\"command\":\"make test\",\"status\":\"in_progress\",\"exit_code\":null,\"aggregated_output\":\"permission denied, sandbox denied, rejected by approval\"}}",
+    "expected": {
+      "session_id": null,
+      "kind": "tool",
+      "text": "",
       "tokens": null
     }
   },
