@@ -207,7 +207,12 @@ mod tests {
     #[test]
     fn history_is_independent_of_read_boundaries() {
         let stream = "abcde界xyz\r\n\x1b[?25;47hhidden\r\nmore\x1b[?47l123456789\x1b[?1049h\
-                      alt\r\nalt\r\n\x1b[?1049l\x1b[2Safter\r\n\x1bc1234567890123\r\n";
+                      alt\r\nalt\r\n\x1b[?1049l\x1b[2Safter\r\n";
+        assert_read_boundaries(stream);
+        assert_read_boundaries(&format!("{stream}\x1bc1234567890123\r\n"));
+    }
+
+    fn assert_read_boundaries(stream: &str) {
         let mut reference = State::new();
         reference.parser.screen_mut().set_size(2, 4);
         for byte in stream.as_bytes() {
