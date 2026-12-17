@@ -6,6 +6,8 @@ Retain at most 500 displayed events (400 plus 100 rows of slack) and up to 400 d
 
 If backward paging or deferred-event overflow drops a part of the live tail, automatic follow stays in browsing mode. Jump to latest restarts the follower with a fresh tail page. This avoids displaying disconnected history as one continuous range.
 
+On a same-session reconnect while browsing (issue 150), the incoming tail must start with a nonempty, ordered suffix of the displayed and deferred event IDs combined. A match can lie entirely in deferred rows. Without that overlap, preserve the viewport and earlier cursor and require Jump to latest to reload. The replacement page supplies its own earlier cursor so paging can reach turns missed while disconnected.
+
 ## Follower startup (issue 138)
 
 A failed process launch or a 30-second wait without a first page ends the follower. Deliver the failure and end together so the session releases the dead reader and can reconnect while the selected unit remains live and visible. Only a read is retried. An explicit retry or a different projection gets a fresh retry budget. For automatic retries, the 20-second stability period starts at the first accepted page. Counting time spent waiting for that page would let every timeout renew the four retries.
