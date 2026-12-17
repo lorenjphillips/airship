@@ -147,6 +147,7 @@
             "status": {
               "enum": [
                 "running",
+                "interrupted",
                 "ok",
                 "error"
               ]
@@ -251,6 +252,7 @@
         "status": {
           "enum": [
             "running",
+            "interrupted",
             "ok",
             "error"
           ]

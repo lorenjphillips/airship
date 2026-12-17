@@ -765,6 +765,8 @@
       ]
     },
     "transcript": {
+      "/$defs/transcript_event/properties/tool/properties/status/enum": ["interrupted"],
+      "/$defs/transcript_tool/properties/status/enum": ["interrupted"],
       "/$defs/data_transcript/properties/unit_id": {
         "type": "string"
       },

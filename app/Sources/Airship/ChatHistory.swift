@@ -41,7 +41,7 @@ extension TranscriptEvent {
     var payloadBytes: Int {
         var bytes = stringBytes(id, kind, text, model, unit_id, launch_id, session_id)
         if let tool {
-            bytes += stringBytes(tool.call_id, tool.name, tool.category, tool.title, tool.status,
+            bytes += stringBytes(tool.call_id, tool.name, tool.category, tool.title, tool.status, tool.input?.text,
                                  tool.result?.text, tool.result?.diff)
         }
         for attachment in attachments ?? [] {

@@ -3,7 +3,7 @@ mod records;
 mod verification;
 
 use crate::runtimes::SourceStamp as Stamp;
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ pub struct Parser {
     full: bool,
     rolling: bool,
     events: VecDeque<TranscriptEvent>,
-    calls: BTreeMap<String, TranscriptEvent>,
+    calls: Vec<TranscriptEvent>,
     retained_bytes: usize,
     pub state: RolloutState,
     pub usage: super::usage::Snapshot,
@@ -53,7 +53,7 @@ impl Parser {
             full: false,
             rolling: false,
             events: VecDeque::new(),
-            calls: BTreeMap::new(),
+            calls: Vec::new(),
             retained_bytes: 0,
             state: RolloutState::default(),
             usage: super::usage::Snapshot::default(),
@@ -73,15 +73,7 @@ impl Parser {
     pub(crate) fn for_index(session: &str, pending: Vec<TranscriptEvent>) -> Self {
         let mut parser = Self::for_transcript(session);
         parser.state.session_id = Some(session.into());
-        for event in pending {
-            if let Some(id) = event
-                .tool
-                .as_ref()
-                .and_then(|tool| tool["call_id"].as_str())
-            {
-                parser.calls.insert(id.into(), event);
-            }
-        }
+        parser.calls = pending;
         parser
     }
     pub(crate) fn replay_offset(&self, floor: u64) -> Option<u64> {
@@ -107,9 +99,23 @@ impl Parser {
     pub fn call_count(&self) -> usize {
         self.calls.len()
     }
+    fn event_id(&self, key: &str) -> String {
+        digest(&format!("{}\0{key}", self.sid))[..32].into()
+    }
+    fn track(&mut self, event: &mut TranscriptEvent) {
+        self.calls.retain(|old| old.id != event.id);
+        if event.awaiting_result() {
+            if !self.full {
+                bound_event(event);
+            }
+            self.calls.push(event.clone());
+            self.reconcile |=
+                TranscriptEvent::bound_pending(&mut self.calls, CALL_LIMIT, READ_LIMIT, event_size);
+        }
+    }
     fn event(&self, record: &Value, key: &str, kind: &str, value: String) -> TranscriptEvent {
         TranscriptEvent {
-            id: digest(&format!("{}\0{key}", self.sid))[..32].into(),
+            id: self.event_id(key),
             ts: timestamp(&record["timestamp"]),
             kind: kind.into(),
             text: value,
@@ -124,16 +130,28 @@ impl Parser {
             return Vec::new();
         };
         let id = item["id"].as_str().unwrap_or_default();
-        let key = match (&mut self.script, self.orphan.take()) {
-            (Some((call, replaced, _)), _) if !*replaced => {
-                *replaced = true;
-                format!("tool:{call}")
+        let mut event = self.event(record, &format!("item:{id}"), "tool", String::new());
+        if let Some(previous) = self
+            .calls
+            .iter()
+            .find(|old| old.call_id() == Some(id) && old.id != self.event_id(&format!("tool:{id}")))
+        {
+            event.id.clone_from(&previous.id);
+        } else {
+            let script = match (&mut self.script, self.orphan.take()) {
+                (Some((call, replaced, _)), _) if !*replaced => {
+                    *replaced = true;
+                    Some(call.clone())
+                }
+                (None, orphan) => orphan,
+                _ => None,
+            };
+            if let Some(call) = script {
+                event.id = self.event_id(&format!("tool:{call}"));
             }
-            (None, Some(call)) => format!("tool:{call}"),
-            _ => format!("item:{id}"),
-        };
-        let mut event = self.event(record, &key, "tool", String::new());
+        }
         event.tool = Some(tool);
+        self.track(&mut event);
         vec![self.retain(event)]
     }
     fn retain(&mut self, mut event: TranscriptEvent) -> TranscriptEvent {
@@ -154,7 +172,7 @@ impl Parser {
             if let Some(old) = self.events.pop_front() {
                 self.retained_bytes = self.retained_bytes.saturating_sub(event_size(&old));
                 let pending = self.calls.len();
-                self.calls.retain(|_, v| v.id != old.id);
+                self.calls.retain(|v| v.id != old.id);
                 self.reconcile |= !self.rolling
                     || self.calls.len() != pending
                     || old
@@ -327,18 +345,7 @@ impl Parser {
                     event.tool = Some(
                         json!({"call_id":id,"name":name,"category":category,"title":title,"input":args,"status":"running","result":{"text":null,"diff":diff,"exit":null}}),
                     );
-                    if !self.full {
-                        bound_event(&mut event);
-                    }
-                    if self.calls.len() >= CALL_LIMIT && !self.calls.contains_key(id) {
-                        self.calls.clear();
-                        self.reconcile = true;
-                    }
-                    self.calls.insert(id.into(), event.clone());
-                    if self.calls.values().map(event_size).sum::<usize>() > READ_LIMIT {
-                        self.calls.clear();
-                        self.reconcile = true;
-                    }
+                    self.track(&mut event);
                     event
                 }
                 "function_call_output" | "custom_tool_call_output" | "local_shell_call_output" => {
@@ -351,13 +358,18 @@ impl Parser {
                         .take_if(|(call, _, _)| call == id)
                         .is_some_and(|(_, replaced, _)| replaced);
                     if replaced {
-                        self.calls.remove(id);
                         return Vec::new();
                     }
-                    let Some(mut event) = self.calls.get(id).cloned() else {
+                    let row = self.event_id(&format!("tool:{id}"));
+                    let Some(index) = self
+                        .calls
+                        .iter()
+                        .position(|event| event.id == row && event.call_id() == Some(id))
+                    else {
                         self.reconcile = true;
                         return Vec::new();
                     };
+                    let mut event = self.calls.remove(index);
                     let scripted = event.tool.as_ref().is_some_and(|tool| {
                         tool["name"] == "exec" && tool["input"]["input"].is_string()
                     });
@@ -397,7 +409,6 @@ impl Parser {
                         tool["result"]["text"] = json!(text(output.get("output").unwrap_or(raw)));
                         tool["result"]["exit"] = json!(exit);
                     }
-                    self.calls.remove(id);
                     if scripted {
                         self.orphan = Some(id.to_owned());
                     }
@@ -410,7 +421,21 @@ impl Parser {
         if !self.full && event.text.len() > 16384 {
             event.truncated = true;
         }
-        vec![self.retain(event)]
+        let mut output = Vec::new();
+        if outer == "event_msg" && typ == "turn_aborted" {
+            self.orphan = None;
+            self.script = None;
+            let updates: Vec<_> = self
+                .calls
+                .iter_mut()
+                .filter_map(TranscriptEvent::interrupt)
+                .collect();
+            for update in updates {
+                output.push(self.retain(update));
+            }
+        }
+        output.push(self.retain(event));
+        output
     }
 }
 fn input(value: &Value) -> Value {
