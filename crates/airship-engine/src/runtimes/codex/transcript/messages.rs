@@ -7,12 +7,13 @@ const RESPONSE: u8 = 1;
 const COMPLETE: u8 = 2;
 const FINAL: u8 = 4;
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Messages {
     prompts: VecDeque<Prompt>,
     answer: Option<Answer>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Prompt {
     turn: String,
     body: String,
@@ -21,6 +22,7 @@ struct Prompt {
     offset: u64,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Answer {
     turn: Option<String>,
     body: String,
@@ -40,8 +42,8 @@ fn turn(record: &Value) -> Option<String> {
 
 impl Messages {
     fn prompt(&mut self, record: &Value, value: &str, completed: bool, offset: u64) -> bool {
-        self.answer = None;
         let Some(turn) = turn(record) else {
+            self.answer = None;
             return true;
         };
         let body = digest(value);
@@ -53,6 +55,13 @@ impl Messages {
                 self.prompts.clear();
             }
             return false;
+        }
+        if self
+            .answer
+            .as_ref()
+            .is_some_and(|answer| answer.turn.as_ref() != Some(&turn))
+        {
+            self.answer = None;
         }
         if self.prompts.len() == PROMPT_LIMIT {
             self.prompts.pop_front();
@@ -68,7 +77,6 @@ impl Messages {
     }
 
     fn answer(&mut self, record: &Value, value: &str, source: u8, offset: u64) -> bool {
-        self.prompts.clear();
         let turn = turn(record);
         let body = digest(value);
         if let Some(old) = &mut self.answer
@@ -93,12 +101,26 @@ impl Messages {
 }
 
 impl Parser {
-    pub(crate) fn message_replay(&self) -> Option<u64> {
+    pub(crate) fn message_replay(&self, floor: u64) -> Option<u64> {
         self.messages
             .prompts
-            .front()
+            .iter()
             .map(|p| p.offset)
-            .or_else(|| self.messages.answer.as_ref().map(|a| a.offset))
+            .chain(self.messages.answer.as_ref().map(|a| a.offset))
+            .filter(|offset| *offset >= floor)
+            .min()
+    }
+
+    pub(crate) fn message_checkpoint(&self) -> serde_json::Result<Option<String>> {
+        if self.messages.prompts.is_empty() && self.messages.answer.is_none() {
+            return Ok(None);
+        }
+        serde_json::to_string(&self.messages).map(Some)
+    }
+
+    pub(crate) fn restore_messages(&mut self, checkpoint: &str) -> serde_json::Result<()> {
+        self.messages = serde_json::from_str(checkpoint)?;
+        Ok(())
     }
 
     pub(super) fn message(&mut self, record: &Value, offset: u64) -> Option<Vec<TranscriptEvent>> {

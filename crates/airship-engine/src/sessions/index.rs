@@ -98,6 +98,7 @@ pub(super) fn open(paths: &Paths, now: u64) -> Result<Connection> {
     connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS index_meta(singleton INTEGER PRIMARY KEY,generation TEXT NOT NULL,version INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,path TEXT NOT NULL,stamp TEXT NOT NULL,offset INTEGER NOT NULL,target INTEGER NOT NULL,complete INTEGER NOT NULL,warning TEXT);
+CREATE TABLE IF NOT EXISTS message_checkpoints(source TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,state TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS versions(source TEXT NOT NULL,id TEXT NOT NULL,born INTEGER NOT NULL,dead INTEGER,position INTEGER NOT NULL,ts REAL NOT NULL,byte_offset INTEGER NOT NULL,payload TEXT NOT NULL,text TEXT NOT NULL,folded TEXT NOT NULL,PRIMARY KEY(source,id,born));
 CREATE INDEX IF NOT EXISTS version_order ON versions(ts DESC,source,id);
 CREATE INDEX IF NOT EXISTS version_source ON versions(source,dead,position);
@@ -262,6 +263,10 @@ pub(super) fn prepare(
                 "DELETE FROM token_totals WHERE source=?1",
                 [reference.key()],
             )?;
+            transaction.execute(
+                "DELETE FROM message_checkpoints WHERE source=?1",
+                [reference.key()],
+            )?;
             transaction.execute("INSERT INTO sources VALUES(?1,?2,?3,0,?4,0,NULL) ON CONFLICT(id) DO UPDATE SET path=excluded.path,stamp=excluded.stamp,offset=0,target=excluded.target,complete=0,warning=NULL",params![reference.key(),path.as_ref(),signature,db(metadata.len())?])?;
             transaction.commit()?;
         }
@@ -376,6 +381,17 @@ pub(super) fn ingest(
         };
         let receipts = receipts(authority, reference)?;
         let mut parser = adapter.index_parser(&reference.session, pending);
+        if offset > 0
+            && let Some(state) = index
+                .query_row(
+                    "SELECT state FROM message_checkpoints WHERE source=?1",
+                    [&key],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?
+        {
+            parser.restore_messages(&state)?;
+        }
         file.seek(SeekFrom::Start(offset))?;
         let mut reader = BufReader::new(file.take(target.saturating_sub(offset)));
         let transaction = index.transaction()?;
@@ -486,6 +502,14 @@ pub(super) fn ingest(
         }
         if stamp(&reader.get_ref().get_ref().metadata()?) != signature {
             return Err(Error::RevisionChanged);
+        }
+        if !done && let Some(state) = parser.message_checkpoint()? {
+            transaction.execute(
+                "INSERT OR REPLACE INTO message_checkpoints VALUES(?1,?2)",
+                params![key, state],
+            )?;
+        } else {
+            transaction.execute("DELETE FROM message_checkpoints WHERE source=?1", [&key])?;
         }
         transaction.execute(
             "UPDATE sources SET offset=?1,complete=?2,warning=coalesce(?3,warning) WHERE id=?4",

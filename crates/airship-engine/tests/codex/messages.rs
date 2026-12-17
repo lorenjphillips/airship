@@ -149,3 +149,67 @@ fn codex_chat_replays_both_repeated_prompts_until_both_are_paired() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn codex_chat_replays_interleaved_prompt_and_answer_across_polls() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("interleaved.jsonl");
+    let prompt = json!({"type":"response_item","payload":{"type":"message","role":"user","turn_id":"one","content":"question"}});
+    let answer = json!({"type":"response_item","payload":{"type":"message","role":"assistant","turn_id":"one","content":"reply"}});
+    let item = json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one","item":{"type":"UserMessage","content":"question"}}});
+    let complete = json!({"type":"event_msg","payload":{"type":"task_complete","turn_id":"one","last_agent_message":"reply"}});
+    for (first, second) in [(&prompt, &answer), (&answer, &prompt)] {
+        let mut file = fs::File::create(&path)?;
+        writeln!(file, "{}\n{first}\n{second}", meta(SID, &scratch.0))?;
+        let mut page = Codex.read_transcript(&path, SID, Window::Tail(20))?;
+        assert_eq!(page.events.len(), 3);
+        for record in [&item, &complete] {
+            writeln!(file, "{record}")?;
+            page = Codex.read_transcript(
+                &path,
+                SID,
+                Window::After(page.cursor.as_deref().ok_or("cursor")?, 20),
+            )?;
+            assert!(page.events.is_empty());
+        }
+        assert_eq!(
+            Codex
+                .read_transcript(&path, SID, Window::Tail(20))?
+                .events
+                .len(),
+            3
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_chat_replays_recent_prompt_after_older_prompt_expires() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("expired.jsonl");
+    let mut file = fs::File::create(&path)?;
+    let prompt = |body| json!({"type":"response_item","payload":{"type":"message","role":"user","turn_id":"one","content":body}});
+    writeln!(file, "{}\n{}", meta(SID, &scratch.0), prompt("expired"))?;
+    let page = Codex.read_transcript(&path, SID, Window::Tail(20))?;
+    writeln!(
+        file,
+        "{}\n{}",
+        " ".repeat(8 * 1024 * 1024),
+        prompt("recent")
+    )?;
+    let recent = Codex.read_transcript(
+        &path,
+        SID,
+        Window::After(page.cursor.as_deref().ok_or("cursor")?, 20),
+    )?;
+    assert_eq!(recent.events.len(), 1);
+    let item = json!({"type":"event_msg","payload":{"type":"item_completed","turn_id":"one","item":{"type":"UserMessage","content":"recent"}}});
+    writeln!(file, "{item}")?;
+    let delta = Codex.read_transcript(
+        &path,
+        SID,
+        Window::After(recent.cursor.as_deref().ok_or("cursor")?, 20),
+    )?;
+    assert!(delta.events.is_empty());
+    Ok(())
+}

@@ -14,17 +14,25 @@ pub enum Parser {
 }
 
 impl Parser {
-    pub(super) fn transcript_feed(
-        &mut self,
-        record: &Value,
-        offset: u64,
-    ) -> (Vec<TranscriptEvent>, Option<u64>) {
-        let events = self.feed(record, offset).0;
-        let replay = match self {
-            Self::Codex(parser) => parser.message_replay(),
+    pub(crate) fn message_replay(&self, floor: u64) -> Option<u64> {
+        match self {
+            Self::Codex(parser) => parser.message_replay(floor),
             _ => None,
-        };
-        (events, replay)
+        }
+    }
+
+    pub(crate) fn message_checkpoint(&self) -> serde_json::Result<Option<String>> {
+        match self {
+            Self::Codex(parser) => parser.message_checkpoint(),
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn restore_messages(&mut self, checkpoint: &str) -> serde_json::Result<()> {
+        match self {
+            Self::Codex(parser) => parser.restore_messages(checkpoint),
+            _ => Ok(()),
+        }
     }
 
     pub fn feed(&mut self, record: &Value, offset: u64) -> (Vec<TranscriptEvent>, bool) {

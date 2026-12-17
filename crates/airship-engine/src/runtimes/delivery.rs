@@ -407,8 +407,7 @@ impl ReadAdapter {
             return Err(crate::storage::Error::DeliveryCode("unsupported"));
         }
         crate::delivery::transcript::read(path, session, window, || {
-            let mut parser = self.index_parser(session, Vec::new());
-            Box::new(move |record, offset| parser.transcript_feed(record, offset))
+            self.index_parser(session, Vec::new())
         })
     }
     pub fn attachment_support(self) -> Value {
