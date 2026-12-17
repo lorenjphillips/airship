@@ -1,4 +1,7 @@
-use airship_engine::runtimes::claude::screen;
+use airship_engine::{
+    host::tmux::{Client, Socket},
+    runtimes::claude::screen,
+};
 use airship_fake_runtime::{Runtime, Screen, render};
 use std::{
     path::Path,
@@ -49,7 +52,7 @@ fn a_dialog_read_before_a_resize_is_still_answerable_after_it()
         &rendered,
         render(
             &Screen::Dialog {
-                text: "Allow the synthetic agent to run the fixture build command in this workspace right now?".into(),
+                text: "Shell command\n  cargo test --workspace --all-targets --locked --no-fail-fast\nDo you want to proceed?".into(),
                 options: vec![
                     "Yes, proceed".into(),
                     "No, and tell the agent what to do differently instead of running it".into(),
@@ -81,7 +84,20 @@ fn a_dialog_read_before_a_resize_is_still_answerable_after_it()
     let outcome = (|| {
         let wide = settled(&socket, |frame| frame.contains("Esc to cancel"))
             .ok_or("dialog was not drawn")?;
-        let seen = screen::detect(&wide, 1).ok_or("dialog was not detected")?;
+        let executable = std::env::split_paths(&std::env::var_os("PATH").ok_or("PATH")?)
+            .map(|dir| dir.join("tmux"))
+            .find(|path| path.is_file())
+            .ok_or("tmux")?;
+        let server =
+            Client::new(executable, Socket::Path(socket.clone()), Default::default())?.foreign();
+        let pane = tmux(
+            &socket,
+            &["display-message", "-p", "-t", "dialog", "#{pane_id}"],
+        )
+        .ok_or("pane")?;
+        let capture = || server.capture_screen(pane.trim(), false);
+        let seen = screen::detect(&capture()?, 1).ok_or("dialog was not detected")?;
+        assert_eq!(seen.kind, "permission");
         assert_eq!(seen.options.len(), 2);
         tmux(
             &socket,
@@ -95,8 +111,11 @@ fn a_dialog_read_before_a_resize_is_still_answerable_after_it()
         })
         .ok_or("dialog was not redrawn")?;
         assert_ne!(narrow, wide);
+        let ambiguous = screen::detect(&narrow, 2).ok_or("physical rows")?;
+        assert!(ambiguous.options.is_empty());
+        let narrow = capture()?;
         let redrawn = screen::detect(&narrow, 2).ok_or("redrawn dialog was not detected")?;
-        assert_ne!(redrawn.text, seen.text);
+        assert_eq!(redrawn.text, seen.text);
         assert_eq!(redrawn.fingerprint, seen.fingerprint);
         assert_eq!(screen::dialog_key(&narrow, 1), Some("Enter"));
         assert_eq!(screen::dialog_key(&narrow, 2), Some("Down"));

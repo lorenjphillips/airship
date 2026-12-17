@@ -119,6 +119,11 @@ fn menu(lines: &[String]) -> &[String] {
     &lines[start.saturating_sub(4)..]
 }
 fn options(region: &[String]) -> Vec<String> {
+    let start = region
+        .iter()
+        .rposition(|line| option(line).is_some_and(|(n, _)| n == 1))
+        .unwrap_or(0);
+    let region = &region[start..];
     let mut out: Vec<String> = Vec::new();
     for s in region {
         if let Some((_, label)) = option(s) {
@@ -297,6 +302,7 @@ pub fn dialog_key(frame: &str, choice: usize) -> Option<&'static str> {
     }
     let selected = region
         .iter()
+        .rev()
         .find_map(|s| pointer(s).and_then(|_| option(s).map(|(n, _)| n)))?;
     Some(if selected == choice {
         "Enter"

@@ -221,7 +221,13 @@ impl ForeignServer {
             return String::from_utf8(reply.bytes)
                 .map_err(|_| Error::Invalid("invalid supervisor capture"));
         }
-        let mut args = vec!["capture-pane".into(), "-p".into(), "-t".into(), pane.into()];
+        let mut args = vec![
+            "capture-pane".into(),
+            "-p".into(),
+            "-J".into(),
+            "-t".into(),
+            pane.into(),
+        ];
         if escapes {
             args.push("-e".into());
         }

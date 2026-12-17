@@ -75,51 +75,49 @@ fn short_context(blocked: &Blocked, lines: &[String], heads_menu: impl Fn(&str) 
 
 pub const DIALOG_REVIEW_CHARS: usize = 4000;
 
-fn permission_context(
-    blocked: &mut Blocked,
-    screen: &str,
-    heads_menu: impl Fn(&str) -> bool,
-) -> String {
-    let mut chars = 0;
+fn permission_context(screen: &str, heads_menu: impl Fn(&str) -> bool) -> Option<&str> {
+    let mut start = screen.len();
     let mut lines = screen
         .split_inclusive('\n')
         .rev()
-        .inspect(|line| chars += line.chars().count());
-    if !lines.any(|line| heads_menu(row(line))) {
-        blocked.options.clear();
-        return String::new();
-    }
-    let mut heading: Vec<&str> = Vec::new();
-    for line in lines {
-        let line = line.trim_end_matches(['\r', '\n']);
-        let content = row(line);
-        if content.is_empty() || content.chars().all(|c| "─━═".contains(c)) {
-            continue;
-        }
-        if matches!(content, "Shell command" | "Bash command") {
-            if heading.is_empty() || heading.len() == 1 && heading[0].trim().ends_with('?') {
-                blocked.options.clear();
-            }
-            heading.push(content);
-            break;
-        }
-        heading.push(if content == line.trim() {
-            line
-        } else {
-            content
-        });
-    }
-    heading.reverse();
-    let request = heading.concat();
-    let request = request.trim();
-    if chars > DIALOG_REVIEW_CHARS
-        || matches!(request, "" | "Do you want to proceed?")
-        || request.contains(['…', '\u{fffd}'])
-        || heading.iter().any(|line| line.trim_end().ends_with("..."))
+        .inspect(|line| start -= line.len());
+    lines.find(|line| heads_menu(row(line)))?;
+    let question = lines.next()?;
+    let prompt = row(question);
+    let command = lines.next()?;
+    let body = row(command);
+    if body.is_empty()
+        || body.ends_with(['?', '…'])
+        || body.ends_with("...")
+        || body.chars().all(|c| "─━═".contains(c))
+        || matches!(body, "Shell command" | "Bash command")
     {
-        blocked.options.clear();
+        return None;
     }
-    request.to_owned()
+    let compact = prompt == "Allow this command?"
+        && command
+            .strip_prefix("Run ")
+            .is_some_and(|rest| !rest.trim().is_empty());
+    let mut length = command.len() + question.len();
+    if !compact {
+        let title = lines.next()?;
+        length += title.len();
+        let heading = row(title);
+        if !matches!(heading, "Shell command" | "Bash command")
+            || !(matches!(prompt, "Allow this command?" | "Allow command?")
+                || prompt.starts_with("Do you want to ") && prompt.ends_with('?'))
+        {
+            return None;
+        }
+    }
+    let tail = &screen[start..];
+    let request = &tail[..length];
+    if tail.chars().take(DIALOG_REVIEW_CHARS + 1).count() > DIALOG_REVIEW_CHARS
+        || request.contains(['…', '\u{fffd}'])
+    {
+        return None;
+    }
+    Some(request.trim_end())
 }
 
 pub(super) fn stable(
@@ -128,8 +126,21 @@ pub(super) fn stable(
     screen: &str,
     heads_menu: impl Fn(&str) -> bool,
 ) -> Blocked {
+    if blocked.kind == "question"
+        && blocked.options.iter().any(|label| {
+            label.starts_with("Yes, proceed") || label.starts_with("Yes, just this once")
+        })
+    {
+        blocked.kind = "permission".into();
+    }
     let context = if blocked.kind == "permission" {
-        permission_context(&mut blocked, screen, heads_menu)
+        match permission_context(screen, heads_menu) {
+            Some(request) => request.to_owned(),
+            None => {
+                blocked.options.clear();
+                blocked.text.clone()
+            }
+        }
     } else {
         short_context(&blocked, lines, heads_menu)
     };
@@ -146,21 +157,89 @@ pub(super) fn stable(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{claude, codex};
+    use super::super::{ReadAdapter, claude, codex};
 
-    fn wrapped(frame: &str, width: usize) -> String {
-        let mut output = String::new();
-        for line in frame.lines() {
-            let symbols: Vec<char> = line.chars().collect();
-            if symbols.is_empty() {
-                output.push('\n');
-            }
-            for piece in symbols.chunks(width) {
-                output.extend(piece);
-                output.push('\n');
+    const PERMISSIONS: [(ReadAdapter, &str); 2] = [
+        (
+            ReadAdapter::Claude,
+            include_str!("../../tests/fixtures/runtimes/screens/claude/permission.json"),
+        ),
+        (
+            ReadAdapter::Codex,
+            include_str!("../../tests/fixtures/runtimes/screens/codex/permission.json"),
+        ),
+    ];
+
+    #[test]
+    fn permission_requires_the_command_above_the_question() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (adapter, fixture) in PERMISSIONS {
+            let data: serde_json::Value = serde_json::from_str(fixture)?;
+            let frame = data["screen"].as_str().ok_or("screen")?;
+            let (_, missing) = frame.split_once('\n').ok_or("command")?;
+            for prefix in [
+                "",
+                "Building\n",
+                "Which build?\n",
+                "Shell command\n",
+                "Bash command\n  \n",
+            ] {
+                let screen = format!("{prefix}{missing}");
+                let blocked = adapter.move_blocked(&screen, 1).ok_or("permission")?;
+                assert_eq!(blocked.kind, "permission");
+                assert!(blocked.options.is_empty(), "{screen}");
+                assert_eq!(adapter.dialog_key(&screen, 1), None);
+                assert_eq!(adapter.dialog_key(&screen, 2), None);
             }
         }
-        output
+        Ok(())
+    }
+
+    #[test]
+    fn earlier_output_is_outside_the_permission_request() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (adapter, fixture) in PERMISSIONS {
+            let data: serde_json::Value = serde_json::from_str(fixture)?;
+            let frame = data["screen"].as_str().ok_or("screen")?;
+            let seen = adapter.move_blocked(frame, 1).ok_or("permission")?;
+            assert_eq!(seen.options.len(), 2);
+            for prefix in [
+                "Building…",
+                "1. Old output",
+                "Which build?",
+                "Type your answer",
+                &"x".repeat(4000),
+            ] {
+                let screen = format!("{prefix}\n{frame}");
+                let current = adapter.move_blocked(&screen, 2).ok_or("permission")?;
+                assert_eq!(current.options, seen.options);
+                assert_eq!(current.fingerprint, seen.fingerprint);
+                assert_eq!(adapter.dialog_key(&screen, 1), Some("Enter"));
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_command_newline_is_not_a_soft_wrap() -> Result<(), &'static str> {
+        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+            let single = dialog("Do you want to proceed?", &OPTIONS, 0)
+                .replace("cargo test --workspace --all-targets", "echo hello  pwd");
+            let seen = adapter.move_blocked(&single, 1).ok_or("permission")?;
+            assert_eq!(seen.options, OPTIONS);
+            let multiple = single.replace("hello  pwd", "hello\n  pwd");
+            let changed = adapter.move_blocked(&multiple, 2).ok_or("permission")?;
+            assert_ne!(changed.fingerprint, seen.fingerprint);
+            assert!(changed.options.is_empty());
+            assert_eq!(adapter.dialog_key(&multiple, 1), None);
+        }
+        Ok(())
+    }
+
+    fn wrapped(frame: &str, width: u16) -> String {
+        let mut parser = vt100::Parser::new(64, width, 0);
+        parser.process(frame.replace('\n', "\r\n").as_bytes());
+        parser.screen().contents()
     }
 
     fn dialog(question: &str, options: &[&str], selected: usize) -> String {

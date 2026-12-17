@@ -266,6 +266,11 @@ fn options(region: &[String]) -> Vec<String> {
             .map(|line| pointer(line).unwrap_or(line).into())
             .collect();
     }
+    let start = region
+        .iter()
+        .rposition(|line| option(line).is_some_and(|(n, _)| n == 1))
+        .unwrap_or(0);
+    let region = &region[start..];
     let mut output: Vec<String> = Vec::new();
     for line in region {
         if trust_label(line) {
@@ -857,7 +862,7 @@ mod tests {
 
     #[test]
     fn dialog_navigation_uses_the_latest_menu_selection() {
-        let frame = "Do you want to proceed?\n❯ 1. Yes, proceed\n  2. No, cancel\nEnter to confirm · Esc to cancel\nDo you want to proceed?\n  1. Yes, proceed\n❯ 2. No, cancel\nEnter to confirm · Esc to cancel";
+        let frame = "Do you want to proceed?\n❯ 1. Yes, proceed\n  2. No, cancel\nEnter to confirm · Esc to cancel\nBash command\n  cargo test\nDo you want to proceed?\n  1. Yes, proceed\n❯ 2. No, cancel\nEnter to confirm · Esc to cancel";
         assert_eq!(dialog_key(frame, 2), Some("Enter"));
         assert_eq!(dialog_key(frame, 1), Some("Up"));
     }

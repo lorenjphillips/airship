@@ -228,12 +228,22 @@ mod tests {
             let page = review(&request("read", None), &frame).map_err(|_| "read failed")?;
             assert_eq!(page["choices"], json!([1, 2]));
             let changed = frame.replace("alpha", "bravo");
+            let ambiguous = frame.replace("alpha ", "alpha\n ");
+            let missing = frame.lines().skip(2).collect::<Vec<_>>().join("\n");
             for index in [1, 2] {
                 let mut write = request("permission", Some(index));
                 write
                     .arguments
                     .insert("fingerprint".into(), page["blocked"]["fingerprint"].clone());
                 assert!(review(&write, &frame).is_ok());
+                for screen in [&ambiguous, &missing] {
+                    for invocation in [&request("read", None), &write] {
+                        let failure = review(invocation, screen)
+                            .err()
+                            .ok_or("accepted incomplete request")?;
+                        assert_eq!(failure.code, "dialog_unanswerable");
+                    }
+                }
                 let failure = review(&write, &changed)
                     .err()
                     .ok_or("accepted stale choice")?;
@@ -271,7 +281,7 @@ mod tests {
             ),
         ] {
             let frame = format!(
-                "Run this step?\n❯ 1. Yes, proceed (y)\n  2. Yes, and don't ask again\n  3. {denial}\nEsc to cancel\n"
+                "Shell command\n  echo this step\nDo you want to proceed?\n❯ 1. Yes, proceed (y)\n  2. Yes, and don't ask again\n  3. {denial}\nEsc to cancel\n"
             );
             let prompt = detect(&frame, 1).ok_or("missing permission menu")?;
             let page = check(&request("read", None), Some(&prompt)).map_err(|_| "review failed")?;

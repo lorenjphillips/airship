@@ -690,12 +690,18 @@ command prefix with `invocation`, retaining the argument suffix exactly, before 
 For `terminal` commands, switch to Terminal and call `send --draft --text` through the same ready
 gate. The user submits in the TUI. Never submit a second Return to confirm a picker command.
 
-For a screen permission prompt, the fingerprint covers the visible request above the menu,
-including the command prefix, and the ordered choices. The short card title may be identical
-for two different requests. Clients replace the card and its terminal output when the
-fingerprint changes and require a fresh choice. Moving the selection or rewrapping the same
-text preserves the fingerprint. If the request is missing, appears truncated, or extends beyond
-the 4,000-character review tail, the prompt stays blocked with empty options for Terminal review.
+For a screen permission prompt, Chat requires a complete command and confirmation question
+directly above the active menu. A Shell or Bash command heading or a compact `Run …` request
+with `Allow this command?` marks the start. Earlier output is outside the fingerprint and
+truncation checks. Screen capture joins only soft wraps identified by the terminal. A missing
+command, an extra command line, an unrecognized layout, apparent truncation, or a request
+outside the 4,000-character review tail leaves the prompt blocked with empty options.
+Open Terminal to review and answer it there.
+
+The fingerprint covers the full request, including line breaks, and the ordered choices.
+Moving the selection or reflowing a soft wrap preserves it. Two requests can share a short
+card title. When the fingerprint changes, clients replace the card and its terminal output
+and require a fresh choice.
 
 Dialog choices use adapter navigation and a single Enter, with a fresh fingerprint check before
 each key. A pane/session-scoped receipt makes a retry after confirmed closure succeed without
