@@ -1,3 +1,5 @@
+mod cursor;
+
 use crate::{
     operations::hash,
     runtimes::TranscriptEvent,
@@ -60,19 +62,6 @@ pub fn owns(cursor: &str) -> bool {
     cursor
         .strip_prefix(PREFIX)
         .is_some_and(|rest| rest.starts_with('.'))
-}
-
-fn parts<const N: usize>(cursor: &str, scope: &str) -> Option<[u64; N]> {
-    let rest = cursor
-        .strip_prefix(PREFIX)?
-        .strip_prefix('.')?
-        .strip_prefix(scope)?;
-    let mut values = [0; N];
-    let mut fields = rest.split('.').skip(1);
-    for value in &mut values {
-        *value = fields.next()?.parse().ok()?;
-    }
-    fields.next().is_none().then_some(values)
 }
 
 #[derive(Default)]
@@ -294,17 +283,7 @@ pub fn read(
         .as_bytes(),
     );
     let length = metadata.len();
-    let cursor = |result: &Scan| {
-        let resume = result
-            .open
-            .values()
-            .copied()
-            .filter(|offset| offset.saturating_add(PENDING) >= result.end)
-            .min()
-            .unwrap_or(result.end)
-            .min(result.end);
-        Some(format!("{PREFIX}.{scope}.{}.{resume}", result.end))
-    };
+    let mut previous = None;
     let position = |offset: u64| format!("{PREFIX}.{scope}.{offset}");
     let mut reset = false;
     let (result, before, full) = match window {
@@ -327,7 +306,10 @@ pub fn read(
             (result, None, true)
         }
         Window::Before(token, count) => {
-            let [end] = parts::<1>(token, &scope).ok_or(Error::DeliveryCode("invalid_value"))?;
+            let end = token
+                .strip_prefix(&format!("{PREFIX}.{scope}."))
+                .and_then(|offset| offset.parse::<u64>().ok())
+                .ok_or(Error::DeliveryCode("invalid_value"))?;
             if count == 0 || end > length {
                 return Err(Error::DeliveryCode("invalid_value"));
             }
@@ -343,17 +325,16 @@ pub fn read(
         }
         Window::After(token, count) | Window::Follow(token, count) => {
             let batch = matches!(window, Window::Follow(..)).then_some(count.max(1));
-            let delta = match parts::<2>(token, &scope).filter(|[emitted, resume]| {
-                resume <= emitted && *emitted <= length && length - emitted <= LARGEST / 2
-            }) {
-                Some([emitted, resume]) => Some(scan(
+            previous = cursor::validate(&file, &metadata, &scope, token)?;
+            let delta = match &previous {
+                Some(cursor) => Some(scan(
                     &file,
                     session,
                     Range {
-                        start: resume,
-                        emit: emitted,
+                        start: cursor.resume,
+                        emit: cursor.end,
                         limit: u64::MAX,
-                        stop: u64::MAX,
+                        stop: length,
                         only: None,
                         batch,
                     },
@@ -364,6 +345,7 @@ pub fn read(
             match delta.filter(|result| batch.is_some() || result.events.len() <= count.max(1)) {
                 Some(result) => (result, None, false),
                 None => {
+                    previous = None;
                     reset = true;
                     let (result, before) = backwards(
                         &file,
@@ -392,16 +374,23 @@ pub fn read(
             (result, before, false)
         }
     };
-    let after = file.metadata()?;
-    if metadata.dev() != after.dev() || metadata.ino() != after.ino() || after.len() < result.end {
-        return Err(Error::RevisionChanged);
-    }
     let follows = matches!(
         window,
         Window::Tail(_) | Window::After(..) | Window::Follow(..)
     );
+    let cursor = follows
+        .then(|| cursor::encode(&file, &metadata, &scope, &result, previous))
+        .transpose()?;
+    let after = file.metadata()?;
+    if metadata.dev() != after.dev()
+        || metadata.ino() != after.ino()
+        || after.len() < result.end
+        || (follows && length == after.len() && cursor::stamp(&metadata) != cursor::stamp(&after))
+    {
+        return Err(Error::RevisionChanged);
+    }
     Ok(Snapshot {
-        cursor: follows.then(|| cursor(&result)).flatten(),
+        cursor,
         before: before.map(position),
         source: source(result.end),
         events: result.events,
@@ -567,6 +556,78 @@ mod tests {
     }
 
     #[test]
+    fn unchanged_header_and_length_do_not_hide_rewritten_history() -> Result<()> {
+        for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+            let fixture = Fixture::new()?;
+            let read = |window| adapter.read_transcript(&fixture.path(), SESSION, window);
+            let message = |index, text: &str| match adapter {
+                ReadAdapter::Codex => {
+                    json!({"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":text}]}})
+                }
+                _ => user(index, text),
+            };
+            let header = match adapter {
+                ReadAdapter::Codex => json!({"type":"session_meta","payload":{"id":SESSION}}),
+                _ => json!({"type":"system","subtype":"init","sessionId":SESSION}),
+            };
+            fixture.append(&[header.clone(), message(1, "old")])?;
+            let original = read(Window::Tail(20))?;
+            let cursor = original.cursor.as_deref().ok_or(Error::NotFound)?;
+            assert_eq!(
+                original.events.last().ok_or(Error::NotFound)?["text"],
+                "old"
+            );
+            std::fs::write(fixture.path(), b"")?;
+            fixture.append(&[header, message(1, "new")])?;
+            let latest = read(Window::Tail(20))?;
+            assert_eq!(original.source.inode, latest.source.inode);
+            assert_eq!(original.source.offset, latest.source.offset);
+            for window in [Window::After(cursor, 20), Window::Follow(cursor, 20)] {
+                let replacement = read(window)?;
+                assert!(replacement.reset);
+                assert_eq!(replacement.events, latest.events);
+                assert_eq!(
+                    replacement.events.last().ok_or(Error::NotFound)?["text"],
+                    "new"
+                );
+                assert_eq!(replacement.cursor, latest.cursor);
+            }
+            fixture.append(&[message(2, "next")])?;
+            let stale = read(Window::Follow(cursor, 20))?;
+            assert!(stale.reset);
+            assert_eq!(stale.events, read(Window::Tail(20))?.events);
+            let current = latest.cursor.as_deref().ok_or(Error::NotFound)?;
+            let delta = read(Window::Follow(current, 20))?;
+            assert!(!delta.reset);
+            assert_eq!(texts(&delta.page()), ["next"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn follow_checks_earlier_emissions_even_after_a_large_append() -> Result<()> {
+        let fixture = Fixture::new()?;
+        fixture.append(&[user(0, "header"), user(1, "old")])?;
+        let initial = fixture.read(Window::Tail(1))?;
+        let first = initial.cursor.as_deref().ok_or(Error::NotFound)?;
+        let suffix = user(2, &"a".repeat(128 * 1024));
+        fixture.append(std::slice::from_ref(&suffix))?;
+        let appended = fixture.read(Window::Follow(first, 2))?;
+        assert!(!appended.reset);
+        assert_eq!(appended.events.len(), 1);
+        let cursor = appended.cursor.as_deref().ok_or(Error::NotFound)?;
+        let idle = fixture.read(Window::Follow(cursor, 2))?;
+        assert!(!idle.reset && idle.events.is_empty());
+        std::fs::write(fixture.path(), b"")?;
+        fixture.append(&[user(0, "header"), user(1, "new"), suffix])?;
+        let fresh = fixture.read(Window::Follow(cursor, 2))?;
+        assert!(fresh.reset);
+        assert_eq!(fresh.events[0]["text"], "new");
+        assert!(fresh.before.is_some());
+        Ok(())
+    }
+
+    #[test]
     fn replaced_or_shortened_source_resets_to_a_fresh_page() -> Result<()> {
         let fixture = Fixture::new()?;
         fixture.append(&[user(0, "first"), user(1, "second")])?;
@@ -577,6 +638,10 @@ mod tests {
         let fresh = fixture.read(Window::After(&cursor, 50))?.page();
         assert_eq!(fresh["reset"], true);
         assert_eq!(texts(&fresh), ["replacement"]);
+        let current = fresh["cursor"].as_str().ok_or(Error::NotFound)?;
+        std::fs::rename(fixture.path(), fixture.0.join("old.jsonl"))?;
+        fixture.append(&[user(2, "replacement")])?;
+        assert!(fixture.read(Window::Follow(current, 50))?.reset);
         Ok(())
     }
 

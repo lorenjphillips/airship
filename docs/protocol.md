@@ -512,8 +512,13 @@ tail with `reset` when the delta exceeds the requested count. Each line also car
 the standard outer `command` and `host` and an event timestamp, as other CLI streams do.
 It ends with the normal success envelope on stdin EOF or session change; consumers
 identify event lines by the absence of `ok`. A broken output pipe exits 0 quietly.
-File truncation or replacement resets the list and replays the replacement file;
-a new unit session emits `transcript_reset` and ends the subscription. Reconnect to
+File truncation or replacement resets the list and replays the current tail.
+Resume cursors for follow and `--after` cover complete native records from the first
+returned event through the emitted offset, retaining up to the latest 64 MiB.
+An in-place rewrite of that range resets the page even when the header, inode and
+length stay the same. Appends outside the range keep the cursor valid. An incomplete
+trailing record waits for its newline.
+A new unit session emits `transcript_reset` and ends the subscription. Reconnect to
 read that session. Adapters discover native session changes independently of the status feed: Claude
 reads the PID session record; Codex rechecks exact rollout ownership after session
 directory changes and caches it while idle. File notifications use kqueue on macOS or inotify on Linux, with
