@@ -97,11 +97,17 @@ local scrollback. Programs that request mouse reporting receive wheel events at 
 pointer position. Shift keeps scrolling local. An alternate screen without history
 ignores uncaptured wheel events so they cannot recall prompts.
 
-An app attach enables tmux mouse handling for copy mode until the last client leaves.
-The native supervisor instead keeps the app on the primary screen. Each attachment
+An app attach enables tmux mouse handling for copy mode only in the target session.
+When the last client leaves, the session returns to its prior mouse setting, including
+an explicit override or inheritance from the global setting.
+
+The native supervisor keeps the app on the primary screen. Each attachment
 tracks its own position in the supervisor's bounded history. Snapshots put newly
 scrolled rows into local scrollback as plain text before repainting the formatted
-viewport. Resizing or reconnecting another client does not consume those rows.
+viewport. The replay positions the cursor at the receiving terminal's bottom row.
+Only primary-screen scrolling advances history, including rows scrolled immediately
+after returning from the alternate screen. Resizing or reconnecting another client
+does not consume those rows.
 
 ## 4. Event lines (streaming commands)
 

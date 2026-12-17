@@ -392,7 +392,14 @@ pub(crate) fn plan(
         return Err(failure);
     }
     let mut argv = vec!["tmux", flag, socket];
+    let enable_mouse;
     if app && !same {
+        let session = target.replace('\'', "'\\''");
+        enable_mouse = format!(
+            "set-option -oq -t '{session}' mouse on ; \
+             set-option -F -t '{session}' @airship-mouse '#{{?mouse,inherit,off}}' ; \
+             set-option -t '{session}' mouse on"
+        );
         argv.extend([
             "set-option",
             "-t",
@@ -405,7 +412,7 @@ pub(crate) fn plan(
             "-t",
             target,
             "#{==:#{mouse},0}",
-            "set-option mouse on ; set-option @airship-mouse 1",
+            &enable_mouse,
             ";",
             "set-hook",
             "-t",
@@ -427,7 +434,12 @@ pub(crate) fn plan(
     Ok(json!({"argv":argv,"env":{"TMUX":if nest {None}else{current_tmux}}}))
 }
 
-const RESTORE_SESSION: &str = r##"if-shell -F '#{==:#{session_attached},0}' 'set-option -u status ; if-shell -F "#{@airship-mouse}" "set-option -u mouse ; set-option -u @airship-mouse"'"##;
+const RESTORE_SESSION: &str = r##"if-shell -F "#{==:#{session_attached},0}" {
+    set-option -u status
+    if-shell -F "#{==:#{@airship-mouse},off}" { set-option mouse off }
+    if-shell -F "#{==:#{@airship-mouse},inherit}" { set-option -u mouse }
+    set-option -u @airship-mouse
+}"##;
 
 pub fn wait(home: &Path, invocation: Invocation) -> Result<Value, ErrorRecord> {
     let timeout = duration(invocation.arguments["timeout"].as_str().unwrap_or("600"))?;
