@@ -372,6 +372,61 @@ impl Host for ProcessHost {
     }
 }
 
+fn managed_lane(spec: &Value, unit_dir: &Path, cwd: &Path) -> bool {
+    let Some(name) = spec["unit"]
+        .as_str()
+        .filter(|name| airship_engine::units::valid_name(name))
+    else {
+        return false;
+    };
+    let Some(home) = unit_dir.parent().and_then(Path::parent) else {
+        return false;
+    };
+    let Some(repo) = cwd
+        .parent()
+        .and_then(Path::file_name)
+        .and_then(OsStr::to_str)
+    else {
+        return false;
+    };
+    airship_engine::units::valid_name(repo)
+        && unit_dir == home.join("units").join(name)
+        && cwd
+            == airship_engine::paths::Paths::worktrees_in(home)
+                .join(repo)
+                .join(name)
+        && spec["cwd"].as_str().map(Path::new) == Some(cwd)
+        && spec["worktree"]["path"].as_str().map(Path::new) == Some(cwd)
+}
+
+fn clean_lane_target(host: &mut ProcessHost) -> native::Result<()> {
+    let target = Path::new("target");
+    let metadata = match fs::symlink_metadata(target) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let regular = |path: &str| fs::symlink_metadata(path).is_ok_and(|entry| entry.is_file());
+    if !metadata.is_dir()
+        || !regular(".git")
+        || !(regular("Cargo.toml") || regular("target/CACHEDIR.TAG"))
+    {
+        return Ok(());
+    }
+    let args = ["git", "ls-files", "--", "target"].map(String::from);
+    let bounded = std::mem::replace(&mut host.bounded, true);
+    let tracked = host.command(&args, Some(Path::new(".")), Some(Duration::from_secs(10)));
+    host.bounded = bounded;
+    let tracked = tracked?;
+    if tracked.code != 0 {
+        return Err("could not check tracked files".into());
+    }
+    if tracked.stdout.is_empty() {
+        fs::remove_dir_all(target).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
 pub fn execute(args: &[String], input: &mut impl Read) -> Result<Output, Failure> {
     entry(args, input).map_err(|message| failure("framework_hook_failed", message))
 }
@@ -409,7 +464,11 @@ fn entry(args: &[String], input: &mut impl Read) -> native::Result<Output> {
         spec["resume"] = Value::Bool(std::env::var("AIRSHIP_RESUME").as_deref() == Ok("1"));
         spec["launch_id"] =
             Value::String(std::env::var("AIRSHIP_LAUNCH").map_err(|_| "missing runner launch")?);
+        let managed = managed_lane(&spec, &dir, &host.directory);
         let result = native::runner(mode, spec, &dir, &mut host)?;
+        if managed && let Err(error) = clean_lane_target(&mut host) {
+            host.warning(&format!("Could not clean lane target: {error}"));
+        }
         let finish = [
             host.bin.display().to_string(),
             "_finish".into(),

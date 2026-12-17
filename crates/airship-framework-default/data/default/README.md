@@ -4,6 +4,12 @@ An orchestrator owns a scope and coordinates build, review, resolve and gate lan
 runs in a git worktree. Trusted runners fetch metadata, invoke a restricted agent turn through
 `airship exec`, then push and post through `gh`; no lane requires Full Access permissions.
 
+After a build, review, resolve or gate produces a result, the runner removes the managed
+worktree’s root Rust `target/` before reporting completion, including on failure or blockage.
+Cleanup skips symlinks, tracked output and mismatched worktrees. A cleanup error warns and
+preserves the lane result. Use `airship lane reap <name>` to archive one finished lane or
+omit the name to archive all eligible lanes on the selected host.
+
 Tiers set effort only. Configure models through airship. Tune settings with `airship framework
 settings`; replace one block with `airship framework new mine --extends default --block roles.build`.
 Use `airship framework eject` to own the entire policy, or `airship framework use none` for core only.

@@ -283,15 +283,29 @@ fn native_lane_done_publishes_saved_success_and_failure_before_exit()
     let root = std::env::temp_dir().join(airship_engine::units::new_launch_id()?);
     fs::create_dir(&root)?;
     let result = (|| {
-        let dir = &root;
+        let home = root.canonicalize()?;
+        let dir = home.join("units/original");
+        let cwd = home.join("worktrees/project/original");
+        fs::create_dir_all(&dir)?;
+        fs::create_dir_all(&cwd)?;
+        fs::write(cwd.join(".git"), "fixture")?;
+        fs::write(cwd.join("Cargo.toml"), "fixture")?;
+        fs::write(home.join("keep"), "outside")?;
         let fixture = r#"
 case "$1" in
     _rehydrate) exit 0 ;;
-    _finish) [ "$2" = "$AIRSHIP_UNIT_ID" ] && [ -s result.json ] || exit 3
+    _finish) cd "$AIRSHIP_UNIT_DIR" || exit 4
+        [ "$2" = "$AIRSHIP_UNIT_ID" ] && [ -s result.json ] || exit 3
         cat result.json > recorded ;;
     *) exit 2 ;;
 esac"#;
-        for (file, body) in [("git", "echo fixture"), ("fixture", fixture)] {
+        for (file, body) in [
+            (
+                "git",
+                r#"[ "$1" = ls-files ] && [ ! -f tracked ] || echo fixture"#,
+            ),
+            ("fixture", fixture),
+        ] {
             fs::write(dir.join(file), format!("#!/bin/sh\n{body}\n"))?;
             fs::set_permissions(dir.join(file), fs::Permissions::from_mode(0o700))?;
         }
@@ -301,15 +315,30 @@ esac"#;
             ("u-foreign", "1", "exit 0", 1, "failed"),
             ("u-first", "1", "exit 1", 0, "done"),
             ("u-next", "0", oversized, 1, "failed"),
+            ("u-link", "0", "exit 0", 0, "done"),
+            ("u-mismatch", "0", "exit 0", 0, "done"),
+            ("u-tracked", "0", "exit 0", 0, "done"),
         ] {
+            let target = cwd.join("target");
+            if unit == "u-link" {
+                std::os::unix::fs::symlink(&home, &target)?;
+            } else {
+                fs::create_dir_all(target.join("debug"))?;
+                fs::write(target.join("debug/output"), "build")?;
+                std::os::unix::fs::symlink(&home, target.join("external"))?;
+            }
+            if unit == "u-tracked" {
+                fs::write(cwd.join("tracked"), "tracked")?;
+            }
+            let declared = if unit == "u-mismatch" { &home } else { &cwd };
             let launch = airship_engine::units::new_launch_id()?;
-            let spec = json!({"unit":"original","base":"HEAD","cwd":dir,"settings":{"gate.command":script}});
+            let spec = json!({"unit":"original","base":"HEAD","cwd":cwd,"worktree":{"path":declared},"settings":{"gate.command":script}});
             fs::write(dir.join("spec.json"), spec.to_string())?;
             let output = Command::new(env!("CARGO_BIN_EXE_airship"))
                 .args(["--framework-builtin", "default.gate"])
                 .env_clear()
-                .env("HOME", dir)
-                .env("AIRSHIP_HOME", dir)
+                .env("HOME", &home)
+                .env("AIRSHIP_HOME", &home)
                 .env("AIRSHIP_TEST_NO_SERVICES", "1")
                 .env("AIRSHIP_BIN", dir.join("fixture"))
                 .env("AIRSHIP_LAUNCH", &launch)
@@ -317,12 +346,25 @@ esac"#;
                 .env("AIRSHIP_UNIT_ID", unit)
                 .env("AIRSHIP_RESUME", resume)
                 .env("AIRSHIP_SPEC", dir.join("spec.json"))
-                .env("AIRSHIP_UNIT_DIR", dir)
+                .env("AIRSHIP_UNIT_DIR", &dir)
                 .env("PATH", format!("{}:/bin:/usr/bin", dir.display()))
-                .current_dir(dir)
+                .current_dir(&cwd)
                 .stdin(Stdio::null())
                 .output()?;
             assert_eq!(output.status.code(), Some(code), "{output:?}");
+            match unit {
+                "u-link" => {
+                    assert!(target.is_symlink());
+                    fs::remove_file(target)?;
+                }
+                "u-mismatch" | "u-tracked" => {
+                    assert_eq!(fs::read_to_string(target.join("debug/output"))?, "build");
+                    fs::rename(target, cwd.join(unit))?;
+                }
+                _ => assert!(!target.exists()),
+            }
+            assert_eq!(fs::read_to_string(home.join("keep"))?, "outside");
+            assert!(cwd.join("Cargo.toml").exists());
             let recorded: Value = serde_json::from_slice(&fs::read(dir.join("recorded"))?)?;
             assert_eq!(recorded["status"], status);
             assert_eq!(recorded["launch_id"], launch);

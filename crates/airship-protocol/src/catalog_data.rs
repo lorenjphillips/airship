@@ -1779,7 +1779,10 @@ pub static COMMANDS: &[CommandSpec] = &[
     },
     command! {
         LaneReap, ["lane", "reap"], "lanes", Write, Fanout,
-        "Reap finished lanes (= reap --role lane)";
+        "Reap one finished lane by name or all finished lanes";
+        args: &[
+            arg!("name", [], String, "exact lane name", nargs: Some("?")),
+        ],
         dry_run: true,
         defaults: &[
             ("role", DefaultValue::String("lane")),
