@@ -72,15 +72,21 @@ fn build_lanes_work_in_distinct_owned_worktrees_and_leave_the_caller_untouched()
     git(&seed, &["push", "-q", "origin", "main"])?;
     let fresh = git(&seed, &["rev-parse", "HEAD"])?;
     let mut lanes = Vec::new();
-    for (task, branch) in [
-        ("Alpha task", "airship/build-alpha-task"),
-        ("Beta task", "airship/build-beta-task"),
+    for (task, branch, caller_dir, options) in [
+        ("Alpha task", "airship/build-alpha-task", &work, &[][..]),
+        (
+            "Beta task",
+            "airship/build-beta-task",
+            &fixture.root,
+            &["--cwd", "work"][..],
+        ),
     ] {
         let output = fixture
             .command()
             .args(["lane", "build", task, "--runtime", "codex"])
             .args(["--weight", "light", "--json"])
-            .current_dir(&work)
+            .args(options)
+            .current_dir(caller_dir)
             .output()?;
         let started: Value = serde_json::from_slice(&output.stdout)?;
         assert_eq!(started["ok"], true, "{started}");

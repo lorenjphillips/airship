@@ -951,7 +951,9 @@ pub fn validate_invocation(
                 && key == "caller_cwd"
                 && invocation.options[key].as_str().is_some_and(|path| {
                     path.len() <= 4096
-                        && std::path::Path::new(path).is_absolute()
+                        && (std::path::Path::new(path).is_absolute()
+                            || path == "~"
+                            || path.starts_with("~/"))
                         && !path.contains('\0')
                 }))
             && !(invocation.command == CommandId::Hook

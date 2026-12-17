@@ -49,6 +49,25 @@ pub(super) async fn resolve(
         .map_err(|failure| error("internal", failure.to_string()))?
 }
 
+pub(super) fn remote_cwd(cwd: &mut Value, home: &Path) {
+    if let Some(path) = cwd.as_str()
+        && let Ok(relative) = Path::new(path).strip_prefix(home)
+    {
+        *cwd = json!(Path::new("~").join(relative));
+    }
+}
+
+pub(super) fn requested_cwd(invocation: &Invocation) -> Option<String> {
+    let caller = invocation.options.get("caller_cwd").and_then(Value::as_str);
+    let requested = invocation.arguments.get("cwd").and_then(Value::as_str);
+    match (requested, caller) {
+        (Some(path), Some(base)) if !path.starts_with('~') && !Path::new(path).is_absolute() => {
+            Some(Path::new(base).join(path).display().to_string())
+        }
+        _ => requested.or(caller).map(String::from),
+    }
+}
+
 fn resolve_input(
     paths: &Paths,
     host: &str,
@@ -69,23 +88,21 @@ fn resolve_input(
             "select --cwd or --worktree; --base requires --worktree",
         ));
     }
-    let cwd = invocation
-        .arguments
-        .get("cwd")
-        .and_then(Value::as_str)
-        .or_else(|| invocation.options.get("caller_cwd").and_then(Value::as_str))
-        .map(PathBuf::from)
-        .ok_or_else(|| {
-            error(
-                "bad_args",
-                "lane launch requires caller working directory metadata or --cwd",
+    let requested = requested_cwd(invocation).ok_or_else(|| {
+        error(
+            "bad_args",
+            "lane launch requires caller working directory metadata or --cwd",
+        )
+    })?;
+    let cwd = airship_engine::paths::account_home()
+        .and_then(|home| {
+            airship_engine::paths::working_directory(
+                &home,
+                Some(&requested),
+                &std::env::current_dir()?,
             )
-        })?
-        .canonicalize()
+        })
         .map_err(|failure| error("invalid_value", failure.to_string()))?;
-    if !cwd.is_dir() {
-        return Err(error("invalid_value", "cwd must be a directory"));
-    }
     let argv = invocation
         .arguments
         .get("argv")
@@ -254,6 +271,58 @@ pub(super) fn decorate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn remote_lane_cwd_uses_destination_home() -> Result<(), Box<dyn std::error::Error>> {
+        let root = std::env::temp_dir().join(engine_units::new_launch_id()?);
+        std::fs::create_dir(&root)?;
+        let source = root.join("source");
+        let target = root.join("target");
+        let project = target.join("work/sample project");
+        std::fs::create_dir_all(project.join("subdir"))?;
+        let mut cwd = json!(source.join("work/sample project"));
+        remote_cwd(&mut cwd, &source);
+        assert_eq!(cwd, "~/work/sample project");
+        for (command, args) in [
+            (CommandId::Lane, json!({"role":"build","ref":"task"})),
+            (
+                CommandId::LaneRun,
+                json!({"name":"sample","argv":["synthetic"]}),
+            ),
+        ] {
+            let mut invocation = Invocation {
+                command,
+                arguments: serde_json::from_value(args)?,
+                options: serde_json::from_value(json!({"host":"box-b","caller_cwd":cwd}))?,
+            };
+            for (arg, expected) in [
+                (None, project.clone()),
+                (Some(json!("subdir")), project.join("subdir")),
+                (Some(json!("~/work")), target.join("work")),
+                (Some(json!(root)), root.clone()),
+            ] {
+                if let Some(value) = arg {
+                    invocation.arguments.insert("cwd".into(), value);
+                }
+                let checked = crate::cli::validate_invocation(&invocation)
+                    .map_err(|failure| failure.message)?;
+                let resolved = airship_engine::paths::working_directory(
+                    &target,
+                    requested_cwd(&checked).as_deref(),
+                    &source,
+                )?;
+                assert_eq!(resolved, expected.canonicalize()?);
+            }
+        }
+        let mut home = json!(source);
+        remote_cwd(&mut home, &source);
+        assert_eq!(home, "~/");
+        let mut shared = json!(root.join("source-shared"));
+        remote_cwd(&mut shared, &source);
+        assert_eq!(shared, json!(root.join("source-shared")));
+        std::fs::remove_dir_all(root)?;
+        Ok(())
+    }
 
     #[test]
     fn delegated_lane_argv_and_cwd_survive_validation() -> Result<(), ErrorRecord> {
