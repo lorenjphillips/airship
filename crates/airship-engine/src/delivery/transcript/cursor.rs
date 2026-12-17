@@ -119,6 +119,7 @@ pub(super) fn encode(
         .open
         .values()
         .copied()
+        .chain(result.replay)
         .filter(|offset| offset.saturating_add(PENDING) >= end)
         .min()
         .unwrap_or(end)

@@ -2,7 +2,7 @@ mod cursor;
 
 use crate::{
     operations::hash,
-    runtimes::TranscriptEvent,
+    runtimes::sessions::Parser,
     storage::{Error, Result},
 };
 use serde_json::{Value, json};
@@ -22,8 +22,6 @@ const LARGEST: u64 = 64 * 1024 * 1024;
 const SLACK: u64 = 4 * 1024 * 1024;
 const PENDING: u64 = 8 * 1024 * 1024;
 const BUDGET: Duration = Duration::from_millis(1500);
-
-pub type Feed = Box<dyn FnMut(&Value, u64) -> Vec<TranscriptEvent>>;
 
 #[derive(Clone, Copy)]
 pub enum Window<'a> {
@@ -76,6 +74,7 @@ struct Scan {
     end: u64,
     torn: bool,
     partial: bool,
+    replay: Option<u64>,
 }
 
 struct Range<'a> {
@@ -87,12 +86,7 @@ struct Range<'a> {
     batch: Option<usize>,
 }
 
-fn scan(
-    file: &File,
-    session: &str,
-    range: Range,
-    mut feed: impl FnMut(&Value, u64) -> Vec<TranscriptEvent>,
-) -> Result<Scan> {
+fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<Scan> {
     let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut offset = range.start;
     let mut last = *b"\n";
@@ -149,7 +143,8 @@ fn scan(
         {
             continue;
         }
-        for event in feed(&record, start) {
+        let (events, _) = parser.feed(&record, start);
+        for event in events {
             let running = event
                 .tool
                 .as_ref()
@@ -192,6 +187,7 @@ fn scan(
             break;
         }
     }
+    result.replay = parser.message_replay(result.end.saturating_sub(PENDING));
     Ok(result)
 }
 
@@ -201,7 +197,7 @@ fn backwards(
     end: u64,
     (limit, stop): (u64, u64),
     count: usize,
-    feed: &mut dyn FnMut() -> Feed,
+    feed: &mut dyn FnMut() -> Parser,
 ) -> Result<(Scan, Option<u64>)> {
     let started = Instant::now();
     let mut size = FIRST;
@@ -244,7 +240,7 @@ pub fn read(
     path: &Path,
     session: &str,
     window: Window,
-    mut feed: impl FnMut() -> Feed,
+    mut feed: impl FnMut() -> Parser,
 ) -> Result<Snapshot> {
     match read_once(path, session, window, &mut feed, SystemTime::now()) {
         Err(Error::RevisionChanged) => {
@@ -258,7 +254,7 @@ fn read_once(
     path: &Path,
     session: &str,
     window: Window,
-    feed: &mut dyn FnMut() -> Feed,
+    feed: &mut dyn FnMut() -> Parser,
     started: SystemTime,
 ) -> Result<Snapshot> {
     let mut file = File::open(path)?;
@@ -346,6 +342,11 @@ fn read_once(
             let batch = matches!(window, Window::Follow(..)).then_some(count.max(1));
             previous = cursor::validate(&file, &metadata, &scope, token)?;
             let delta = match &previous {
+                Some(cursor) if cursor.end == length => Some(Scan {
+                    end: cursor.end,
+                    replay: Some(cursor.resume),
+                    ..Scan::default()
+                }),
                 Some(cursor) => Some(scan(
                     &file,
                     session,
