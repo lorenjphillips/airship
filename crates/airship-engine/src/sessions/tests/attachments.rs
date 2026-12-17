@@ -11,13 +11,22 @@ fn setup(
     original: &str,
     host: &str,
 ) -> Result<(Fixture, PathBuf, NativeReceipt)> {
+    setup_observed(adapter, original, host, |text| text.replace('\t', "    "))
+}
+
+fn setup_observed(
+    adapter: ReadAdapter,
+    original: &str,
+    host: &str,
+    observe: impl FnOnce(&str) -> String,
+) -> Result<(Fixture, PathBuf, NativeReceipt)> {
     let fixture = Fixture::new()?;
     let file: Attachment = serde_json::from_value(json!({
         "name":"notes.txt","host_path":format!("/fixture/{host}/notes.txt"),"size":7,
         "kind":"file","host":host,"delivery":"host_reference","sha256":"a".repeat(64)
     }))?;
     let text = adapter.attachment_text(original, std::slice::from_ref(&file));
-    let observed = text.replace('\t', "    ");
+    let observed = observe(&text);
     let (runtime, records) = match adapter {
         ReadAdapter::Claude => (
             "claude",
@@ -228,6 +237,61 @@ fn pending_attachment_survives_other_deltas_and_requires_matching_display_text()
     assert_eq!(
         user(&corrected)?["attachments"],
         json!(receipt.attempt.attachments)
+    );
+    Ok(())
+}
+
+#[test]
+fn late_receipt_survives_whitespace_changes_inside_reference_header() -> Result<()> {
+    for adapter in [ReadAdapter::Claude, ReadAdapter::Codex] {
+        let (_fixture, path, mut receipt) =
+            setup_observed(adapter, "read this", "local", |text| {
+                text.replace("Attached files", "Attached  files")
+                    .replace("host references", "hostref\u{2003}erences")
+            })?;
+        receipt.attempt.receipt_rule = crate::delivery::ReceiptRule::NativeWhitespaceV1;
+        let first = adapter
+            .read_transcript(&path, SESSION, Window::Tail(1))?
+            .project_receipts(adapter, SESSION, &[])?
+            .page();
+        let observed = token(user(&first)?, "text")?;
+        assert_ne!(observed, receipt.attempt.text);
+        assert!(receipt.attempt.receipt_matches(observed, None));
+        let update = adapter
+            .read_transcript(&path, SESSION, Window::After(token(&first, "cursor")?, 1))?
+            .project_receipts(adapter, SESSION, std::slice::from_ref(&receipt))?
+            .page();
+        assert_eq!(user(&update)?["id"], receipt.native_id);
+        assert_eq!(
+            user(&update)?["attachments"],
+            json!(receipt.attempt.attachments)
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn pending_attachments_round_trip_within_mobile_after_limit() -> Result<()> {
+    let adapter = ReadAdapter::Claude;
+    let (fixture, path, receipt) = setup(adapter, "read this", "local")?;
+    for index in 1..32 {
+        fixture.append(&path, json!({"type":"user","sessionId":SESSION,"uuid":format!("pending-{index}"),
+            "timestamp":1000+index,"message":{"content":[{"type":"text","text":receipt.attempt.text}]}}))?;
+    }
+    let first = adapter.read_transcript(&path, SESSION, Window::Tail(32))?;
+    let ids = first.receipt_ids();
+    assert_eq!(ids.len(), 32);
+    let page = first.project_receipts(adapter, SESSION, &[])?.page();
+    let cursor = token(&page, "cursor")?;
+    assert!(cursor.len() <= 1024, "cursor length {}", cursor.len());
+    let next = adapter.read_transcript(&path, SESSION, Window::After(cursor, 32))?;
+    assert!(next.events.is_empty());
+    let pending = next.receipt_ids();
+    assert!(!pending.is_empty());
+    assert!(ids.ends_with(&pending));
+    assert_eq!(
+        next.project_receipts(adapter, SESSION, &[])?.page()["cursor"],
+        cursor
     );
     Ok(())
 }

@@ -5,6 +5,34 @@ use crate::{
 };
 
 const MAX_PENDING: usize = 32;
+const MAX_CURSOR_BYTES: usize = 1024;
+
+fn has_references(text: &str) -> bool {
+    text.contains(REFERENCES)
+        || (text.contains(':')
+            && text
+                .split_whitespace()
+                .collect::<String>()
+                .contains(&REFERENCES.split_whitespace().collect::<String>()))
+}
+
+fn append_pending(cursor: &mut String, pending: &[(u64, String)]) {
+    let mut size = cursor.len();
+    let mut entries = Vec::new();
+    for (offset, id) in pending.iter().rev().take(MAX_PENDING) {
+        let entry = format!("{offset}:{id}");
+        size += 1 + entry.len();
+        if size > MAX_CURSOR_BYTES {
+            break;
+        }
+        entries.push(entry);
+    }
+    entries.reverse();
+    if !entries.is_empty() {
+        cursor.push('~');
+        cursor.push_str(&entries.join(","));
+    }
+}
 
 pub(super) fn split(token: &str) -> (&str, Vec<(u64, String)>) {
     let Some((base, suffix)) = token.split_once('~') else {
@@ -86,7 +114,6 @@ impl Snapshot {
             if metadata.dev() != source.device || metadata.ino() != source.inode {
                 return Err(crate::storage::Error::RevisionChanged);
             }
-            let mut parser = adapter.index_parser(session, Vec::new());
             let row = scan(
                 &file,
                 session,
@@ -98,7 +125,7 @@ impl Snapshot {
                     only: Some(&receipt.native_id),
                     batch: None,
                 },
-                move |record: &Value, offset| parser.feed(record, offset).0,
+                adapter.index_parser(session, Vec::new()),
             )?;
             if row.offsets.get(&receipt.native_id) == Some(&native.offset)
                 && let Some(mut event) = row.events.into_iter().next()
@@ -122,26 +149,14 @@ impl Snapshot {
             if !receipts
                 .iter()
                 .any(|receipt| receipt.project(event, &source))
-                && event["text"]
-                    .as_str()
-                    .is_some_and(|text| text.contains(REFERENCES))
+                && event["text"].as_str().is_some_and(has_references)
             {
                 self.pending.push((*offset, id.clone()));
             }
         }
         self.events.splice(..0, updates);
-        if let Some(cursor) = &mut self.cursor
-            && !self.pending.is_empty()
-        {
-            let start = self.pending.len().saturating_sub(MAX_PENDING);
-            cursor.push('~');
-            cursor.push_str(
-                &self.pending[start..]
-                    .iter()
-                    .map(|(offset, id)| format!("{offset}:{id}"))
-                    .collect::<Vec<_>>()
-                    .join(","),
-            );
+        if let Some(cursor) = &mut self.cursor {
+            append_pending(cursor, &self.pending);
         }
         Ok(self)
     }
