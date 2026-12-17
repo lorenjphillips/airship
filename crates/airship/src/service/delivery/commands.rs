@@ -148,6 +148,11 @@ pub async fn dispatch(
         let config = adapter.config_home(&unit.spec.launch.env);
         let cwd = std::path::PathBuf::from(&unit.spec.cwd);
         let saved_session = session.clone();
+        let paths = service
+            .units
+            .as_ref()
+            .map(|context| context.launcher.paths.clone());
+        let unit_id = unit.id.clone();
         let selection = [full, before, after].map(str::to_owned);
         let following = flag(invocation, "follow");
         let snapshot = tokio::task::spawn_blocking(move || -> storage::Result<_> {
@@ -168,8 +173,15 @@ pub async fn dispatch(
             } else {
                 Window::Tail(tail)
             };
-            path.map(|path| adapter.read_transcript(&path, &saved_session, window))
-                .transpose()
+            path.map(|path| {
+                adapter.read_chat(
+                    &path,
+                    &saved_session,
+                    window,
+                    paths.as_ref().map(|paths| (paths, unit_id.as_str())),
+                )
+            })
+            .transpose()
         })
         .await
         .map_err(|_| error("internal", "transcript reader failed"))?

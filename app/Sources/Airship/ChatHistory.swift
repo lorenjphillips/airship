@@ -167,7 +167,7 @@ final class ChatPreparation: @unchecked Sendable {
     private(set) var expanded: Set<String> = []
     var before: String?
     private(set) var browsing = false
-    var pending: Int { held.count }
+    var pending: Int { held.count { $0.update_only != true } }
     var revision = 0
     @ObservationIgnored var scrollAnchor: String?
     private(set) var launchPrompt: LaunchPrompt?
@@ -193,7 +193,9 @@ final class ChatPreparation: @unchecked Sendable {
     private func deferEvent(_ event: TranscriptEvent) {
         if let waiting = held.firstIndex(where: { $0.id == event.id }) {
             deferredBytes -= held[waiting].payloadBytes
+            let updateOnly = held[waiting].update_only
             held[waiting] = event
+            held[waiting].update_only = updateOnly
         } else {
             held.append(event)
         }
@@ -213,7 +215,7 @@ final class ChatPreparation: @unchecked Sendable {
     }
 
     private func overlapsTail(_ events: [TranscriptEvent]) -> Bool {
-        let retained = items.map(\.id) + held.map(\.id)
+        let retained = items.map(\.id) + held.filter { $0.update_only != true }.map(\.id)
         guard let first = events.first, let start = retained.firstIndex(of: first.id) else { return false }
         return events.lazy.map(\.id).starts(with: retained[start...])
     }
@@ -243,9 +245,11 @@ final class ChatPreparation: @unchecked Sendable {
 
     func follow() {
         guard !needsLatest else { return }
-        let waiting = held
+        let waiting = held.filter { $0.update_only != true }
         guard browsing || !waiting.isEmpty else { return }
-        browsing = false; clearDeferred()
+        browsing = false
+        held.removeAll { $0.update_only != true }
+        deferredBytes = held.reduce(0) { $0 + $1.payloadBytes }
         if !waiting.isEmpty { apply(waiting) }
         let count = items.count
         trim(force: true)
@@ -266,10 +270,21 @@ final class ChatPreparation: @unchecked Sendable {
         let latest = Dictionary(window.map { ($0.id, $0) }, uniquingKeysWith: { _, last in last })
         var processed = Set<String>()
         for raw in window {
-            guard processed.insert(raw.id).inserted, let event = latest[raw.id] else { continue }
+            guard processed.insert(raw.id).inserted, var event = latest[raw.id] else { continue }
+            if raw.update_only != true { event.update_only = nil }
+            if earlier, let index = held.firstIndex(where: { $0.id == event.id }) {
+                let completion = held.remove(at: index)
+                deferredBytes -= completion.payloadBytes
+                if event.tool?.status == "running" { event = completion; event.update_only = nil }
+            }
             if let index = indices[event.id] {
+                if earlier {
+                    additions.append(items[index])
+                    changed = true
+                    if event.tool?.status == "running", let status = items[index].event.tool?.status, status != "running" { continue }
+                }
                 if !items[index].event.sameContent(as: event) { rhythmChanged = rhythmChanged || items[index].kind != event.kind; items[index].update(event); preparations += 1; changed = true }
-            } else if browsing && !earlier {
+            } else if !earlier && (browsing || event.update_only == true) {
                 deferEvent(event)
             } else {
                 additions.append(ChatItem(event)); preparations += 1; changed = true
@@ -279,7 +294,7 @@ final class ChatPreparation: @unchecked Sendable {
         guard changed else { return }
         let count = items.count
         if !additions.isEmpty {
-            if earlier { items.insert(contentsOf: additions, at: 0) }
+            if earlier { items = additions + items.filter { !processed.contains($0.id) } }
             else { items.append(contentsOf: additions) }
         }
         if earlier && items.count > Self.limit + Self.slack {

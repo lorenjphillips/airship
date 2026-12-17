@@ -29,8 +29,8 @@ fn append_pending(cursor: &mut String, pending: &[(u64, String)]) {
     }
     entries.reverse();
     if !entries.is_empty() {
-        cursor.push('~');
-        cursor.push_str(&entries.join(","));
+        let end = cursor.rfind(".receipts-").unwrap_or(cursor.len());
+        cursor.insert_str(end, &format!("~{}", entries.join(",")));
     }
 }
 
@@ -125,7 +125,7 @@ impl Snapshot {
                     only: Some(&receipt.native_id),
                     batch: None,
                 },
-                adapter.index_parser(session, Vec::new()),
+                (adapter.index_parser(session, Vec::new()), None),
             )?;
             if row.offsets.get(&receipt.native_id) == Some(&native.offset)
                 && let Some(mut event) = row.events.into_iter().next()

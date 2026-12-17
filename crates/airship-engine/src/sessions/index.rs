@@ -157,9 +157,15 @@ pub(super) fn warn(warnings: &mut Vec<Value>, runtime: &str, session: &str, reas
         warnings.push(json!(format!("{runtime}/{session}: {reason}")));
     }
 }
-fn stamp(metadata: &std::fs::Metadata) -> String {
-    format!(
-        "{}:{}:{}:{}:{}:{}:{}",
+fn stamp(
+    authority: &Connection,
+    reference: &Reference,
+    adapter: ReadAdapter,
+    metadata: &std::fs::Metadata,
+) -> Result<String> {
+    let mut stamp = format!(
+        "{}{}:{}:{}:{}:{}:{}:{}",
+        adapter.transcript_revision(),
         metadata.dev(),
         metadata.ino(),
         metadata.len(),
@@ -167,7 +173,25 @@ fn stamp(metadata: &std::fs::Metadata) -> String {
         metadata.mtime_nsec(),
         metadata.ctime(),
         metadata.ctime_nsec()
-    )
+    );
+    if !adapter.transcript_revision().is_empty()
+        && authority.table_exists(None, "delivery_native_receipts")?
+    {
+        let mut statement = authority.prepare_cached(
+            "SELECT owner.unit,(SELECT max(r.rowid) FROM delivery_native_receipts r
+                                WHERE r.unit=owner.unit AND r.session=?1)
+             FROM (SELECT DISTINCT unit FROM retained_sessions WHERE runtime=?2 AND session=?1) owner
+             ORDER BY owner.unit")?;
+        let mut rows = statement.query(params![reference.session, reference.runtime])?;
+        let mut revisions = String::new();
+        while let Some(row) = rows.next()? {
+            if let Some(revision) = row.get::<_, Option<i64>>(1)? {
+                revisions.push_str(&format!("{}:{revision};", row.get::<_, String>(0)?));
+            }
+        }
+        stamp.push_str(&hash(revisions.as_bytes()));
+    }
+    Ok(stamp)
 }
 
 fn receipt_revisions(authority: &Connection) -> Result<BTreeMap<String, String>> {
@@ -256,7 +280,7 @@ pub(super) fn prepare(
             );
             continue;
         }
-        let mut signature = stamp(&metadata);
+        let mut signature = stamp(authority, reference, adapter, &metadata)?;
         if let Some(attempt) = revisions.get(&reference.session) {
             signature.push('|');
             signature.push_str(attempt);
@@ -365,7 +389,7 @@ pub(super) fn ingest(
         let file_stamp = signature
             .split_once('|')
             .map_or(signature.as_str(), |(stamp, _)| stamp);
-        if !metadata.is_file() || stamp(&metadata) != file_stamp {
+        if !metadata.is_file() || stamp(authority, reference, adapter, &metadata)? != file_stamp {
             warn(
                 warnings,
                 &reference.runtime,
@@ -404,6 +428,17 @@ pub(super) fn ingest(
             pending
         };
         let receipts = receipts(authority, reference)?;
+        let mut submitted = crate::delivery::store::SubmittedInput::retained(
+            authority,
+            &reference.runtime,
+            &reference.session,
+            crate::delivery::Source {
+                path: path.clone(),
+                device: metadata.dev(),
+                inode: metadata.ino(),
+                offset: 0,
+            },
+        );
         let mut parser = adapter.index_parser(&reference.session, pending);
         if offset > 0
             && let Some(state) = index
@@ -462,7 +497,7 @@ pub(super) fn ingest(
             if let Some(tokens) = adapter.retained_tokens(&record, &reference.session) {
                 transaction.execute("INSERT INTO token_totals VALUES(?1,?2,?3,?4) ON CONFLICT(source,id) DO UPDATE SET tokens=max(tokens,excluded.tokens),observed=max(coalesce(observed,0),coalesce(excluded.observed,0))",params![key,tokens.key,db(tokens.total)?,tokens.observed])?;
             }
-            let (events, bounded) = parser.feed(&record, start);
+            let (events, bounded) = parser.feed_chat(&record, start, Some(&mut submitted))?;
             if bounded {
                 warning = Some("parser_context_limit");
             }
@@ -520,7 +555,13 @@ pub(super) fn ingest(
                 break;
             }
         }
-        if stamp(&reader.get_ref().get_ref().metadata()?) != file_stamp {
+        if stamp(
+            authority,
+            reference,
+            adapter,
+            &reader.get_ref().get_ref().metadata()?,
+        )? != file_stamp
+        {
             return Err(Error::RevisionChanged);
         }
         if !done && let Some(state) = parser.message_checkpoint()? {
