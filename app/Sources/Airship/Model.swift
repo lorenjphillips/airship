@@ -886,7 +886,6 @@ struct ChatAttachment: Codable, Equatable, Sendable, Identifiable {
     var line_start: Int?
     var line_end: Int?
     var id: String { host_path ?? name ?? "attachment" }
-    var sizeLabel: String { ByteCountFormatter.string(fromByteCount: Int64(size ?? 0), countStyle: .file) }
 }
 struct DraftAttachment: Codable, Equatable, Identifiable, Sendable {
     var id = UUID().uuidString

@@ -1387,3 +1387,24 @@ fn codex_observation_eviction_cannot_hide_a_running_tool() -> Result {
     }
     Ok(())
 }
+
+#[test]
+fn codex_image_descriptors_count_only_decoded_bytes() {
+    let mut parser = transcript::Parser::for_transcript(SID);
+    parser.feed(&meta(SID, std::path::Path::new("/fixture")), 0);
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let rows = parser.feed(&json!({"type":"response_item","payload":{"type":"message","id":"images","role":"user","content":[
+            {"type":"input_image","image_url":format!("data:image/png;base64,{png}")},
+            {"type":"input_image","image_url":"data:image/png;base64,AQ=="},
+            {"type":"input_image","image_url":"https://example.invalid/image"}
+        ]}}), 1);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].attachments,
+        Some(json!([
+            {"name":"Image 1","kind":"image","size":68},
+            {"name":"Image 2","kind":"image","size":1},
+            {"name":"Image 3","kind":"image","size":null}
+        ]))
+    );
+}

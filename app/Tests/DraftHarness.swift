@@ -92,6 +92,15 @@ struct Activity { init?(rawValue: String) { return nil }; var title: String { ""
         precondition(descriptors.messages?.first?.attachments?.first?.name == "notes.md")
         let sparse = try JSONDecoder().decode(ChatAttachment.self, from: Data("{}".utf8))
         precondition(sparse.name == nil && sparse.size == nil)
+        precondition(sparse.sizeLabel == "Unknown size" && sparse.copyablePath == nil)
+        for path in [nil, "", "  \n"] {
+            let image = ChatAttachment(name: "Image 1", host_path: path, size: 68, kind: "image")
+            precondition(image.copyablePath == nil && image.chipHelp == "Image 1 · " + image.sizeLabel)
+        }
+        for path in ["/fixture/local file ", "/remote/image.png"] {
+            let file = ChatAttachment(host_path: path, size: 0, kind: "image", host: "fixture")
+            precondition(file.copyablePath == path && file.chipHelp == path && file.sizeLabel != sparse.sizeLabel)
+        }
         var intent = ConversationInput(text: "Exact message", command: ["send", "worker"], messageID: "message")
         intent.complete(.success(.object(["result": .string("sent")])))
         intent.complete(.success(.object(["result": .string("queued")])))

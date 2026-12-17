@@ -228,7 +228,7 @@ final class NativeChecks {
     }
 
     func drafts() throws {
-        try compile("drafts", sources: ["Sources/Airship/Model.swift", "Sources/Airship/ConversationBinding.swift", "Sources/Airship/ConversationDrafts.swift", "Tests/DraftHarness.swift"].map { app.appendingPathComponent($0).path })
+        try compile("drafts", sources: ["Sources/Airship/Model.swift", "Sources/Airship/ConversationBinding.swift", "Sources/Airship/ConversationDrafts.swift", "Sources/Airship/DesignSystem/AttachmentLabels.swift", "Tests/DraftHarness.swift"].map { app.appendingPathComponent($0).path })
     }
 
     func transcript() throws {
