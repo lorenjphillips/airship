@@ -207,7 +207,8 @@ import Observation
         let expected = sessionIdentity(target, store: store)
         let changedSession = transcriptSession.map { !expected.isEmpty && $0 != expected } == true
         if !restarting, followingIdentity == identity, stream != nil, !changedSession, store.sessionSurfaceVisible { return }
-        if restarting || currentProjection != projection || changedSession { automaticResets = 0 }
+        let resetRecovery = restarting || currentProjection != projection
+        if resetRecovery || changedSession { automaticResets = 0 }
         if !restarting, failure?.error?.details?["resync"]?.bool == true { return }
         close()
         if currentProjection != projection || changedSession { find.close(); contextSession = nil; contextAnchor = nil; dialog = nil; dialogOutput = nil; dialogFailure = nil }
@@ -237,11 +238,12 @@ import Observation
             }
             self.consume(lines, target: target, store: store)
         }
-        stream = follower; follower.start(); recovery.began()
+        stream = follower; recovery.began(reset: resetRecovery); follower.start()
     }
     private func apply(_ page: TranscriptPage, target: TermTarget, store: AirshipStore) {
         guard accepts(page, target: target, store: store) else { return }
         loading = false
+        recovery.receivedPage()
         unavailable = page.unavailableMessage
         unavailableReason = page.reason
         if page.reason == "runtime_unsupported" { close() }

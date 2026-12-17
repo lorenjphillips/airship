@@ -217,6 +217,7 @@ final class Transcript: @unchecked Sendable {
     private var exitedStatus: Int32?
     private let tail: Int
     private let awaitsPage: Bool
+    private let initialTimeout: DispatchTimeInterval
     private var receivedPage = false
     private var reportedFailure = false
     private var initialDeadline: DispatchWorkItem?
@@ -228,9 +229,11 @@ final class Transcript: @unchecked Sendable {
     private var deliveringBytes = 0
 
     init(path: String, target: TermTarget, selector: String? = nil, loadTail: Bool = false, tail: Int = 200,
+         initialTimeout: DispatchTimeInterval = .seconds(30),
          prepare: @escaping @Sendable ([TranscriptEvent]) -> [TranscriptEvent] = { ChatPreparation.shared.prepare($0) },
          onLines: @escaping Handler) {
         self.path = path; self.target = target; self.selector = selector ?? target.target; awaitsPage = loadTail; handler = onLines
+        self.initialTimeout = initialTimeout
         prepareEvents = prepare; self.tail = tail
     }
     deinit { delivery?.cancel(); teardown() }
@@ -298,16 +301,19 @@ final class Transcript: @unchecked Sendable {
             if awaitsPage {
                 let deadline = DispatchWorkItem { [weak self] in
                     guard let self, gen == self.generation, !self.stopped else { return }
-                    self.generation += 1; self.teardown()
-                    self.deliver([.failure(.local("timeout", "Conversation read timed out", hint: "Check the host connection and reconnect."))], generation: gen)
+                    self.failStartup(.local("timeout", "Conversation read timed out", hint: "Check the host connection and reconnect."), generation: gen)
                 }
                 initialDeadline = deadline
-                queue.asyncAfter(deadline: .now() + 30, execute: deadline)
+                queue.asyncAfter(deadline: .now() + initialTimeout, execute: deadline)
             }
         } catch {
             stdout.fileHandleForReading.readabilityHandler = nil
-            deliver([.failure(.local("internal", error.localizedDescription, hint: "Check the CLI path and reconnect."))], generation: gen)
+            failStartup(.local("internal", error.localizedDescription, hint: "Check the CLI path and reconnect."), generation: gen)
         }
+    }
+    private func failStartup(_ error: Envelope, generation gen: Int) {
+        stopped = true; generation += 1; teardown()
+        deliver([.failure(error), .ended], generation: gen)
     }
     private func finishIfDrained(generation gen: Int) {
         guard eofSeen, let status = exitedStatus else { return }
