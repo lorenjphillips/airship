@@ -219,13 +219,12 @@ final class ChatPreparation: @unchecked Sendable {
     }
 
     func reconcile(_ page: TranscriptPage) {
-        let events = page.events ?? []
+        guard page.unavailableMessage == nil, let events = page.events else { return }
         if !items.isEmpty, session == page.session_id, browsing {
             if !overlapsTail(events) { needsLatest = true }
             apply(events)
             learn(page)
         } else {
-            if !items.isEmpty, events.isEmpty { return }
             let anchor = browsing ? scrollAnchor : nil
             replace(page)
             if let anchor, indices[anchor] != nil { browsing = true; scrollAnchor = anchor }
@@ -304,7 +303,7 @@ final class ChatPreparation: @unchecked Sendable {
             preparations += 1
             return ChatItem(event)
         }
-        recoveryAnchor = nil; needsLatest = false
+        scrollAnchor = nil; recoveryAnchor = nil; needsLatest = false
         reindex()
         expanded = expanded.filter { indices[$0] != nil }
         anchors = [:]; anchorAttempt = 0; epoch += 1; session = page.session_id
