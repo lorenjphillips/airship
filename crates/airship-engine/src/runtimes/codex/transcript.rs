@@ -702,10 +702,14 @@ fn spoken(payload: &Value) -> Option<(String, Vec<Value>)> {
         .filter(|part| part["type"] == "input_image")
         .enumerate()
         .map(|(index, part)| {
-            let size = part["image_url"]
-                .as_str()
-                .map_or(0, |data| data.len() / 4 * 3);
-            json!({"name":format!("Image {}", index + 1),"host_path":"","size":size,"kind":"image"})
+            let payload = part["image_url"].as_str().and_then(|url| {
+                let (header, data) = url.split_once(',')?;
+                let (scheme, metadata) = header.split_once(':')?;
+                (scheme.eq_ignore_ascii_case("data")
+                    && metadata.rsplit_once(';')?.1.eq_ignore_ascii_case("base64"))
+                .then_some(data)
+            });
+            crate::runtimes::images::descriptor(index, payload)
         })
         .collect();
     let value = text(&Value::Array(parts));

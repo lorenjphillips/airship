@@ -404,10 +404,10 @@ impl Parser {
             for (index, block) in content.iter().enumerate() {
                 match string(&block["type"]) {
                     "image" => {
-                        let size = block["source"]["data"]
-                            .as_str()
-                            .map(|data| data.len() / 4 * 3);
-                        images.push(json!({"name":format!("Image {}", images.len() + 1),"host_path":"","size":size.unwrap_or(0),"kind":"image"}));
+                        images.push(crate::runtimes::images::descriptor(
+                            images.len(),
+                            block["source"]["data"].as_str(),
+                        ));
                     }
                     "text" | "thinking" | "redacted_thinking" => {
                         let typ = string(&block["type"]);

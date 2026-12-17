@@ -11,6 +11,7 @@ pub mod claude;
 pub mod codex;
 mod delivery;
 mod dialog_identity;
+mod images;
 pub use delivery::InputRender;
 pub use dialog_identity::DIALOG_REVIEW_CHARS;
 pub mod move_trust;

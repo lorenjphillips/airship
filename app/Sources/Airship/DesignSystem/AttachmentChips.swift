@@ -86,7 +86,7 @@ struct SentAttachments: View {
             HStack(spacing: 4) { ForEach(Array(items.enumerated()), id: \.offset) { _, item in chip(item) } }
             Text("\(items.count) attachments · " + items.compactMap(\.name).joined(separator: ", "))
                 .textStyle(.caption).foregroundStyle(P.text2).lineLimit(1)
-                .help(items.compactMap(\.host_path).joined(separator: "\n"))
+                .help(items.map(\.chipHelp).joined(separator: "\n"))
         }.accessibilityLabel(items.map { "\($0.name ?? "File"), \($0.sizeLabel)" }.joined(separator: "; "))
     }
     private func chip(_ item: ChatAttachment) -> some View {
@@ -96,8 +96,12 @@ struct SentAttachments: View {
             Text(item.sizeLabel).foregroundStyle(P.text3)
         }.textStyle(.caption).foregroundStyle(P.text2).padding(.horizontal, Space.x8).frame(height: Space.scaled(24))
             .background(P.canvas, in: RoundedRectangle(cornerRadius: Radius.r2, style: .continuous)).stroked(P.border, radius: Radius.r2)
-            .help(item.host_path ?? item.name ?? "Attachment")
-            .contextMenu { Button("Copy host path") { copyText(item.host_path ?? "") } }
+            .help(item.chipHelp)
+            .contextMenu {
+                if let path = item.copyablePath {
+                    Button("Copy host path") { copyText(path) }
+                }
+            }
     }
 }
 

@@ -1021,3 +1021,26 @@ fn anthropic_provider_launch_and_resume_bind_endpoint_without_credentials() -> R
     }
     Ok(())
 }
+
+#[test]
+fn claude_image_descriptors_count_only_decoded_bytes() {
+    let mut parser = transcript::Parser::for_transcript("session");
+    let png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    let rows = parser.feed(
+        &json!({"type":"user","uuid":"images","message":{"content":[
+            {"type":"image","source":{"type":"base64","data":png}},
+            {"type":"image","source":{"type":"base64","data":"AQ=="}},
+            {"type":"image","source":{"type":"url","url":"https://example.invalid/image"}}
+        ]}}),
+        1,
+    );
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        rows[0].attachments,
+        Some(json!([
+            {"name":"Image 1","kind":"image","size":68},
+            {"name":"Image 2","kind":"image","size":1},
+            {"name":"Image 3","kind":"image","size":null}
+        ]))
+    );
+}

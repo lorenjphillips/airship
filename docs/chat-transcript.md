@@ -61,3 +61,7 @@ PR #43 resolution validation:
 - `AIRSHIP_TEST_NO_SERVICES=1 make check-app` passed.
 - `AIRSHIP_TEST_NO_SERVICES=1 app/Tests/check.sh full` passed, including 116 transcript recovery checks and 690 conversation lifecycle checks, using disposable homes and synthetic transcript processes without GUI tests.
 - The first repository check exceeded the existing ChatSession line-count ratchet; the shared branch now reduces the file by one line. A subsequent two-thread run timed out in `first_prompt_titles_a_thread_before_its_session_binds` waiting for synthetic idle state. Both title tests passed alone with one test thread; `AIRSHIP_TEST_NO_SERVICES=1 RUST_TEST_THREADS=1 make check` then passed in full, including scrub. Final `make lint` and `git diff --check` passed.
+
+## Sent attachments (issues 167 and 168)
+
+History keeps only image descriptors. Inline base64 sizes count decoded bytes, excluding URL metadata and padding. References without payloads have a null size and display “Unknown size”. A known zero remains distinct. Pathless chips show the attachment name and size in help. Only nonblank host paths enable copying, preserving the exact path on either host.
