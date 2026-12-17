@@ -73,7 +73,7 @@ fn follow_checks_earlier_emissions_even_after_a_large_append() -> Result<()> {
 }
 
 #[test]
-fn rewrite_and_growth_during_scan_retry_with_current_events() -> Result<()> {
+fn rewrite_and_growth_after_validation_retry_with_current_events() -> Result<()> {
     let fixture = Fixture::new()?;
     fixture.append(&[user(0, "header")])?;
     let initial = fixture.read(Window::Tail(10))?;
@@ -83,18 +83,15 @@ fn rewrite_and_growth_during_scan_retry_with_current_events() -> Result<()> {
     let replacement = [user(0, "header"), user(1, "new"), user(2, "extra")]
         .map(|record| format!("{record}\n"))
         .concat();
+    let mut attempts = 0;
     let snapshot = read(&path, SESSION, Window::Follow(token, 10), |_| {
-        let mut parser = ReadAdapter::Claude.index_parser(SESSION, Vec::new());
-        let path = path.clone();
-        let replacement = replacement.clone();
-        Box::new(move |record, offset| {
-            let events = parser.feed(record, offset).0;
-            if record == &user(1, "old") {
-                assert!(std::fs::write(&path, &replacement).is_ok());
-            }
-            Ok(events)
-        })
+        attempts += 1;
+        if attempts == 1 {
+            assert!(std::fs::write(&path, &replacement).is_ok());
+        }
+        (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None)
     })?;
+    assert_eq!(attempts, 2);
     assert!(!snapshot.reset);
     let current = snapshot.cursor.as_deref().ok_or(Error::NotFound)?;
     let idle = fixture.read(Window::Follow(current, 10))?;
@@ -115,10 +112,7 @@ fn idle_partial_record_skips_history_reads_until_completion() -> Result<()> {
         &fixture.path(),
         SESSION,
         Window::Tail(10),
-        &mut |_| {
-            let mut parser = ReadAdapter::Claude.index_parser(SESSION, Vec::new());
-            Box::new(move |record, offset| Ok(parser.feed(record, offset).0))
-        },
+        &mut |_| (ReadAdapter::Claude.index_parser(SESSION, Vec::new()), None),
         SystemTime::now() + Duration::from_secs(3),
     )?;
     let mut file = File::open(fixture.path())?;

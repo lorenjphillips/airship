@@ -28,6 +28,27 @@ impl Parser {
         Ok(self.feed(record, offset))
     }
 
+    pub(crate) fn message_replay(&self, floor: u64) -> Option<u64> {
+        match self {
+            Self::Codex(parser) => parser.message_replay(floor),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn message_checkpoint(&self) -> serde_json::Result<Option<String>> {
+        match self {
+            Self::Codex(parser) => parser.message_checkpoint(),
+            _ => Ok(None),
+        }
+    }
+
+    pub(crate) fn restore_messages(&mut self, checkpoint: &str) -> serde_json::Result<()> {
+        match self {
+            Self::Codex(parser) => parser.restore_messages(checkpoint),
+            _ => Ok(()),
+        }
+    }
+
     pub fn feed(&mut self, record: &Value, offset: u64) -> (Vec<TranscriptEvent>, bool) {
         match self {
             Self::Antigravity => (Vec::new(), false),
@@ -81,13 +102,10 @@ impl ReadAdapter {
             other => other,
         };
         let mut snapshot = crate::delivery::transcript::read(path, session, window, |source| {
-            let mut submitted = authority.map(|(paths, unit)| {
+            let submitted = authority.map(|(paths, unit)| {
                 SubmittedInput::new(paths, unit, session, source, pending.clone())
             });
-            let mut parser = self.index_parser(session, Vec::new());
-            Box::new(move |record, offset| {
-                Ok(parser.feed_chat(record, offset, submitted.as_mut())?.0)
-            })
+            (self.index_parser(session, Vec::new()), submitted)
         })?;
         if let (Some(cursor), Some(revision)) = (&mut snapshot.cursor, pending.get()) {
             cursor.push_str(&format!(".receipts-{revision}"));

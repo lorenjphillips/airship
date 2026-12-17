@@ -61,7 +61,7 @@ fn same_source(metadata: &Metadata, source: &Source, minimum: u64) -> bool {
         && metadata.len() >= minimum
 }
 
-fn content_text(content: &Value) -> Option<String> {
+pub(super) fn content_text(content: &Value) -> Option<String> {
     if let Some(text) = content.as_str() {
         return Some(text.into());
     }
