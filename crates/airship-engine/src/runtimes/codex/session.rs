@@ -381,11 +381,12 @@ mod discovery_tests {
             state: &json!({}),
         };
         let page = ReadAdapter::Codex.read_transcript(&path, session, Window::Tail(10))?;
-        assert!(
-            page.events
-                .iter()
-                .any(|e| e["kind"] == "user" && e["attachments"][0]["kind"] == "image")
-        );
+        let user_image = |e: &Value| {
+            e["kind"] == "user"
+                && e["text"].as_str().map(str::trim_end) == Some("inspect this")
+                && e["attachments"][0]["kind"] == "image"
+        };
+        assert!(page.events.iter().any(user_image));
         let mut reader = ReadAdapter::Codex.reader(None);
         let mut turn = reader.poll(&input);
         assert!(turn.continuation && !turn.complete);
@@ -399,6 +400,7 @@ mod discovery_tests {
         assert!(turn.complete, "{:?}", turn.diagnostic);
         assert_eq!(turn.observation.session_id.as_deref(), Some(session));
         assert_eq!(turn.observation.transcript.as_deref(), path.to_str());
+        assert!(turn.events.iter().any(|event| user_image(&json!(event))));
         Ok(())
     }
 
