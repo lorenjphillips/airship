@@ -84,6 +84,12 @@ PR #43 resolution validation:
 
 History keeps only image descriptors. Inline base64 sizes count decoded bytes, excluding URL metadata and padding. References without payloads have a null size and display “Unknown size”. A known zero remains distinct. Pathless chips show the attachment name and size in help. Only nonblank host paths enable copying, preserving the exact path on either host.
 
+## Confirmed attachments (issues 161 and 162)
+
+Current and indexed Chat replace a native user row with the original prompt and attachment descriptors only when the receipt matches the path, device, inode, byte offset, event ID, timestamp and observed display text. Older receipts without display text use the submitted text. Whitespace tolerance belongs to delivery confirmation. The history reader compares the recorded evidence exactly. The latest receipt attempt for a session participates in the index stamp so a new read can refresh an already indexed transcript even when its file is unchanged.
+
+A live cursor remembers the IDs and offsets of up to 32 recent unconfirmed user rows containing the host reference instructions. Header detection ignores whitespace under the same rule as `NativeWhitespaceV1`. The cursor keeps the newest complete entries that fit within the mobile `after` limit of 1,024 bytes. These entries are lookup hints. On confirmation the reader parses the corresponding native record again and applies the same checks before emitting a replacement under the existing ID. It retires that entry from the next cursor. This also works when no bytes were appended. A cursor reset discards the pending entries. Neither lookup nor refresh submits input.
+
 ## Claude reminder examples (issue 163)
 
 Chat preserves literal `<system-reminder>` spans, including a whole message made of markup, when a confirmed native receipt matches the unit, session and event ID. Both current and retained reads check the transcript file identity, the submission's starting offset and the complete message using the delivery attempt's receipt rule. The check happens before filtering and paging so a markup-only message keeps its original event ID. Runtime metadata and unverified reminders continue through the usual notice and reminder filters.

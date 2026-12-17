@@ -294,11 +294,21 @@ pub fn apply(db: &mut Connection, request: Request, now: u64) -> Result<Reply> {
             tx.commit()?;
             Ok(Reply::Updated(true))
         }
-        Request::Receipts { unit, session } => {
-            let mut statement=db.prepare("SELECT payload FROM delivery_receipts WHERE unit=?1 AND session=?2 ORDER BY rowid LIMIT 200")?;
+        Request::Receipts {
+            unit,
+            session,
+            native_ids,
+        } => {
+            let mut statement=db.prepare("SELECT r.payload FROM delivery_receipts r
+                JOIN delivery_native_receipts n ON n.attempt=r.attempt
+                WHERE n.unit=?1 AND n.session=?2 AND n.native_id IN (SELECT value FROM json_each(?3))
+                AND r.unit=?1 AND r.session=?2 ORDER BY r.rowid LIMIT 200")?;
             let mut receipts = Vec::new();
             let mut bytes = 0;
-            for row in statement.query_map(params![unit, session], |row| row.get::<_, String>(0))? {
+            for row in statement.query_map(
+                params![unit, session, serde_json::to_string(&native_ids)?],
+                |row| row.get::<_, String>(0),
+            )? {
                 let payload = row?;
                 bytes += payload.len();
                 if bytes > 4 * 1024 * 1024 {

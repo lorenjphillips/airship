@@ -586,6 +586,8 @@ fn a_reading_stays_with_the_account_that_reported_it() -> Result<()> {
     Ok(())
 }
 
+mod attachments;
+
 #[test]
 fn retained_search_pairs_messages_across_index_passes() -> Result<()> {
     let fixture = Fixture::new()?;
