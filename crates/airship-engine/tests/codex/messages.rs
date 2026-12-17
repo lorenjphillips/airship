@@ -213,3 +213,72 @@ fn codex_chat_replays_recent_prompt_after_older_prompt_expires() -> Result {
     assert!(delta.events.is_empty());
     Ok(())
 }
+
+#[test]
+fn codex_chat_late_commands_match_fresh_tail_across_polls() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("late.jsonl");
+    let mut file = fs::File::create(&path)?;
+    writeln!(file, "{}", meta(SID, &scratch.0))?;
+    writeln!(
+        file,
+        "{}",
+        super::script_call("a", "text(await tools.exec_command({cmd:'echo ok'}))")
+    )?;
+    writeln!(file, "{}", super::script_output("a", "ok"))?;
+    let mut page = Codex.read_transcript(&path, SID, Window::Tail(20))?;
+    let mut ids = vec![page.events[1]["id"].clone()];
+    for (child, cmd, count) in [("b", "echo ok", 1), ("c", "echo next", 2)] {
+        writeln!(file, "{}", super::command(child, cmd, 0))?;
+        page = Codex.read_transcript(
+            &path,
+            SID,
+            Window::After(page.cursor.as_deref().ok_or("cursor")?, 20),
+        )?;
+        assert!(!page.reset);
+        assert_eq!(page.events.len(), 1);
+        let row = &page.events[0];
+        assert_eq!(row["tool"]["call_id"], child);
+        if !ids.contains(&row["id"]) {
+            ids.push(row["id"].clone());
+        }
+        assert_eq!(ids.len(), count);
+        let fresh = Codex.read_transcript(&path, SID, Window::Tail(20))?;
+        let tools: Vec<_> = fresh
+            .events
+            .iter()
+            .filter(|e| e["kind"] == "tool")
+            .collect();
+        assert_eq!(
+            ids,
+            tools.iter().map(|e| e["id"].clone()).collect::<Vec<_>>()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn codex_chat_command_preserves_both_streams_unless_aggregated() -> Result {
+    let scratch = Scratch::new()?;
+    let path = scratch.0.join("streams.jsonl");
+    let mut command = json!({"type":"CommandExecution","id":"c","command":["echo","ok"],"status":"completed","exit_code":0,"stdout":"ok","stderr":"warning"});
+    for (aggregate, expected) in [
+        (Value::Null, "stdout:\nok\n\nstderr:\nwarning"),
+        (json!("combined"), "combined"),
+    ] {
+        if !aggregate.is_null() {
+            command["aggregated_output"] = aggregate;
+        }
+        fs::write(
+            &path,
+            format!(
+                "{}\n{}\n",
+                meta(SID, &scratch.0),
+                super::item(command.clone())
+            ),
+        )?;
+        let page = Codex.read_transcript(&path, SID, Window::Tail(20))?;
+        assert_eq!(page.events[1]["tool"]["result"]["text"], expected);
+    }
+    Ok(())
+}

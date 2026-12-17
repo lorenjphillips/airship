@@ -77,7 +77,7 @@ pub(super) fn content_text(content: &Value) -> Option<String> {
     (!text.is_empty()).then(|| text.join("\n"))
 }
 
-fn submitted_user(record: &Value) -> Option<String> {
+pub(super) fn submitted_user(record: &Value) -> Option<String> {
     let payload = &record["payload"];
     let provenance = &payload["internal_chat_message_metadata_passthrough"];
     if provenance["content_item_kinds"]

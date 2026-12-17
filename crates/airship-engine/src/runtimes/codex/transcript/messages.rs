@@ -182,21 +182,67 @@ impl Parser {
     }
 }
 
-fn spoken(payload: &Value) -> Option<(String, Vec<Value>)> {
+fn injected(body: &str) -> bool {
     const INJECTED: [&str; 3] = [
         "# AGENTS.md instructions",
         "<environment_context>",
         "<user_instructions>",
     ];
+    INJECTED
+        .iter()
+        .any(|prefix| body.trim_start().starts_with(prefix))
+}
+
+impl Parser {
+    pub(crate) fn confirmed_prompt(
+        &self,
+        record: &Value,
+        offset: u64,
+        submitted: &mut crate::delivery::store::SubmittedInput<'_>,
+    ) -> crate::storage::Result<Option<Value>> {
+        let p = &record["payload"];
+        if record["type"] != "response_item" || p["type"] != "message" || p["role"] != "user" {
+            return Ok(None);
+        }
+        let metadata = "internal_chat_message_metadata_passthrough";
+        let kinds = &p[metadata]["content_item_kinds"];
+        let candidate = |i: usize, body: &str| {
+            matches!(kinds[i].as_str(), None | Some("unknown")) && injected(body)
+        };
+        let content = &p["content"];
+        let ambiguous = match content {
+            Value::String(body) => candidate(0, body),
+            Value::Array(parts) => parts
+                .iter()
+                .enumerate()
+                .any(|(i, part)| part["text"].as_str().is_some_and(|body| candidate(i, body))),
+            _ => false,
+        };
+        if !ambiguous || !(p[metadata].is_null() || p[metadata].is_object()) {
+            return Ok(None);
+        }
+        let Some(body) = crate::runtimes::receipts::submitted_user(record) else {
+            return Ok(None);
+        };
+        let key = p["id"]
+            .as_str()
+            .map(String::from)
+            .unwrap_or_else(|| offset.to_string());
+        if !submitted.matches(&self.event_id(&key), offset, &body, &body)? {
+            return Ok(None);
+        }
+        let mut verified = record.clone();
+        verified["payload"]["content"] = Value::String(body);
+        verified["payload"][metadata]["content_item_kinds"] = serde_json::json!(["user.text"]);
+        Ok(Some(verified))
+    }
+}
+
+fn spoken(payload: &Value) -> Option<(String, Vec<Value>)> {
     let kinds = &payload["internal_chat_message_metadata_passthrough"]["content_item_kinds"];
     let kept = |index: usize, part: &Value| match kinds[index].as_str() {
         Some(kind) if kind != "unknown" => kind.starts_with("user."),
-        _ => {
-            let body = text(part);
-            !INJECTED
-                .iter()
-                .any(|prefix| body.trim_start().starts_with(prefix))
-        }
+        _ => !injected(&text(part)),
     };
     let Some(parts) = payload["content"].as_array() else {
         return kept(0, &payload["content"]).then(|| (text(&payload["content"]), Vec::new()));

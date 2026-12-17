@@ -43,7 +43,7 @@ pub struct Parser {
     pub reconcile: bool,
     pub history_seen: bool,
     script: Option<(String, bool, u64)>,
-    orphan: Option<String>,
+    orphan: Option<(String, u64)>,
     messages: messages::Messages,
 }
 impl Parser {
@@ -80,6 +80,7 @@ impl Parser {
         self.message_replay(floor)
             .into_iter()
             .chain(self.script.as_ref().map(|(_, _, offset)| *offset))
+            .chain(self.orphan.as_ref().map(|(_, offset)| *offset))
             .filter(|offset| *offset >= floor)
             .min()
     }
@@ -143,7 +144,7 @@ impl Parser {
                     *replaced = true;
                     Some(call.clone())
                 }
-                (None, orphan) => orphan,
+                (None, orphan) => orphan.map(|(call, _)| call),
                 _ => None,
             };
             if let Some(call) = script {
@@ -353,11 +354,8 @@ impl Parser {
                         .as_str()
                         .or(p["id"].as_str())
                         .unwrap_or_default();
-                    let replaced = self
-                        .script
-                        .take_if(|(call, _, _)| call == id)
-                        .is_some_and(|(_, replaced, _)| replaced);
-                    if replaced {
+                    let parent = self.script.take_if(|(call, _, _)| call == id);
+                    if matches!(parent, Some((_, true, _))) {
                         return Vec::new();
                     }
                     let row = self.event_id(&format!("tool:{id}"));
@@ -410,7 +408,8 @@ impl Parser {
                         tool["result"]["exit"] = json!(exit);
                     }
                     if scripted {
-                        self.orphan = Some(id.to_owned());
+                        self.orphan =
+                            Some((id.to_owned(), parent.map_or(offset, |(_, _, start)| start)));
                     }
                     event
                 }
@@ -574,11 +573,14 @@ fn item_tool(item: &Value) -> Option<Value> {
         _ => "ok",
     };
     let output = || {
-        let value = ["aggregated_output", "stdout", "stderr"]
-            .iter()
-            .filter_map(|field| item[*field].as_str())
-            .find(|value| !value.is_empty());
-        json!(value)
+        let stream = |field: &str| item[field].as_str().filter(|s| !s.is_empty());
+        if let Some(combined) = stream("aggregated_output") {
+            return json!(combined);
+        }
+        match (stream("stdout"), stream("stderr")) {
+            (Some(out), Some(err)) => json!(format!("stdout:\n{out}\n\nstderr:\n{err}")),
+            (out, err) => json!(out.or(err)),
+        }
     };
     match item["type"].as_str()? {
         "CommandExecution" => {

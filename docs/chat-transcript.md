@@ -97,3 +97,9 @@ Chat preserves literal `<system-reminder>` spans, including a whole message made
 When a reminder has no receipt, the follow cursor records the latest receipt revision for that unit and session. A new confirmation in that scope resets the next follow or after read to a fresh tail, even if the file is unchanged. This can also refresh the tail when a different message in the same session is confirmed.
 
 The retained index shares each runtime and session across units. It checks matching receipts from all retained owners and refreshes the projection when their receipt revisions change. The source and message checks still apply to each candidate. Verification uses the durable delivery record independently of the bounded attachment cache.
+
+## Codex Chat (issues 157, 160 and 164)
+
+A completed script awaiting its first command detail keeps the script start in the cursor's bounded replay window. That first detail replaces the script row. Further commands keep their own IDs. A nonempty aggregate supplies command output when available. Otherwise Chat labels separate stdout and stderr sections when both have content and preserves a lone stream verbatim.
+
+For a legacy prompt starting with a context marker, current and retained Chat use the same confirmed submission checks as Claude reminder examples. The full text must match the delivery attempt. Explicit runtime context stays hidden. Confirmation refreshes cursors and retained history even without an append. The verified record still participates in turn-based prompt pairing.
