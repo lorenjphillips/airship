@@ -244,3 +244,57 @@ fn rebuilding_pending_calls_ignores_old_unmatched_results() -> Result<()> {
     }
     Ok(())
 }
+
+fn script_records(fixture: &Fixture) -> Result<(Snapshot, Value, Value)> {
+    let (mut records, output) = tool_records(ReadAdapter::Codex, &["later".into()]);
+    records[1]["payload"]["name"] = json!("exec");
+    records[1]["payload"]["arguments"] = json!({"input":"echo 1"});
+    fixture.append(&records)?;
+    let tail = ReadAdapter::Codex.read_transcript(&fixture.path(), SESSION, Window::Tail(1))?;
+    assert_eq!(tail.events[0]["text"], "later");
+    let item = json!({"type":"event_msg","payload":{"type":"item_completed","item":{
+        "type":"CommandExecution","id":"command","command":"echo 1","aggregated_output":"1"
+    }}});
+    Ok((tail, output, item))
+}
+
+#[test]
+fn script_completions_preserve_update_only_in_either_order() -> Result<()> {
+    for output_first in [true, false] {
+        let fixture = Fixture::new()?;
+        let (tail, output, item) = script_records(&fixture)?;
+        let cursor = tail.cursor.as_deref().ok_or(Error::NotFound)?;
+        let mut records = [output, item];
+        if !output_first {
+            records.reverse();
+        }
+        fixture.append(&records)?;
+        for window in [Window::After(cursor, 10), Window::Follow(cursor, 10)] {
+            let delta = ReadAdapter::Codex.read_transcript(&fixture.path(), SESSION, window)?;
+            assert!(!delta.reset);
+            assert_eq!(delta.events.len(), 1);
+            assert_eq!(delta.events[0]["tool"]["result"]["text"], "1");
+            assert_eq!(delta.events[0]["update_only"], true);
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn script_output_after_item_in_separate_poll_does_not_reset() -> Result<()> {
+    let fixture = Fixture::new()?;
+    let (tail, output, item) = script_records(&fixture)?;
+    let follow = |snapshot: &Snapshot| {
+        let cursor = snapshot.cursor.as_deref().ok_or(Error::NotFound)?;
+        ReadAdapter::Codex.read_transcript(&fixture.path(), SESSION, Window::Follow(cursor, 10))
+    };
+    fixture.append(&[item])?;
+    let completed = follow(&tail)?;
+    assert!(!completed.reset);
+    assert_eq!(completed.events.len(), 1);
+    assert_eq!(completed.events[0]["update_only"], true);
+    fixture.append(&[output])?;
+    let redundant = follow(&completed)?;
+    assert!(!redundant.reset && redundant.events.is_empty());
+    Ok(())
+}

@@ -14,6 +14,8 @@ While following live or returning to latest (issue 154), a successful tail with 
 
 A completion updates the displayed or deferred call in place. When the call predates the loaded tail, keep its update within the existing deferred count and byte limits. Exclude these updates from the new message count and reconnect overlap checks. Paging supplies the call position, even when an older follower already appended the same ID. A page captured while the tool was running must preserve a completion received in the meantime.
 
+For Codex scripts, the completed item and script output share one row. When both arrive in one update, the completed item keeps the original call’s position in either order. If the item arrives first, the cursor retains the script call within the same 8 MiB replay budget so a later poll can consume the redundant output without resetting history.
+
 If the call falls outside the reader’s 8 MiB pending window, both adapters request a fresh tail on an unmatched result. This uses the existing reset path and keeps recovery within the normal tail read budget.
 
 ## Codex message identity (issues 152 and 153)

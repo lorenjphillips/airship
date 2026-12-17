@@ -170,7 +170,7 @@ fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<
             }
             result.offsets.insert(id.clone(), start);
             let mut value = serde_json::to_value(event)?;
-            if update_only {
+            if update_only || known.is_some_and(|i| result.events[i]["update_only"] == true) {
                 value["update_only"] = json!(true);
             }
             if let Some(index) = known {
@@ -196,7 +196,7 @@ fn scan(file: &File, session: &str, range: Range, mut parser: Parser) -> Result<
             break;
         }
     }
-    result.replay = parser.message_replay(result.end.saturating_sub(PENDING));
+    result.replay = parser.replay_offset(result.end.saturating_sub(PENDING));
     Ok(result)
 }
 
