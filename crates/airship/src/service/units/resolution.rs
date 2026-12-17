@@ -189,7 +189,12 @@ pub(super) fn resolve(
             .to_owned();
         let mut scope = authority.scope;
         scope.framework_label = label;
-        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":start_cwd(invocation).unwrap_or_else(||".".into()),"repo":{}}}});
+        let caller_cwd = if invocation.command == CommandId::Lane {
+            cwd.display().to_string()
+        } else {
+            start_cwd(invocation).unwrap_or_else(|| ".".into())
+        };
+        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":caller_cwd,"repo":{}}}});
         resolved = super::super::framework::dispatch(
             &authority.launcher.writer,
             &context,
@@ -669,13 +674,11 @@ pub(in crate::service) async fn adoption_spec(
 }
 
 fn start_cwd(invocation: &Invocation) -> Option<String> {
-    option(invocation, "cwd").or_else(|| {
-        (invocation.command == CommandId::Lane)
-            .then(|| invocation.options.get("caller_cwd"))
-            .flatten()
-            .and_then(Value::as_str)
-            .map(String::from)
-    })
+    if invocation.command == CommandId::Lane {
+        super::super::lane_run::requested_cwd(invocation)
+    } else {
+        option(invocation, "cwd")
+    }
 }
 
 #[cfg(test)]
@@ -697,6 +700,12 @@ mod caller_cwd_tests {
         };
         let checked = crate::cli::validate_invocation(&invocation)?;
         assert_eq!(start_cwd(&checked).as_deref(), Some("/fixture/project"));
+        invocation
+            .arguments
+            .insert("cwd".into(), json!("~/override"));
+        let checked = crate::cli::validate_invocation(&invocation)?;
+        assert_eq!(start_cwd(&checked).as_deref(), Some("~/override"));
+        invocation.arguments.remove("cwd");
         invocation.command = CommandId::Start;
         assert_eq!(start_cwd(&invocation), None);
         Ok(())

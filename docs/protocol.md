@@ -27,6 +27,14 @@ Schema id: `airship/v1`. Discover command arguments in the generated [CLI refere
 - Global flags on every command: `--json`, `--host ID|auto|all`, `--dry-run` (write commands
   only; read commands reject it), `-q/--quiet`, `-v/--verbose`.
 
+For `lane` and `lane run`, remote placement sends the caller's working directory
+as `~/relative/path` when it falls under either the configured account home or
+the physical path of that home. The selected host expands it against
+its own account home. Absolute paths outside the caller's home stay unchanged.
+Use `--cwd` to override the directory. Absolute overrides are literal, relative
+overrides start at the mapped caller directory, and quoted paths such as
+`--cwd '~/project'` use the selected host's home.
+
 ## 2. Output streams
 
 | Mode | stdout | stderr |

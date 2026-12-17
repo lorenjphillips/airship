@@ -217,6 +217,9 @@ pub(super) async fn forward(
     body: Option<String>,
     accepted: tokio::sync::mpsc::Sender<(Message, tokio::sync::oneshot::Sender<()>)>,
 ) -> Result<Message, ErrorRecord> {
+    #[cfg(test)]
+    let _ =
+        remote_tests::ROUTING.try_with(|probe| probe.forwarded.replace(Some(invocation.clone())));
     forward_with_context(
         service,
         caller,
@@ -477,8 +480,17 @@ pub(super) async fn route(
     id: &str,
     stream: &mut UnixStream,
 ) -> io::Result<bool> {
-    let mut invocation = match crate::cli::validate_invocation(invocation) {
-        Ok(invocation) => invocation,
+    let route = async {
+        let mut checked = crate::cli::validate_invocation(invocation)?;
+        let host = routes::resolve(service, caller, &checked).await?;
+        let automatic = checked.options.get("host").and_then(Value::as_str) == Some("auto");
+        if automatic {
+            checked.options.insert("host".into(), json!(host));
+        }
+        Ok((checked, host, automatic))
+    };
+    let (mut invocation, host, automatic) = match route.await {
+        Ok(route) => route,
         Err(failure) => {
             reply(
                 stream,
@@ -489,22 +501,6 @@ pub(super) async fn route(
             return Ok(true);
         }
     };
-    let automatic = invocation.options.get("host").and_then(Value::as_str) == Some("auto");
-    let host = match routes::resolve(service, caller, &invocation).await {
-        Ok(host) => host,
-        Err(failure) => {
-            reply(
-                stream,
-                id,
-                Envelope::failure(invocation.command.wire(), &service.host, failure),
-            )
-            .await?;
-            return Ok(true);
-        }
-    };
-    if automatic {
-        invocation.options.insert("host".into(), json!(host));
-    }
     if host == service.host {
         if automatic {
             let result = dispatch_secret(
@@ -534,6 +530,7 @@ pub(super) async fn route(
         if host != "all" && !Config::load(&service.home)?.hosts.contains(&host) {
             return Err(error("host_not_found", "host is absent from the inventory"));
         }
+        routes::map_remote_cwd(&mut invocation)?;
         let body = transport::provider_input::encode(&invocation, secret_input).map_err(failure)?;
         if host == "all" && body.is_some() {
             return Err(error(

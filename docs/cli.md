@@ -1476,6 +1476,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | `--set` | false | framework setting for this lane |
 | `--prompt` | false | extra task text |
 | `--name` | false | override the role's name template |
+| `--cwd` | false | working directory on the selected host (~ for its home) |
 
 ## lane run
 
@@ -1488,7 +1489,7 @@ Agent safe: true. Operator only: false. Internal: false. Output schema: unit.
 | `name` | true | unit name |
 | `--weight` | false | placement weight |
 | `--tag` | false | framework tag k=v |
-| `--cwd` | false | working directory |
+| `--cwd` | false | working directory on the selected host (~ for its home) |
 | `--worktree` | false | new git worktree |
 | `--base` | false | worktree base ref |
 | `argv` | false | command to run, after -- |

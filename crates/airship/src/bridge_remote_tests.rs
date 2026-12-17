@@ -303,3 +303,72 @@ fn unreachable_hosts_become_rows_in_host_listings() -> TestResult {
     assert_eq!(partial.data["hosts"][1]["error"]["code"], "unreachable");
     Ok(())
 }
+
+pub(super) struct RoutingProbe {
+    home: PathBuf,
+    pub(super) forwarded: std::cell::RefCell<Option<Invocation>>,
+}
+
+tokio::task_local! {
+    pub(super) static ROUTING: RoutingProbe;
+}
+
+pub(super) fn account_home() -> io::Result<PathBuf> {
+    ROUTING
+        .try_with(|probe| probe.home.clone())
+        .map_or_else(|_| airship_engine::paths::account_home(), Ok)
+}
+
+#[test]
+fn remote_lane_commands_forward_home_relative_cwd() -> TestResult {
+    let fixture = Fixture::new("exit 255")?;
+    let home = fixture.0.join("account");
+    let project = home.join("work/sample project");
+    fs::create_dir_all(&project)?;
+    let probe = RoutingProbe {
+        home,
+        forwarded: Default::default(),
+    };
+    crate::client::runtime()
+        .map_err(|failure| failure.message)?
+        .block_on(ROUTING.scope(probe, async {
+            let service = fixture.service().await?;
+            for (command, arguments) in [
+                (CommandId::Lane, json!({"role":"build","ref":"task"})),
+                (
+                    CommandId::LaneRun,
+                    json!({"name":"sample","argv":["synthetic"]}),
+                ),
+            ] {
+                let invocation = Invocation {
+                    command,
+                    arguments: serde_json::from_value(arguments)?,
+                    options: serde_json::from_value(json!({"host":"box-b","caller_cwd":project}))?,
+                };
+                let mut caller = caller(&service)?;
+                let key = airship_engine::operations::RequestKey::generate(now())?;
+                let (mut stream, _client) = UnixStream::pair()?;
+                assert!(
+                    Box::pin(route(
+                        &service,
+                        &mut caller,
+                        &invocation,
+                        Some(airship_protocol::ipc::RequestKey {
+                            random: key.random,
+                            issued_at: key.issued_at,
+                        }),
+                        None,
+                        "request",
+                        &mut stream,
+                    ))
+                    .await?
+                );
+                let forwarded = ROUTING
+                    .with(|probe| probe.forwarded.take())
+                    .ok_or("missing forwarded invocation")?;
+                assert_eq!(forwarded.command, command);
+                assert_eq!(forwarded.options["caller_cwd"], "~/work/sample project");
+            }
+            Ok(())
+        }))
+}
