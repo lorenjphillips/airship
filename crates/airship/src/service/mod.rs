@@ -2,6 +2,8 @@ mod lifecycle;
 pub(crate) use lifecycle::admit_run;
 #[cfg(test)]
 use lifecycle::drain;
+#[cfg(test)]
+pub(crate) use lifecycle::overloaded;
 pub use lifecycle::run;
 pub(super) use lifecycle::run_inner;
 mod connection;

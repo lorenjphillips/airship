@@ -234,7 +234,7 @@ pub(super) async fn connection(
                 let mut failure = error("idempotency_conflict", "database generation changed");
                 failure.details = json!({"reason": "generation"});
                 Err(failure)
-            } else if let Err(failure) = admission.hold(invocation.command) {
+            } else if let Err(failure) = admission.hold(&invocation) {
                 Err(failure)
             } else {
                 dispatch_secret(

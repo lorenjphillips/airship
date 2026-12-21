@@ -2,6 +2,7 @@ use super::*;
 
 const CONNECTIONS: usize = 32;
 const TURNS: usize = 64;
+const REFUSALS: usize = 8;
 
 pub(super) struct Admission {
     control: Option<tokio::sync::OwnedSemaphorePermit>,
@@ -16,8 +17,12 @@ impl Admission {
             turn: None,
         }
     }
-    pub(super) fn hold(&mut self, command: CommandId) -> Result<(), ErrorRecord> {
-        if !matches!(command, CommandId::Exec | CommandId::InternalRehydrate) {
+    pub(super) fn hold(&mut self, invocation: &Invocation) -> Result<(), ErrorRecord> {
+        if !matches!(
+            invocation.command,
+            CommandId::Exec | CommandId::InternalRehydrate
+        ) || invocation.options.get("dry_run") == Some(&Value::Bool(true))
+        {
             return Ok(());
         }
         let permit = self.turns.clone().try_acquire_owned().map_err(|_| {
@@ -32,26 +37,25 @@ impl Admission {
     }
 }
 
-async fn refuse_connection(mut stream: UnixStream, host: &str) {
-    let envelope = Envelope::failure(
-        "hello",
-        host,
-        error(
-            "busy",
-            format!(
-                "{CONNECTIONS} commands are already running on this host; try again in a moment"
-            ),
-        ),
+pub(crate) fn overloaded(host: &str) -> Message {
+    let mut failure = error(
+        "service_unavailable",
+        format!("All {CONNECTIONS} connections on this host are in use; try again in a moment"),
     );
-    let reply = Message::Reply {
+    failure.details = json!({"stage":"admission","reason":"busy","retryable":true});
+    let envelope = Envelope::failure("hello", host, failure);
+    Message::Reply {
         id: "hello".into(),
         exit: envelope.exit_code(),
         envelope,
         operation_id: None,
-    };
-    let _ = tokio::time::timeout(Duration::from_millis(100), async {
+    }
+}
+
+async fn refuse_connection(mut stream: UnixStream, host: &str) {
+    let _ = tokio::time::timeout(Duration::from_secs(1), async {
         wire::receive(&mut stream).await?;
-        wire::send(&mut stream, reply).await
+        wire::send(&mut stream, overloaded(host)).await
     })
     .await;
 }
@@ -334,6 +338,7 @@ pub(crate) async fn run_inner(
     let bridge_listener = bridge::Listener::bind(&paths)?;
     let admission = Arc::new(Semaphore::new(CONNECTIONS));
     let turns = Arc::new(Semaphore::new(TURNS));
+    let refusals = Arc::new(Semaphore::new(REFUSALS));
     let mut tasks = JoinSet::new();
     tasks.spawn(observations::run(service.clone()));
     tasks.spawn(launch::run(service.clone()));
@@ -384,8 +389,12 @@ pub(crate) async fn run_inner(
                             connection(stream, service, Admission::new(permit, turns)).await
                         };
                     });
-                } else if !delegated {
-                    refuse_connection(stream, &service.host).await;
+                } else if !delegated && let Ok(permit) = refusals.clone().try_acquire_owned() {
+                    let host = service.host.clone();
+                    tasks.spawn(async move {
+                        let _permit = permit;
+                        refuse_connection(stream, &host).await;
+                    });
                 }
             }
         }

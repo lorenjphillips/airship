@@ -69,18 +69,27 @@ fn denied_events_past_the_budget_leave_one_marker() {
     assert_eq!(denied.events()[0], "first");
     assert!(denied.events()[2].contains("not recorded"));
 }
+fn command(command: CommandId, dry_run: bool) -> Invocation {
+    Invocation {
+        command,
+        arguments: Default::default(),
+        options: [("dry_run".to_owned(), json!(dry_run))]
+            .into_iter()
+            .collect(),
+    }
+}
 #[test]
 fn held_turns_leave_connections_for_control_commands() -> Result<(), Box<dyn std::error::Error>> {
     let control = Arc::new(tokio::sync::Semaphore::new(1));
     let turns = Arc::new(tokio::sync::Semaphore::new(1));
     let mut held = lifecycle::Admission::new(control.clone().try_acquire_owned()?, turns.clone());
-    held.hold(CommandId::Status)
+    held.hold(&command(CommandId::Status, false))
         .map_err(|failure| failure.message)?;
     assert_eq!(
         (control.available_permits(), turns.available_permits()),
         (0, 1)
     );
-    held.hold(CommandId::Exec)
+    held.hold(&command(CommandId::Exec, false))
         .map_err(|failure| failure.message)?;
     assert_eq!(
         (control.available_permits(), turns.available_permits()),
@@ -88,8 +97,12 @@ fn held_turns_leave_connections_for_control_commands() -> Result<(), Box<dyn std
     );
     let mut refused =
         lifecycle::Admission::new(control.clone().try_acquire_owned()?, turns.clone());
-    let failure = refused.hold(CommandId::Exec).err().ok_or("admitted")?;
+    let failure = refused
+        .hold(&command(CommandId::Exec, false))
+        .err()
+        .ok_or("admitted")?;
     assert_eq!(failure.code, "busy");
+    assert!(refused.hold(&command(CommandId::Exec, true)).is_ok());
     drop(held);
     assert_eq!(turns.available_permits(), 1);
     Ok(())
