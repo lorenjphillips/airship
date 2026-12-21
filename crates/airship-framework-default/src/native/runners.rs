@@ -143,16 +143,27 @@ impl<H: Host> Runner<'_, H> {
             return Ok(());
         }
         if resolve && intent["rejected"] == true && intent["retry"] != true {
-            self.git(&["pull", "--rebase", remote, branch], true)?;
+            let lease = self.reconcile_history(remote, branch, &observed)?;
             let oid = self.git(&["rev-parse", "HEAD"], true)?;
             self.state["push_intent"] =
                 json!({"remote":remote,"ref":reference,"oid":oid,"previous":observed,"retry":true});
             save(&self.dir.join("runner.json"), &self.state)?;
             let head = format!("{oid}:{reference}");
-            let output = self.execute(&["git", "push", remote, &head], false)?;
+            let mut push = vec!["git", "push"];
+            push.extend(lease.as_deref());
+            push.extend([remote, &head]);
+            let output = self.execute(&push, false)?;
             if output.code == 0 || self.remote_oid(remote, reference)? == oid {
                 self.checkpoint("push", json!({"branch":branch}))?;
                 return Ok(());
+            }
+            if ["stale info", "non-fast-forward", "fetch first"]
+                .iter()
+                .any(|reason| output.stderr.contains(reason))
+            {
+                return Err(format!(
+                    "{branch} moved on the remote during the push; nothing was pushed"
+                ));
             }
         }
         Err("push outcome is uncertain; inspect remote before recovery".into())
