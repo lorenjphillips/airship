@@ -269,9 +269,9 @@ that controller remains in the inventory. A configured alias that fails is still
   delivery operation and cannot trigger a second wake for that launch. The pass
   continues with other owners and maintenance even if delivery is unconfirmed.
 - The default `gate-due` check queries the last 24 hours of merges under both
-  ownership labels. The build runner appends the orchestrator's stable unit
-  ID to `labels.owner_prefix`. Operators and older builds may use its name
-  with the same prefix. Each distinct label gets one query for up to 300 PRs.
+  ownership labels. The build runner appends the name its orchestrator had at
+  launch to `labels.owner_prefix`. Older builds used the stable unit ID with
+  the same prefix. Merges labelled before a rename are not counted. Each distinct label gets one query for up to 300 PRs.
   A PR number counts once even when it carries both labels.
 - A successful main gate covers only merges **strictly before** the second
   when Git began fetching the default branch. The worktree intent saves that

@@ -1,6 +1,7 @@
 mod checkpoint;
 mod pr_body;
 mod summary;
+mod work;
 use super::*;
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -272,34 +273,6 @@ impl<H: Host> Runner<'_, H> {
         }
         self.checkpoint_pr(record)
     }
-    fn owner_label(&self) -> Option<String> {
-        let name = text(&self.spec, "parent_name", "");
-        (!name.is_empty()).then(|| {
-            let prefix = text(&self.spec["settings"], "labels.owner_prefix", "airship:");
-            format!("{prefix}{name}")
-        })
-    }
-    fn subject(&mut self, fallback: &str) -> Result<String> {
-        let range = format!("{}..HEAD", text(&self.spec, "base", "HEAD~1"));
-        let args = [
-            "log",
-            "--reverse",
-            "--no-merges",
-            "--format=%s",
-            &range,
-            "--not",
-            "--remotes=origin",
-        ];
-        let mut subject = self.git(&args, true)?;
-        if subject.is_empty() {
-            subject = self.git(&["log", "-1", "--format=%s"], true)?;
-        }
-        Ok(headline(if subject.is_empty() {
-            fallback
-        } else {
-            &subject
-        }))
-    }
     fn checkpoint_pr(&mut self, mut record: Value) -> Result<Value> {
         let warnings = rows(&self.state["steps"]["owner-label"]["warnings"]);
         if !warnings.is_empty() {
@@ -360,6 +333,14 @@ impl<H: Host> Runner<'_, H> {
             "--json",
         ]
         .map(String::from);
+        let mut argv = argv.to_vec();
+        if self.spec["resume"] == true
+            && read(&self.dir.join("exec.json"))["agent"]["exit"]
+                .as_i64()
+                .is_some_and(|exit| exit != 0)
+        {
+            argv.push("--again".into());
+        }
         let output = self.host.turn(&argv, cwd(&self.spec))?;
         let env: Value = serde_json::from_str(&output.stdout)
             .map_err(|_| "airship exec did not return JSON".to_owned())?;
@@ -416,9 +397,15 @@ impl<H: Host> Runner<'_, H> {
             write(&prompt,body.as_bytes(),0o600)?;
             Ok(metadata)
         })?;
-        let agent = self.step("agent", |r| {
+        let title = text(&metadata, "title", &reference).to_owned();
+        let agent = match self.step("agent", |r| {
             r.agent(if role == "review" { "read" } else { "write" })
-        })?;
+        }) {
+            Err(failure) if role != "review" => {
+                return Err(self.keep_work(&title, &reference, role, failure));
+            }
+            agent => agent?,
+        };
         let message = text(&agent, "text", "").to_owned();
         let denied = agent.get("denied").cloned().unwrap_or(json!([]));
         if role == "review" {
@@ -454,21 +441,8 @@ impl<H: Host> Runner<'_, H> {
         let range = format!("{}...HEAD", text(&self.spec, "base", "HEAD~1"));
         let initial_diff = self.git(&["diff", &range], true)?;
         let (initial_blocked, _, _) = notes(&message, &initial_diff, &denied);
-        let title = text(&metadata, "title", &reference).to_owned();
         let ahead = self.step("finalize", |r| {
-            if !r.git(&["status", "--porcelain"], true)?.is_empty() {
-                r.git(&["add", "-A"], true)?;
-                let title = format!(
-                    "{}{}",
-                    headline(&title),
-                    if digits(&reference) && role == "build" {
-                        format!(" (#{reference})")
-                    } else {
-                        String::new()
-                    }
-                );
-                r.git(&["commit", "-m", &title], true)?;
-            }
+            r.commit_work(&title, &reference, role)?;
             let range = format!("{}..HEAD", text(&r.spec, "base", "HEAD~1"));
             let count = r.git(&["rev-list", "--count", &range], true)?;
             Ok(json!(count.parse::<u64>().map_err(|e| e.to_string())?))
@@ -696,6 +670,15 @@ impl<H: Host> Runner<'_, H> {
         };
         let summary = if failed { "gate failed" } else { "gate passed" };
         let reference = text(&self.spec, "ref", "").to_owned();
+        let summary = if reference.is_empty() {
+            summary.to_owned()
+        } else {
+            let head = text(&setup, "head", "");
+            format!(
+                "{summary} for {reference} at {}",
+                head.get(..10).unwrap_or(head)
+            )
+        };
         Ok(
             json!({"status":if failed {"failed"} else {"done"},"summary":summary,"chips":[{"text":summary,"tone":if failed {"bad"} else {"ok"}}],"data":{"command":command,"tail":result["tail"],"first_bad_pr":first_bad,"ref":reference,"base":base,"head":setup["head"]}}),
         )

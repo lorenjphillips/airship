@@ -408,6 +408,7 @@ esac"#;
 struct Commands {
     root: std::path::PathBuf,
     turn: String,
+    turns: Vec<Vec<String>>,
     calls: Vec<Vec<String>>,
 }
 
@@ -458,9 +459,10 @@ impl airship_framework_default::native::Host for Commands {
     }
     fn turn(
         &mut self,
-        _: &[String],
+        argv: &[String],
         _: Option<&Path>,
     ) -> Result<airship_framework_default::native::Output, String> {
+        self.turns.push(argv.to_vec());
         Ok(airship_framework_default::native::Output {
             code: 0,
             stdout: self.turn.clone(),
@@ -497,6 +499,7 @@ impl Checkout {
             host: Commands {
                 root,
                 turn: String::new(),
+                turns: vec![],
                 calls: vec![],
             },
         };
@@ -535,11 +538,11 @@ impl Checkout {
         self.git(&source, &["commit", "-m", &format!("Add {name}")])?;
         Ok(self.git(&source, &["rev-parse", "HEAD"])?)
     }
-    fn resolve(&mut self, reference: &str) -> Result<serde_json::Value, String> {
+    fn resolve(&mut self, reference: &str, delegated: bool) -> Result<serde_json::Value, String> {
         airship_framework_default::native::hook(
             "default.roles",
             &serde_json::json!({"hook":"role.resolve","settings":{},"input":{"role":"gate",
-                "ref":reference,"flags":{},"caller":{"cwd":self.source}}}),
+                "ref":reference,"flags":{},"caller":{"cwd":self.source,"delegated":delegated}}}),
             &mut self.host,
         )
         .map(|reply| reply["result"].clone())
@@ -571,12 +574,37 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
         (pushed.as_str(), &pushed),
         (&pushed[..10], &pushed),
     ] {
-        let resolved = checkout.resolve(reference)?;
+        let resolved = checkout.resolve(reference, false)?;
         assert_eq!(
             resolved["cwd"]["base"], **expected,
             "{reference}: {resolved}"
         );
         assert_eq!(resolved["cwd"]["detach"], true);
+    }
+    checkout.git(&source, &["branch", "local-only"])?;
+    checkout.git(
+        &source,
+        &["update-ref", "refs/remotes/origin/deleted", &pushed],
+    )?;
+    for reference in ["topic", "origin/topic", "7", &pushed] {
+        let resolved = checkout.resolve(reference, true)?;
+        assert_eq!(resolved["cwd"]["base"], *pushed, "{reference}: {resolved}");
+    }
+    for reference in [
+        "HEAD",
+        "head",
+        "@",
+        "topic~1",
+        "FETCH_HEAD",
+        "local-only",
+        "origin/deleted",
+        &pushed[..10],
+    ] {
+        let resolved = checkout.resolve(reference, true)?;
+        assert_eq!(
+            resolved["refuse"]["code"], "bad_ref",
+            "{reference}: {resolved}"
+        );
     }
     checkout.git(&source, &["checkout", "-B", "diverged", &main])?;
     checkout.commit("first")?;
@@ -586,6 +614,7 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
     let unknown = "f".repeat(40);
     for reference in [
         "missing",
+        "origin/deleted",
         "9",
         "diverged",
         &unknown,
@@ -593,14 +622,14 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
         "main topic",
         "a..b",
     ] {
-        let resolved = checkout.resolve(reference)?;
+        let resolved = checkout.resolve(reference, false)?;
         assert_eq!(
             resolved["refuse"]["code"], "bad_ref",
             "{reference}: {resolved}"
         );
         assert!(resolved["cwd"].is_null());
     }
-    assert!(checkout.resolve("")?["cwd"].is_null());
+    assert!(checkout.resolve("", false)?["cwd"].is_null());
 
     let tested = checkout.host.root.join("tested");
     let path = tested.display().to_string();
@@ -618,6 +647,10 @@ fn gate_ref_selects_the_commit_that_is_tested() -> Result<(), Box<dyn std::error
     assert_eq!(result["status"], "done", "{result}");
     assert_eq!(result["data"]["head"], pushed);
     assert_eq!(result["data"]["ref"], "topic");
+    assert_eq!(
+        result["summary"],
+        format!("gate passed for topic at {}", &pushed[..10])
+    );
     Ok(())
 }
 
@@ -705,4 +738,94 @@ fn build_pr_uses_the_owner_name_and_commit_subject() -> Result<(), Box<dyn std::
     assert_eq!(value("--title"), Some("Add feature (#7)"));
     assert_eq!(value("--label"), Some("airship:planner"));
     Ok(())
+}
+
+#[test]
+fn a_failed_turn_keeps_its_work_and_runs_again_on_restart() -> Result<(), Box<dyn std::error::Error>>
+{
+    let mut checkout = Checkout::new()?;
+    let source = checkout.source.clone();
+    let main = checkout.git(&source, &["rev-parse", "HEAD"])?;
+    checkout.git(&source, &["checkout", "-b", "topic"])?;
+    std::fs::write(source.join("partial"), "partial")?;
+    let unit = checkout.host.root.join("unit");
+    std::fs::create_dir(&unit)?;
+    std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+    let mut spec = serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
+        "base":main,"branch":"topic","ref":"7","cwd":source,"prompt_file":unit.join("prompt.md")});
+    checkout.host.turn =
+        serde_json::json!({"ok":true,"data":{"exit":1,"last_message":"Synthetic limit"}})
+            .to_string();
+    std::fs::write(
+        unit.join("exec.json"),
+        r#"{"agent":{"exit":1,"last_message":"Synthetic limit"}}"#,
+    )?;
+    let failed = airship_framework_default::native::runner(
+        "default.build",
+        spec.clone(),
+        &unit,
+        &mut checkout.host,
+    )?;
+    assert_eq!(
+        failed["summary"],
+        "Agent runtime failed (exit 1): Synthetic limit. Unpushed work is committed on topic"
+    );
+    assert!(
+        checkout
+            .git(&source, &["status", "--porcelain"])?
+            .is_empty()
+    );
+    assert!(!checkout.host.turns[0].contains(&"--again".into()));
+
+    spec["resume"] = serde_json::json!(true);
+    spec["launch_id"] = serde_json::json!("second");
+    checkout.host.turn =
+        serde_json::json!({"ok":true,"data":{"last_message":"SUMMARY: Done"}}).to_string();
+    std::fs::write(unit.join("last-message.md"), "SUMMARY: Done")?;
+    let recorded = unit.join("exec.json");
+    let resumed = airship_framework_default::native::runner(
+        "default.build",
+        spec,
+        &unit,
+        &mut Recovering {
+            host: &mut checkout.host,
+            recorded,
+        },
+    )?;
+    assert!(checkout.host.turns[1].contains(&"--again".into()));
+    assert_eq!(resumed["status"], "done", "{resumed}");
+    Ok(())
+}
+
+struct Recovering<'a> {
+    host: &'a mut Commands,
+    recorded: std::path::PathBuf,
+}
+
+impl airship_framework_default::native::Host for Recovering<'_> {
+    fn run(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<airship_framework_default::native::Output, String> {
+        self.host.run(argv, cwd)
+    }
+    fn turn(
+        &mut self,
+        argv: &[String],
+        cwd: Option<&Path>,
+    ) -> Result<airship_framework_default::native::Output, String> {
+        std::fs::write(&self.recorded, r#"{"agent":{"exit":0}}"#)
+            .map_err(|failure| failure.to_string())?;
+        self.host.turn(argv, cwd)
+    }
+    fn airship_bin(&self) -> &Path {
+        self.host.airship_bin()
+    }
+    fn framework_dir(&self) -> &Path {
+        self.host.framework_dir()
+    }
+    fn warning(&mut self, message: &str) {
+        self.host.warning(message);
+    }
 }

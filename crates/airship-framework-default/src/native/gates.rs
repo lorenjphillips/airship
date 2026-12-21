@@ -29,7 +29,7 @@ pub fn main_gate_runner(argv: &[String], spec: &Value, role: &Value) -> bool {
             .is_some_and(|base| !base.is_empty() && worktree["head"] == base)
 }
 
-pub fn checkout_relative(reference: &str) -> bool {
+fn checkout_relative(reference: &str) -> bool {
     ["HEAD", "@"].iter().any(|name| {
         reference
             .strip_prefix(name)
@@ -81,7 +81,12 @@ fn origin_commit(host: &mut impl Host, spec: &Value, name: &str) -> Result<Optio
         .ok_or_else(|| format!("{name} moved while it was fetched; retry the gate"))
 }
 
-pub(super) fn commit(host: &mut impl Host, spec: &Value, reference: &str) -> Result<String> {
+pub(super) fn commit(
+    host: &mut impl Host,
+    spec: &Value,
+    reference: &str,
+    delegated: bool,
+) -> Result<String> {
     if reference.is_empty()
         || reference.len() > 256
         || reference.starts_with('-')
@@ -92,27 +97,37 @@ pub(super) fn commit(host: &mut impl Host, spec: &Value, reference: &str) -> Res
     {
         return Err("gate needs one branch, commit or PR number".into());
     }
-    let unresolved = || format!("Cannot resolve {reference} to a commit; nothing was gated");
+    let unresolved = || {
+        format!(
+            "Cannot resolve {reference} to a commit; nothing was gated{}",
+            if delegated {
+                ". Another host accepts only a pushed branch, a full commit or a PR number"
+            } else {
+                ""
+            }
+        )
+    };
     if let Some(number) = Some(reference.strip_prefix('#').unwrap_or(reference))
         .filter(|number| digits(number) && number.len() <= 10)
     {
         return origin_commit(host, spec, &format!("refs/pull/{number}/head"))?
             .ok_or_else(unresolved);
     }
-    let mut local = local_commit(host, spec, reference)?;
-    if checkout_relative(reference) {
-        return local.ok_or_else(unresolved);
-    }
     if matches!(reference.len(), 40 | 64) && reference.bytes().all(|b| b.is_ascii_hexdigit()) {
-        if local.is_none() {
+        if local_commit(host, spec, reference)?.is_none() {
             fetch_origin(host, spec, reference).map_err(|_| unresolved())?;
-            local = local_commit(host, spec, reference)?;
         }
-        return local.ok_or_else(unresolved);
+        return local_commit(host, spec, reference)?.ok_or_else(unresolved);
     }
+    let local = if delegated || reference.starts_with("origin/") {
+        None
+    } else {
+        local_commit(host, spec, reference)?
+    };
     if let Some(commit) = &local
-        && reference.len() >= 7
-        && commit.starts_with(&reference.to_ascii_lowercase())
+        && (checkout_relative(reference)
+            || reference.starts_with("refs/") && !reference.starts_with("refs/heads/")
+            || reference.len() >= 7 && commit.starts_with(&reference.to_ascii_lowercase()))
     {
         return Ok(commit.clone());
     }
@@ -120,13 +135,7 @@ pub(super) fn commit(host: &mut impl Host, spec: &Value, reference: &str) -> Res
         .strip_prefix("refs/heads/")
         .or_else(|| reference.strip_prefix("origin/"))
         .unwrap_or(reference);
-    if reference.starts_with("refs/") && !reference.starts_with("refs/heads/") {
-        return local.ok_or_else(unresolved);
-    }
     let remote = origin_commit(host, spec, &format!("refs/heads/{branch}"))?;
-    if reference.starts_with("origin/") {
-        return remote.or(local).ok_or_else(unresolved);
-    }
     match (local, remote) {
         (Some(local), Some(remote)) if local != remote => {
             for (older, newer) in [(&local, &remote), (&remote, &local)] {

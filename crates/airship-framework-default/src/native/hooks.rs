@@ -114,7 +114,12 @@ fn roles(request: &Value, host: &mut impl Host) -> Result<Value> {
             );
         }
         if truth(&data["ref"]) {
-            match gates::commit(host, &spec, reference.trim()) {
+            match gates::commit(
+                host,
+                &spec,
+                reference.trim(),
+                data["caller"]["delegated"] == true,
+            ) {
                 Ok(commit) => result["cwd"] = json!({"base":commit,"detach":true}),
                 Err(message) => {
                     return Ok(json!({"refuse":{"code":"bad_ref","message":message}}));

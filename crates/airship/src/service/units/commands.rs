@@ -217,6 +217,10 @@ pub async fn dispatch(
             _ => unit.unit_id.clone(),
         });
         let authority = ResolverAuthority {
+            delegated: matches!(
+                caller.verification_evidence(),
+                identity::VerificationEvidence::Delegated(_)
+            ),
             launcher: context.launcher.clone(),
             scope: identity::CallbackScope {
                 framework_label: "framework".into(),

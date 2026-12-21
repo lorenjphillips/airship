@@ -194,7 +194,7 @@ pub(super) fn resolve(
         } else {
             start_cwd(invocation).unwrap_or_else(|| ".".into())
         };
-        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":caller_cwd,"repo":{}}}});
+        let request = json!({"api":1,"hook":"role.resolve","id":requested,"dry_run":invocation.options.get("dry_run")==Some(&Value::Bool(true)),"now":SystemClock.now(),"core":{"version":env!("CARGO_PKG_VERSION")},"framework":{"name":framework.document["name"],"version":framework.document["version"],"dir":entry.directory},"host":{"id":host},"settings":framework.values,"state":{},"input":{"role":requested,"ref":text(invocation,"ref"),"flags":invocation.arguments,"caller":{"unit":parent,"kind":if parent.is_some(){"unit"}else{"external"},"cwd":caller_cwd,"delegated":authority.delegated,"repo":{}}}});
         resolved = super::super::framework::dispatch(
             &authority.launcher.writer,
             &context,
@@ -638,6 +638,7 @@ pub(in crate::service) async fn adoption_spec(
     let runtimes = context.runtimes.clone();
     let invocation = invocation.clone();
     let authority = ResolverAuthority {
+        delegated: false,
         launcher: context.launcher.clone(),
         scope: identity::CallbackScope {
             framework_label: "framework".into(),

@@ -374,15 +374,6 @@ fn remote_lane_commands_forward_home_relative_cwd() -> TestResult {
                 assert_eq!(forwarded.options["caller_cwd"], "~/work/sample project");
                 assert!(!forwarded.options.contains_key("caller_name"));
             }
-            for reference in ["HEAD", "HEAD~2", "@", "@{1}"] {
-                let mut lane = Invocation {
-                    command: CommandId::Lane,
-                    arguments: serde_json::from_value(json!({"role":"gate","ref":reference}))?,
-                    options: Default::default(),
-                };
-                let refused = routes::attribute_lane(&service, &caller(&service)?, &mut lane).await;
-                assert_eq!(refused.err().ok_or("cross-host ref")?.code, "invalid_value");
-            }
             Ok(())
         }))
 }

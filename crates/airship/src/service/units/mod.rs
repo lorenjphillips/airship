@@ -426,6 +426,7 @@ pub(super) fn rank(mode: &str) -> Option<u8> {
     }
 }
 struct ResolverAuthority {
+    delegated: bool,
     launcher: Launcher,
     scope: identity::CallbackScope,
     restrictions: identity::Restrictions,
