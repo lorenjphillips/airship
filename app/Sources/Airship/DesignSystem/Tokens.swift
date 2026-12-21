@@ -241,6 +241,7 @@ enum Space {
     static var gutter: CGFloat { scaled(16) }
     static var markCol: CGFloat { scaled(24) }
     static var textEdge: CGFloat { scaled(40) }
+    static var sidebarRowHeight: CGFloat { scaled(28) }
     static var rowH1: CGFloat { scaled(32) }
     static var headerH: CGFloat { scaled(44) }
     static var groupH: CGFloat { scaled(24) }

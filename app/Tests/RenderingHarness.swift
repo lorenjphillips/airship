@@ -436,10 +436,20 @@ private final class RenderingListingGate: Sendable {
             await settle(0.1)
             let offset = scroll.contentView.bounds.minY
             let firstRow = table.rows(in: table.visibleRect).location
+            let insets = scroll.contentInsets
+            if kind == "sidebar" {
+                check(table.rect(ofRow: 0).height == Space.scaled(28), "sidebar page height")
+                check(table.rect(ofRow: firstRow).height == Space.scaled(28), "sidebar unit height")
+            }
             units[0].reason = "Synthetic status update while browsing"
             store.frames["box-a"] = HostStatus(id: "box-a", units: units)
             listings.refresh()
             await settle(0.1)
+            if kind == "sidebar" {
+                check(table.rowHeight == Space.scaled(28) && table.rect(ofRow: firstRow).height == Space.scaled(28), "sidebar height after refresh")
+                let updated = scroll.contentInsets
+                check(updated.top == insets.top && updated.bottom == insets.bottom && updated.left == insets.left && updated.right == insets.right, "sidebar insets changed on refresh")
+            }
             check(abs(scroll.contentView.bounds.minY - offset) < 1 && table.rows(in: table.visibleRect).location == firstRow, kind + " status/refresh moved the viewport")
             inspect(kind + "-scrolled-status")
         }

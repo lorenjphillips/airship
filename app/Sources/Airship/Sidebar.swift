@@ -25,7 +25,7 @@ struct SidebarView: View {
                 }
                 if store.hosts.isEmpty {
                     Text(store.connection == .connected ? "No machines yet" : store.connection.title).font(.appSystem(size: 11)).foregroundStyle(P.text2)
-                        .listRowInsets(EdgeInsets(top: 12, leading: 0, bottom: 0, trailing: 0))
+                        .listRowInsets(EdgeInsets(top: Space.x8, leading: 0, bottom: 0, trailing: 0))
                 }
                 ForEach(hosts, id: \.self) { SidebarHostSection(host: $0) }
                 if store.filterActive, hosts.isEmpty, !store.hosts.isEmpty {
@@ -34,7 +34,7 @@ struct SidebarView: View {
             }
             .listStyle(.sidebar)
             .buttonStyle(.plain)
-            .environment(\.defaultMinListRowHeight, Space.rowH1)
+            .environment(\.defaultMinListRowHeight, Space.sidebarRowHeight)
             .scrollContentBackground(.hidden)
             .contentMargins(.horizontal, 0, for: .scrollContent)
             .modifier(ASidebarBackground())
@@ -144,7 +144,7 @@ struct SidebarHostSection: View {
         let attention = Dictionary(grouping: (status?.decisions ?? []).filter { $0.status == nil || $0.status == "open" }, by: { $0.asker?.unit ?? "" }).mapValues(\.count)
         Group {
             SidebarHostHeader(host: host, trouble: trouble)
-                .padding(.top, 12)
+                .padding(.top, Space.x8)
                 .listRowInsets(EdgeInsets(top: 0, leading: 0, bottom: 0, trailing: 0))
                 .listRowBackground(Color.clear)
             if !shell.collapsedHosts.contains(host) || store.filterActive {
