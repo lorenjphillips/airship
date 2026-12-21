@@ -18,7 +18,7 @@ pub fn native_argv(adapter: super::super::ReadAdapter, kind: &str) -> Vec<String
         "help" => &["--help"],
         "login-help" => &["login", "--help"],
         "roster" => &["debug", "models"],
-        "status" => super::super::signin::status_args(adapter),
+        "status" => status_args(adapter),
         _ => return Vec::new(),
     };
     std::iter::once(name)
@@ -26,11 +26,31 @@ pub fn native_argv(adapter: super::super::ReadAdapter, kind: &str) -> Vec<String
         .map(String::from)
         .collect()
 }
+pub fn status_args(adapter: super::super::ReadAdapter) -> &'static [&'static str] {
+    match adapter {
+        super::super::ReadAdapter::Antigravity => &["--help"],
+        super::super::ReadAdapter::Claude => &["auth", "status", "--json"],
+        super::super::ReadAdapter::Codex => &["login", "status"],
+    }
+}
+
+fn help_output(output: &str) -> bool {
+    output.lines().map(str::trim_start).any(|line| {
+        line.starts_with("--")
+            || line
+                .get(..5)
+                .is_some_and(|word| word.eq_ignore_ascii_case("usage"))
+    })
+}
+
 pub fn native_version(stdout: &[u8], stderr: &[u8]) -> Option<String> {
     if stdout.len() + stderr.len() > 65536 {
         return None;
     }
     let output = std::str::from_utf8(if stdout.is_empty() { stderr } else { stdout }).ok()?;
+    if help_output(output) {
+        return None;
+    }
     output
         .split_whitespace()
         .find(|word| {
@@ -360,31 +380,4 @@ fn read_native_tail(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
 
 pub fn has_native_roster(adapter: super::super::ReadAdapter) -> bool {
     matches!(adapter, super::super::ReadAdapter::Codex)
-}
-
-pub fn permission_flags() -> Value {
-    let adapter = super::super::claude::Claude {
-        capabilities: Default::default(),
-        efforts: Vec::new(),
-        effort_source: super::super::claude::EffortSource::Explicit,
-        hook_command: Vec::new(),
-        statusline_settings: Value::Null,
-    };
-    let other = super::super::codex::Codex::default();
-    let mut flags = json!({});
-    for mode in ["ask", "auto", "unattended"] {
-        flags["antigravity"][mode] = super::super::antigravity::Antigravity
-            .permission_argv(mode)
-            .map(|v| json!(v))
-            .unwrap_or(Value::Null);
-        flags["claude"][mode] = adapter
-            .permission_argv(mode, false)
-            .map(|v| json!(v))
-            .unwrap_or(Value::Null);
-        flags["codex"][mode] = other
-            .permission_argv(mode, "tui")
-            .map(|v| json!(v))
-            .unwrap_or(Value::Null);
-    }
-    flags
 }

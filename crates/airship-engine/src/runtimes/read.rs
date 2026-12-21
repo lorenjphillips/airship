@@ -320,7 +320,7 @@ impl Reader {
     }
     fn read_turn(&mut self, input: &ReadInput<'_>, budget: &mut ReadBudget) -> ReadTurn {
         match self {
-            Self::Antigravity => antigravity::screen::observe(input, budget),
+            Self::Antigravity => antigravity::screen::observe(input),
             Self::Claude {
                 reader,
                 path,

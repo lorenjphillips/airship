@@ -2,6 +2,8 @@ use super::{Antigravity, error, unsupported};
 use crate::runtimes::{AdapterError, LaunchPlan, LaunchSpec, ReadAdapter};
 use std::collections::BTreeMap;
 
+const PROMPT_LIMIT: usize = 128 * 1024 - 1;
+
 impl Antigravity {
     pub fn permission_argv(&self, mode: &str) -> Result<Vec<String>, AdapterError> {
         match mode {
@@ -87,10 +89,25 @@ impl Antigravity {
         let prompt = [spec.brief.as_deref(), spec.prompt.as_deref()]
             .into_iter()
             .flatten()
-            .filter(|text| !text.is_empty())
+            .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n\n");
+        if prompt.len() > PROMPT_LIMIT {
+            return Err(AdapterError {
+                code: "invalid_value".into(),
+                message: format!(
+                    "Antigravity accepts at most {PROMPT_LIMIT} bytes of combined brief and prompt; this launch has {}. Shorten them or move the detail into a file the prompt names.",
+                    prompt.len()
+                ),
+            });
+        }
         if spec.mode == "exec" {
+            if prompt.is_empty() {
+                return Err(error(
+                    "invalid_value",
+                    "Antigravity exec launches require a brief or prompt",
+                ));
+            }
             plan.argv
                 .extend(["-p".into(), prompt, "--output-format".into(), "text".into()]);
             plan.stdin = Some("/dev/null".into());

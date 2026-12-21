@@ -103,3 +103,125 @@ fn probe_environments_and_identity_support_stay_with_the_adapter() {
         assert!(adapter.login_environment().is_empty());
     }
 }
+
+#[test]
+fn prompts_are_bounded_and_exec_requires_one() -> Result<(), Box<dyn std::error::Error>> {
+    let mut spec = spec()?;
+    let limit = 128 * 1024 - 1;
+    let joined = "Brief\n\n".len();
+    for mode in ["tui", "exec"] {
+        spec.mode = mode.into();
+        spec.prompt = Some("x".repeat(limit - joined));
+        let plan = Antigravity.launch(&spec)?;
+        assert_eq!(plan.argv.iter().map(String::len).max(), Some(limit));
+        spec.prompt = Some("x".repeat(limit - joined + 1));
+        let refusal = Antigravity
+            .launch(&spec)
+            .err()
+            .ok_or("oversized prompt was accepted")?;
+        assert_eq!(refusal.code, "invalid_value");
+        assert!(refusal.message.contains(&limit.to_string()));
+    }
+    spec.prompt = None;
+    assert!(has(&Antigravity.launch(&spec)?, "-p", "Brief"));
+    spec.brief = None;
+    for prompt in [None, Some(String::new()), Some(" \n".into())] {
+        spec.prompt = prompt;
+        spec.mode = "exec".into();
+        let refusal = Antigravity
+            .launch(&spec)
+            .err()
+            .ok_or("empty exec prompt was accepted")?;
+        assert_eq!(refusal.code, "invalid_value");
+        spec.mode = "tui".into();
+        let plan = Antigravity.launch(&spec)?;
+        assert!(!plan.argv.contains(&"--prompt-interactive".into()));
+    }
+    Ok(())
+}
+
+#[test]
+fn observed_permission_matches_the_launch() -> Result<(), Box<dyn std::error::Error>> {
+    let mut spec = spec()?;
+    for mode in ["ask", "auto", "unattended"] {
+        spec.permission = mode.into();
+        let argv = Antigravity.launch(&spec)?.argv;
+        assert_eq!(
+            ReadAdapter::Antigravity.observed_launch(&argv)["permission"],
+            mode
+        );
+    }
+    assert_eq!(
+        ReadAdapter::Antigravity.observed_launch(&["agy".into(), "--mode=auto".into()])["permission"],
+        "auto"
+    );
+    Ok(())
+}
+
+#[test]
+fn sessions_bind_from_open_files_without_scanning() -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{
+        host::process::{NativeStartIdentity, ProcessIdentity},
+        runtimes::{OpenFile, ReadInput},
+    };
+    use std::{fs, os::unix::fs::MetadataExt};
+    let root = std::env::temp_dir().join(format!(
+        "airship-agy-bind-{}",
+        crate::units::new_launch_id()?
+    ));
+    let conversations = root.join("antigravity-cli/conversations");
+    fs::create_dir_all(&conversations)?;
+    let process = |pid| ProcessIdentity {
+        boot_id: "fixture".into(),
+        pid,
+        start: NativeStartIdentity::LinuxTicks(1),
+        uid: 501,
+    };
+    let processes = [process(1), process(2)];
+    let open = |name: &str, pid| -> std::io::Result<OpenFile> {
+        let path = conversations.join(name);
+        fs::write(&path, b"opaque")?;
+        let metadata = path.metadata()?;
+        Ok(OpenFile {
+            process: process(pid),
+            path,
+            device: metadata.dev(),
+            inode: metadata.ino(),
+        })
+    };
+    let live = open("live.db", 1)?;
+    let shared = open("live.db", 2)?;
+    let journal = open("live.db-wal", 1)?;
+    let other = open("other.db", 1)?;
+    let foreign = open("foreign.db", 3)?;
+    let mut replaced = live.clone();
+    replaced.inode = other.inode;
+    let state = json!({});
+    let bound = |opened: &[OpenFile], expected_session: Option<&str>| {
+        session::selected(&ReadInput {
+            config: &root,
+            cwd: &root,
+            launch: "fixture",
+            pane: "%1",
+            pane_pid: 1,
+            processes: &processes,
+            opened,
+            expected_session,
+            frame: "",
+            running: true,
+            recent: false,
+            now: 1,
+            state: &state,
+        })
+    };
+    let live_only = [live.clone(), shared, journal, foreign];
+    assert_eq!(bound(&live_only, None).as_deref(), Some("live"));
+    assert_eq!(bound(&live_only, Some("live")).as_deref(), Some("live"));
+    assert_eq!(bound(&live_only, Some("other")), None);
+    let ambiguous = [live, other];
+    assert_eq!(bound(&ambiguous, None), None);
+    assert_eq!(bound(&ambiguous, Some("other")).as_deref(), Some("other"));
+    assert_eq!(bound(&[replaced], None), None);
+    fs::remove_dir_all(root)?;
+    Ok(())
+}
