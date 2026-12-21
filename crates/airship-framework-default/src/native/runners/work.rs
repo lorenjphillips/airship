@@ -60,4 +60,31 @@ impl<H: Host> Runner<'_, H> {
             ),
         }
     }
+
+    pub(super) fn reconcile_history(
+        &mut self,
+        remote: &str,
+        branch: &str,
+        observed: &str,
+    ) -> Result<Option<String>> {
+        let head = text(&self.spec["worktree"], "head", "").to_owned();
+        let args = ["git", "merge-base", "--is-ancestor", &head, "HEAD"];
+        if !head.is_empty() && self.execute(&args, false)?.code != 0 {
+            return if observed == head {
+                Ok(Some(format!(
+                    "--force-with-lease=refs/heads/{branch}:{observed}"
+                )))
+            } else {
+                Err(format!(
+                    "{branch} moved on the remote while its history was rewritten here; nothing was pushed"
+                ))
+            };
+        }
+        self.git(&["pull", "--rebase", remote, branch], true)
+            .map(|_| None)
+            .map_err(|failure| {
+                let _ = self.git(&["rebase", "--abort"], false);
+                format!("Cannot rebase onto the updated {branch}; nothing was pushed: {failure}")
+            })
+    }
 }

@@ -106,6 +106,27 @@ impl Drop for Fixture {
     }
 }
 
+#[test]
+fn fetch_clears_private_refs_left_by_an_interrupted_service() -> Result {
+    let fixture = Fixture::new()?;
+    fixture.pull(&fixture.commit)?;
+    let now = storage::Clock::now(&storage::SystemClock);
+    let hash = "a".repeat(64);
+    let recent = format!("refs/airship/workspaces/{now}-{hash}");
+    for name in [
+        recent.clone(),
+        format!("refs/airship/workspaces/{}-{hash}-base", now - 7200),
+        format!("refs/airship/workspaces/{hash}"),
+    ] {
+        fixture.run(&fixture.source, &["update-ref", &name, &fixture.commit])?;
+    }
+    fixture.plan("review-27", &fixture.request(true))?;
+    let left = fixture.private_refs()?;
+    assert_eq!(left.lines().count(), 1, "{left}");
+    assert!(left.ends_with(&recent), "{left}");
+    Ok(())
+}
+
 fn refused(result: storage::Result<Intent>, reason: &str) -> bool {
     matches!(result, Err(storage::Error::InvalidRequest(code)) if code == reason)
 }

@@ -829,3 +829,68 @@ impl airship_framework_default::native::Host for Recovering<'_> {
         self.host.warning(message);
     }
 }
+
+#[test]
+fn resolve_push_survives_a_rebase_and_never_leaves_one_half_done()
+-> Result<(), Box<dyn std::error::Error>> {
+    for (rewrite, moved, status) in [
+        (true, false, "done"),
+        (true, true, "failed"),
+        (false, true, "failed"),
+    ] {
+        let mut checkout = Checkout::new()?;
+        let source = checkout.source.clone();
+        checkout.git(&source, &["checkout", "-b", "topic"])?;
+        let head = checkout.commit("feature")?;
+        checkout.git(&source, &["push", "origin", "topic"])?;
+        checkout.git(&source, &["checkout", "main"])?;
+        checkout.commit("newer-main")?;
+        checkout.git(&source, &["push", "origin", "main"])?;
+        if moved {
+            checkout.git(&source, &["checkout", "-b", "other", &head])?;
+            std::fs::write(source.join("shared"), "theirs")?;
+            checkout.commit("other")?;
+            checkout.git(&source, &["push", "origin", "other:topic"])?;
+        }
+        checkout.git(&source, &["checkout", "topic"])?;
+        if rewrite {
+            checkout.git(&source, &["rebase", "main"])?;
+        }
+        std::fs::write(source.join("shared"), "ours")?;
+        let fixed = checkout.commit("fix")?;
+        let before = checkout.git(&source, &["ls-remote", "origin", "refs/heads/topic"])?;
+        checkout.host.turn =
+            serde_json::json!({"ok":true,"data":{"last_message":"RESOLUTION: fixed"}}).to_string();
+        let unit = checkout.host.root.join("unit");
+        std::fs::create_dir(&unit)?;
+        std::fs::write(unit.join("prompt.md"), "Synthetic")?;
+        let result = airship_framework_default::native::runner(
+            "default.resolve",
+            serde_json::json!({"unit":"lane","unit_id":"u-lane","launch_id":"first",
+                "base":head,"branch":"topic","ref":"7","cwd":source,
+                "worktree":{"head":head},"prompt_file":unit.join("prompt.md")}),
+            &unit,
+            &mut checkout.host,
+        )?;
+        assert_eq!(result["status"], status, "{result}");
+        let after = checkout.git(&source, &["ls-remote", "origin", "refs/heads/topic"])?;
+        if status == "done" {
+            assert!(after.starts_with(&fixed), "{after}");
+        } else {
+            assert_eq!(after, before);
+            assert!(
+                result["summary"]
+                    .as_str()
+                    .is_some_and(|summary| summary.contains("nothing was pushed")),
+                "{result}"
+            );
+        }
+        assert_eq!(checkout.git(&source, &["rev-parse", "HEAD"])?, fixed);
+        assert_eq!(
+            checkout.git(&source, &["branch", "--show-current"])?,
+            "topic"
+        );
+        assert!(!source.join(".git/rebase-merge").exists());
+    }
+    Ok(())
+}
